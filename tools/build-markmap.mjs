@@ -104,6 +104,7 @@ markmap-view { display: block; width: 100vw !important; height: 100vh !important
       shadow.append(style);
     }
 
+    const defaultWrapWidth = view.map.options.wrapWidth;
     const toolbar = shadow.querySelector('[role="toolbar"]');
     if (toolbar && !toolbar.dataset.madLocalized) {
       toolbar.dataset.madLocalized = 'true';
@@ -136,6 +137,7 @@ markmap-view { display: block; width: 100vw !important; height: 100vh !important
         overview.setAttribute('aria-label', 'Свернуть карту к 12 направлениям');
         overview.dataset.madOverview = 'true';
         overview.addEventListener('click', () => {
+          view.map.setOptions({ ...view.map.options, wrapWidth: defaultWrapWidth });
           view.map.foldToLevel(1);
           view.map.fit();
         });
@@ -182,6 +184,28 @@ markmap-view { display: block; width: 100vw !important; height: 100vh !important
     };
     labelsForNodes();
 
+    const toggleLabel = (group) => {
+      const nodeId = group.dataset.nodeId;
+      const wasFolded = view.map.foldedIds.has(nodeId);
+      view.map.toggle(nodeId);
+      labelsForNodes();
+      if (wasFolded && window.matchMedia('(max-width: 600px)').matches) {
+        view.map.setOptions({ ...view.map.options, wrapWidth: 300 });
+        const roadmapGroup = [...svg.querySelectorAll('g[data-key^="node:"]')]
+          .find((node) => node.querySelector('text')?.textContent.trim() === '01 · Roadmap');
+        const roadmapNode = roadmapGroup && view.map.subtree(roadmapGroup.dataset.nodeId);
+        const contains = (node, id) => node?.id === id || node?.children?.some((child) => contains(child, id));
+        const insideRoadmap = roadmapNode && nodeId !== roadmapNode.id && contains(roadmapNode, nodeId);
+        view.map.focusNode(nodeId, { scale: 1, animate: false });
+        const transform = view.map.transform;
+        const leftOffset = insideRoadmap ? 230 : 125;
+        view.map.zoomTo(transform.translate(-leftOffset / transform.k, -32 / transform.k), false);
+      } else if (!wasFolded && window.matchMedia('(max-width: 600px)').matches) {
+        view.map.setOptions({ ...view.map.options, wrapWidth: defaultWrapWidth });
+        labelsForNodes();
+      }
+    };
+
     if (!svg.dataset.madTouchLabels) {
       svg.dataset.madTouchLabels = 'true';
       svg.addEventListener('click', (event) => {
@@ -194,8 +218,7 @@ markmap-view { display: block; width: 100vw !important; height: 100vh !important
         if (target.closest('text, tspan')) {
           event.preventDefault();
           event.stopPropagation();
-          view.map.toggle(group.dataset.nodeId);
-          labelsForNodes();
+          toggleLabel(group);
         }
       }, true);
       svg.addEventListener('keydown', (event) => {
@@ -204,7 +227,7 @@ markmap-view { display: block; width: 100vw !important; height: 100vh !important
         if (!text) return;
         event.preventDefault();
         const group = text.closest('g[data-key^="node:"]');
-        if (group) view.map.toggle(group.dataset.nodeId);
+        if (group) toggleLabel(group);
       });
       new MutationObserver(labelsForNodes).observe(svg, { childList: true, subtree: true });
       view.addEventListener('fold', labelsForNodes);
