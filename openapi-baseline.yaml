@@ -1,0 +1,29 @@
+openapi: 3.1.0
+info:
+  title: MAD Community Core API
+  version: 0.1.0-prototype
+  description: Foundation health contract only. Product endpoints await approved specification.
+servers:
+  - url: http://localhost:8787
+    description: Local development only
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      summary: Report process health
+      security: []
+      responses:
+        '200':
+          description: Service is running
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    const: ok
+        '400':
+          description: Invalid request

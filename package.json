@@ -1,0 +1,29 @@
+{
+  "name": "mad-community-core-v3",
+  "private": true,
+  "type": "module",
+  "packageManager": "npm@11.19.1",
+  "scripts": {
+    "check": "node tools/check-architecture.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "dev": "wrangler dev apps/api/src/index.ts",
+    "build:web": "vite build --config apps/web/vite.config.ts"
+  },
+  "dependencies": {
+    "hono": "^4.11.3",
+    "react": "^19.2.3",
+    "react-dom": "^19.2.3"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261203.1",
+    "@types/react": "^19.2.7",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^5.1.2",
+    "@redocly/cli": "^2.12.0",
+    "dependency-cruiser": "^17.3.8",
+    "typescript": "^5.9.3",
+    "vite": "^7.2.2",
+    "vitest": "^4.0.8",
+    "wrangler": "^4.51.0"
+  }
+}

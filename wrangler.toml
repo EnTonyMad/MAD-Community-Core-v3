@@ -1,0 +1,9 @@
+name = "mad-community-core-v3-local"
+main = "apps/api/src/index.ts"
+compatibility_date = "2026-12-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "mad-community-core-v3-local"
+database_id = "local-only-placeholder"
+migrations_dir = "migrations"
