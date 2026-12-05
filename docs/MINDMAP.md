@@ -19,6 +19,12 @@
   - Открыто — независимое принятие владельцем продуктовых решений, идентичности/приватности и визуального направления
 - 3. Продуктовые модули
   - Открыто — ни продуктовые персоны, ни функции/доменные модули не утверждены · [PRODUCT.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/PRODUCT.md), [DATA_MODEL.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/DATA_MODEL.md)
+  - Кандидаты из опубликованной карты 1.0, не утверждённый scope · [карта на cace272](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/cace272ecb177cf9fddc7fea90ea80a69c1ffccc/docs/MINDMAP.md), [PRODUCT.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/PRODUCT.md)
+    - «Сегодня в MAD»: лента, игровая форма, Discord
+    - Сообщество: ростер, профили, хроника, устав
+    - Центр матчей; аналитика
+    - Календарь и тренировки; радио и хайлайты
+    - Идеи и голосование
   - Наблюдается — alpha и beta существуют как демонстрационные записи модулей; обе без собственных таблиц и межмодульных зависимостей · [modules/alpha/module.json](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/modules/alpha/module.json), [modules/beta/module.json](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/modules/beta/module.json)
   - Зафиксировано в источнике — реализация продуктового поведения требует одобренной спецификации MAD 3.0
   - Будущее — первый вертикальный срез после одобрения продуктового контракта и модели данных
@@ -65,6 +71,8 @@
 - 11. Управление разработкой
   - Зафиксировано в источнике — изменения инженерных правил требуют ADR и review владельца; продуктовые изменения начинаются с одобренной спецификации · [CONSTITUTION.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/CONSTITUTION.md), [AGENTS.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/AGENTS.md)
   - Наблюдается — описаны шесть инженерных областей: Backend, Collector, Data Core, Discord, Frontend, QA & DevOps · [docs/roles/](https://github.com/EnTonyMad/MAD-Community-Core-v3/tree/main/docs/roles/)
+  - Подтверждённое владельцем распределение ролей для этого задания (без ссылки на приватную директиву): владелец принимает продуктовые решения → ChatGPT помогает с архитектурой и приёмкой → Dot направляет только утверждённые задания и сверяет доказательства → Codex выполняет
+  - Специализации: [Backend](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/docs/roles/Backend.md), [Data Core](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/docs/roles/Data-Core.md), остальные инструкции — в [docs/roles/](https://github.com/EnTonyMad/MAD-Community-Core-v3/tree/main/docs/roles/)
   - Зафиксировано в источнике — role-файлы задают обязанности и ограничения; персональные назначения исполнителей в этих источниках не указаны
   - Зафиксировано в источнике — `docs/MINDMAP.md` является единственным редактируемым источником карты; HTML генерируется workflow
   - Будущее — решения фиксируются в ADR и связанных спецификациях; изменение конституции требует review владельца
