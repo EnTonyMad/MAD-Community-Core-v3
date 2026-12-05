@@ -12,7 +12,8 @@ markmap:
 ---
 
 - 01 · Roadmap
-  - ◆ Источник: [ROADMAP.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/722fae246f21736a463256cc267cba94a90821d2/ROADMAP.md) · SHA 722fae2
+  - ◆ Источник Roadmap
+    - [ROADMAP.md · SHA 722fae2](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/722fae246f21736a463256cc267cba94a90821d2/ROADMAP.md)
   - 1 · Foundation
     - Цель: спецификации, монорепозиторий, контракты, миграционные правила, CI и демонстрация событий
     - Зависимость: не указана
@@ -52,8 +53,12 @@ markmap:
   - ◇ Далее
     - Новые модули — только после одобрения; выделение сервисов рассматривается при измеренных ограничениях deployment, scaling или ownership
     - ◆ CI остаётся неразвёртывающим без отдельного разрешения
-  - ● Параллельность: Конституция допускает архитектуру, контракты и изолированные технические демонстрации до владельческого одобрения; ROADMAP перечисляет последующие этапы последовательно. Конкретные параллельные задачи и назначения не указаны · [CONSTITUTION.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/CONSTITUTION.md)
-  - ○ Подтверждённое ближайшее владельческое решение: визуальная приёмка карты 2.1; она не заменяет открытое одобрение продуктового scope и identity/privacy в ROADMAP.md
+  - ● Параллельная подготовка
+    - До владельческого одобрения допустимы архитектура, контракты и изолированные технические демонстрации · [CONSTITUTION.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/CONSTITUTION.md)
+    - ROADMAP перечисляет следующие этапы последовательно; конкретные параллельные задачи и назначения не указаны · [ROADMAP.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/722fae246f21736a463256cc267cba94a90821d2/ROADMAP.md)
+  - ○ Ближайшие ворота
+    - Владелец одобряет scope продукта, модели identity/privacy и общее визуальное направление · [ROADMAP.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/722fae246f21736a463256cc267cba94a90821d2/ROADMAP.md)
+    - Поручение на визуальную доработку карты утверждено; сама визуальная приёмка карты 2.1 ещё ожидается
 - 02 · Стратегия
   - ◆ MAD 3.0 описан как следующее поколение MAD Community Core и технический прототип, не готовый продукт · [PRODUCT.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/PRODUCT.md)
   - ○ персоны, охват функций, авторизация, хранение данных, приватность, модерация, уровни сервиса, локализация и политика миграции/cutover

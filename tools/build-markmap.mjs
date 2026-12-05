@@ -198,7 +198,7 @@ markmap-view { display: block; width: 100vw !important; height: 100vh !important
         const insideRoadmap = roadmapNode && nodeId !== roadmapNode.id && contains(roadmapNode, nodeId);
         view.map.focusNode(nodeId, { scale: 1, animate: false });
         const transform = view.map.transform;
-        const leftOffset = insideRoadmap ? 230 : 125;
+        const leftOffset = insideRoadmap ? 260 : 125;
         view.map.zoomTo(transform.translate(-leftOffset / transform.k, -32 / transform.k), false);
       } else if (!wasFolded && window.matchMedia('(max-width: 600px)').matches) {
         view.map.setOptions({ ...view.map.options, wrapWidth: defaultWrapWidth });
