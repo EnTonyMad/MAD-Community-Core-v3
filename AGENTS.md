@@ -15,3 +15,5 @@
 - Record architectural decisions in `docs/adr/` and update linked specs in the same change.
 - Legacy is read-only evidence. See `docs/INDEPENDENCE_REVIEW.md`; do not import old code, schemas, snapshots, archives, secrets, or user data.
 - For role-specific standing instructions, read the applicable file under `docs/roles/` before editing that area.
+- `docs/MINDMAP.md` is the single editable source for the project map. Show only evidence and status stated in approved project sources; do not add status by inference. The Pages HTML is generated from this Markdown and must not be edited by hand.
+- The Pages workflow publishes only the generated Markmap HTML artifact. Keep deployment permissions minimal and never upload the repository or other documentation as the Pages artifact.

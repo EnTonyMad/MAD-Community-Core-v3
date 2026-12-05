@@ -1,69 +1,69 @@
 # MAD 3.0
 
-## 🟡 Foundation
-- 🟢 Initial snapshot published
-- 🟡 Independent architecture acceptance
-- ⚪ CI evidence verification
+## 🟡 Фундамент
+- 🟢 Начальный snapshot опубликован
+- 🟡 Независимое принятие архитектуры
+- ⚪ Проверка результатов CI
 
-## ⚪ Product
-- Today in MAD
-  - Community feed
-  - Player form
-  - Discord presence
-- Community
-  - Roster and profiles
-  - Chronicle and charter
-- Match Center
-  - Match archive and details
-  - CS2 maps
-- Analyzer
-  - Statistics, records and comparisons
-- Calendar and training
-- Radio and highlights
-- Ideas and voting
+## ⚪ Продукт
+- MAD сегодня
+  - Лента сообщества
+  - Анкета участника
+  - Присутствие в Discord
+- Сообщество
+  - Состав и профили
+  - Летопись и устав
+- Центр матчей
+  - Архив и подробности матчей
+  - Карты CS2
+- Аналитика
+  - Статистика, рекорды и сравнения
+- Календарь и тренировки
+- Радио и лучшие моменты
+- Идеи и голосование
 
 ## ⚪ Data Core
-- Historical data research
-- Canonical model and provenance
-- Deduplication and validation
-- Isolated migration
-- Statistics acceptance
+- Исследование исторических данных
+- Каноническая модель и происхождение данных
+- Удаление дубликатов и валидация
+- Изолированная миграция
+- Приёмка статистики
 
 ## ⚪ Backend
-- API contracts and authorization
-- Module boundaries
-- Domain rules and events
+- Контракты API и авторизация
+- Границы модулей
+- Доменные правила и события
 
-## ⚪ Collector
-- CSStats discovery
-- Raw collection and normalization
-- Validation and safe import
+## ⚪ Сбор данных
+- Изучение возможностей CSStats
+- Сбор и нормализация исходных данных
+- Валидация и безопасный импорт
 
 ## ⚪ Discord
 - Gateway
-- Voice presence
-- Notifications and privacy
+- Голосовое присутствие
+- Уведомления и приватность
 
 ## ⚪ Frontend
-- Design system
-- Navigation and pages
-- Mobile and PWA
+- Дизайн-система
+- Навигация и страницы
+- Мобильная версия и PWA
 
-## ⚪ QA and DevOps
-- CI and security
-- Isolated environments
-- Closed beta
-- Release
+## ⚪ QA и DevOps
+- CI и безопасность
+- Изолированные окружения
+- Закрытая бета
+- Релиз
 
-## Team
-- Owner: product decisions
-- ChatGPT: architecture and acceptance
-- Codex: six engineering roles
+## Команда
+- Владелец: продуктовые решения
+- ChatGPT: архитектура и приёмка
+- Codex: шесть инженерных ролей
 
-## Legend
-- ⚪ Planned
-- 🔵 In development
-- 🟡 Review
-- 🟢 Accepted or confirmed milestone
-- 🔴 Blocked
-- 🟣 Owner decision
+## Обозначения
+- ⚪ Запланировано
+- 🔵 В разработке
+- 🟡 На проверке
+- 🟢 Принято или подтверждённый этап
+- 🔴 Заблокировано
+- 🟣 Решение владельца
