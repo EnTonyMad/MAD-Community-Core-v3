@@ -1,84 +1,131 @@
-# MAD 3.0 · карта проекта
+---
+title: MAD 3.0
+markmap:
+  foldLevel: 1
+  colorScheme: dark
+  fitPadding: 28
+  fitMaxScale: 1.25
+  levelGap: 28
+  siblingGap: 28
+  wrapWidth: 560
+  duration: 220
+---
 
-- Статусная легенда
-  - Зафиксировано в источнике — записано в действующих документах; для draft/proposed это не означает одобрение владельцем
-  - Наблюдается — есть в репозитории или подтверждено опубликованным результатом
-  - Открыто — решение или проверка ещё не завершены
-  - Предлагается — технический baseline, обозначенный как proposed/provisional
-  - Будущее — зависит от указанных решений или этапов
-- 1. Стратегия и цели
-  - Зафиксировано в источнике — MAD 3.0 описан как следующее поколение MAD Community Core и технический прототип, не готовый продукт · [PRODUCT.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/PRODUCT.md)
-  - Открыто — персоны, охват функций, авторизация, хранение данных, приватность, модерация, уровни сервиса, локализация и политика миграции/cutover
-  - Открыто — ворота владельческого одобрения: продукт и персоны; идентичность/роли/приватность/хранение; импорт и миграция; визуальное направление и доступность; совместимость API и релизы
-  - Зафиксировано в источнике — до одобрения допустимы архитектура, контракты и изолированные технические демонстрации
-  - Зафиксировано в источнике — v3 проектируется независимо от MAD 2.2; старый проект — только историческое свидетельство · [CONSTITUTION.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/CONSTITUTION.md)
-- 2. Foundation
-  - Наблюдается — монорепозиторий, модульные контракты, миграционные правила, CI-проверки и демонстрация регистрации обработчиков, повторной доставки и изоляции ошибок · [ROADMAP.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/ROADMAP.md)
-  - Наблюдается — начальный интерактивный Markmap опубликован по [GitHub Pages](https://entonymad.github.io/MAD-Community-Core-v3/) · [Issue #1](https://github.com/EnTonyMad/MAD-Community-Core-v3/issues/1)
-  - Наблюдается — согласно комментарию Issue #1, опубликованная сборка содержит автономный HTML; ручная визуальная проверка desktop/mobile в том запуске не выполнена
-  - Открыто — независимое принятие владельцем продуктовых решений, идентичности/приватности и визуального направления
-- 3. Продуктовые модули
-  - Открыто — ни продуктовые персоны, ни функции/доменные модули не утверждены · [PRODUCT.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/PRODUCT.md), [DATA_MODEL.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/DATA_MODEL.md)
+- 01 · Roadmap
+  - ◆ Источник Roadmap
+    - [ROADMAP.md · SHA 722fae2](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/722fae246f21736a463256cc267cba94a90821d2/ROADMAP.md)
+  - 1 · Foundation
+    - Цель: спецификации, монорепозиторий, контракты, миграционные правила, CI и демонстрация событий
+    - Зависимость: не указана
+    - Роли-ответственные: не определены в ROADMAP.md
+    - Переход: владелец одобряет scope продукта, модель identity/privacy и визуальное направление
+    - ● Статус чеклиста источника: 3 пункта [x], одобрение владельца [ ]; поручение на визуальную доработку карты утверждено, визуальная приёмка ещё ожидается
+  - 2 · PRODUCT + ADR
+    - Цель: разрешить продуктовые вопросы и записать решения в ADR
+    - Зависимость: одобрение scope и моделей из Foundation
+    - Роли-ответственные: не определены в ROADMAP.md
+    - Переход: вопросы PRODUCT разрешены, решения внесены в ADR
+    - ○ Статус: этап перечислен, выполнения не отмечено
+  - 3 · D1 + события
+    - Цель: подтвердить сценарии доступа и лимиты D1; выбрать outbox, retry и семантику доставки
+    - Зависимость: решение вопросов PRODUCT и ADR
+    - Роли-ответственные: не определены в ROADMAP.md
+    - Переход: доступ/лимиты и семантика событий подтверждены решениями
+    - ○ Статус: этап перечислен, выполнения не отмечено
+  - 4 · Контракт + данные
+    - Цель: одобрить первый модульный контракт и принадлежащую ему модель данных
+    - Зависимость: решения этапа D1/events
+    - Роли-ответственные: не определены в ROADMAP.md
+    - Переход: первый контракт и модель данных одобрены
+    - ○ Статус: этап перечислен, выполнения не отмечено
+  - 5 · Вертикальный срез
+    - Цель: реализовать один одобренный сценарий
+    - Зависимость: одобренные контракт и модель данных
+    - Роли-ответственные: не определены в ROADMAP.md
+    - Переход: срез включает контракт, миграцию, тесты и UI
+    - ○ Статус: этап перечислен, выполнения не отмечено
+  - 6 · Local/staging
+    - Цель: проверить эксплуатационные операции и политику миграций
+    - Зависимость: вертикальный срез
+    - Роли-ответственные: не определены в ROADMAP.md
+    - Переход: выполнен review локальных/staging-операций и rollback/forward
+    - ○ Статус: этап перечислен, выполнения не отмечено
+  - ◇ Далее
+    - Новые модули — только после одобрения; выделение сервисов рассматривается при измеренных ограничениях deployment, scaling или ownership
+    - ◆ CI остаётся неразвёртывающим без отдельного разрешения
+  - ● Параллельная подготовка
+    - До владельческого одобрения допустимы архитектура, контракты и изолированные технические демонстрации · [CONSTITUTION.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/CONSTITUTION.md)
+    - ROADMAP перечисляет следующие этапы последовательно; конкретные параллельные задачи и назначения не указаны · [ROADMAP.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/722fae246f21736a463256cc267cba94a90821d2/ROADMAP.md)
+  - ○ Ближайшие ворота
+    - Владелец одобряет scope продукта, модели identity/privacy и общее визуальное направление · [ROADMAP.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/722fae246f21736a463256cc267cba94a90821d2/ROADMAP.md)
+    - Поручение на визуальную доработку карты утверждено; сама визуальная приёмка карты 2.1 ещё ожидается
+- 02 · Стратегия
+  - ◆ MAD 3.0 описан как следующее поколение MAD Community Core и технический прототип, не готовый продукт · [PRODUCT.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/PRODUCT.md)
+  - ○ персоны, охват функций, авторизация, хранение данных, приватность, модерация, уровни сервиса, локализация и политика миграции/cutover
+  - ○ ворота владельческого одобрения: продукт и персоны; идентичность/роли/приватность/хранение; импорт и миграция; визуальное направление и доступность; совместимость API и релизы
+  - ◆ до одобрения допустимы архитектура, контракты и изолированные технические демонстрации
+  - ◆ v3 проектируется независимо от MAD 2.2; старый проект — только историческое свидетельство · [CONSTITUTION.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/CONSTITUTION.md)
+- 03 · Foundation
+  - ● монорепозиторий, модульные контракты, миграционные правила, CI-проверки и демонстрация регистрации обработчиков, повторной доставки и изоляции ошибок · [ROADMAP.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/ROADMAP.md)
+  - ● начальный интерактивный Markmap опубликован по [GitHub Pages](https://entonymad.github.io/MAD-Community-Core-v3/) · [Issue #1](https://github.com/EnTonyMad/MAD-Community-Core-v3/issues/1)
+  - ● согласно комментарию Issue #1, опубликованная сборка содержит автономный HTML; ручная визуальная проверка desktop/mobile в том запуске не выполнена
+  - ○ независимое принятие владельцем продуктовых решений, идентичности/приватности и визуального направления
+- 04 · Модули
+  - ○ ни продуктовые персоны, ни функции/доменные модули не утверждены · [PRODUCT.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/PRODUCT.md), [DATA_MODEL.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/DATA_MODEL.md)
   - Кандидаты из опубликованной карты 1.0, не утверждённый scope · [карта на cace272](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/cace272ecb177cf9fddc7fea90ea80a69c1ffccc/docs/MINDMAP.md), [PRODUCT.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/PRODUCT.md)
     - «Сегодня в MAD»: лента, игровая форма, Discord
     - Сообщество: ростер, профили, хроника, устав
     - Центр матчей; аналитика
     - Календарь и тренировки; радио и хайлайты
     - Идеи и голосование
-  - Наблюдается — alpha и beta существуют как демонстрационные записи модулей; обе без собственных таблиц и межмодульных зависимостей · [modules/alpha/module.json](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/modules/alpha/module.json), [modules/beta/module.json](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/modules/beta/module.json)
-  - Зафиксировано в источнике — реализация продуктового поведения требует одобренной спецификации MAD 3.0
-  - Будущее — первый вертикальный срез после одобрения продуктового контракта и модели данных
-- 4. Архитектура
-  - Предлагается — модульный монолит: Hono/Workers API, контракты OpenAPI и событий, React/Vite web, kernel-порты, Cloudflare/D1 адаптеры, Python-помощник инвентаризации · [ARCHITECTURE.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/ARCHITECTURE.md)
-  - Зафиксировано в источнике — доменная логика не зависит от фреймворков и инфраструктуры; модули взаимодействуют через опубликованные контракты и event port
-  - Предлагается — TypeScript, Hono, Cloudflare Workers, одна D1/SQLite база, React + Vite, Python builder; развёртывания и платных ресурсов у прототипа нет
-  - Наблюдается — API-контракт пока содержит только локальный `GET /health`, версия `0.1.0-prototype`; продуктовые endpoints отсутствуют · [openapi.yaml](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/openapi.yaml), [openapi-baseline.yaml](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/openapi-baseline.yaml)
-  - Открыто — лимиты Workers/D1 и эксплуатационные шаблоны; durable events/outbox, повторы и транзакционная семантика; управление владением БД; окружения; поддерживаемые версии API
-- 5. Data Core
-  - Предлагается — модель данных предварительная; продуктовые сущности не утверждены · [DATA_MODEL.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/DATA_MODEL.md)
-  - Зафиксировано в источнике — у каждой таблицы один модуль-владелец; миграции последовательные, неизменяемые SQL-файлы с checksum
-  - Наблюдается — `event_receipts` — демонстрационная инфраструктурная таблица, не продуктовые данные; прототип использует синтетические данные
-  - Открыто — классификация персональных данных, хранение, удаление, резервное копирование, импорт, production-форма и транзакционная стратегия
-  - Будущее — первая принадлежащая модулю модель только после одобрения требований; изолированные миграционные проверки
-- 6. Collector
-  - Зафиксировано в источнике — Collector должен быть адаптером конкретного одобренного и документированного источника · [docs/roles/Collector.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/docs/roles/Collector.md)
-  - Открыто — источник и разрешение на его использование, условия/лимиты, сопоставление идентичности, свежесть, происхождение и хранение данных
-  - Зафиксировано в источнике — поступающие записи валидируются и нормализуются; неоднозначные и недопустимые записи отклоняются или помещаются в карантин с причиной
-  - Будущее — повторобезопасный сбор и тесты идемпотентности после спецификации источника
-- 7. Frontend
-  - Наблюдается — React/Vite shell является технической заглушкой, продуктовых экранов нет · [DESIGN_SYSTEM.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/DESIGN_SYSTEM.md), [docs/roles/Frontend.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/docs/roles/Frontend.md)
-  - Предлагается — семантический HTML, клавиатурное управление, видимый фокус, адаптивность, системные шрифты/нейтральные токены как временная база
-  - Открыто — визуальное направление, бренд/права на материалы, целевой уровень доступности, типографика, плотность, движение и паттерны компонентов
-  - Зафиксировано в источнике — браузер использует API-контракты; прямой доступ к D1 запрещён
-  - Будущее — экраны и потоки только по утверждённым продуктовым требованиям
-- 8. Discord
-  - Зафиксировано в источнике — интеграция Discord является будущим адаптером, не утверждённой функцией · [docs/roles/Discord.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/docs/roles/Discord.md)
-  - Открыто — идентичность, авторизация, события, приватность и хранение
-  - Будущее — после спецификации: проверка области guild/channel, источника события, авторизации, формы payload и повторной доставки; минимум одобренных данных
-  - Зафиксировано в источнике — токены не хранятся в коде/логах; ошибки интеграции не должны блокировать независимые обработчики
-- 9. Безопасность и приватность
-  - Зафиксировано в источнике — секреты не коммитятся и не попадают в логи; тесты используют синтетические фикстуры и изолированные сервисы · [CONSTITUTION.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/CONSTITUTION.md), [docs/roles/QA-DevOps.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/docs/roles/QA-DevOps.md)
-  - Зафиксировано в источнике — MAD 2.2 не является шаблоном; перенос компонентов требует отдельного одобрения, происхождения, независимой проверки и новых тестов
-  - Наблюдается — review публичного snapshot не обнаружил секретов, личных записей, дампов, внутренних идентификаторов и приватной истории · [docs/PUBLICATION_REVIEW.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/docs/PUBLICATION_REVIEW.md)
-  - Открыто — модель авторизации, классификация данных, политика приватности/хранения/удаления и правила импорта
-  - Предлагается — минимальные права CI; production D1 не используется проверками; приложение автоматически не развёртывается
-- 10. QA & DevOps
-  - Наблюдается — CI выполняет `npm ci`, `npm run check`, `npm test`, проверку миграций и lint OpenAPI; CI не деплоит · [.github/workflows/ci.yml](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/.github/workflows/ci.yml)
-  - Зафиксировано в источнике — требуются проверки границ модулей, циклов, API, миграций, идемпотентности и изоляции ошибок · [CONSTITUTION.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/CONSTITUTION.md), [docs/roles/QA-DevOps.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/docs/roles/QA-DevOps.md)
-  - Наблюдается — Pages workflow строит карту из Markdown и загружает `pages-artifact`; генератор проверяет встроенный Markmap runtime и элементы управления · [.github/workflows/pages.yml](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/.github/workflows/pages.yml)
-  - Открыто — ручная визуальная проверка карты на desktop/mobile отмечена в [Issue #1](https://github.com/EnTonyMad/MAD-Community-Core-v3/issues/1)
-  - Зафиксировано в источнике — staging/production, provisioning, секреты, миграции production и автоматический deploy не входят в CI без отдельного одобрения
-- 11. Управление разработкой
-  - Зафиксировано в источнике — изменения инженерных правил требуют ADR и review владельца; продуктовые изменения начинаются с одобренной спецификации · [CONSTITUTION.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/CONSTITUTION.md), [AGENTS.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/AGENTS.md)
-  - Наблюдается — описаны шесть инженерных областей: Backend, Collector, Data Core, Discord, Frontend, QA & DevOps · [docs/roles/](https://github.com/EnTonyMad/MAD-Community-Core-v3/tree/main/docs/roles/)
-  - Подтверждённое владельцем распределение ролей для этого задания (без ссылки на приватную директиву): владелец принимает продуктовые решения → ChatGPT помогает с архитектурой и приёмкой → Dot направляет только утверждённые задания и сверяет доказательства → Codex выполняет
+  - ● alpha и beta существуют как демонстрационные записи модулей; обе без собственных таблиц и межмодульных зависимостей · [modules/alpha/module.json](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/modules/alpha/module.json), [modules/beta/module.json](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/modules/beta/module.json)
+  - ◆ реализация продуктового поведения требует одобренной спецификации MAD 3.0
+  - ◇ первый вертикальный срез после одобрения продуктового контракта и модели данных
+- 05 · Архитектура
+  - ▲ модульный монолит: Hono/Workers API, контракты OpenAPI и событий, React/Vite web, kernel-порты, Cloudflare/D1 адаптеры, Python-помощник инвентаризации · [ARCHITECTURE.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/ARCHITECTURE.md)
+  - ◆ доменная логика не зависит от фреймворков и инфраструктуры; модули взаимодействуют через опубликованные контракты и event port
+  - ▲ TypeScript, Hono, Cloudflare Workers, одна D1/SQLite база, React + Vite, Python builder; развёртывания и платных ресурсов у прототипа нет
+  - ● API-контракт пока содержит только локальный `GET /health`, версия `0.1.0-prototype`; продуктовые endpoints отсутствуют · [openapi.yaml](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/openapi.yaml), [openapi-baseline.yaml](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/openapi-baseline.yaml)
+  - ○ лимиты Workers/D1 и эксплуатационные шаблоны; durable events/outbox, повторы и транзакционная семантика; управление владением БД; окружения; поддерживаемые версии API
+- 06 · Data Core
+  - ▲ модель данных предварительная; продуктовые сущности не утверждены · [DATA_MODEL.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/DATA_MODEL.md)
+  - ◆ у каждой таблицы один модуль-владелец; миграции последовательные, неизменяемые SQL-файлы с checksum
+  - ● `event_receipts` — демонстрационная инфраструктурная таблица, не продуктовые данные; прототип использует синтетические данные
+  - ○ классификация персональных данных, хранение, удаление, резервное копирование, импорт, production-форма и транзакционная стратегия
+  - ◇ первая принадлежащая модулю модель только после одобрения требований; изолированные миграционные проверки
+- 07 · Collector
+  - ◆ Collector должен быть адаптером конкретного одобренного и документированного источника · [docs/roles/Collector.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/docs/roles/Collector.md)
+  - ○ источник и разрешение на его использование, условия/лимиты, сопоставление идентичности, свежесть, происхождение и хранение данных
+  - ◆ поступающие записи валидируются и нормализуются; неоднозначные и недопустимые записи отклоняются или помещаются в карантин с причиной
+  - ◇ повторобезопасный сбор и тесты идемпотентности после спецификации источника
+- 08 · Frontend
+  - ● React/Vite shell является технической заглушкой, продуктовых экранов нет · [DESIGN_SYSTEM.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/DESIGN_SYSTEM.md), [docs/roles/Frontend.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/docs/roles/Frontend.md)
+  - ▲ семантический HTML, клавиатурное управление, видимый фокус, адаптивность, системные шрифты/нейтральные токены как временная база
+  - ○ визуальное направление, бренд/права на материалы, целевой уровень доступности, типографика, плотность, движение и паттерны компонентов
+  - ◆ браузер использует API-контракты; прямой доступ к D1 запрещён
+  - ◇ экраны и потоки только по утверждённым продуктовым требованиям
+- 09 · Discord
+  - ◆ интеграция Discord является будущим адаптером, не утверждённой функцией · [docs/roles/Discord.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/docs/roles/Discord.md)
+  - ○ идентичность, авторизация, события, приватность и хранение
+  - ◇ после спецификации: проверка области guild/channel, источника события, авторизации, формы payload и повторной доставки; минимум одобренных данных
+  - ◆ токены не хранятся в коде/логах; ошибки интеграции не должны блокировать независимые обработчики
+- 10 · Безопасность
+  - ◆ секреты не коммитятся и не попадают в логи; тесты используют синтетические фикстуры и изолированные сервисы · [CONSTITUTION.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/CONSTITUTION.md), [docs/roles/QA-DevOps.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/docs/roles/QA-DevOps.md)
+  - ◆ MAD 2.2 не является шаблоном; перенос компонентов требует отдельного одобрения, происхождения, независимой проверки и новых тестов
+  - ● review публичного snapshot не обнаружил секретов, личных записей, дампов, внутренних идентификаторов и приватной истории · [docs/PUBLICATION_REVIEW.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/docs/PUBLICATION_REVIEW.md)
+  - ○ модель авторизации, классификация данных, политика приватности/хранения/удаления и правила импорта
+  - ▲ минимальные права CI; production D1 не используется проверками; приложение автоматически не развёртывается
+- 11 · QA & DevOps
+  - ● CI выполняет `npm ci`, `npm run check`, `npm test`, проверку миграций и lint OpenAPI; CI не деплоит · [.github/workflows/ci.yml](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/.github/workflows/ci.yml)
+  - ◆ требуются проверки границ модулей, циклов, API, миграций, идемпотентности и изоляции ошибок · [CONSTITUTION.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/CONSTITUTION.md), [docs/roles/QA-DevOps.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/docs/roles/QA-DevOps.md)
+  - ● Pages workflow строит карту из Markdown и загружает `pages-artifact`; генератор проверяет встроенный Markmap runtime и элементы управления · [.github/workflows/pages.yml](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/.github/workflows/pages.yml)
+  - ○ ручная визуальная проверка карты на desktop/mobile отмечена в [Issue #1](https://github.com/EnTonyMad/MAD-Community-Core-v3/issues/1)
+  - ◆ staging/production, provisioning, секреты, миграции production и автоматический deploy не входят в CI без отдельного одобрения
+- 12 · Управление
+  - ◆ изменения инженерных правил требуют ADR и review владельца; продуктовые изменения начинаются с одобренной спецификации · [CONSTITUTION.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/CONSTITUTION.md), [AGENTS.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/AGENTS.md)
+  - ● описаны шесть инженерных областей: Backend, Collector, Data Core, Discord, Frontend, QA & DevOps · [docs/roles/](https://github.com/EnTonyMad/MAD-Community-Core-v3/tree/main/docs/roles/)
+  - ◆ Подтверждённое владельцем распределение ролей для этого задания (без ссылки на приватную директиву): владелец принимает продуктовые решения → ChatGPT помогает с архитектурой и приёмкой → Dot направляет только утверждённые задания и сверяет доказательства → Codex выполняет
   - Специализации: [Backend](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/docs/roles/Backend.md), [Data Core](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/docs/roles/Data-Core.md), остальные инструкции — в [docs/roles/](https://github.com/EnTonyMad/MAD-Community-Core-v3/tree/main/docs/roles/)
-  - Зафиксировано в источнике — role-файлы задают обязанности и ограничения; персональные назначения исполнителей в этих источниках не указаны
-  - Зафиксировано в источнике — `docs/MINDMAP.md` является единственным редактируемым источником карты; HTML генерируется workflow
-  - Будущее — решения фиксируются в ADR и связанных спецификациях; изменение конституции требует review владельца
-- 12. Roadmap
-  - Наблюдается — этап Foundation: черновики связанных спецификаций, монорепозиторий/контракты/миграционные правила/CI и демонстрация событий отмечены выполненными в [ROADMAP.md](https://github.com/EnTonyMad/MAD-Community-Core-v3/blob/main/ROADMAP.md)
-  - Открыто — владельческое одобрение охвата продукта, модели идентичности/приватности и визуального направления
-  - Будущее, зависимость: одобрение продукта → разрешение вопросов PRODUCT и ADR → проверка доступа/лимитов D1 и семантики durable events → одобрение первого контракта и модели данных → вертикальный срез → локальная/staging-эксплуатация и политика миграций
-  - Будущее — новые модули добавляются по одобрению; выделение сервисов рассматривается при измеренных ограничениях развертывания, масштабирования или владения
-  - Зафиксировано в источнике — CI остаётся неразвёртывающим, пока это отдельно не разрешено
+  - ◆ role-файлы задают обязанности и ограничения; персональные назначения исполнителей в этих источниках не указаны
+  - ◆ `docs/MINDMAP.md` является единственным редактируемым источником карты; HTML генерируется workflow
+  - ◇ решения фиксируются в ADR и связанных спецификациях; изменение конституции требует review владельца
