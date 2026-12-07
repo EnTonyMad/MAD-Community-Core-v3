@@ -1,11 +1,14 @@
 # MAD 3.0 Design System
 
-Status: technical UI shell only; visual direction awaits owner approval.
+Статус: Living Community v7.0 принят владельцем как базовый визуальный шаблон. Это не окончательная приёмка всех экранов и не закрытие MAD-01.4.
 
-## Baseline
+## Утверждённый визуальный базис
 
-Use semantic HTML, keyboard operation, visible focus, responsive layout, and CSS custom properties. Do not copy the MAD 2.2 visual language or logo until asset rights, brand direction, and owner preference are confirmed. No product screens are specified.
+- Сохранить каноничный логотип, графитовую палитру, оранжевые акценты, пропорции и скевоморфизм шаблона.
+- Верхняя навигация: объёмные металлические кнопки. Равноправные действия имеют одинаковые состояния фокуса, наведения и выбора.
+- Изменение размеров виджетов пользователем исключено. Адаптивная компоновка на разных экранах не означает ручного изменения размера.
+- Порядок и вложенность разделов определяет [PRODUCT.md §5](PRODUCT.md#5-интерфейс); интерфейс не расширяет аудиторию или полномочия. Для новых разделов нужна отдельная визуальная приёмка.
 
-## Tokens (provisional)
+## Доступность и открытые решения
 
-Neutral system colors, system font stack, 4px spacing scale, and standard control sizes may be used for the prototype only. Production color, typography, density, motion, iconography, contrast target, and component patterns require approval.
+Семантическая разметка, клавиатурное управление, видимый фокус и адаптация для ПК, телефонов и планшетов обязательны как принципы. Локализация RU/UA/EN, окончательные токены, плотность, контраст, движение, иконография и детали экранов уточняются в MAD-01.4. Не подменять каноничные ресурсы непроверенными активами; использование иных материалов требует проверки прав и происхождения.
