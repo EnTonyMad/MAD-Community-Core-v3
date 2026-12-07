@@ -17,17 +17,12 @@ Changes to these rules require an ADR and owner review.
 
 ## P0: Independence from MAD 2.2
 
-MAD 2.2 is a source of historical data, knowledge, and evidence. It is not an architectural template for MAD 3.0.
+Status: the data-only boundary is approved in PRODUCT.md 1.4; the rest of the architecture baseline remains subject to MAD-00.6.
 
-1. MAD 3.0 architecture is designed independently of the structure of MAD 2.2.
-2. Whole historical modules, branches, database schemas, and architectural dependencies must not be transferred without separate approval.
-3. Business logic is implemented from an approved MAD 3.0 specification, never by copying existing code.
-4. Historical algorithms must first be expressed as formal rules, formulas, constraints, and test examples.
-5. An individual software component may be reused only after independent checks of correctness, security, dependencies, and compatibility with the new architecture.
-6. Every transferred component must document its provenance, reason for transfer, and new MAD 3.0 tests.
-7. Legacy data must be validated and normalized before entering the canonical MAD 3.0 database.
-8. Passing legacy tests alone is not evidence of correctness.
-9. Architecture tests must block prohibited dependencies and module-boundary bypasses.
-10. When legacy behavior conflicts with an approved MAD 3.0 specification, the new specification takes precedence.
+1. MAD 3.0 is a new software implementation, designed independently of MAD 2.2.
+2. Do not transfer MAD 2.2 source code, software modules, architecture components, or database schemas, even by selective reuse.
+3. The only transferable assets are verified historical data, after separate authorization of the import and validation, normalization, deduplication, provenance and access controls.
+4. Lessons and known defects may inform independently written MAD 3.0 specifications, rules and tests. Old tests or code are not evidence of v3 correctness.
+5. Architecture checks must continue to block prohibited dependencies and module-boundary bypasses. Approved MAD 3.0 behavior takes precedence over legacy behavior.
 
-These rules apply in addition to the engineering rules above. Any exception requires separate owner approval recorded in an ADR before implementation.
+This product decision supersedes earlier wording allowing individual legacy component reuse. Changes require an explicit new owner decision, not an exception inferred from an ADR or this PR.
