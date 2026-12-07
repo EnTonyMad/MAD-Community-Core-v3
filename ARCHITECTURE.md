@@ -1,6 +1,6 @@
 # MAD 3.0 Architecture
 
-Status: proposed technical baseline.
+Статус: логические принципы утверждены владельцем и зафиксированы как [AB-01–AB-16](CONSTITUTION.md#mad-006--утверждённые-архитектурные-принципы). Приведённые ниже стек, физическая топология и компоненты прототипа остаются кандидатами до технической проверки и отдельной приёмки на этапе 02.
 
 ## Shape
 
@@ -24,7 +24,7 @@ MAD 3.0 is a completely new software implementation. Do not transfer MAD 2.2 sou
 | TypeScript | Shared language for Worker, browser, contracts and tooling ecosystem | Strict mode; no `any` at module boundaries |
 | Hono | Small Web-API-oriented router suited to Workers | HTTP adapter only |
 | Cloudflare Workers | Matches proposed operating model and avoids a separately managed server | No deployment or paid resource in this prototype |
-| D1 / SQLite | Relational consistency and local SQLite-compatible testing with minimal infrastructure | One database; module-owned tables; SQL migrations |
+| D1 / SQLite | Relational consistency and local SQLite-compatible testing with minimal infrastructure | One primary database preferred; exceptions require evidence under AB-06. Prototype uses module-owned tables and SQL migrations. |
 | React + Vite | Common component UI and fast static build | UI is an API client; no direct D1 access |
 | Python builder | Explicitly requested lightweight inventory/build utility | Standard library only; no second runtime service |
 | In-process event dispatcher | Demonstrates modular event contracts without adding a broker | Replaceable port; durable delivery/outbox is unresolved for production |
@@ -59,3 +59,8 @@ See ROADMAP.md: Workers/D1 operational limits, authentication, durable events, d
 Единый импорт с адаптерами равноправных разрешённых источников, круглосуточное обновление и отказоустойчивость — требования, не выбор реализации. Конкретные источники, границы адаптеров, инфраструктурные бюджеты, восстановление и совместимость версионированных API/интеграций проверяются в этапе 02. Проверка обновлений ПО автоматическая, установка после одобрения администратора; типовые сбои восстанавливаются автоматически, критические ошибки дополнительно сообщаются через согласованные внешние каналы. Ограничение второстепенных функций при приближении к лимитам не должно ослаблять права, безопасность или обязательные процессы.
 
 Продуктовый допуск к параллельной реализации независимых модулей действует только после принятия архитектуры, обязательной проверки фундамента вертикальным срезом, выполнения зависимостей, приёмки необходимых контрактов и отдельного разрешения. Это не разрешение начать работы. Стек, топология, интеграции и физическая модель из этих требований не следуют автоматически.
+
+
+## MAD-00.6 — последствия для технической проверки
+
+[Исследование зависимостей](docs/EXTERNAL_DEPENDENCIES_RESEARCH.md) и [архитектурный стресс-тест](docs/MAD-00.6-ARCHITECTURE-STRESS-TEST.md) не являются решениями о стеке. Их выводы сопоставлены с существующими проверками в [пакете MAD-01.6](docs/MAD-01.6-DOCUMENTARY-ACCEPTANCE.md#mad-006--архитектурные-принципы). Не считать доказанными долгосрочный доступ к источникам, бюджет ресурсов, долговечность критических операций, независимое восстановление данных и прав, автономный runtime интеграций или реализуемость Server, Radio и Media. Не предполагать, что журнал, очередь и восстановление продолжат работать, если все используют одну исчерпанную квоту или повреждённую систему. Это сценарий проверки, не выбор отдельного хранилища или сервиса. FG-01–FG-07 не изменены.
