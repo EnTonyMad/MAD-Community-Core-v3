@@ -16,3 +16,13 @@
 - For role-specific standing instructions, read the applicable file under `docs/roles/` before editing that area.
 - `docs/MINDMAP.md` is the single editable source for the project map. Show only evidence and status stated in approved project sources; do not add status by inference. The Pages HTML is generated from this Markdown and must not be edited by hand.
 - The Pages workflow publishes only the generated Markmap HTML artifact. Keep deployment permissions minimal and never upload the repository or other documentation as the Pages artifact.
+
+<!-- MAD Design Standard 1.0 instructions -->
+
+## MAD Design Standard 1.0
+
+- Read the accepted Standard 1.0 rules in DESIGN_SYSTEM.md and the Frontend role file before visual implementation.
+- Treat the exact Library v6 artifact identified there as immutable visual evidence. Do not revise its colors, font, surfaces, geometry, Button states, or MAD Line semantics without a separate explicit owner approval.
+- Keep a single code-owned source of shared design tokens and components. Pages and modules consume that source; do not add local CSS overrides for accepted visual properties.
+- Put proposed new components in the existing MAD UI Kit for review first. A change to the accepted standard needs separate owner approval before implementation.
+- Visual regression comparisons belong in the existing CI only as a future implementation requirement: keep browser/DPR/viewport/font/locale/state constant and require owner approval for reference-image changes. This documentation PR does not change CI.
