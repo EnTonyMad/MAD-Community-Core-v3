@@ -1,6 +1,6 @@
 # MAD 3.0 Constitution
 
-Статус: владелец утвердил принципы AB-01–AB-16 с уточнениями ниже. Эта редакция фиксирует принципы, а не принятие технологического стека, схемы, физического размещения или реализуемости.
+Статус: владелец утвердил принципы AB-01–AB-16 с уточнениями ниже. Эта редакция фиксирует принципы, а не принятие технологического стека, схемы, физического размещения или реализуемости. MAD-00.6 и 00.6.1–00.6.3 приняты в документальном объёме на основании интегрированного [PR #23](https://github.com/EnTonyMad/MAD-Community-Core-v3/pull/23).
 
 1. **Modular monolith.** One logical modular core, separated by business module. Deployment boundaries are provisional under AB-01 and AB-16. A module owns its domain, application use cases, ports, persistence mapping, and public contracts.
 2. **Clean Architecture.** Domain and application code depend only inward. Frameworks, D1, queues, and UI are adapters.
