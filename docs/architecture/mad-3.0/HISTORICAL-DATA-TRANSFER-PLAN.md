@@ -64,20 +64,32 @@ MAD 2.2 рассматривается только как возможный и
 | Поле | Значение / назначение |
 |---|---|
 | `archive_id` | Непрозрачный стабильный ID объекта архива, без SteamID/имени/иного персонального ключа. |
-| `source` | Каноническое имя источника, source record ID/version, ограниченный scope и тип материала. Секреты/токены запрещены. |
+| `source` | Стабильный `source_id`, `source_record_id`, `source_record_version` или `null`, ограниченный scope и тип материала. Секреты/токены запрещены. |
 | `checksum` | Алгоритм и digest байтов принятого объекта; проверка при admission, чтении/replay, переносе и restore. Digest подтверждает идентичность байтов, не достоверность записи и не право. |
 | `provenance` | ID/link на доказательство происхождения и связи с canonical/evidence revision; отдельно фиксировать, какое поле доказано каким источником. Не ссылаться на неразрешённый payload. |
 | `received_at` | RFC 3339 UTC timestamp получения MAD; не подменяет `source_published_at`. |
 | `source_published_at` | RFC 3339 UTC либо `null` + причина `unknown/not_provided`; обязателен для измерения свежести, если источник документирует поле. |
 | `admission_basis` | Lawful basis/цель, ID решения/письменного подтверждения прав на receive/archive/reprocess/transfer раздельно, действующая версия условий и scope. Незаполненный basis блокирует admission. |
-| `format_version` | Версия source schema/формата и известная совместимость. |
-| `parser_version` | Версии parser, normalizer, identity/membership rules и статистической методики каждого run; парсинг не меняет исходный объект. |
+| `format_version`, `schema_version` | Раздельные версии формата байтов и входной схемы; не путать с версией манифеста/envelope. |
+| `receipt_id` | После T1 хранится стабильная ссылка на receipt; история фиксирует полный ключ ProcessingRun. Parser, normalizer, semantic rules и версия методики результата раздельны; исходный объект неизменяем. |
 | `completeness` | Явный enum: `complete`, `partial`, `unknown`, `rejected`; перечень отсутствующих/неизвестных полей и основание. Unknown никогда не сериализовать как ноль. |
 | `quarantine` | Статус `not_quarantined` / `quarantined` / `released_with_authorization`; безопасный reason code, reviewer/decision reference и дата. Сам payload из карантинной записи не публиковать. |
 | `retention` | Основание, срок/дата review, ограничения использования, статус доступа; для разрешённого матчевого оригинала DP-03 — долгосрочно только пока сохраняются цель, права и бюджет. |
-| `processing_history` | Append-only ссылки на входной digest, run ID, parser/rules versions, output revision, delta/reason и processing time. Не хранить копии удалённого payload в audit. |
+| `processing_history` | Append-only ссылки на полный ProcessingRun key/run ID, output revision, версию использованной статистической методики, delta/reason и processing time. Не хранить копии удалённого payload в audit. |
 | `suppression` | Ссылка/версия минимальной законной suppression/restriction записи; не помещать прямые идентификаторы/удалённые данные в Git. |
 | `object` | Внешняя opaque reference на байты/обёрнутый bundle; physical URI и credentials не являются переносимой частью. |
+
+### Общий контракт идентичности и replay
+
+| Contract | Logical key | Invariant |
+|---|---|---|
+| Source record / active SourceAssociation | `(source_id, source_record_id)` | At most one active `match_id` for an accepted pair. A different source revision, digest, archive copy or parser does not move it. Only an explicit authorized, audited reassignment/merge/split can change the association; retain decision history. |
+| IngestionReceipt | `(source_id, source_record_id, revision_selector)` | `revision_selector = ("version", source_record_version)` when the descriptor provides a reliable upstream revision; otherwise `("digest", payload_digest)`. Tag the two cases so they cannot collide. Digest is separately stored and verified in both cases. |
+| ProcessingRun | `(receipt_id, payload_digest, format_version, schema_version, parser_version, normalizer_version, semantic_inputs_version)` | Use the receipt for the verified immutable input, not a storage URI, transfer copy, attempt ID or timestamp. Pin source format and input schema separately (neither is the envelope/manifest version). Pin the relevant identity/membership/classification/rule inputs in `semantic_inputs_version`; a changed key creates a new run, not a new match or an automatic canonical change. A retry of the same run reuses its result/checkpoint. |
+
+`payload_digest` is the algorithm plus digest of the exact received bytes before decoding or repackaging. Same receipt key + same verified digest returns the recorded disposition. Same receipt key + different verified digest is a conflict: preserve the original receipt and reference, record the conflicting delivery durably in quarantine under existing rights/retention limits, and do not create a second accepted receipt, processing run or canonical effect for it. In digest mode changed bytes give a distinct receipt candidate for the **same** source record, not proof of a new match or of fresher truth. Digest equality alone proves neither match identity nor permission. Replay reconstructs the selector recorded at admission; a later descriptor change does not rewrite it. Returning an existing disposition still requires current authorization. Unknown T1 outcomes require authoritative lookup, not a replacement key.
+
+Raw Archive and transfer manifests preserve the source pair, the upstream version or explicit absence, the verified digest and receipt reference; processing history records each run key, inputs and result. A restore/copy keeps these logical identities. Replay rechecks current rights, suppression/deletion and expected owner revisions, then uses that same verified input and pinned versions; missing or inadmissible material blocks replay. These are logical contracts, not physical storage or schema choices.
 
 ### 4.2 Только синтетический пример manifest и входного envelope
 
@@ -88,9 +100,9 @@ MAD 2.2 рассматривается только как возможный и
   "manifest_version": "1.0",
   "archive_id": "arc_synth_0007",
   "source": {
-    "name": "example-source-synthetic",
-    "record_id": "match_synth_42",
-    "record_version": "v1",
+    "source_id": "example-source-synthetic",
+    "source_record_id": "match_synth_42",
+    "source_record_version": "v1",
     "scope": "synthetic-match-result"
   },
   "checksum": {
@@ -118,13 +130,9 @@ MAD 2.2 рассматривается только как возможный и
     "review_due": "2027-01-08",
     "status": "synthetic-only-not-an-approval"
   },
-  "format_version": "source-schema-synth-1",
-  "parser_version": {
-    "parser": "parser-synth-1.0.0",
-    "normalizer": "normalizer-synth-1.0.0",
-    "identity_rules": "identity-synth-1.0",
-    "stats_rules": "stats-synth-1.0"
-  },
+  "format_version": "json-utf8-v1",
+  "schema_version": "source-schema-synth-1",
+  "receipt_id": null,
   "completeness": {
     "status": "partial",
     "unknown_fields": ["source_published_at", "player_metric_synth"],
@@ -148,7 +156,9 @@ MAD 2.2 рассматривается только как возможный и
 }
 ```
 
-Envelope (синтетический): `{ "envelope_version":"1.0", "source":"example-source-synthetic", "source_record_id":"match_synth_42", "source_published_at":null, "received_at":"2026-12-08T12:00:00Z", "format_version":"source-schema-synth-1", "payload_ref":"opaque://synthetic/input/0007", "payload_checksum":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "rights_ref":"rights_synth_receive" }`
+Envelope (синтетический): `{ "envelope_version":"1.0", "source_id":"example-source-synthetic", "source_record_id":"match_synth_42", "source_record_version":"v1", "source_published_at":null, "received_at":"2026-12-08T12:00:00Z", "format_version":"json-utf8-v1", "schema_version":"source-schema-synth-1", "payload_ref":"opaque://synthetic/input/0007", "payload_checksum":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "rights_ref":"rights_synth_receive" }`
+
+В карантинном примере приём не подтверждён (`receipt_id: null` в демонстрационной заготовке), ProcessingRun нет. Для положительного сквозного примера используйте [байты и digest из Data Core §5.1](WALKING-SKELETON-DATA-CONTRACT.md#51-два-свидетельства--один-матч-v-01v-03): `raw-a`/`raw-b`, `S1`/`S2`, `s1-match-0001`/`s2-record-77`, `v1`/`v3`, формат `json-utf8-v1`, схема `match-input-v1`; после условного T1 манифесты ссылаются на `R1`/`R2`, после разрешённой обработки — на `run-a1`/`run-b1` и соответствующие ключи. `opaque`-ссылка на копию может измениться, логические ключи не меняются. Подмена байтов при том же S1/v1 уходит в quarantine, а не в историю успешной обработки.
 
 Это пример структуры, а не одобрение поля, источника, срока хранения, URI, lawful basis или прав. Реальные IDs, данные, secrets, mapping и suppression keys не размещать в репозитории/PR/CI.
 
@@ -177,7 +187,7 @@ Envelope (синтетический): `{ "envelope_version":"1.0", "source":"ex
 
 ### Этап D — replay, восстановление и решение
 
-11. Повторить идентичный input+processing version: ожидается тот же disposition/result и нулевой дополнительный canonical effect/duplicate/side effect. При новой parser/rules version создавать отдельный processing run с новым ID и явным delta; подтверждённые correction сохраняются и не откатываются replay. Перепроизводные агрегаты инвалидировать ограниченно и сверить один раз. Разделение/слияние канонических записей — только явная audited команда с alias/tombstone и пересмотром зависимых derived references.
+11. Повторить тот же ProcessingRun key: ожидается тот же disposition/result и нулевой дополнительный canonical effect/duplicate/side effect. При новой parser/rules version создавать отдельный processing run с новым ID и явным delta; подтверждённые correction сохраняются и не откатываются replay. Перепроизводные агрегаты инвалидировать ограниченно и сверить один раз. Разделение/слияние канонических записей — только явная audited команда с alias/tombstone и пересмотром зависимых derived references.
 12. Проверить recovery на отдельной изолированной копии с проверкой checksum до/после. Сверить suppression, deletion, restriction, актуальное членство/права доступа и обязательные незавершённые операции **до** открытия внутреннего доступа (DP-06/07). Удалённый payload не возвращать в backup, history или audit; suppression запись минимальна и не публикует прежние данные. Если оригинал не допущен/отсутствует, replay ограничен и это явно видно.
 13. Акт сверки содержит только агрегаты, множества opaque IDs, checksum inventory и безопасные reason codes, версии обработки, расхождения/объяснения, карантинный объём и подтверждения reviewer. Утвердить rollback к согласованному состоянию так, чтобы откат не восстановил отозванные права/удалённые данные и не потерял подтверждённые коррекции.
 14. Cutover — отдельное решение после предъявления разрешений, баланса множеств, агрегатных сверок, replay/recovery доказательств, rollback plan и проверки независимой пары источников для FG-03. До этого состояния обоих систем не меняются.
