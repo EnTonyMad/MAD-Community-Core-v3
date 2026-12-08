@@ -29,6 +29,13 @@ python3 benchmarks/mad-02.1.3/harness.py run-p --scale S --adapter d1-local-emul
   --series-id P-S-d1local-r1-<unique-id> --repetition 1 --out /tmp/mad213-private
 ```
 
+D2/S local SQLite emulation is available through `d2_runner.py`. The D2/S manifest fixes 100 unique synthetic deliveries, 10 duplicates, one conflicting delivery, and 10 scheduled retries for five selected events at 5 and 30 seconds after their actual first attempt; it also fixes 100 reads, 20 permission checks, and a 20-minute real window with the only simulated DB error window at minutes 5–6. Before the full run, `preflight` checks manifest totals, duplicate/conflict semantics, full state and metadata against independent fixture rules, the authorization/revocation vector, and an actual isolated SQLite-copy restore. Run the live resource gate inside `run`; the runner also captures periodic resource observations. Each series includes the plan-required 10 cold probes, 600-second/120-operation warm-up, 10 warm probes, then the independent 1,200-second D2 window. It uses real monotonic time and a fresh series ID; no fake timers or provider requests are used.
+
+```sh
+python3 benchmarks/mad-02.1.3/d2_runner.py preflight --out /tmp/mad213-private
+python3 benchmarks/mad-02.1.3/d2_runner.py run --series-id D2-S-d1local-r1-<unique-id> --out /tmp/mad213-private
+```
+
 The P/S trace is fixed by seed `21011`, independent of series ID and runtime. It has 4,030 unique R commands, including 1,229 nested A classifications, 184 W, 256 U, and six scheduled synthetic poll attempts (F08×2, F18×2, F12×2). Each probe batch is 2 list, 2 card, 2 profile, 2 aggregate, 2 permission reads. Exactly 202 deterministically selected 5% p95 read packets carry 2× serialized payload. The runner records actual UTC and monotonic times, per-command input, payload marker/size, outcome, and measured adapter statement deltas; uninstrumented counters remain null. It checks completion inside the allotted window, exact class counts, errors, resource headroom, oracle state and rights. Cloud cold-path results remain INCONCLUSIVE.
 
 The optional PostgreSQL adapter is `LOCAL_POSTGRES_17_NOT_NEON`. Before it loads psycopg or connects, it parses and allowlists only `postgresql://postgres:<password>@127.0.0.1:55433/benchmark`, rejects query/network overrides and hostaddr/multiple hosts, and verifies the exact CID recorded for the labelled test container, PostgreSQL image ID, running status, exact loopback-only published port and CPU/RAM/PID limits. It then connects with explicit loopback parameters and clears ambient `PG*` routing overrides for connection setup. Existing, remote, or otherwise unproven DB targets are rejected before connect.
