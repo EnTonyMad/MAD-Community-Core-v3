@@ -1,4 +1,4 @@
-# MAD-02.1.3 · P/S pre-run checkpoint
+# MAD-02.1.3 · P/S run checkpoint
 
 Checkpoint time: `2026-12-08T14:20:34Z`; monotonic clock `2963032835240 ns`. This continues branch `benchmark/mad-02.1.3-harness` and Draft PR #30 from checkpoint `3222ba1a7d771c3a7fdd9644835d46a0db363584`.
 
@@ -29,8 +29,18 @@ The runner applies CPU affinity, an 8 GiB process address-space ceiling, a 10 Gi
 
 The safe committed manifest is `evidence/p-s-trace-manifest.json`; file SHA-256: `8e0f4a6c39c29997753e86823d391a0a33bfcbd3d36004d1ed5d24e932ad8b08`. It pins S, P, repetition 1, seed, classification counts, 4,470 unique interactive commands, phase split, all six synthetic poll attempts, p95 selection rule and 2× multiplier. The runner verifies the committed manifest before opening a series.
 
-## Measurement status and next action
+## First complete P/S series
+
+The live resource gate passed immediately before launch: 3 effective CPUs, 8 GiB memory limit, 5,472,051,200 bytes free scratch, 256 MiB reserve, 256 MiB estimated scratch for P/S. Runner CPU affinity, memory and scratch ceilings were active. The runtime was `D1_LOCAL_EMULATION` (Python SQLite), not Cloudflare D1/Workers.
+
+Series `P-S-D1local-r1-20261208T1420Z` completed on 2026-12-08. Warm-up: 600.000757 s from `14:21:06.076428Z` to `14:31:06.077188Z`. P-10x: 300.001813 s from `14:31:06.090986Z` to `14:36:06.092803Z`. P-30x: 30.006158 s from `14:36:06.092916Z` to `14:36:36.099079Z`. Every phase completed inside its window; failures and resource stops were zero. P-10x submitted all 3,437 commands and six scheduled mock polls; P-30x submitted all 1,033 commands. Polls were F08×2, F12×2, F18×2. Both cold and warm probes had the exact 2+2+2+2+2 mix.
+
+Expected canonical state, observed state, and an independently restored copy all have SHA-256 `3e2eaff1ec680eb77b8b9b44162eaa876bae0abb68811774180793c3cef3d308`. The adapter statement counters are instrumented; unsupported provider and cold-path metrics remain null/INCONCLUSIVE. The raw CSV SHA-256 is `413e21b6f2db310b5cad4cd86b3e84ed4e8f4990ee829065433d1553d28c08ce`; raw rows and full summary remain private in `/tmp/mad213-private` and are not committed. See the safe synthetic summary `evidence/p-s-d1local-r1-summary.json`.
+
+One complete series is evidence for this local emulation only. It is not an overall PASS: required repeats remain outstanding, provider properties are unmeasured, and provider account-level access remains blocked. No provider requests were made.
+
+## Measurement status and resume
 
 Full P/S duration is real 600 s warm-up plus 300 s 10× and 30 s 30× load, with both 10-probe batches. No accelerated clocks are used. The runner refuses a reused series ID; any interruption is INCONCLUSIVE and a later run starts a new complete ID.
 
-After committing this code/manifest to the same PR, run `resource-gate`, then immediately launch the first whole `P/S` series on D1-local if the live gate passes. Raw CSV/checkpoints remain only in Cloud `/tmp/mad213-private`; they are not added to public GitHub. There is no attached durable closed artifact store, so evidence survival across environment replacement is not guaranteed. Only safe synthetic summary, timestamps and hashes are to be committed afterward. One completed series cannot produce final candidate PASS; required repeats remain outstanding.
+To continue, use the same branch/runner in a verified live Cloud session, run the resource gate again, and start a *new series ID* for each whole repeat. Never resume or stitch an interrupted measurement window. Raw CSV/checkpoints remain only in Cloud `/tmp/mad213-private`; they are not added to public GitHub. There is no attached durable closed artifact store, so raw evidence does not survive a Cloud workspace replacement reliably. The committed synthetic summary and raw checksum provide a verifiable checkpoint, but not a backup of the raw evidence.
