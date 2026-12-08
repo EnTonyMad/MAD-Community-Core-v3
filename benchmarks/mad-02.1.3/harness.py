@@ -9,6 +9,7 @@ import json
 import os
 import platform
 import random
+import resource
 import shutil
 import sqlite3
 import statistics
@@ -17,6 +18,7 @@ import sys
 import threading
 import time
 import uuid
+from urllib.parse import urlsplit
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait, FIRST_COMPLETED
 from datetime import datetime, timezone
@@ -104,6 +106,53 @@ def authority_rules():
     }
 
 
+def build_p_trace():
+    """One deterministic interactive trace for every backend, series ID and repetition 1."""
+    rng = random.Random(SEED)
+    nested_indexes = set(rng.sample(range(4030), 1229))
+    p95_indexes = set(sorted(range(4030), key=lambda i: hashlib.sha256(f"{SEED}:p95:{i}".encode()).digest())[:202])
+    phases = {"10x": [], "30x": []}
+    for i in range(4030):
+        phase = "10x" if i < 3100 else "30x"
+        op = "RA" if i in nested_indexes else "R"
+        phases[phase].append({"op": op, "key": f"matches/synthetic-match-{i % 300:06d}",
+                              "command_id": f"trace-r-{i:05d}", "payload_multiplier": 2 if i in p95_indexes else 1,
+                              "input_kind": "match-read", "p95_packet": i in p95_indexes})
+    w10 = (184 * 3100) // 4030
+    u10 = (256 * 3100) // 4030
+    for i in range(184):
+        phase = "10x" if i < w10 else "30x"
+        phases[phase].append({"op": "W", "key": f"p-write-{i:04d}", "command_id": f"trace-w-{i:04d}",
+                              "payload_multiplier": 1, "input_kind": "write", "p95_packet": False})
+    for i in range(256):
+        phase = "10x" if i < u10 else "30x"
+        phases[phase].append({"op": "U", "key": f"benchmark-targets/p-target-{i:04d}", "command_id": f"trace-u-{i:04d}",
+                              "payload_multiplier": 1, "input_kind": "update", "p95_packet": False})
+    # Six deterministic synthetic poll attempts; no network/source calls.
+    polls = [{"at_s": 0, "provider": "F08"}, {"at_s": 0, "provider": "F12"},
+             {"at_s": 60, "provider": "F18"}, {"at_s": 120, "provider": "F08"},
+             {"at_s": 150, "provider": "F12"}, {"at_s": 180, "provider": "F18"}]
+    for phase, salt in (("10x", 1), ("30x", 2)):
+        random.Random(SEED + salt).shuffle(phases[phase])
+    expected = {"R": 4030, "W": 184, "U": 256, "A": 1229}
+    counts = {"R": sum(x["op"] in ("R", "RA") for phase in phases.values() for x in phase),
+              "W": sum(x["op"] == "W" for phase in phases.values() for x in phase),
+              "U": sum(x["op"] == "U" for phase in phases.values() for x in phase),
+              "A": sum(x["op"] == "RA" for phase in phases.values() for x in phase)}
+    unique = {phase: len(commands) for phase, commands in phases.items()}
+    manifest = {"baseline": BASELINE, "seed": SEED, "scenario": "P", "scale": "S", "repetition": 1,
+                "trace_version": 1, "classifications": expected, "actual_classifications": counts,
+                "unique_interactive_commands": sum(unique.values()), "unique_by_speed_phase": unique,
+                "nested_aggregations": 1229, "polls": polls, "p95_packet_count": len(p95_indexes),
+                "p95_payload_multiplier": 2, "p95_selection_rule": "lowest SHA-256 ranks of seed:index; ceil(5% of 4030 R commands)=202",
+                "runtime_adapter_independent": True,
+                "series_id_independent": True, "protocol_window_seconds": {"10x": 300, "30x": 30},
+                "commands_sha256": sha(canonical_bytes({"phases": phases, "polls": polls}))}
+    if counts != expected or unique["10x"] != 3100 + w10 + u10 or unique["30x"] != 930 + (184-w10) + (256-u10):
+        raise AssertionError("P trace failed fixed protocol counts")
+    return phases, polls, manifest
+
+
 class SQLiteAdapter:
     label = "D1_LOCAL_EMULATION"
 
@@ -111,12 +160,15 @@ class SQLiteAdapter:
         self.path = path
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.lock = threading.RLock()
+        self.operation_lock = self.lock
+        self.statement_count = 0
         self.db.execute("CREATE TABLE IF NOT EXISTS records (id TEXT PRIMARY KEY, body TEXT NOT NULL)")
         self.db.execute("CREATE TABLE IF NOT EXISTS conflicts (id TEXT PRIMARY KEY, body TEXT NOT NULL)")
         self.db.execute("CREATE TABLE IF NOT EXISTS access_state (id TEXT PRIMARY KEY, body TEXT NOT NULL)")
 
     def put(self, key, value):
         with self.lock:
+            self.statement_count += 1
             self.db.execute("INSERT INTO records VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
                              (key, json.dumps(value, sort_keys=True)))
             self.db.commit()
@@ -127,6 +179,7 @@ class SQLiteAdapter:
 
     def load(self, records):
         with self.lock:
+            self.statement_count += len(records)
             self.db.executemany("INSERT INTO records VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
                                 [(f'{x["_collection"]}/{x["id"]}', json.dumps(x, sort_keys=True)) for x in records])
             self.db.commit()
@@ -136,12 +189,26 @@ class SQLiteAdapter:
 
     def get(self, key):
         with self.lock:
+            self.statement_count += 1
             row = self.db.execute("SELECT body FROM records WHERE id=?", (key,)).fetchone()
         return json.loads(row[0]) if row else None
 
     def aggregate(self):
         with self.lock:
+            self.statement_count += 1
             return self.db.execute("SELECT COUNT(*) FROM records").fetchone()[0]
+
+    def list_collection(self, collection):
+        with self.lock:
+            self.statement_count += 1
+            prefix = collection + "/%"
+            return [json.loads(body) for (body,) in self.db.execute("SELECT body FROM records WHERE id LIKE ? ORDER BY id", (prefix,))]
+
+    def get_authority(self, role):
+        with self.lock:
+            self.statement_count += 1
+            row = self.db.execute("SELECT body FROM access_state WHERE id=?", (role,)).fetchone()
+            return json.loads(row[0]) if row else None
 
     def snapshot_restore(self, backup_path):
         Path(backup_path).parent.mkdir(parents=True, exist_ok=True)
@@ -171,17 +238,20 @@ class SQLiteAdapter:
 
     def record_conflict(self, key, body):
         with self.lock:
+            self.statement_count += 1
             self.db.execute("INSERT INTO conflicts VALUES (?, ?)", (key, json.dumps(body, sort_keys=True)))
             self.db.commit()
 
     def set_authority(self, role, grants):
         with self.lock:
+            self.statement_count += 1
             self.db.execute("INSERT INTO access_state VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
                             (role, json.dumps(grants, sort_keys=True)))
             self.db.commit()
 
     def metadata_state(self):
         with self.lock:
+            self.statement_count += 2
             conflicts = self.db.execute("SELECT id, body FROM conflicts ORDER BY id").fetchall()
             auth = self.db.execute("SELECT id, body FROM access_state ORDER BY id").fetchall()
         return {"conflicts": [(key, json.loads(body)) for key, body in conflicts],
@@ -205,6 +275,8 @@ class LibSQLLocalAdapter:
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, text=True, bufsize=1)
         self.lock = threading.Lock()
+        self.operation_lock = threading.RLock()
+        self.statement_count = 0
         self.call("init", None)
 
     def call(self, op, payload):
@@ -222,9 +294,11 @@ class LibSQLLocalAdapter:
 
     def put(self, key, value):
         self.call("put", {"id": key, "body": value})
+        self.statement_count += 1
 
     def load(self, records):
         self.call("load", records)
+        self.statement_count += len(records) + 2
 
     def read_all(self):
         return self.call("read", None)
@@ -233,19 +307,27 @@ class LibSQLLocalAdapter:
         return self.read_all()
 
     def get(self, key):
-        return self.call("get", key)
+        result = self.call("get", key); self.statement_count += 1; return result
 
     def aggregate(self):
-        return self.call("aggregate", None)
+        result = self.call("aggregate", None); self.statement_count += 1; return result
+
+    def list_collection(self, collection):
+        result = self.call("list", collection); self.statement_count += 1; return result
+
+    def get_authority(self, role):
+        result = self.call("get_authority", role); self.statement_count += 1; return result
 
     def record_conflict(self, key, body):
         self.call("conflict", {"id": key, "body": body})
+        self.statement_count += 1
 
     def set_authority(self, role, grants):
         self.call("authority", {"id": role, "body": grants})
+        self.statement_count += 1
 
     def metadata_state(self):
-        return self.call("metadata", None)
+        result = self.call("metadata", None); self.statement_count += 2; return result
 
     def snapshot_restore(self, backup_path):
         Path(backup_path).parent.mkdir(parents=True, exist_ok=True)
@@ -257,6 +339,8 @@ class LibSQLLocalAdapter:
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      text=True, bufsize=1)
         self.lock = threading.Lock()
+        self.operation_lock = threading.RLock()
+        self.statement_count = 0
         self.call("init", None)
         return self.read_all()
 
@@ -269,6 +353,7 @@ class LibSQLLocalAdapter:
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      text=True, bufsize=1)
         self.lock = threading.Lock()
+        self.operation_lock = threading.RLock()
         self.call("init", None)
         return self.read_all()
 
@@ -282,16 +367,23 @@ class LocalPostgresAdapter:
     label = "LOCAL_POSTGRES_17_NOT_NEON"
 
     def __init__(self, dsn=None):
-        # Explicitly accept only the task-owned local PostgreSQL service, never a provider DSN.
+        # Verify test-owned container and strict DSN allowlist before loading driver or connecting.
         self.dsn = dsn or os.environ.get("MAD_LOCAL_POSTGRES_DSN")
-        if not self.dsn:
-            raise RuntimeError("local PostgreSQL runtime unavailable; Neon characteristics INCONCLUSIVE")
-        if not self.dsn.startswith(("postgresql://postgres:", "postgres://postgres:")) or "127.0.0.1" not in self.dsn:
-            raise RuntimeError("only explicit loopback local PostgreSQL is permitted")
+        self._verify_owned_loopback_target(self.dsn)
         sys.path.insert(0, "/tmp/mad213-python-deps")
         import psycopg
         self.psycopg = psycopg
-        self.db = psycopg.connect(self.dsn, autocommit=True)
+        parsed = urlsplit(self.dsn)
+        pg_env = {k: v for k, v in os.environ.items() if k.startswith("PG")}
+        try:
+            for key in pg_env: os.environ.pop(key, None)
+            self.db = psycopg.connect(host="127.0.0.1", port=55433, dbname="benchmark", user="postgres",
+                password=parsed.password, sslmode="disable", connect_timeout=5,
+                application_name="MAD-02.1.3-synthetic-local", autocommit=True)
+        finally:
+            os.environ.update(pg_env)
+        self.statement_count = 0
+        self.operation_lock = threading.RLock()
         self.schema = "bench_" + uuid.uuid4().hex[:12]
         self.db.execute(f'CREATE SCHEMA "{self.schema}"')
         self.db.execute(f'SET search_path TO "{self.schema}"')
@@ -300,10 +392,12 @@ class LocalPostgresAdapter:
         self.db.execute("CREATE TABLE access_state (id TEXT PRIMARY KEY, body JSONB NOT NULL)")
 
     def put(self, key, value):
+        self.statement_count += 1
         self.db.execute("INSERT INTO records VALUES (%s,%s) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
                         (key, json.dumps(value)))
 
     def load(self, records):
+        self.statement_count += len(records)
         with self.db.cursor() as cur:
             cur.executemany("INSERT INTO records VALUES (%s,%s) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
                             [(f'{x["_collection"]}/{x["id"]}', json.dumps(x)) for x in records])
@@ -315,21 +409,35 @@ class LocalPostgresAdapter:
         return self.read_all()
 
     def get(self, key):
+        self.statement_count += 1
         row = self.db.execute("SELECT body FROM records WHERE id=%s", (key,)).fetchone()
         return row[0] if row else None
 
     def aggregate(self):
+        self.statement_count += 1
         return self.db.execute("SELECT COUNT(*) FROM records").fetchone()[0]
 
+    def list_collection(self, collection):
+        self.statement_count += 1
+        return [row[0] for row in self.db.execute("SELECT body FROM records WHERE id LIKE %s ORDER BY id", (collection+"/%",)).fetchall()]
+
+    def get_authority(self, role):
+        self.statement_count += 1
+        row = self.db.execute("SELECT body FROM access_state WHERE id=%s", (role,)).fetchone()
+        return row[0] if row else None
+
     def record_conflict(self, key, body):
+        self.statement_count += 1
         self.db.execute("INSERT INTO conflicts VALUES (%s,%s) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
                         (key, json.dumps(body)))
 
     def set_authority(self, role, grants):
+        self.statement_count += 1
         self.db.execute("INSERT INTO access_state VALUES (%s,%s) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
                         (role, json.dumps(grants)))
 
     def metadata_state(self):
+        self.statement_count += 2
         conflicts = self.db.execute("SELECT id, body FROM conflicts ORDER BY id").fetchall()
         auth = self.db.execute("SELECT id, body FROM access_state ORDER BY id").fetchall()
         return {"conflicts": [(key, body) for key, body in conflicts], "authority": [(key, body) for key, body in auth]}
@@ -367,6 +475,51 @@ class LocalPostgresAdapter:
 
     def close(self):
         self.db.close()
+
+    @staticmethod
+    def _verify_owned_loopback_target(dsn):
+        if not dsn:
+            raise RuntimeError("MAD_LOCAL_POSTGRES_DSN missing; no connection attempted")
+        try:
+            parsed = urlsplit(dsn)
+            port = parsed.port
+            host = parsed.hostname
+            username = parsed.username
+            password = parsed.password
+        except ValueError:
+            raise RuntimeError("invalid local PostgreSQL DSN; no connection attempted") from None
+        if (parsed.scheme != "postgresql" or username != "postgres" or not password or host != "127.0.0.1"
+                or port != 55433 or parsed.path != "/benchmark" or parsed.query or parsed.fragment
+                or parsed.netloc.count("@") != 1 or "," in parsed.netloc or "%" in parsed.netloc or "hostaddr" in dsn.lower()
+                or "service=" in dsn.lower() or "ssl" in dsn.lower() or ";" in dsn or "\\" in dsn):
+            raise RuntimeError("DSN rejected by strict local allowlist; no connection attempted")
+        try:
+            target = subprocess.check_output(["docker", "inspect", "--format",
+                "{{.Id}}|{{.Image}}|{{index .Config.Labels \"mad.benchmark.scope\"}}|{{.State.Status}}|{{json .HostConfig.PortBindings}}|{{json .NetworkSettings.Ports}}|{{.HostConfig.NanoCpus}}|{{.HostConfig.Memory}}|{{.HostConfig.MemorySwap}}|{{.HostConfig.PidsLimit}}",
+                "mad213-postgres-owned"], text=True, stderr=subprocess.DEVNULL).strip()
+            image_id = subprocess.check_output(["docker", "image", "inspect", "postgres:17-alpine", "--format", "{{.Id}}"], text=True, stderr=subprocess.DEVNULL).strip()
+        except (OSError, subprocess.CalledProcessError):
+            raise RuntimeError("owned PostgreSQL test container unavailable; no connection attempted") from None
+        fields = target.split("|", 9)
+        if len(fields) != 10:
+            raise RuntimeError("owned PostgreSQL container inspection incomplete; no connection attempted")
+        cid, image, label, state, configured, actual, cpus, memory, swap, pids = fields
+        cid_file = Path("/tmp/mad213-owned-postgres.cid")
+        try:
+            owned_cid = cid_file.read_text().strip()
+        except OSError:
+            raise RuntimeError("owned-container identity proof missing; no connection attempted") from None
+        try:
+            configured_bindings = json.loads(configured)
+            actual_bindings = json.loads(actual)
+        except (json.JSONDecodeError, TypeError):
+            raise RuntimeError("container port binding proof invalid; no connection attempted") from None
+        expected_binding = {"5432/tcp": [{"HostIp": "127.0.0.1", "HostPort": "55433"}]}
+        if (not owned_cid or cid != owned_cid
+                or label != "MAD-02.1.3-local-only" or image != image_id or state != "running"
+                or configured_bindings != expected_binding or actual_bindings != expected_binding
+                or cpus != "1000000000" or memory != "1073741824" or swap != "1073741824" or pids != "128"):
+            raise RuntimeError("local PostgreSQL target failed container ownership/binding/resource proof; no connection attempted")
 
 
 def write_fixture(scale, outdir):
@@ -502,14 +655,20 @@ class SeriesJournal:
         self.raw_path, self.checkpoint_path = Path(raw_path), Path(checkpoint_path)
         self.raw_path.parent.mkdir(parents=True, exist_ok=True)
         self.raw = self.raw_path.open("w", newline="", encoding="utf-8")
-        self.writer = csv.DictWriter(self.raw, fieldnames=["baseline", "seed", "scale", "scenario", "series_id", "runtime", "phase", "sequence", "virtual_session",
-            "operation", "input_key", "start_utc", "end_utc", "start_monotonic_ns", "end_monotonic_ns",
-            "latency_ns", "status", "result_digest", "physical_statement_count", "provider_requests"])
+        self.writer = csv.DictWriter(self.raw, fieldnames=["baseline", "seed", "scale", "scenario", "series_id", "runtime", "phase", "sequence", "command_id", "segment", "virtual_session",
+            "operation", "probe_category", "input_kind", "input_key", "unique_command", "payload_multiplier", "p95_packet", "payload_bytes",
+            "start_utc", "end_utc", "start_monotonic_ns", "end_monotonic_ns", "latency_ns", "status", "result_digest",
+            "instrumented_adapter_statement_count", "provider_requests"])
         self.writer.writeheader()
         self.lock = threading.Lock()
         self.counts = {"R": 0, "W": 0, "U": 0, "A": 0, "errors": 0, "completed": 0}
         self.resource_exceeded = False
         self.counts_by_phase = {}
+        self.probe_counts = {}
+        self.poll_counts = {}
+        self.unique_commands = 0
+        self.raw_rows = 0
+        self.uninstrumented_count = 0
         self.checkpoint_data = checkpoint_data
         self.start_utc = datetime.now(timezone.utc).isoformat()
         self.start_mono = time.monotonic_ns()
@@ -523,21 +682,36 @@ class SeriesJournal:
             self.writer.writerow(row)
             self.raw.flush()
             op = row["operation"]
-            if op == "RA": self.counts["R"] += 1; self.counts["A"] += 1
-            else: self.counts[op] += 1
-            phase_counts = self.counts_by_phase.setdefault(row["phase"], {"R": 0, "W": 0, "U": 0, "A": 0, "completed": 0})
-            if op == "RA": phase_counts["R"] += 1; phase_counts["A"] += 1
-            else: phase_counts[op] += 1
-            phase_counts["completed"] += 1
+            if op in self.counts: self.counts[op] += 1
+            phase_counts = self.counts_by_phase.setdefault(row["phase"], {"R": 0, "W": 0, "U": 0, "A": 0, "unique_commands": 0, "errors": 0})
+            if op in phase_counts: phase_counts[op] += 1
+            if row["unique_command"]: self.unique_commands += 1; phase_counts["unique_commands"] += 1
+            if row["probe_category"]:
+                bucket = self.probe_counts.setdefault(row["phase"], {})
+                bucket[row["probe_category"]] = bucket.get(row["probe_category"], 0) + 1
+            if row["phase"].startswith("P-") and op == "POLL":
+                self.poll_counts[row["input_key"]] = self.poll_counts.get(row["input_key"], 0) + 1
             self.counts["completed"] += 1
             self.counts["errors"] += row["status"] != "ok"
+            phase_counts["errors"] += row["status"] != "ok"
+            self.raw_rows += 1
+            if row["phase"].startswith("P-") and row["operation"] != "POLL" and row["instrumented_adapter_statement_count"] is None:
+                self.uninstrumented_count += 1
             if self.counts["completed"] % 100 == 0:
                 os.fsync(self.raw.fileno())
                 self.save("IN_PROGRESS")
                 usage = shutil.disk_usage(self.raw_path.parent)
                 scratch_root = self.raw_path.parent.parent
                 scratch = sum(p.stat().st_size for p in scratch_root.rglob("*") if p.is_file())
-                if usage.free < 256 * 1024**2 or scratch > 10 * 1024**3:
+                peak_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
+                current_memory = None
+                try:
+                    raw_memory = Path("/sys/fs/cgroup/memory.current").read_text().strip()
+                    current_memory = int(raw_memory) if raw_memory.isdigit() else None
+                except OSError:
+                    pass
+                if (usage.free < 256 * 1024**2 or scratch > 10 * 1024**3
+                        or peak_rss > 8 * 1024**3 or (current_memory is not None and current_memory > 8 * 1024**3)):
                     self.resource_exceeded = True
 
     def save(self, status):
@@ -551,56 +725,79 @@ class SeriesJournal:
         self.raw.close()
 
 
-def measured_call(adapter, journal, phase, sequence, operation, input_key, virtual_session):
-    start_utc = datetime.now(timezone.utc).isoformat()
-    start_ns = time.monotonic_ns()
-    status, result_digest = "ok", ""
-    try:
-        if operation == "R":
-            if input_key.startswith("AUTH:"):
-                role = input_key.split(":", 1)[1]
-                result = dict(adapter.metadata_state()["authority"])[role]
-                result_digest = sha(canonical_bytes(result))
-            else:
-                result = adapter.get(input_key)
-                if result is None:
-                    raise AssertionError(f"missing fixture input {input_key}")
-                result_digest = sha(canonical_bytes(result))
-        elif operation == "RA":
-            result = adapter.get(input_key)
-            if result is None: raise AssertionError(f"missing fixture input {input_key}")
-            aggregate = adapter.aggregate()
-            result_digest = sha(canonical_bytes([result, aggregate]))
-        elif operation == "A":
-            result = adapter.aggregate()
-            result_digest = str(result)
+def measured_call(adapter, journal, phase, sequence, command, virtual_session):
+    operation, key = command["op"], command.get("key", "")
+    command_id = command["command_id"]
+    multiplier = command.get("payload_multiplier", 1)
+    probe_category = command.get("probe_category", "")
+    input_kind = command.get("input_kind", "")
+    p95_packet = command.get("p95_packet", False)
+    unique = command.get("unique_command", True)
+
+    def one(logical_class, segment, callback, input_key=key, unique_command=unique):
+        start_utc = datetime.now(timezone.utc).isoformat()
+        start_ns = time.monotonic_ns()
+        before = getattr(adapter, "statement_count", None) if adapter is not None else None
+        status, result_digest, payload_bytes = "ok", "", None
+        try:
+            result = callback()
+            payload = canonical_bytes(result)
+            if multiplier == 2: payload += payload
+            payload_bytes = len(payload)
+            result_digest = sha(payload)
+        except BaseException as exc:
+            status, result_digest = "error:" + type(exc).__name__, str(exc)[:200]
+        after = getattr(adapter, "statement_count", None) if adapter is not None else None
+        instrumented = after-before if before is not None and after is not None else None
+        end_ns = time.monotonic_ns()
+        journal.row({"series_id": journal.series_id, "runtime": journal.runtime, "phase": phase,
+            "sequence": sequence, "command_id": command_id, "segment": segment, "virtual_session": virtual_session,
+            "operation": logical_class, "probe_category": probe_category, "input_kind": input_kind,
+            "input_key": input_key, "unique_command": unique_command, "payload_multiplier": multiplier,
+            "p95_packet": p95_packet, "payload_bytes": payload_bytes,
+            "start_utc": start_utc, "end_utc": datetime.now(timezone.utc).isoformat(),
+            "start_monotonic_ns": start_ns, "end_monotonic_ns": end_ns, "latency_ns": end_ns-start_ns,
+            "status": status, "result_digest": result_digest,
+            "instrumented_adapter_statement_count": instrumented, "provider_requests": 0})
+        return status == "ok", end_ns
+
+    if operation == "POLL":
+        provider = command["provider"]
+        return one("POLL", "mock-poll", lambda: {"source": provider, "status": "synthetic-ok", "seed": SEED}, provider, False)
+    lock = getattr(adapter, "operation_lock", threading.RLock())
+    with lock:
+        if operation == "PROBE":
+            category = probe_category
+            if category == "list": callback, logical = lambda: adapter.list_collection(key), "R"
+            elif category in ("card", "profile"): callback, logical = lambda: adapter.get(key), "R"
+            elif category == "aggregate": callback, logical = adapter.aggregate, "A"
+            elif category == "permission": callback, logical = lambda: adapter.get_authority(key), "R"
+            else: raise ValueError(category)
+            return one(logical, "probe-" + category, callback, key, True)
+        if operation == "RA":
+            ok_r, end_r = one("R", "read", lambda: adapter.get(key), key, True)
+            ok_a, end_a = one("A", "nested-aggregate", adapter.aggregate, key, False)
+            return ok_r and ok_a, max(end_r, end_a)
+        if operation == "R": callback = lambda: adapter.get(key)
+        elif operation == "A": callback = adapter.aggregate
         elif operation == "W":
-            adapter.put(input_key, {"id": input_key, "kind": "synthetic-p-write", "version": 1})
-            result_digest = input_key
+            def write():
+                body = {"id": key, "kind": "synthetic-p-write", "version": 1}
+                adapter.put(key, body); return body
+            callback = write
         elif operation == "U":
-            previous = adapter.get(input_key)
-            if previous is None:
-                raise AssertionError(f"missing synthetic update target {input_key}")
-            previous["version"] += 1
-            adapter.put(input_key, previous)
-            result_digest = str(previous["version"])
-        else:
-            raise ValueError(operation)
-    except BaseException as exc:
-        status, result_digest = "error:" + type(exc).__name__, str(exc)[:200]
-    end_ns = time.monotonic_ns()
-    journal.row({"series_id": journal.series_id, "runtime": journal.runtime, "phase": phase,
-        "sequence": sequence, "virtual_session": virtual_session, "operation": operation,
-        "input_key": input_key, "start_utc": start_utc, "end_utc": datetime.now(timezone.utc).isoformat(),
-        "start_monotonic_ns": start_ns, "end_monotonic_ns": end_ns, "latency_ns": end_ns-start_ns,
-        "status": status, "result_digest": result_digest, "physical_statement_count": 2 if operation == "RA" else 1,
-        "provider_requests": 0})
-    return status == "ok"
+            def update():
+                previous = adapter.get(key)
+                if previous is None: raise AssertionError(f"missing synthetic update target {key}")
+                previous["version"] += 1
+                adapter.put(key, previous)
+                return previous
+            callback = update
+        else: raise ValueError(operation)
+        return one(operation, "main", callback)
 
 
-def timed_phase(adapter, journal, phase, commands, duration_s, workers, seed):
-    rng = random.Random(seed)
-    rng.shuffle(commands)
+def timed_phase(adapter, journal, phase, commands, duration_s, workers, polls=()):
     phase_start = time.monotonic()
     start_utc = datetime.now(timezone.utc).isoformat()
     start_ns = time.monotonic_ns()
@@ -608,28 +805,44 @@ def timed_phase(adapter, journal, phase, commands, duration_s, workers, seed):
     pending = set()
     failures = 0
     submitted = 0
+    poll_submitted = 0
+    all_finished_in_window = True
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="mad213-session") as pool:
-        while submitted < len(commands) and time.monotonic() < end:
+        while time.monotonic() < end and (submitted < len(commands) or poll_submitted < len(polls)):
             elapsed = time.monotonic() - phase_start
             due = min(len(commands)-1, int(elapsed / duration_s * len(commands)))
             while submitted <= due and submitted < len(commands):
-                op, key = commands[submitted]
-                pending.add(pool.submit(measured_call, adapter, journal, phase, submitted, op, key, submitted % workers))
+                command = commands[submitted]
+                pending.add(pool.submit(measured_call, adapter, journal, phase, submitted, command, submitted % workers))
                 submitted += 1
-            done, pending = wait(pending, timeout=0.05, return_when=FIRST_COMPLETED)
-            for f in done:
-                failures += not f.result()
-            if time.monotonic() >= end and submitted < len(commands):
+            while poll_submitted < len(polls) and elapsed >= polls[poll_submitted]["at_s"]:
+                event = polls[poll_submitted]
+                poll_command = {"op": "POLL", "provider": event["provider"], "key": event["provider"],
+                                "command_id": f"trace-poll-{poll_submitted}", "unique_command": False}
+                pending.add(pool.submit(measured_call, adapter, journal, phase, len(commands)+poll_submitted,
+                                        poll_command, None))
+                poll_submitted += 1
+            if pending:
+                done, pending = wait(pending, timeout=0.05, return_when=FIRST_COMPLETED)
+                for f in done:
+                    ok, end_ns = f.result(); failures += not ok
+                    all_finished_in_window &= end_ns <= start_ns + duration_s * 1_000_000_000
+            else:
+                time.sleep(min(0.05, max(0, end-time.monotonic())))
+            if time.monotonic() >= end and (submitted < len(commands) or poll_submitted < len(polls)):
                 break
-        while submitted == len(commands) and time.monotonic() < end:
+        while submitted == len(commands) and poll_submitted == len(polls) and time.monotonic() < end:
             if pending:
                 done, pending = wait(pending, timeout=min(0.05, max(0, end-time.monotonic())), return_when=FIRST_COMPLETED)
-                for f in done: failures += not f.result()
+                for f in done:
+                    ok, end_ns = f.result(); failures += not ok
+                    all_finished_in_window &= end_ns <= start_ns + duration_s * 1_000_000_000
             else:
                 time.sleep(min(0.05, end-time.monotonic()))
         # Drain issued tasks for an auditable outcome; if they overrun, do not append another phase.
         for f in list(pending):
-            failures += not f.result()
+            ok, end_ns = f.result(); failures += not ok
+            all_finished_in_window &= end_ns <= start_ns + duration_s * 1_000_000_000
     actual_s = time.monotonic() - phase_start
     if submitted == len(commands):
         # The measured window is a real elapsed interval, not shortened to the last input.
@@ -639,8 +852,9 @@ def timed_phase(adapter, journal, phase, commands, duration_s, workers, seed):
     actual_s = time.monotonic() - phase_start
     return {"planned": len(commands), "submitted": submitted, "failures": failures,
             "window_s": duration_s, "actual_s": actual_s, "start_utc": start_utc,
-            "start_monotonic_ns": start_ns, "end_utc": datetime.now(timezone.utc).isoformat(),
-            "end_monotonic_ns": time.monotonic_ns(), "complete": submitted == len(commands) and failures == 0}
+            "start_monotonic_ns": start_ns, "polls_planned": len(polls), "polls_submitted": poll_submitted,
+            "finished_inside_window": all_finished_in_window, "end_utc": datetime.now(timezone.utc).isoformat(),
+            "end_monotonic_ns": time.monotonic_ns(), "complete": submitted == len(commands) and poll_submitted == len(polls) and failures == 0 and all_finished_in_window}
 
 
 def percentile_rows(raw_path):
@@ -660,7 +874,19 @@ def percentile_rows(raw_path):
     return result
 
 
+def protocol_probe_commands(label):
+    return ([{"op": "PROBE", "probe_category": "list", "key": "matches", "command_id": f"{label}-list-1"},
+             {"op": "PROBE", "probe_category": "list", "key": "content", "command_id": f"{label}-list-2"}] +
+            [{"op": "PROBE", "probe_category": "card", "key": f"matches/synthetic-match-{i:06d}", "command_id": f"{label}-card-{i}"} for i in range(2)] +
+            [{"op": "PROBE", "probe_category": "profile", "key": f"members/synthetic-member-{i:04d}", "command_id": f"{label}-profile-{i}"} for i in range(2)] +
+            [{"op": "PROBE", "probe_category": "aggregate", "key": f"aggregate-{i}", "command_id": f"{label}-aggregate-{i}"} for i in range(2)] +
+            [{"op": "PROBE", "probe_category": "permission", "key": role, "command_id": f"{label}-permission-{role}"}
+             for role in ("public", "revoked")])
+
+
 def resource_gate(outdir):
+    outdir = Path(outdir)
+    outdir.mkdir(parents=True, exist_ok=True)
     affinity = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
     cpus = min(affinity, 4)
     mem_limit = None
@@ -681,134 +907,146 @@ def resource_gate(outdir):
 
 
 def run_p(scale, adapter_name, series_id, outdir):
-    if scale != "S":
-        raise RuntimeError("this first runner entry point is deliberately limited to requested P/S")
+    if scale != "S": raise RuntimeError("runner currently accepts only protocol P/S")
     outdir = Path(outdir).resolve()
+    if Path("/workspace") in outdir.parents:
+        raise RuntimeError("raw measurements must remain outside Git workspace")
     outdir.mkdir(parents=True, exist_ok=True)
     gate = resource_gate(outdir)
-    print("RESOURCE_GATE " + json.dumps(gate, sort_keys=True), flush=True)
-    if not gate["pass"]:
-        raise RuntimeError("local resource gate not satisfied; no series started")
+    print("LIVE_RESOURCE_GATE " + json.dumps(gate, sort_keys=True), flush=True)
+    if not gate["pass"]: raise RuntimeError("live local resource gate failed; no series started")
     if hasattr(os, "sched_setaffinity"):
         os.sched_setaffinity(0, set(sorted(os.sched_getaffinity(0))[:4]))
     try:
         import resource
         resource.setrlimit(resource.RLIMIT_AS, (8*1024**3, 8*1024**3))
     except (ImportError, OSError, ValueError):
-        raise RuntimeError("could not enforce 8 GiB address-space ceiling; no series started")
-    workdir = outdir / f"runtime-{adapter_name}-{series_id}"
-    rows = build_fixture(scale)
-    oracle = flattened_fixture(rows)
-    workload_targets = [{"id": f"p-target-{i:04d}", "kind": "synthetic-p-update-target", "version": 0,
-                         "_collection": "benchmark-targets"} for i in range(256)]
-    adapter = make_adapter(adapter_name, workdir)
-    raw_path, checkpoint_path = outdir / "private" / f"{series_id}.csv", outdir / "checkpoints" / f"{series_id}.json"
+        raise RuntimeError("could not enforce 8 GiB runner limit; no series started")
+
+    phases, polls, trace_manifest = build_p_trace()
+    manifest_path = Path(__file__).parent / "evidence" / "p-s-trace-manifest.json"
+    manifest_bytes = manifest_path.read_bytes()
+    committed_manifest = json.loads(manifest_bytes)
+    if committed_manifest != trace_manifest:
+        raise RuntimeError("committed deterministic P/S trace manifest mismatch; no series started")
+    manifest_sha = sha(manifest_bytes)
+    raw_path = outdir / "private" / f"{series_id}.csv"
+    checkpoint_path = outdir / "checkpoints" / f"{series_id}.json"
     if raw_path.exists() or checkpoint_path.exists():
-        adapter.close()
-        raise RuntimeError(f"series id already exists: {series_id}; assign a new series ID")
-    info = {"baseline": BASELINE, "seed": SEED, "scale": scale, "scenario": "P", "repetition": 1,
-            "provider_requests": 0, "fixture_sha256": sha(canonical_bytes(oracle)),
-            "runtime_identity": adapter.label, "resource_gate": gate,
-            "protocol": {"cold_probe_reads": 10, "warmup_seconds": 600, "warmup_classifications": 120,
-                         "warm_probe_reads": 10, "p10x_seconds": 300, "p30x_seconds": 30,
-                         "P_counts": {"R": 4030, "W": 184, "U": 256, "A": 1229}, "virtual_sessions": 50}}
+        raise RuntimeError("series ID already exists; use a new whole-series ID")
+    workdir = outdir / f"runtime-{adapter_name}-{series_id}"
+    rows = build_fixture("S")
+    oracle = flattened_fixture(rows)
+    targets = [{"id": f"p-target-{i:04d}", "kind": "synthetic-p-update-target", "version": 0,
+                "_collection": "benchmark-targets"} for i in range(256)]
+    adapter = make_adapter(adapter_name, workdir)
+    info = {"baseline": BASELINE, "seed": SEED, "scale": "S", "scenario": "P", "repetition": 1,
+        "provider_requests": 0, "fixture_sha256": sha(canonical_bytes(oracle)), "trace_sha256": trace_manifest["commands_sha256"],
+        "manifest_sha256": manifest_sha, "runtime_identity": adapter.label, "resource_gate": gate,
+        "protocol": {"cold_probe_reads": 10, "probe_mix": {k: 2 for k in ("list", "card", "profile", "aggregate", "permission")},
+            "warmup_seconds": 600, "warmup_classifications": {"R": 90, "A": 30, "unique_commands": 90},
+            "p10x_seconds": 300, "p30x_seconds": 30, "classifications": trace_manifest["classifications"],
+            "unique_interactive_commands": trace_manifest["unique_interactive_commands"], "polls": polls,
+            "p95_packet_count": trace_manifest["p95_packet_count"], "p95_payload_multiplier": 2, "virtual_sessions": 50}}
     journal = SeriesJournal(series_id, adapter.label, raw_path, checkpoint_path, info)
     journal.save("PREPARED")
     process_cpu_start = time.process_time()
-    process_rusage_start = resource.getrusage(resource.RUSAGE_SELF)
-    pg_resource = None
-    if adapter_name == "postgres-local":
-        pg_resource = subprocess.check_output(["docker", "inspect", "--format", "{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.PidsLimit}} {{.NetworkSettings.Ports}}", "mad213-postgres-gate"], text=True).strip()
-        if not pg_resource.startswith("1000000000 1073741824 1073741824 128") or "127.0.0.1" not in pg_resource:
-            adapter.close(); journal.finish("INCONCLUSIVE")
-            raise RuntimeError("local PostgreSQL is not constrained to 1 CPU/1 GiB/loopback; no series started")
-    complete = False
     try:
-        adapter.load(oracle + workload_targets)
+        adapter.load(oracle + targets)
         adapter.record_conflict("conflict-match-000", {"event": "conflicting-synthetic-delivery", "outcome": "quarantined"})
         for role, grants in authority_rules().items(): adapter.set_authority(role, grants)
-        # Protocol probes are separate from measured P operations but included in counts/raw data.
-        probe_commands = [("R", f'matches/synthetic-match-{i:06d}') for i in range(6)] + [
-            ("R", "AUTH:public"), ("R", "AUTH:revoked"), ("A", ""), ("A", "")]
-        for seq, (op, key) in enumerate(probe_commands): measured_call(adapter, journal, "cold-probe", seq, op, key, seq)
-        warm_commands = [("R", f'matches/synthetic-match-{i%300:06d}') for i in range(60)] + [
-            ("RA", f'matches/synthetic-match-{i%300:06d}') for i in range(30)]
-        warm_result = timed_phase(adapter, journal, "warmup-10m", warm_commands, 600, 50, SEED)
-        for seq, (op, key) in enumerate(probe_commands): measured_call(adapter, journal, "warm-probe", seq, op, key, seq)
-        if not warm_result["complete"]:
-            journal.finish("INCONCLUSIVE"); return {"status": "INCONCLUSIVE", "reason": "warmup_commands_not_completed", "warmup": warm_result}
-        counts = {"R": 4030, "W": 184, "U": 256, "A": 1229}
-        phases = []
-        for op, total in counts.items():
-            split = (total * 3100) // 4030
-            phases.extend([("10x", op, split), ("30x", op, total-split)])
-        p10 = []
-        p30 = []
-        wi = ui = 0
-        for phase, op, n in phases:
-            for _ in range(n):
-                if op == "R": key = f'matches/synthetic-match-{rng_index(series_id, len(p10)+len(p30))%300:06d}'
-                elif op == "W": key = f'p-write-{wi:04d}'; wi += 1
-                elif op == "U": key = f'benchmark-targets/p-target-{ui:04d}'; ui += 1
-                else: key = ""
-                (p10 if phase == "10x" else p30).append((op, key))
-        phase10 = timed_phase(adapter, journal, "P-10x", p10, 300, 50, SEED+1)
-        if journal.resource_exceeded:
+        base_expected = oracle + targets
+        base_expected.sort(key=lambda x: f'{x["_collection"]}/{x["id"]}')
+        if canonical_bytes(adapter.canonical_state()) != canonical_bytes(base_expected):
+            raise RuntimeError("fixture load did not match independent oracle; P window not started")
+
+        cold_commands = protocol_probe_commands("cold-probe")
+        for seq, command in enumerate(cold_commands): measured_call(adapter, journal, "cold-probe", seq, command, seq)
+        warm_commands = ([{"op": "R", "key": f"matches/synthetic-match-{i%300:06d}", "command_id": f"warm-r-{i:03d}"} for i in range(60)] +
+            [{"op": "RA", "key": f"matches/synthetic-match-{i%300:06d}", "command_id": f"warm-ra-{i:03d}"} for i in range(30)])
+        random.Random(SEED).shuffle(warm_commands)
+        warm_result = timed_phase(adapter, journal, "warmup-10m", warm_commands, 600, 50)
+        warm_counts = journal.counts_by_phase.get("warmup-10m", {})
+        for seq, command in enumerate(protocol_probe_commands("warm-probe")):
+            measured_call(adapter, journal, "warm-probe", seq, command, seq)
+        required_probe = {"list": 2, "card": 2, "profile": 2, "aggregate": 2, "permission": 2}
+        probe_ok = journal.probe_counts.get("cold-probe") == required_probe and journal.probe_counts.get("warm-probe") == required_probe
+        warm_ok = warm_result["complete"] and {k: warm_counts.get(k, 0) for k in ("R", "A", "unique_commands")} == {"R": 90, "A": 30, "unique_commands": 90}
+        if not probe_ok or not warm_ok or journal.counts["errors"]:
+            result = {"status": "INCONCLUSIVE", "reason": "preload_probe_or_real_warmup_gate_failed",
+                "probe_counts": journal.probe_counts, "warmup": warm_result, "warmup_classifications": warm_counts,
+                "utc_recorded": datetime.now(timezone.utc).isoformat(), "measurement_series_completed": 0}
             journal.finish("INCONCLUSIVE")
-            return {"status": "INCONCLUSIVE", "reason": "scratch_resource_stop", "phase": phase10}
-        phase30 = timed_phase(adapter, journal, "P-30x", p30, 30, 50, SEED+2)
-        expected = oracle + [{**x} for x in workload_targets]
-        expected = [dict(x) for x in expected]
-        for x in expected:
-            if x["_collection"] == "benchmark-targets": x["version"] = 1
-        expected.extend([{"id": f"p-write-{i:04d}", "kind": "synthetic-p-write", "version": 1}
-                         for i in range(184)])
+            (outdir / "summaries").mkdir(exist_ok=True)
+            (outdir / "summaries" / f"{series_id}.json").write_text(json.dumps(result, indent=2, sort_keys=True)+"\n")
+            print(json.dumps(result, sort_keys=True), flush=True)
+            return result
+
+        phase10 = timed_phase(adapter, journal, "P-10x", phases["10x"], 300, 50, polls)
+        if not phase10["complete"] or journal.resource_exceeded:
+            result = {"status": "INCONCLUSIVE", "reason": "P-10x_window_counts_errors_or_resource_gate",
+                "P_10x": phase10, "poll_counts": journal.poll_counts,
+                "measurement_series_completed": 0, "provider_requests": 0}
+            journal.finish("INCONCLUSIVE")
+            (outdir / "summaries").mkdir(exist_ok=True)
+            (outdir / "summaries" / f"{series_id}.json").write_text(json.dumps(result, indent=2, sort_keys=True)+"\n")
+            print(json.dumps(result, sort_keys=True), flush=True)
+            return result
+
+        phase30 = timed_phase(adapter, journal, "P-30x", phases["30x"], 30, 50)
+        expected = oracle + [dict(x, version=1) for x in targets]
+        expected += [{"id": f"p-write-{i:04d}", "kind": "synthetic-p-write", "version": 1} for i in range(184)]
         expected.sort(key=lambda x: f'{x["_collection"]}/{x["id"]}' if "_collection" in x else x["id"])
         expected_hash = sha(canonical_bytes(expected))
         actual = adapter.canonical_state()
         actual_hash = sha(canonical_bytes(actual))
-        recovery = adapter.snapshot_restore(str(outdir / "backups" / f"{series_id}.copy"))
+        backup_path = outdir / "backups" / f"{series_id}.copy"
+        copied = adapter.snapshot_restore(str(backup_path))
         restored_hash = sha(canonical_bytes(adapter.canonical_state()))
         p_counts = {key: journal.counts_by_phase.get("P-10x", {}).get(key, 0) + journal.counts_by_phase.get("P-30x", {}).get(key, 0)
                     for key in ("R", "W", "U", "A")}
-        counts_ok = phase10["complete"] and phase30["complete"] and journal.counts["errors"] == 0 and p_counts == counts
+        p_unique = sum(journal.counts_by_phase.get(p, {}).get("unique_commands", 0) for p in ("P-10x", "P-30x"))
+        expected_polls = {"F08": 2, "F18": 2, "F12": 2}
+        p_errors = sum(journal.counts_by_phase.get(p, {}).get("errors", 0) for p in ("P-10x", "P-30x"))
         metadata_ok = canonical_bytes(adapter.metadata_state()) == canonical_bytes(metadata_for_oracle()) and all(check_authority_vector(adapter).values())
-        state_ok = actual_hash == expected_hash and sha(canonical_bytes(recovery)) == expected_hash and restored_hash == expected_hash and metadata_ok
-        outcome = "SERIES_COMPLETE" if counts_ok and state_ok else "INCONCLUSIVE"
-        result = {"status": outcome, "series_id": series_id, "runtime": adapter.label,
-            "baseline": BASELINE, "seed": SEED, "scale": scale, "scenario": "P", "repetition": 1,
-            "window_utc_start": phase10["start_utc"], "window_monotonic_start_ns": phase10["start_monotonic_ns"],
-            "window_utc_end": phase30["end_utc"], "window_monotonic_end_ns": phase30["end_monotonic_ns"],
-            "warmup": warm_result, "P_10x": phase10, "P_30x": phase30,
-            "P_class_counters": p_counts, "P_counts_match_protocol": p_counts == counts,
-            "latency_percentiles": percentile_rows(raw_path),
-            "expected_state_sha256": expected_hash, "actual_state_sha256": actual_hash,
-            "restored_state_sha256": restored_hash, "logical_counters": journal.counts,
-            "raw_evidence_id": raw_path.name, "provider_requests": 0, "postgres_container_resource_limits": pg_resource,
-            "limitations": ["local runtime only", "cold Worker/provider behavior INCONCLUSIVE", "p99 for classes n<100 unsupported", "network bytes and rows scanned unavailable for local adapters"],
-            "runner_process_cpu_seconds": time.process_time() - process_cpu_start,
-            "runner_process_peak_rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024,
-            "runner_peak_rss_at_start_bytes": process_rusage_start.ru_maxrss * 1024,
-            "python": platform.python_version(), "platform": platform.platform(),
-            "scenario_verdict": "INCONCLUSIVE until all 3 repeats and plan acceptance conditions are met"}
-        complete = outcome == "SERIES_COMPLETE"
-        journal.finish("COMPLETE" if complete else "INCONCLUSIVE")
+        state_ok = actual_hash == expected_hash and sha(canonical_bytes(copied)) == expected_hash and restored_hash == expected_hash
+        counts_ok = (phase30["complete"] and p_counts == trace_manifest["classifications"] and p_unique == trace_manifest["unique_interactive_commands"]
+            and journal.poll_counts == expected_polls and p_errors == 0 and journal.uninstrumented_count == 0
+            and journal.counts["errors"] == 0 and state_ok and metadata_ok and not journal.resource_exceeded)
+        journal.raw.flush()
+        raw_sha = sha(raw_path.read_bytes())
+        result = {"status": "SERIES_COMPLETE" if counts_ok else "INCONCLUSIVE", "series_id": series_id,
+            "runtime": adapter.label, "baseline": BASELINE, "seed": SEED, "scale": "S", "scenario": "P", "repetition": 1,
+            "trace_sha256": trace_manifest["commands_sha256"], "trace_manifest_sha256": manifest_sha,
+            "P_window_utc_start": phase10["start_utc"], "P_window_monotonic_start_ns": phase10["start_monotonic_ns"],
+            "P_window_utc_end": phase30["end_utc"], "P_window_monotonic_end_ns": phase30["end_monotonic_ns"],
+            "warmup": warm_result, "P_10x": phase10, "P_30x": phase30, "probe_counts": journal.probe_counts,
+            "classifications": p_counts, "unique_interactive_commands": p_unique, "poll_counts": journal.poll_counts,
+            "p95_packet_count": trace_manifest["p95_packet_count"], "p95_payload_multiplier": 2,
+            "cold_path_status": "INCONCLUSIVE; local SQLite first access is not a confirmed Worker/DB cold state",
+            "latency_percentiles": percentile_rows(raw_path), "expected_state_sha256": expected_hash,
+            "actual_state_sha256": actual_hash, "restored_state_sha256": restored_hash, "metadata_match": metadata_ok,
+            "instrumented_adapter_statement_counters": journal.counts_by_phase,
+            "uninstrumented_measurements": journal.uninstrumented_count, "provider_requests": 0,
+            "raw_evidence_id": raw_path.name, "raw_sha256": raw_sha,
+            "limitations": {"cloud_cold_path": "INCONCLUSIVE", "rows_scanned": None, "network_bytes": None,
+                "provider_cpu_and_quota": "not measured", "D1_worker_and_vendor_characteristics": "not measured",
+                "candidate_verdict": "INCONCLUSIVE until all required repeats and series pass"},
+            "runner_cpu_seconds": time.process_time()-process_cpu_start,
+            "runner_peak_rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss*1024,
+            "runtime_gate": gate, "python": platform.python_version(), "platform": platform.platform(),
+            "measurement_series_completed": int(counts_ok)}
+        journal.finish("COMPLETE" if counts_ok else "INCONCLUSIVE")
         (outdir / "summaries").mkdir(exist_ok=True)
-        summary_path = outdir / "summaries" / f"{series_id}.json"
-        summary_path.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
+        (outdir / "summaries" / f"{series_id}.json").write_text(json.dumps(result, indent=2, sort_keys=True)+"\n")
         print(json.dumps(result, indent=2, sort_keys=True), flush=True)
         return result
     except KeyboardInterrupt:
         journal.finish("INCONCLUSIVE")
         raise
     finally:
-        if not journal.raw.closed:
-            journal.finish("INCONCLUSIVE")
+        if not journal.raw.closed: journal.finish("INCONCLUSIVE")
         adapter.close()
-
-
-def rng_index(series_id, index):
-    return (SEED + sum(ord(c) for c in series_id) + index) % 300
 
 
 def main():
@@ -834,6 +1072,8 @@ def main():
     resume.add_argument("--next-series-id", required=True)
     gate = sub.add_parser("resource-gate")
     gate.add_argument("--out", default="/tmp/mad213-private")
+    tm = sub.add_parser("trace-manifest")
+    tm.add_argument("--out", default=str(Path(__file__).parent / "evidence" / "p-s-trace-manifest.json"))
     args = p.parse_args()
     if args.command == "functional":
         functional(args.out)
@@ -850,6 +1090,12 @@ def main():
         result = resource_gate(args.out)
         print(json.dumps(result, indent=2, sort_keys=True))
         if not result["pass"]: raise SystemExit(2)
+    elif args.command == "trace-manifest":
+        _, _, manifest = build_p_trace()
+        path = Path(args.out)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(manifest, indent=2, sort_keys=True)+"\n")
+        print(json.dumps({"path": str(path), "sha256": sha(path.read_bytes()), "manifest": manifest}, indent=2, sort_keys=True))
     else:
         path = Path(args.checkpoint)
         old = json.loads(path.read_text())

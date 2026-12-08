@@ -37,6 +37,14 @@ async function execute(message) {
     const result = await client.execute({ sql: 'SELECT body FROM records WHERE id=?', args: [payload] });
     return result.rows.length ? JSON.parse(result.rows[0].body) : null;
   }
+  if (op === 'get_authority') {
+    const result = await client.execute({ sql: 'SELECT body FROM access_state WHERE id=?', args: [payload] });
+    return result.rows.length ? JSON.parse(result.rows[0].body) : null;
+  }
+  if (op === 'list') {
+    const result = await client.execute({ sql: 'SELECT body FROM records WHERE id LIKE ? ORDER BY id', args: [`${payload}/%`] });
+    return result.rows.map(row => JSON.parse(row.body));
+  }
   if (op === 'conflict' || op === 'authority') {
     const table = op === 'conflict' ? 'conflicts' : 'access_state';
     await client.execute({ sql: `INSERT INTO ${table} VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET body=excluded.body`,

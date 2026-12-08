@@ -12,7 +12,7 @@ Provider measurement remains blocked by the account-level gate despite public Cl
 
 ## Checks and recovery
 
-Functional smoke checks exercise deterministic S/M/L fixture generation and independent oracle rules. For each available local runtime they load full S state, test a duplicate delivery, conflict quarantine, provenance, aggregate/read/write, the authority/revoke vector, create a real isolated data copy, restore it, detect a deliberate corruption, restore from the confirmed copy, replay 20 synthetic events, and compare full state and metadata hashes to the independent oracle. Smoke checks are not protocol series.
+Functional smoke checks exercise deterministic S/M/L fixture generation and independent oracle rules. For each available local runtime they load full S state, test a duplicate delivery, conflict quarantine, provenance, aggregate/read/write, the authority/revoke vector, create a real isolated data copy, restore it, detect a deliberate corruption, restore from the confirmed copy, replay 20 synthetic events, and compare full state and metadata hashes to the independent oracle. Smoke checks are not protocol series and are not repeated unless code changes require it.
 
 Install the isolated local-only drivers as described in the current workspace setup; the install targets are under `/tmp` and are not repository dependencies. PostgreSQL uses only `MAD_LOCAL_POSTGRES_DSN`, which must point to loopback. The code does not read or use provider DSN variables.
 
@@ -21,14 +21,18 @@ python3 benchmarks/mad-02.1.3/harness.py functional --out /tmp/mad213-functional
 python3 benchmarks/mad-02.1.3/harness.py generate --scale S --out /tmp/mad213-fixtures
 ```
 
-The limited measurement entry point currently supports only the complete P/S protocol series and refuses reused series IDs:
+The first limited measurement entry point supports the complete P/S protocol series on D1-local emulation and refuses reused series IDs. The trace manifest is committed and verified by the runner before it opens a series. Run the live resource gate after the code/manifest commit:
 
 ```sh
-MAD_LOCAL_POSTGRES_DSN='postgresql://postgres:<local-only-password>@127.0.0.1:55432/benchmark' \
-python3 benchmarks/mad-02.1.3/harness.py run-p --scale S --adapter postgres-local \
-  --series-id P-S-local-pg-r1-<unique-id> --out /tmp/mad213-private
+python3 benchmarks/mad-02.1.3/harness.py resource-gate --out /tmp/mad213-private
+python3 benchmarks/mad-02.1.3/harness.py run-p --scale S --adapter d1-local-emulation \
+  --series-id P-S-d1local-r1-<unique-id> --out /tmp/mad213-private
 ```
 
-The runner applies a local resource gate, records actual UTC and monotonic times, fixture/runtime IDs, per-command raw latency/input/counters, and periodic atomic checkpoints. Warm-up and P phases use real monotonic windows; no fake clock or window joining is used. Raw logs/checkpoints stay in the Cloud runner's private `/tmp/mad213-private`, not GitHub. Safe synthetic summaries/checkpoints may be committed under this scope. A new whole series must use a new ID; an interrupted window is INCONCLUSIVE.
+The P/S trace is fixed by seed `21011`, independent of series ID and runtime. It has 4,030 unique R commands, including 1,229 nested A classifications, 184 W, 256 U, and six scheduled synthetic poll attempts (F08×2, F18×2, F12×2). Each probe batch is 2 list, 2 card, 2 profile, 2 aggregate, 2 permission reads. Exactly 202 deterministically selected 5% p95 read packets carry 2× serialized payload. The runner records actual UTC and monotonic times, per-command input, payload marker/size, outcome, and measured adapter statement deltas; uninstrumented counters remain null. It checks completion inside the allotted window, exact class counts, errors, resource headroom, oracle state and rights. Cloud cold-path results remain INCONCLUSIVE.
+
+The optional PostgreSQL adapter is `LOCAL_POSTGRES_17_NOT_NEON`. Before it loads psycopg or connects, it parses and allowlists only `postgresql://postgres:<password>@127.0.0.1:55433/benchmark`, rejects query/network overrides and hostaddr/multiple hosts, and verifies the exact CID recorded for the labelled test container, PostgreSQL image ID, running status, exact loopback-only published port and CPU/RAM/PID limits. It then connects with explicit loopback parameters and clears ambient `PG*` routing overrides for connection setup. Existing, remote, or otherwise unproven DB targets are rejected before connect.
+
+Warm-up and P phases use real monotonic windows: 600 seconds warm-up, then 300 and 30 seconds. There are no fake clocks or joined windows. Raw CSV/checkpoints stay in the Cloud runner's private `/tmp/mad213-private`, not GitHub. No durable closed artifact store is attached to this session, so `/tmp` survival after environment replacement is not guaranteed. Commit only safe synthetic manifests and summary hashes. A new whole series must use a new ID; an interrupted window is INCONCLUSIVE.
 
 Current checkpoint: adapters/recovery functional checks pass; runner compiles; P/S series has not started; provider requests are zero. See `REPORT.md` and `evidence/dispatcher-checkpoint.json`.
