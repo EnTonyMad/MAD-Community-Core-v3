@@ -61,6 +61,10 @@ def preflight(out):
         raise RuntimeError('D2 manifest count gate failed')
     if len(events)!=100 or len(manifest['read_actions'])!=100 or len(manifest['permission_actions'])!=20:
         raise RuntimeError('D2 manifest action count gate failed')
+    if any('target' not in x for x in manifest['unique_actions']+manifest['duplicate_actions']+manifest['conflict_actions']+manifest['read_actions']):
+        raise RuntimeError('D2 target action shape gate failed')
+    if any('role' not in x or 'target' in x for x in manifest['permission_actions']):
+        raise RuntimeError('D2 permission action shape gate failed')
     retry_schedule={i:retries_for_target(i) for i in range(100) if retries_for_target(i)}
     if retry_schedule!={i:(5,30) for i in range(95,100)} or sum(map(len,retry_schedule.values()))!=10 or planned_fault_retry_offsets()!=[302,315,318,321,324,327]:
         raise RuntimeError('D2 selected-retry schedule gate failed')
@@ -222,7 +226,7 @@ def run(series_id,out):
             if now<d2_start+due:
                 time.sleep(min(.05,d2_start+due-now)); continue
             heapq.heappop(actions); started=time.monotonic_ns(); startutc=utc(); actual_offset=time.monotonic()-d2_start
-            kind=action['kind']; category=action.get('category'); target=action['target']; key=f'd2-key-{target:03d}' if kind=='delivery' else action.get('role','')
+            kind=action['kind']; category=action.get('category'); target=action.get('target'); key=f'd2-key-{target:03d}' if kind=='delivery' else (f'd2-event-{target:03d}' if kind=='read' else action.get('role',''))
             before=adapter.statement_count; outcome='ok'; expected_fault=False; result=None
             if kind=='delivery':
                 delivery_count+=1
