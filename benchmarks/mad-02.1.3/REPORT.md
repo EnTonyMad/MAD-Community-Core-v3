@@ -4,9 +4,19 @@
 
 The accepted plan requires uniform input traces for P repetitions 1 and 2, and a separate repetition-3 trace where 80% of reads target 20% of objects. The previous file `evidence/p-s-d1local-r3-summary.json` and its raw CSV remain unchanged as factual records of a completed uniform control run. That run is **NON-PROTOCOL CONTROL**; its metadata label `repetition=3` does not establish the required skew. Its raw SHA-256 remains `b0eaef9487de382ccd5633d6f8092af5b164c82e1a3050ac77d6f3eff8888b46`. The old claim that the three windows were 3/3 is superseded.
 
-The valid local uniform P/S runs are r1 and corrected r2c: 2/2 for the uniform input profile. The protocol skew repetition is still outstanding until a full new P/S run completes with the committed skew manifest. No uniform run is being replayed.
+The valid local uniform P/S runs are r1 and corrected r2c: 2/2 for the uniform input profile. The new protocol skew repetition is recorded below; no uniform run was replayed.
 
 The deterministic r3 manifest is `evidence/p-s-trace-manifest-r3-skew.json`, SHA-256 `f4d818f2fcb5e5a481f9d96091df6b5ea235af12d97d7f9e18bae9f1b5d3296d`. It fixes 4,030 read commands, 3,224 reads (80%) over 60 objects (20% of 300), and 806 reads over the remaining 240 objects; construction checks the distribution before returning the trace. The 202 doubled payload p95 packets are selected by the same seed-rank rule and recorded separately; uniform and skew percentile groups must not be pooled. Non-read classifications, six polls, nested A classification, probes, and protocol timing remain fixed.
+
+## Required skew P/S repetition completed
+
+Series `P-S-D1local-r3-skew-20261208T2030Z` ran on the committed runner at HEAD `a3c988ad55db2f51e098df05f903dbab42208dce`, scheduler `deadline-aware-next-due-v1`, Python 3.12.14, SQLite 3.53.1 / sqlite3 module 2.6.0, Linux 6.18.64 x86_64/glibc 2.41. Runtime label: `D1_LOCAL_EMULATION` (Python SQLite). The live pre-run gate passed with 3 effective CPUs, 8 GiB cgroup memory limit, 5,445,152,768 bytes free and 256 MiB minimum reserve; process CPU affinity and 8 GiB address-space ceiling applied. All 13 per-minute live resource snapshots passed (peak RSS 31,682,560 bytes; latest cgroup current memory 270,368,768 bytes).
+
+Real windows: warm-up 600.001098 s (`20:31:58.857278Z`–`20:41:58.858392Z`); P-10x 300.000565 s (`20:41:58.863631Z`–`20:46:58.864199Z`), 3,437/3,437 unique commands and all six synthetic polls; P-30x 30.003222 s (`20:46:58.864253Z`–`20:47:28.867478Z`), 1,033/1,033 commands. Errors 0, resource stops 0, all operations completed within their windows. Counts: 4,030 R, 1,229 nested A, 184 W, 256 U; polls F08×2/F18×2/F12×2. Cold and warm probes each had 2+2+2+2+2. Skew distribution verified in actual command trace: 3,224/4,030 reads (80%) on 60/300 objects (20%); 806 reads on remaining 240; hot per-object 53–54, cold 3–4. The 202 p95 packets remain separately selected and carry 2× payload.
+
+Expected, actual, independently copied/restored canonical state SHA-256: `3e2eaff1ec680eb77b8b9b44162eaa876bae0abb68811774180793c3cef3d308`; metadata/authority match true. Manifest SHA `f4d818f2fcb5e5a481f9d96091df6b5ea235af12d97d7f9e18bae9f1b5d3296d`; trace SHA `dae851e44c8b76a182087e744624b55842ab6f1720e6b419186e8efcbafd3d4e`; raw CSV 2,200,029 bytes, SHA `1bf47723f66cd66afd4d10af44eea743f4d9d67630473387dd7991d8e5b89547`. Private raw upload receipt confirmed matching size/SHA in the existing `MAD Community Core` Space Library (owner-only page); the Cloud `/tmp` copy remains ephemeral. Safe summary: `evidence/p-s-d1local-r3-skew-summary.json`.
+
+Valid P/S local profile counts are now uniform r1/r2c 2/2 and skew r3 1/1; historical uniform r3 remains excluded as a non-protocol control. There are 3 actual complete P/S local windows across the two required profiles, but this is not a full benchmark PASS: repeat matrices for other scenarios/scales and cloud telemetry remain incomplete.
 
 ## Runner version comparison
 
