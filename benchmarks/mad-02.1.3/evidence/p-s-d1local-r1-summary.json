@@ -8,10 +8,12 @@
   "status": "SERIES_COMPLETE",
   "overall_candidate_verdict": "INCONCLUSIVE; only one complete series, required repeats outstanding",
   "provider_requests": 0,
+  "reproduction_command": ["python3", "benchmarks/mad-02.1.3/harness.py", "run-p", "--scale", "S", "--adapter", "d1-local-emulation", "--series-id", "P-S-D1local-r1-20261208T1420Z", "--repetition", "1", "--out", "/tmp/mad213-private"],
   "manifest_sha256": "8e0f4a6c39c29997753e86823d391a0a33bfcbd3d36004d1ed5d24e932ad8b08",
   "trace_sha256": "a9038bcfb42a8c3fb479bb758ba3403289fd29c81cb81ab0f4665982148368ec",
   "raw_csv_sha256_private": "413e21b6f2db310b5cad4cd86b3e84ed4e8f4990ee829065433d1553d28c08ce",
-  "raw_location_private_ephemeral": "/tmp/mad213-private/private/P-S-D1local-r1-20261208T1420Z.csv",
+  "raw_location_local_ephemeral": "/tmp/mad213-private/private/P-S-D1local-r1-20261208T1420Z.csv",
+  "raw_copied_to_existing_owner_only_space_library": true,
   "resource_gate": {
     "pass": true,
     "effective_cpus": 3,

@@ -906,8 +906,9 @@ def resource_gate(outdir):
     return gate
 
 
-def run_p(scale, adapter_name, series_id, outdir):
+def run_p(scale, adapter_name, series_id, outdir, repetition):
     if scale != "S": raise RuntimeError("runner currently accepts only protocol P/S")
+    if repetition not in (1, 2, 3): raise RuntimeError("protocol P/S requires repetition 1, 2, or 3")
     outdir = Path(outdir).resolve()
     if Path("/workspace") in outdir.parents:
         raise RuntimeError("raw measurements must remain outside Git workspace")
@@ -940,7 +941,7 @@ def run_p(scale, adapter_name, series_id, outdir):
     targets = [{"id": f"p-target-{i:04d}", "kind": "synthetic-p-update-target", "version": 0,
                 "_collection": "benchmark-targets"} for i in range(256)]
     adapter = make_adapter(adapter_name, workdir)
-    info = {"baseline": BASELINE, "seed": SEED, "scale": "S", "scenario": "P", "repetition": 1,
+    info = {"baseline": BASELINE, "seed": SEED, "scale": "S", "scenario": "P", "repetition": repetition,
         "provider_requests": 0, "fixture_sha256": sha(canonical_bytes(oracle)), "trace_sha256": trace_manifest["commands_sha256"],
         "manifest_sha256": manifest_sha, "runtime_identity": adapter.label, "resource_gate": gate,
         "protocol": {"cold_probe_reads": 10, "probe_mix": {k: 2 for k in ("list", "card", "profile", "aggregate", "permission")},
@@ -1016,7 +1017,9 @@ def run_p(scale, adapter_name, series_id, outdir):
         journal.raw.flush()
         raw_sha = sha(raw_path.read_bytes())
         result = {"status": "SERIES_COMPLETE" if counts_ok else "INCONCLUSIVE", "series_id": series_id,
-            "runtime": adapter.label, "baseline": BASELINE, "seed": SEED, "scale": "S", "scenario": "P", "repetition": 1,
+            "runtime": adapter.label, "baseline": BASELINE, "seed": SEED, "scale": "S", "scenario": "P", "repetition": repetition,
+            "reproduction_command": ["python3", "benchmarks/mad-02.1.3/harness.py", "run-p", "--scale", "S",
+                "--adapter", adapter_name, "--series-id", series_id, "--repetition", str(repetition), "--out", str(outdir)],
             "trace_sha256": trace_manifest["commands_sha256"], "trace_manifest_sha256": manifest_sha,
             "P_window_utc_start": phase10["start_utc"], "P_window_monotonic_start_ns": phase10["start_monotonic_ns"],
             "P_window_utc_end": phase30["end_utc"], "P_window_monotonic_end_ns": phase30["end_monotonic_ns"],
@@ -1066,6 +1069,7 @@ def main():
     r.add_argument("--scale", choices=("S",), default="S")
     r.add_argument("--adapter", choices=("d1-local-emulation", "libsql-local", "postgres-local"), required=True)
     r.add_argument("--series-id", required=True)
+    r.add_argument("--repetition", choices=(1, 2, 3), type=int, required=True)
     r.add_argument("--out", default="/tmp/mad213-private")
     resume = sub.add_parser("resume")
     resume.add_argument("--checkpoint", required=True)
@@ -1085,7 +1089,7 @@ def main():
                                "status": args.status, "next_series": args.next_series,
                                "provider_network_enabled": False})
     elif args.command == "run-p":
-        run_p(args.scale, args.adapter, args.series_id, args.out)
+        run_p(args.scale, args.adapter, args.series_id, args.out, args.repetition)
     elif args.command == "resource-gate":
         result = resource_gate(args.out)
         print(json.dumps(result, indent=2, sort_keys=True))

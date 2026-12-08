@@ -26,7 +26,7 @@ The first limited measurement entry point supports the complete P/S protocol ser
 ```sh
 python3 benchmarks/mad-02.1.3/harness.py resource-gate --out /tmp/mad213-private
 python3 benchmarks/mad-02.1.3/harness.py run-p --scale S --adapter d1-local-emulation \
-  --series-id P-S-d1local-r1-<unique-id> --out /tmp/mad213-private
+  --series-id P-S-d1local-r1-<unique-id> --repetition 1 --out /tmp/mad213-private
 ```
 
 The P/S trace is fixed by seed `21011`, independent of series ID and runtime. It has 4,030 unique R commands, including 1,229 nested A classifications, 184 W, 256 U, and six scheduled synthetic poll attempts (F08×2, F18×2, F12×2). Each probe batch is 2 list, 2 card, 2 profile, 2 aggregate, 2 permission reads. Exactly 202 deterministically selected 5% p95 read packets carry 2× serialized payload. The runner records actual UTC and monotonic times, per-command input, payload marker/size, outcome, and measured adapter statement deltas; uninstrumented counters remain null. It checks completion inside the allotted window, exact class counts, errors, resource headroom, oracle state and rights. Cloud cold-path results remain INCONCLUSIVE.
@@ -35,4 +35,4 @@ The optional PostgreSQL adapter is `LOCAL_POSTGRES_17_NOT_NEON`. Before it loads
 
 Warm-up and P phases use real monotonic windows: 600 seconds warm-up, then 300 and 30 seconds. There are no fake clocks or joined windows. Raw CSV/checkpoints stay in the Cloud runner's private `/tmp/mad213-private`, not GitHub. No durable closed artifact store is attached to this session, so `/tmp` survival after environment replacement is not guaranteed. Commit only safe synthetic manifests and summary hashes. A new whole series must use a new ID; an interrupted window is INCONCLUSIVE.
 
-Current checkpoint: adapters/recovery functional checks pass; runner compiles; P/S series has not started; provider requests are zero. See `REPORT.md` and `evidence/dispatcher-checkpoint.json`.
+The baseline plan requires three complete repetitions per candidate. Local D1 emulation repetition 1 completed; repetitions 2 and 3 remain. Use the matching repetition number and a new unique series ID each time. The code stores the exact argv in each synthetic summary. See `REPORT.md`, `evidence/p-s-d1local-r1-summary.json`, and `evidence/dispatcher-checkpoint.json`.
