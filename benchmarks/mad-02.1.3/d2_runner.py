@@ -41,6 +41,11 @@ def d2_semantics(adapter, events, conflict_event):
     return deliver, permission
 
 
+def retries_for_target(target):
+    """Exactly the plan-selected five events receive two additional attempts."""
+    return (5,30) if target in range(95,100) else ()
+
+
 def preflight(out):
     """Functional semantics gate only; intentionally has no elapsed protocol window."""
     _, conflict_event, manifest=h.build_d2_trace(); events,_,_=h.build_d2_trace()
@@ -48,6 +53,9 @@ def preflight(out):
         raise RuntimeError('D2 manifest count gate failed')
     if len(events)!=100 or len(manifest['read_actions'])!=100 or len(manifest['permission_actions'])!=20:
         raise RuntimeError('D2 manifest action count gate failed')
+    retry_schedule={i:retries_for_target(i) for i in range(100) if retries_for_target(i)}
+    if retry_schedule!={i:(5,30) for i in range(95,100)} or sum(map(len,retry_schedule.values()))!=10:
+        raise RuntimeError('D2 selected-retry schedule gate failed')
     expected=[{**e} for e in events]
     work=Path(out)/'d2-preflight.sqlite'; work.parent.mkdir(parents=True,exist_ok=True)
     try: work.unlink()
@@ -72,7 +80,7 @@ def preflight(out):
         assert h.canonical_bytes(a.metadata_state())==h.canonical_bytes(expected_meta)
     finally: a.close()
     print(json.dumps({'status':'PREFLIGHT_PASS','manifest_counts':manifest['deliveries'],
-      'unique_duplicate_conflict':'PASS','oracle_state_and_quarantine':'PASS','authority_revoke_vector':'PASS',
+      'unique_duplicate_conflict':'PASS','selected_retry_schedule':'PASS','oracle_state_and_quarantine':'PASS','authority_revoke_vector':'PASS',
       'isolated_copy_restore':'PASS','measurement_series':0,'fake_clock':False,'provider_requests':0},sort_keys=True))
 
 
@@ -209,7 +217,8 @@ def run(series_id,out):
                 input_value=event
                 if target not in first_attempt and category=='unique':
                     first_attempt[target]=started
-                    for delta,tag in ((5,'5s'),(30,'30s')):
+                    for delta in retries_for_target(target):
+                        tag=f'{delta}s'
                         retry={'kind':'delivery','category':'retry','target':target,'retry_after_s':delta,'command_id':f'd2-delivery-retry-{target:03d}-{tag}'}
                         heapq.heappush(actions,(max(0,(started-d2_start_ns)/1e9+delta),seq,retry));seq+=1;retries_added+=1
                 if 300 <= actual_offset < 360:
