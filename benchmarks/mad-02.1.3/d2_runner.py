@@ -296,7 +296,9 @@ def run(series_id,out):
           'runtime_gate':gate,'resource_monitor_observations':resource_samples,'provider_requests':0,'cold_path_status':'INCONCLUSIVE; local SQLite does not confirm Worker/DB cold path','limitations':{'provider_metrics':'not measured','physical_statement_counts':None,'candidate_verdict':'INCONCLUSIVE until full required repeat matrix and provider evidence'},
           'retry_outcomes':retry_completions}
         state.update({'status':result['status'],'result':result,'raw_sha256':raw_sha,'updated_utc':utc(),'updated_monotonic_ns':time.monotonic_ns()}); h.checkpoint(cp,state)
-        summary.write_text(json.dumps(result,indent=2,sort_keys=True)+'\n'); print(json.dumps(result,indent=2,sort_keys=True),flush=True)
+        summary.write_text(json.dumps(result,indent=2,sort_keys=True)+'\n')
+        try: print(json.dumps(result,indent=2,sort_keys=True),flush=True)
+        except BrokenPipeError: pass  # evidence and checkpoint are durable before console output
         return result
     except BaseException:
         state.update({'status':'INCONCLUSIVE','delivered':raw_sequence,'updated_utc':utc(),'updated_monotonic_ns':time.monotonic_ns()}); f.flush(); os.fsync(f.fileno()); h.checkpoint(cp,state); raise
