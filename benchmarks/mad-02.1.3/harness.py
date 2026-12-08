@@ -822,13 +822,20 @@ def timed_phase(adapter, journal, phase, commands, duration_s, workers, polls=()
                 pending.add(pool.submit(measured_call, adapter, journal, phase, len(commands)+poll_submitted,
                                         poll_command, None))
                 poll_submitted += 1
+            next_deadline = end
+            if submitted < len(commands):
+                next_deadline = min(next_deadline, phase_start + submitted / len(commands) * duration_s)
+            if poll_submitted < len(polls):
+                next_deadline = min(next_deadline, phase_start + polls[poll_submitted]["at_s"])
+            wait_s = min(0.05, max(0.0, next_deadline - time.monotonic()))
             if pending:
-                done, pending = wait(pending, timeout=0.05, return_when=FIRST_COMPLETED)
+                done, pending = wait(pending, timeout=wait_s, return_when=FIRST_COMPLETED)
                 for f in done:
                     ok, end_ns = f.result(); failures += not ok
                     all_finished_in_window &= end_ns <= start_ns + duration_s * 1_000_000_000
             else:
-                time.sleep(min(0.05, max(0, end-time.monotonic())))
+                if wait_s > 0:
+                    time.sleep(wait_s)
             if time.monotonic() >= end and (submitted < len(commands) or poll_submitted < len(polls)):
                 break
         while submitted == len(commands) and poll_submitted == len(polls) and time.monotonic() < end:
