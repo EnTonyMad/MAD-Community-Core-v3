@@ -39,6 +39,12 @@ Expected canonical state, observed state, and an independently restored copy all
 
 One complete series is evidence for this local emulation only. It is not an overall PASS: baseline plan requires 3/3 repeats, so r2 and r3 remain outstanding. Provider properties are unmeasured, and provider account-level access remains blocked. No provider requests were made.
 
+## Repetition 2, attempt 1
+
+Series `P-S-D1local-r2-20261208T1902Z` used the same trace and seed with repetition metadata 2. Live resource gate passed (3 CPUs, 8 GiB memory ceiling, 5,466,644,480 bytes free). Warm-up completed 600.000404 s (`19:02:27.055169Z`–`19:12:27.055577Z`); P-10x completed 300.011934 s (`19:12:27.061035Z`–`19:17:27.072979Z`) with 3,437 commands and six polls; P-30x ended after 30.004248 s (`19:17:27.073226Z`–`19:17:57.077478Z`) with 1,032/1,033 commands. There were zero operation failures or resource stops, but the command-count gate failed. Status is **INCONCLUSIVE**, not a complete repeat. Expected/actual/restored state hashes matched `3e2eaff1ec680eb77b8b9b44162eaa876bae0abb68811774180793c3cef3d308`; metadata and authority checks matched. Manifest SHA is `8e0f4a6c39c29997753e86823d391a0a33bfcbd3d36004d1ed5d24e932ad8b08`, trace SHA `a9038bcfb42a8c3fb479bb758ba3403289fd29c81cb81ab0f4665982148368ec`, raw CSV SHA `232fb72d34af1564f062382298fcf74877af9a3dba192665c1a69fe640d4f6d3`. The exact raw CSV is saved in the same owner-only Space Library and upload SHA/size were verified. The safe synthetic summary is `evidence/p-s-d1local-r2-attempt1-summary.json`.
+
+The next whole run is repetition 3 with a new ID; this incomplete r2 attempt is retained as INCONCLUSIVE and will not be stitched. A separate new-ID repetition-2 attempt is still needed for the required three complete runs.
+
 ## Measurement status and resume
 
 Full P/S duration is real 600 s warm-up plus 300 s 10× and 30 s 30× load, with both 10-probe batches. No accelerated clocks are used. The runner refuses a reused series ID; any interruption is INCONCLUSIVE and a later run starts a new complete ID.
