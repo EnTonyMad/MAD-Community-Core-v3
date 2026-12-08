@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Protocol D2 local SQLite emulator runner. Synthetic-only; no network access."""
 from __future__ import annotations
-import argparse, csv, hashlib, heapq, importlib.util, json, os, platform, random, resource, sqlite3, sys, time, statistics
+import argparse, csv, hashlib, heapq, importlib.util, json, os, platform, random, resource, sqlite3, sys, time, statistics, signal
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -41,6 +41,14 @@ def d2_semantics(adapter, events, conflict_event):
     return deliver, permission
 
 
+def planned_fault_retry_offsets():
+    offsets=[]
+    for target in range(95,100):
+        first=3*target
+        offsets.extend(first+delay for delay in retries_for_target(target))
+    return sorted(x for x in offsets if 300 <= x < 360)
+
+
 def retries_for_target(target):
     """Exactly the plan-selected five events receive two additional attempts."""
     return (5,30) if target in range(95,100) else ()
@@ -54,7 +62,7 @@ def preflight(out):
     if len(events)!=100 or len(manifest['read_actions'])!=100 or len(manifest['permission_actions'])!=20:
         raise RuntimeError('D2 manifest action count gate failed')
     retry_schedule={i:retries_for_target(i) for i in range(100) if retries_for_target(i)}
-    if retry_schedule!={i:(5,30) for i in range(95,100)} or sum(map(len,retry_schedule.values()))!=10:
+    if retry_schedule!={i:(5,30) for i in range(95,100)} or sum(map(len,retry_schedule.values()))!=10 or planned_fault_retry_offsets()!=[302,315,318,321,324,327]:
         raise RuntimeError('D2 selected-retry schedule gate failed')
     expected=[{**e} for e in events]
     work=Path(out)/'d2-preflight.sqlite'; work.parent.mkdir(parents=True,exist_ok=True)
@@ -80,7 +88,7 @@ def preflight(out):
         assert h.canonical_bytes(a.metadata_state())==h.canonical_bytes(expected_meta)
     finally: a.close()
     print(json.dumps({'status':'PREFLIGHT_PASS','manifest_counts':manifest['deliveries'],
-      'unique_duplicate_conflict':'PASS','selected_retry_schedule':'PASS','oracle_state_and_quarantine':'PASS','authority_revoke_vector':'PASS',
+      'unique_duplicate_conflict':'PASS','selected_retry_schedule':'PASS','planned_outage_retry_count':len(planned_fault_retry_offsets()),'oracle_state_and_quarantine':'PASS','authority_revoke_vector':'PASS',
       'isolated_copy_restore':'PASS','measurement_series':0,'fake_clock':False,'provider_requests':0},sort_keys=True))
 
 
@@ -129,6 +137,12 @@ def run(series_id,out):
     state={'baseline':h.BASELINE,'seed':h.SEED,'scenario':'D2','scale':'S','series_id':series_id,'manifest_sha256':manifest_sha,
       'trace_sha256':manifest['commands_sha256'],'runtime':adapter.label,'resource_gate':gate,'status':'PREPARED','provider_requests':0,
       'updated_utc':utc(),'updated_monotonic_ns':time.monotonic_ns()}; h.checkpoint(cp,state)
+    def mark_interrupted(signum, frame):
+        state.update({'status':'INCONCLUSIVE','stop_reason':'SIGINT; continuous phase must restart with a new series ID','updated_utc':utc(),'updated_monotonic_ns':time.monotonic_ns()})
+        try: f.flush(); os.fsync(f.fileno())
+        finally: h.checkpoint(cp,state)
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGINT,mark_interrupted)
     # Raw row writer is shared by cold probes, warm-up, warm probe, and D2 window.
     def write_row(phase,seq,cid,op,key,input_value,planned,start_ns,startutc,offset,outcome,expected_fault,result,delta):
         end_ns=time.monotonic_ns(); writer.writerow({'baseline':h.BASELINE,'seed':h.SEED,'scenario':'D2','scale':'S','series_id':series_id,'runtime':adapter.label,'phase':phase,
@@ -223,6 +237,7 @@ def run(series_id,out):
                         heapq.heappush(actions,(max(0,(started-d2_start_ns)/1e9+delta),seq,retry));seq+=1;retries_added+=1
                 if 300 <= actual_offset < 360:
                     outcome='expected_simulated_db_error'; expected_fault=True; error_count+=1
+                    if category=='retry': retry_completions.append({'command_id':action['command_id'],'target':target,'retry_after_s':action['retry_after_s'],'actual_offset_s':actual_offset,'outcome':outcome})
                 else:
                     result=apply_delivery(event)
                     if category=='unique' and result!='inserted': unexpected+=1; outcome='unexpected_'+result
@@ -231,7 +246,7 @@ def run(series_id,out):
                     elif category=='retry':
                         if result not in ('duplicate','inserted'): unexpected+=1; outcome='unexpected_'+result
                         retry_completions.append({'command_id':action['command_id'],'target':target,'retry_after_s':action['retry_after_s'],'actual_offset_s':actual_offset,'outcome':result})
-                    delivery_outcomes.append({'command_id':action['command_id'],'category':category,'actual_offset_s':actual_offset,'outcome':outcome if expected_fault else result,'expected_fault':expected_fault})
+                delivery_outcomes.append({'command_id':action['command_id'],'category':category,'actual_offset_s':actual_offset,'outcome':outcome if expected_fault else result,'expected_fault':expected_fault})
             elif kind=='read':
                 result=adapter.get(f"d2-events/d2-event-{target:03d}"); expected_event=events[target]
                 if result==expected_event: read_ok+=1
