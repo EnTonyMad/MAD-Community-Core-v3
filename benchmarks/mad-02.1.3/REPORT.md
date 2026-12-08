@@ -1,82 +1,48 @@
-# MAD-02.1.3 synthetic benchmark · interim evidence
+# MAD-02.1.3 · dispatcher checkpoint
 
-**State:** harness prepared; functional smoke checks completed; no performance measurement series run. Overall comparison: **INCONCLUSIVE**. This report is pinned to repository baseline `ca8959c112b356a60b83f644268b470789654e09`.
+Checkpoint recorded at `2026-12-08T13:53:07Z`; monotonic clock `1316139447664 ns`. This continues Draft PR #30 on the existing branch. No measurement series had started at this checkpoint.
 
-## Gate and scope
+## Provenance and gate
 
-Owner authorization to begin MAD-02.1.3 was supplied in the task instruction. The accepted plan's pre-run gates remain controlling. Dot's separate provider preflight and verifiable statement that the harness passed, isolation is proven, Free plan/quota remaining are confirmed, and billing risk is excluded have not been provided in this session. Accordingly there were **zero provider requests**, no provider account connection, no provisioned resources, and no cloud measurement series. No changes to protocol, WBS, product, CI/workflows, Dev/Production, MAD 2.2 or MAD 2.2 evidence were made.
+* Baseline: `ca8959c112b356a60b83f644268b470789654e09`.
+* Previous reviewed PR HEAD: `6e07646ae84b930f41e55d5f0b6ec3ae423d503a`.
+* Provider preflight: user reports public Cloud preflight complete. Account-level provider gate is explicitly not passed; external provider runs and provisioning remain prohibited.
+* Provider requests: 0. No provider DSN or account was accessed.
+* No protocol, WBS, CI, product, Dev/Production, MAD 2.2 or MAD-02.1.4 changes.
 
-The exact SHA was checked out detached. Documents read at that baseline: `AGENTS.md`, `docs/roles/Data-Core.md`, `docs/roles/QA-DevOps.md`, `docs/MAD-02.1.3-BENCHMARK-PLAN.md`, `docs/MAD-02.1.1-ACCESS-PATTERNS.md`, `docs/MAD-02.1.2-INFRASTRUCTURE-LIMITS.md`, `PRODUCT.md`, `CONSTITUTION.md`, `DATA_MODEL.md`, and `docs/INDEPENDENCE_REVIEW.md`.
+## Why no series is active
 
-## Environment and provenance
+Dot's review identified missing runner, adapter result comparison, and incorrect local recovery/runtime claims. The corrections are now implemented, and the latest functional run completed. I have not started P/S yet: before doing so I am saving this reviewed code checkpoint and safe evidence in PR #30, then I will perform the runner's live resource/runtime gate. This prevents starting a 15 min 30 sec uninterrupted window on uncommitted code or without its resource guard.
 
-| Item | Observed value |
-|---|---|
-| Cloud environment | Selected Codex Cloud environment, ID ending `...a8be`; status running/connected at 2026-12-08T13:33:33Z |
-| Repository HEAD before work | `ca8959c112b356a60b83f644268b470789654e09` |
-| Python | 3.12.14 |
-| Node | v24.22.3 |
-| Docker CLI/daemon | Present and responding |
-| SQLite | Python stdlib sqlite3 available |
-| PostgreSQL client/driver | `psql`, psycopg and psycopg2 unavailable |
-| Monotonic timestamp at observation | 142415783919 ns |
-| Network | Cloud environment reported unrestricted; harness provider-network mode is disabled by default |
+The next bounded action is to execute the complete P/S series on each local runtime in the plan's order, only if the runner's resource gate passes. Each is 10 minutes real warm-up, 10-read cold probe, 10-read warm probe, 5 minutes at the protocol's 10× phase, and 30 seconds at its 30× phase. The runner has no accelerated clock. It currently implements P/S only; it does not claim N/D1/D2/D3/D4 series support yet. No long-window series is to be joined after interruption.
 
-A Docker pull of `postgres:17-alpine` was attempted solely for local PostgreSQL functional support. The pull did not complete during the available command session and was interrupted; no container was created or left running. No vendor endpoint or account was contacted. Thus Neon-as-PostgreSQL functional checks remain **INCONCLUSIVE** in this session. This image fetch is not a provider benchmark and makes no claim about Neon.
+## Runtime inventory
 
-The runtime supports local short commands, but no documented guarantee was found for a single uninterrupted 24 h command surviving runner/session detachment. Therefore no N series (24 h plus separate 30 min warm interval) was started. The protocol's 336 h contour limit is not evidence that an individual 24 h process is restart-safe. Do not compress, fake-time, or join intervals.
-
-## Harness gate and functional checks
-
-`harness.py` creates fixtures from seed `21011`, anchor `2026-12-01T00:00:00Z`, with the plan's record counts for S/M/L. It creates a separate oracle from fixture rows/rules, not adapter output. The local adapter labels explicitly distinguish D1 emulation and Turso-compatible runtime. Network-provider calls are absent from all code paths.
-
-At 2026-12-08T13:33:33Z, monotonic start `142415783919 ns`, functional checks completed after `352210531 ns` (reported harness duration; wall time rounded to subsecond). Functional outcomes:
-
-| Check | Outcome |
-|---|---|
-| S/M/L fixture determinism and declared match counts | PASS, smoke only |
-| Independent oracle: canonical match count, unknown result preservation, known counts, dedupe/conflict, provenance, fixed authority/revocation vector | PASS, smoke only |
-| `D1_LOCAL_EMULATION` SQLite put/read/snapshot call | PASS, functional only; not D1 or performance evidence |
-| `TURSO_LOCAL_LIBSQL_COMPAT` SQLite-compatible put/read/snapshot call | PASS, functional only; not Turso or performance evidence |
-| Neon PostgreSQL runtime | INCONCLUSIVE, runtime/driver unavailable |
-| Harness timing series | 0 |
-| Provider requests / accounts / resources | 0 / 0 / 0 |
-
-Fixture whole-object SHA-256 values:
-
-| Scale | SHA-256 |
-|---|---|
-| S | `fc776b25bdf46f322964470335220889a3cb9594029a1685e90843d34b3bfb8c` |
-| M | `59fccbc3192a5f909febd2d13f22d20058b445731aa5b3f09b8faa684525662c` |
-| L | `7692454110e73f93985181b88bbef17c1e7b0c7da2fdc6e5e7930eb9452059d0` |
-
-Functional tests are not series repeats and do not count toward the 3 repeats/scenario/scale/candidate/contour.
-
-## Matrix at interim handoff
-
-| Candidate/runtime | Local functional | Local measurements | Provider contour |
+| Runtime | Actual engine | Status | Interpretation boundary |
 |---|---|---|---|
-| D1 / SQLite emulation | PASS smoke; emulation label required | INCONCLUSIVE, no series | INCONCLUSIVE, Dot gate not present |
-| Turso / libSQL-compatible runtime | PASS smoke; compatible-runtime label required | INCONCLUSIVE, no series | INCONCLUSIVE, Dot gate not present |
-| Neon / PostgreSQL | INCONCLUSIVE, PostgreSQL runtime unavailable | INCONCLUSIVE, no series | INCONCLUSIVE, Dot gate not present |
-| Overall protocol | **INCONCLUSIVE** | No scenario PASS/FAIL claims | No provider evidence |
+| D1 candidate | Python SQLite | available; smoke passed | D1 local emulation only, no Worker or D1 characteristics |
+| Turso candidate | embedded libSQL via `@libsql/client` `file:` | available; smoke passed | local libSQL only, not Turso Cloud |
+| Neon candidate | PostgreSQL 17 Docker image | available; smoke passed | local PostgreSQL only, not Neon |
 
-This is a runtime/harness smoke matrix, not the plan's 54-series-per-candidate result matrix. No accepted series, counts, windows, budgets, or verdict thresholds have been changed.
+PostgreSQL container `mad213-postgres-gate` was restarted with loopback-only port 55432, 1 CPU, 1 GiB RAM/swap, and 128 PID limit; `pg_isready` passed. Its password is synthetic and transient in the Cloud container; no DSN is stored in repository files. Python driver `psycopg[binary]==3.2.9` is installed under `/tmp/mad213-python-deps`. Embedded libSQL client `@libsql/client@0.15.15` is installed under `/tmp/mad213-libsql`. These are local runtime dependencies, not project dependencies.
 
-## Raw measurements
+Cloud resource observation: 3 CPU affinity, cgroup RAM 8 GiB, and 5,520,846,848 bytes free at the initial gate observation. The runner requires ≤4 CPUs, ≤8 GiB memory, ≥256 MiB free reserve, checks a 10 GiB scratch ceiling, and limits its process address space to 8 GiB. The PostgreSQL container has separate enforced limits. A P run has not yet produced a live gate result.
 
-There are no performance raw measurements: no series was started. The only timing datum is the functional smoke command duration above; it must not be presented as latency, throughput, resource, recovery, or provider data.
+## Functional evidence
 
-## Resume and evidence preservation
+Latest functional invocation completed with exit 0; reported elapsed time `2,697,483,976 ns` (functional checks only). S/M/L deterministic generator/oracle checks passed. On each of the three local adapters, S input loaded as 3,966 canonical rows including one explicit smoke write. A duplicate delivery remained one row. A real isolated copy was made and restored; a deliberate extra corruption row changed the state hash; recovery from the confirmed copy restored it; 20 synthetic replay events then matched the independent oracle. Provenance, unknowns, conflict quarantine and fixed permission/revocation vector were preserved across restore.
 
-1. Confirm the checkout baseline and current harness/report checksums before continuing.
-2. Run the functional command from the README; require the local gate and integrity checks to pass.
-3. Continue only the next complete protocol series in the same live session or another verified session. Record a new UTC start/end, monotonic start/end, baseline, runtime/version, series ID, scale and counters before each series. If a continuous window is interrupted, mark that ID INCONCLUSIVE; any retry gets a new ID and a complete window.
-4. Do not start provider measurement until Dot's separate gate statement is verifiable. Do not connect accounts or create cloud resources here.
-5. Save safe synthetic evidence atomically before and after each allowed series; include SHA-256. Never export raw logs, credentials, internal service paths, or nonsynthetic records to public GitHub.
+Common full recovery state SHA-256: `5e97ed6c1509c5a6e0d981dcf1073fa2f8d795d01c0dc7c6b582190145474145`. Common conflict/authority metadata SHA-256: `1243cc1bd5ab2fc78dfddf441e0609a6f8179966d104cae599dca379b007407b`. Generator fixture aggregate hashes: S `fc776b25bdf46f322964470335220889a3cb9594029a1685e90843d34b3bfb8c`; M `59fccbc3192a5f909febd2d13f22d20058b445731aa5b3f09b8faa684525662c`; L `7692454110e73f93985181b88bbef17c1e7b0c7da2fdc6e5e7930eb9452059d0`.
 
-Current files are in the exact-baseline workspace under `benchmarks/mad-02.1.3/`; the smoke fixture files were generated in `/tmp/mad213-fixtures` and are disposable synthetic outputs. No long-running benchmark process is active. Docker daemon remains available; no harness/runtime container is running.
+## Series matrix at checkpoint
 
-## Limitations
+| Candidate / contour | P/S full series | Other measurement series | Status |
+|---|---:|---:|---|
+| D1 local SQLite emulation | 0 | 0 | no performance result |
+| Embedded libSQL local | 0 | 0 | no Turso result |
+| PostgreSQL 17 local | 0 | 0 | no Neon result |
+| Cloud providers | 0 | 0 | gated / prohibited |
 
-The functional oracle's authority vector is a fixed synthetic check, not a complete implementation of every product authorization role. Local emulators cannot substantiate vendor CPU, cold starts, network latency, provider quotas, prices, cloud backup semantics, or availability. No stack is selected and FG-01–FG-07 remain open. MAD-02.1.4 has not begun.
+No raw performance logs exist yet. Planned raw log/checkpoints will be written to private `/tmp/mad213-private` on the Cloud environment; no closed long-lived artifact store is configured in this session. Safe synthetic evidence is stored in this PR scope. The Cloud temp location's survival after environment replacement is not guaranteed; if a replacement happens, the run must be considered interrupted/INCONCLUSIVE unless the raw evidence was verified elsewhere.
+
+The result is not PASS. It is a harness/runtime functional checkpoint only; cold Worker/cloud behavior, provider quotas, billing, cloud latency/CPU/bytes, and protocol acceptance remain INCONCLUSIVE. No stack is selected; FG-01–FG-07 remain open.
