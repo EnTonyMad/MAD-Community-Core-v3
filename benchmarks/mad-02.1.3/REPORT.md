@@ -1,3 +1,19 @@
+# MAD-02.1.3 · protocol correction checkpoint (2026-12-08)
+
+## Repetition-profile audit and current status
+
+The accepted plan requires uniform input traces for P repetitions 1 and 2, and a separate repetition-3 trace where 80% of reads target 20% of objects. The previous file `evidence/p-s-d1local-r3-summary.json` and its raw CSV remain unchanged as factual records of a completed uniform control run. That run is **NON-PROTOCOL CONTROL**; its metadata label `repetition=3` does not establish the required skew. Its raw SHA-256 remains `b0eaef9487de382ccd5633d6f8092af5b164c82e1a3050ac77d6f3eff8888b46`. The old claim that the three windows were 3/3 is superseded.
+
+The valid local uniform P/S runs are r1 and corrected r2c: 2/2 for the uniform input profile. The protocol skew repetition is still outstanding until a full new P/S run completes with the committed skew manifest. No uniform run is being replayed.
+
+The deterministic r3 manifest is `evidence/p-s-trace-manifest-r3-skew.json`, SHA-256 `f4d818f2fcb5e5a481f9d96091df6b5ea235af12d97d7f9e18bae9f1b5d3296d`. It fixes 4,030 read commands, 3,224 reads (80%) over 60 objects (20% of 300), and 806 reads over the remaining 240 objects; construction checks the distribution before returning the trace. The 202 doubled payload p95 packets are selected by the same seed-rank rule and recorded separately; uniform and skew percentile groups must not be pooled. Non-read classifications, six polls, nested A classification, probes, and protocol timing remain fixed.
+
+## Runner version comparison
+
+Historical uniform runs r1, r2 attempts, old r3, and corrected r2c used the same Python SQLite runtime: Python 3.12.14, SQLite 3.53.1, sqlite3 module 2.6.0, Linux 6.18.64 x86_64/glibc 2.41. r1/r2/old-r3 used the pre-fix runner source at `aa3cb45cc054cd79d327f43f354713971d5733f1`; corrected r2c used `7176d5bdb784a94f54a94375d59380a750f76e07` with scheduler `deadline-aware-next-due-v1`. The change bounds waits by the next command/poll deadline. It corrected the final-slot delivery: r2 attempts had 1,032/1,033 P-30x commands; r2c delivered 1,033/1,033. This is a scheduling correction, not an adapter/runtime change and not a protocol change. The pending skew run must report its own committed runner SHA and runtime versions; no latency effect is inferred from the historical comparison because its trace profile differs.
+
+A D2/S deterministic manifest and schedule builder are present in the current harness, with 100 unique deliveries, 10 duplicates, one conflict, 10 retry deliveries (5 selected keys × 2), 100 result reads, 20 permission checks, a local SQLite fault window at minutes 5–6, and a 1,200-second real window. D2 has not been launched: this revision does not yet have a complete D2 measurement runner or measurement-specific oracle gate. It remains unmeasured and INCONCLUSIVE; do not treat trace construction as a D2 series.
+
 # MAD-02.1.3 · P/S run checkpoint
 
 Checkpoint time: `2026-12-08T14:20:34Z`; monotonic clock `2963032835240 ns`. This continues branch `benchmark/mad-02.1.3-harness` and Draft PR #30 from checkpoint `3222ba1a7d771c3a7fdd9644835d46a0db363584`.

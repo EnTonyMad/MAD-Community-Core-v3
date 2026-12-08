@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import collections
 import hashlib
 import json
 import os
@@ -38,6 +39,14 @@ def canonical_bytes(rows):
 
 def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def runner_commit():
+    root = Path(__file__).resolve().parents[2]
+    try:
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
 
 
 def build_fixture(scale: str):
@@ -106,16 +115,26 @@ def authority_rules():
     }
 
 
-def build_p_trace():
-    """One deterministic interactive trace for every backend, series ID and repetition 1."""
+def build_p_trace(repetition=1):
+    """Deterministic P trace; repetition 3 uses the plan's 80/20 object skew."""
+    if repetition not in (1, 2, 3): raise ValueError("P repetition must be 1, 2, or 3")
     rng = random.Random(SEED)
     nested_indexes = set(rng.sample(range(4030), 1229))
     p95_indexes = set(sorted(range(4030), key=lambda i: hashlib.sha256(f"{SEED}:p95:{i}".encode()).digest())[:202])
+    hot_objects = []
+    if repetition == 3:
+        hot_objects = sorted(range(300), key=lambda i: hashlib.sha256(f"{SEED}:r3-hot-object:{i}".encode()).digest())[:60]
+        cold_objects = sorted(set(range(300)) - set(hot_objects))
+        read_object_indexes = [hot_objects[i % len(hot_objects)] for i in range(3224)]
+        read_object_indexes += [cold_objects[i % len(cold_objects)] for i in range(806)]
+        random.Random(SEED + 303).shuffle(read_object_indexes)
+    else:
+        read_object_indexes = [i % 300 for i in range(4030)]
     phases = {"10x": [], "30x": []}
     for i in range(4030):
         phase = "10x" if i < 3100 else "30x"
         op = "RA" if i in nested_indexes else "R"
-        phases[phase].append({"op": op, "key": f"matches/synthetic-match-{i % 300:06d}",
+        phases[phase].append({"op": op, "key": f"matches/synthetic-match-{read_object_indexes[i]:06d}",
                               "command_id": f"trace-r-{i:05d}", "payload_multiplier": 2 if i in p95_indexes else 1,
                               "input_kind": "match-read", "p95_packet": i in p95_indexes})
     w10 = (184 * 3100) // 4030
@@ -140,9 +159,32 @@ def build_p_trace():
               "U": sum(x["op"] == "U" for phase in phases.values() for x in phase),
               "A": sum(x["op"] == "RA" for phase in phases.values() for x in phase)}
     unique = {phase: len(commands) for phase, commands in phases.items()}
-    manifest = {"baseline": BASELINE, "seed": SEED, "scenario": "P", "scale": "S", "repetition": 1,
+    read_counts = collections.Counter(x["key"] for group in phases.values() for x in group if x["op"] in ("R", "RA"))
+    hot_keys = {f"matches/synthetic-match-{i:06d}" for i in hot_objects}
+    if repetition == 3:
+        hot_reads = sum(read_counts[k] for k in hot_keys)
+        read_profile = {"profile": "skew-80pct-20pct-objects", "read_commands": 4030,
+            "hot_object_count": len(hot_keys), "hot_object_share": 0.20,
+            "hot_read_commands": hot_reads, "hot_read_share": hot_reads / 4030,
+            "cold_object_count": 240, "cold_read_commands": 806,
+            "hot_object_indices": sorted(hot_objects),
+            "hot_object_counts_min": min(read_counts[k] for k in hot_keys),
+            "hot_object_counts_max": max(read_counts[k] for k in hot_keys),
+            "cold_object_counts_min": min(v for k, v in read_counts.items() if k not in hot_keys),
+            "cold_object_counts_max": max(v for k, v in read_counts.items() if k not in hot_keys)}
+        if len(read_counts) != 300 or hot_reads != 3224 or len(hot_keys & set(read_counts)) != 60:
+            raise AssertionError("P/S repetition-3 skew distribution mismatch")
+    else:
+        read_profile = {"profile": "uniform", "read_commands": 4030, "object_count": 300,
+            "min_reads_per_object": min(read_counts.values()), "max_reads_per_object": max(read_counts.values()),
+            "hot_read_share": None}
+        if len(read_counts) != 300 or max(read_counts.values()) - min(read_counts.values()) > 1:
+            raise AssertionError("P/S uniform distribution mismatch")
+    trace_repetition = 3 if repetition == 3 else 1
+    manifest = {"baseline": BASELINE, "seed": SEED, "scenario": "P", "scale": "S", "repetition": trace_repetition,
                 "trace_version": 1, "classifications": expected, "actual_classifications": counts,
                 "unique_interactive_commands": sum(unique.values()), "unique_by_speed_phase": unique,
+                "read_profile": read_profile,
                 "nested_aggregations": 1229, "polls": polls, "p95_packet_count": len(p95_indexes),
                 "p95_payload_multiplier": 2, "p95_selection_rule": "lowest SHA-256 ranks of seed:index; ceil(5% of 4030 R commands)=202",
                 "runtime_adapter_independent": True,
@@ -151,6 +193,46 @@ def build_p_trace():
     if counts != expected or unique["10x"] != 3100 + w10 + u10 or unique["30x"] != 930 + (184-w10) + (256-u10):
         raise AssertionError("P trace failed fixed protocol counts")
     return phases, polls, manifest
+
+
+def build_d2_trace():
+    """Deterministic D2 deliveries; retries are scheduled from each first actual attempt."""
+    events = [{"id": f"d2-event-{i:03d}", "_collection": "d2-events", "kind": "synthetic-d2-event",
+        "sequence": i, "payload": f"d2-payload-{SEED}-{i:03d}", "idempotency_key": f"d2-key-{i:03d}",
+        "provenance": ["synthetic-d2-fixture"]} for i in range(100)]
+    unique = [{"kind": "delivery", "category": "unique", "target": i, "offset_s": 3*i,
+        "command_id": f"d2-delivery-unique-{i:03d}"} for i in range(100)]
+    duplicates = [{"kind": "delivery", "category": "duplicate", "target": i, "offset_s": 120+3*i,
+        "command_id": f"d2-delivery-duplicate-{i:03d}"} for i in range(10)]
+    conflict = [{"kind": "delivery", "category": "conflict", "target": 0, "offset_s": 240,
+        "command_id": "d2-delivery-conflict-000"}]
+    reads = [{"kind": "read", "target": i, "offset_s": 360+3*i,
+        "command_id": f"d2-result-read-{i:03d}"} for i in range(100)]
+    roles = ("public", "internal", "moderator", "technical", "revoked")
+    permissions = [{"kind": "permission", "role": roles[i % len(roles)], "offset_s": 900+5*i,
+        "command_id": f"d2-permission-check-{i:03d}"} for i in range(20)]
+    retries = [{"target": i, "offsets_after_first_s": [5, 30],
+        "command_ids": [f"d2-delivery-retry-{i:03d}-5s", f"d2-delivery-retry-{i:03d}-30s"]}
+        for i in range(95, 100)]
+    conflict_event = dict(events[0], payload=f"conflicting-payload-{SEED}-d2-event-000", conflict_version=2)
+    manifest = {"baseline": BASELINE, "seed": SEED, "scenario": "D2", "scale": "S", "repetition": 1,
+        "duration_s": 1200, "events_sha256": sha(canonical_bytes(events)),
+        "deliveries": {"unique": 100, "duplicates": 10, "conflicts": 1, "additional_retries": 10, "total": 121},
+        "fault_window_s": {"start_inclusive": 300, "end_exclusive": 360, "mode": "local SQLite operation fault injector"},
+        "retry_policy": {"selected_event_indexes": list(range(95, 100)), "offsets_after_first_actual_attempt_s": [5, 30]},
+        "conflict_input_sha256": sha(canonical_bytes(conflict_event)),
+        "result_reads": {"count": 100, "first_offset_s": 360, "step_s": 3},
+        "permission_checks": {"count": 20, "first_offset_s": 900, "step_s": 5, "role_cycle": list(roles)},
+        "initial_delivery_schedule": {"first_offset_s": 0, "step_s": 3, "last_offset_s": 297},
+        "duplicate_schedule": {"first_offset_s": 120, "step_s": 3}, "conflict_offset_s": 240,
+        "unique_actions": unique, "duplicate_actions": duplicates, "conflict_actions": conflict,
+        "read_actions": reads, "permission_actions": permissions,
+        "commands_sha256": sha(canonical_bytes({"events": events, "unique": unique, "duplicates": duplicates,
+            "conflict": conflict, "conflict_event": conflict_event, "retries": retries, "reads": reads,
+            "permissions": permissions, "fault_window_s": [300, 360], "duration_s": 1200}))}
+    if len(unique)+len(duplicates)+len(conflict)+sum(len(x["command_ids"]) for x in retries) != 121 or len(reads) != 100 or len(permissions) != 20:
+        raise AssertionError("D2 fixed protocol counts mismatch")
+    return events, conflict_event, manifest
 
 
 class SQLiteAdapter:
@@ -274,7 +356,7 @@ class LibSQLLocalAdapter:
         self.proc = subprocess.Popen(["node", str(self.driver), self.path, str(module)],
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, text=True, bufsize=1)
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.operation_lock = threading.RLock()
         self.statement_count = 0
         self.call("init", None)
@@ -660,7 +742,7 @@ class SeriesJournal:
             "start_utc", "end_utc", "start_monotonic_ns", "end_monotonic_ns", "latency_ns", "status", "result_digest",
             "instrumented_adapter_statement_count", "provider_requests"])
         self.writer.writeheader()
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.counts = {"R": 0, "W": 0, "U": 0, "A": 0, "errors": 0, "completed": 0}
         self.resource_exceeded = False
         self.counts_by_phase = {}
@@ -670,6 +752,7 @@ class SeriesJournal:
         self.raw_rows = 0
         self.uninstrumented_count = 0
         self.checkpoint_data = checkpoint_data
+        self.resource_observations = []
         self.start_utc = datetime.now(timezone.utc).isoformat()
         self.start_mono = time.monotonic_ns()
 
@@ -717,12 +800,22 @@ class SeriesJournal:
     def save(self, status):
         checkpoint(self.checkpoint_path, {**self.checkpoint_data, "series_id": self.series_id,
             "runtime": self.runtime, "status": status, "counts": self.counts,
+            "resource_observations": self.resource_observations,
             "updated_utc": datetime.now(timezone.utc).isoformat(),
             "updated_monotonic_ns": time.monotonic_ns(), "raw_sha256_so_far": sha(self.raw_path.read_bytes())})
 
     def finish(self, status):
         self.save(status)
         self.raw.close()
+
+    def observe_resources(self):
+        snapshot = local_resource_snapshot(self.raw_path.parent.parent)
+        with self.lock:
+            self.resource_observations.append(snapshot)
+            if not snapshot["pass"]: self.resource_exceeded = True
+            self.raw.flush(); os.fsync(self.raw.fileno())
+            self.save("IN_PROGRESS")
+        return snapshot["pass"]
 
 
 def measured_call(adapter, journal, phase, sequence, command, virtual_session):
@@ -807,8 +900,17 @@ def timed_phase(adapter, journal, phase, commands, duration_s, workers, polls=()
     submitted = 0
     poll_submitted = 0
     all_finished_in_window = True
+    next_resource_check = [phase_start + 60]
+
+    def monitor_resources_if_due():
+        now = time.monotonic()
+        if now >= next_resource_check[0]:
+            journal.observe_resources()
+            next_resource_check[0] = now + 60
+
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="mad213-session") as pool:
-        while time.monotonic() < end and (submitted < len(commands) or poll_submitted < len(polls)):
+        while time.monotonic() < end and not journal.resource_exceeded and (submitted < len(commands) or poll_submitted < len(polls)):
+            monitor_resources_if_due()
             elapsed = time.monotonic() - phase_start
             due = min(len(commands)-1, int(elapsed / duration_s * len(commands)))
             while submitted <= due and submitted < len(commands):
@@ -838,7 +940,8 @@ def timed_phase(adapter, journal, phase, commands, duration_s, workers, polls=()
                     time.sleep(wait_s)
             if time.monotonic() >= end and (submitted < len(commands) or poll_submitted < len(polls)):
                 break
-        while submitted == len(commands) and poll_submitted == len(polls) and time.monotonic() < end:
+        while submitted == len(commands) and poll_submitted == len(polls) and time.monotonic() < end and not journal.resource_exceeded:
+            monitor_resources_if_due()
             if pending:
                 done, pending = wait(pending, timeout=min(0.05, max(0, end-time.monotonic())), return_when=FIRST_COMPLETED)
                 for f in done:
@@ -913,6 +1016,26 @@ def resource_gate(outdir):
     return gate
 
 
+def local_resource_snapshot(outdir):
+    outdir = Path(outdir)
+    usage = shutil.disk_usage(outdir)
+    scratch = sum(p.stat().st_size for p in outdir.rglob("*") if p.is_file())
+    peak_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
+    current_memory = None
+    for path in ("/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory/memory.usage_in_bytes"):
+        try:
+            value = Path(path).read_text().strip()
+            if value.isdigit(): current_memory = int(value); break
+        except OSError:
+            pass
+    passed = (usage.free >= 256 * 1024**2 and scratch <= 10 * 1024**3
+              and peak_rss <= 8 * 1024**3
+              and (current_memory is None or current_memory <= 8 * 1024**3))
+    return {"utc": datetime.now(timezone.utc).isoformat(), "monotonic_ns": time.monotonic_ns(),
+        "free_disk_bytes": usage.free, "scratch_bytes": scratch, "peak_rss_bytes": peak_rss,
+        "current_cgroup_memory_bytes": current_memory, "pass": passed}
+
+
 def run_p(scale, adapter_name, series_id, outdir, repetition):
     if scale != "S": raise RuntimeError("runner currently accepts only protocol P/S")
     if repetition not in (1, 2, 3): raise RuntimeError("protocol P/S requires repetition 1, 2, or 3")
@@ -931,8 +1054,9 @@ def run_p(scale, adapter_name, series_id, outdir, repetition):
     except (ImportError, OSError, ValueError):
         raise RuntimeError("could not enforce 8 GiB runner limit; no series started")
 
-    phases, polls, trace_manifest = build_p_trace()
-    manifest_path = Path(__file__).parent / "evidence" / "p-s-trace-manifest.json"
+    phases, polls, trace_manifest = build_p_trace(repetition)
+    manifest_name = "p-s-trace-manifest-r3-skew.json" if repetition == 3 else "p-s-trace-manifest.json"
+    manifest_path = Path(__file__).parent / "evidence" / manifest_name
     manifest_bytes = manifest_path.read_bytes()
     committed_manifest = json.loads(manifest_bytes)
     if committed_manifest != trace_manifest:
@@ -955,7 +1079,8 @@ def run_p(scale, adapter_name, series_id, outdir, repetition):
             "warmup_seconds": 600, "warmup_classifications": {"R": 90, "A": 30, "unique_commands": 90},
             "p10x_seconds": 300, "p30x_seconds": 30, "classifications": trace_manifest["classifications"],
             "unique_interactive_commands": trace_manifest["unique_interactive_commands"], "polls": polls,
-            "p95_packet_count": trace_manifest["p95_packet_count"], "p95_payload_multiplier": 2, "virtual_sessions": 50}}
+            "p95_packet_count": trace_manifest["p95_packet_count"], "p95_payload_multiplier": 2, "virtual_sessions": 50,
+            "read_profile": trace_manifest["read_profile"]}}
     journal = SeriesJournal(series_id, adapter.label, raw_path, checkpoint_path, info)
     journal.save("PREPARED")
     process_cpu_start = time.process_time()
@@ -979,7 +1104,8 @@ def run_p(scale, adapter_name, series_id, outdir, repetition):
             measured_call(adapter, journal, "warm-probe", seq, command, seq)
         required_probe = {"list": 2, "card": 2, "profile": 2, "aggregate": 2, "permission": 2}
         probe_ok = journal.probe_counts.get("cold-probe") == required_probe and journal.probe_counts.get("warm-probe") == required_probe
-        warm_ok = warm_result["complete"] and {k: warm_counts.get(k, 0) for k in ("R", "A", "unique_commands")} == {"R": 90, "A": 30, "unique_commands": 90}
+        warm_ok = (warm_result["complete"] and not journal.resource_exceeded
+            and {k: warm_counts.get(k, 0) for k in ("R", "A", "unique_commands")} == {"R": 90, "A": 30, "unique_commands": 90})
         if not probe_ok or not warm_ok or journal.counts["errors"]:
             result = {"status": "INCONCLUSIVE", "reason": "preload_probe_or_real_warmup_gate_failed",
                 "probe_counts": journal.probe_counts, "warmup": warm_result, "warmup_classifications": warm_counts,
@@ -1025,6 +1151,8 @@ def run_p(scale, adapter_name, series_id, outdir, repetition):
         raw_sha = sha(raw_path.read_bytes())
         result = {"status": "SERIES_COMPLETE" if counts_ok else "INCONCLUSIVE", "series_id": series_id,
             "runtime": adapter.label, "baseline": BASELINE, "seed": SEED, "scale": "S", "scenario": "P", "repetition": repetition,
+            "runner_commit": runner_commit(), "scheduler_version": "deadline-aware-next-due-v1",
+            "python": platform.python_version(), "sqlite_runtime": sqlite3.sqlite_version, "sqlite_module": sqlite3.version,
             "reproduction_command": ["python3", "benchmarks/mad-02.1.3/harness.py", "run-p", "--scale", "S",
                 "--adapter", adapter_name, "--series-id", series_id, "--repetition", str(repetition), "--out", str(outdir)],
             "trace_sha256": trace_manifest["commands_sha256"], "trace_manifest_sha256": manifest_sha,
@@ -1033,10 +1161,12 @@ def run_p(scale, adapter_name, series_id, outdir, repetition):
             "warmup": warm_result, "P_10x": phase10, "P_30x": phase30, "probe_counts": journal.probe_counts,
             "classifications": p_counts, "unique_interactive_commands": p_unique, "poll_counts": journal.poll_counts,
             "p95_packet_count": trace_manifest["p95_packet_count"], "p95_payload_multiplier": 2,
+            "read_profile": trace_manifest["read_profile"],
             "cold_path_status": "INCONCLUSIVE; local SQLite first access is not a confirmed Worker/DB cold state",
             "latency_percentiles": percentile_rows(raw_path), "expected_state_sha256": expected_hash,
             "actual_state_sha256": actual_hash, "restored_state_sha256": restored_hash, "metadata_match": metadata_ok,
             "instrumented_adapter_statement_counters": journal.counts_by_phase,
+            "resource_monitor_observations": journal.resource_observations,
             "uninstrumented_measurements": journal.uninstrumented_count, "provider_requests": 0,
             "raw_evidence_id": raw_path.name, "raw_sha256": raw_sha,
             "limitations": {"cloud_cold_path": "INCONCLUSIVE", "rows_scanned": None, "network_bytes": None,
@@ -1044,7 +1174,7 @@ def run_p(scale, adapter_name, series_id, outdir, repetition):
                 "candidate_verdict": "INCONCLUSIVE until all required repeats and series pass"},
             "runner_cpu_seconds": time.process_time()-process_cpu_start,
             "runner_peak_rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss*1024,
-            "runtime_gate": gate, "python": platform.python_version(), "platform": platform.platform(),
+            "runtime_gate": gate, "platform": platform.platform(),
             "measurement_series_completed": int(counts_ok)}
         journal.finish("COMPLETE" if counts_ok else "INCONCLUSIVE")
         (outdir / "summaries").mkdir(exist_ok=True)
@@ -1084,7 +1214,8 @@ def main():
     gate = sub.add_parser("resource-gate")
     gate.add_argument("--out", default="/tmp/mad213-private")
     tm = sub.add_parser("trace-manifest")
-    tm.add_argument("--out", default=str(Path(__file__).parent / "evidence" / "p-s-trace-manifest.json"))
+    tm.add_argument("--repetition", choices=(1, 2, 3), type=int, default=1)
+    tm.add_argument("--out")
     args = p.parse_args()
     if args.command == "functional":
         functional(args.out)
@@ -1102,8 +1233,9 @@ def main():
         print(json.dumps(result, indent=2, sort_keys=True))
         if not result["pass"]: raise SystemExit(2)
     elif args.command == "trace-manifest":
-        _, _, manifest = build_p_trace()
-        path = Path(args.out)
+        _, _, manifest = build_p_trace(args.repetition)
+        default_name = "p-s-trace-manifest-r3-skew.json" if args.repetition == 3 else "p-s-trace-manifest.json"
+        path = Path(args.out or (Path(__file__).parent / "evidence" / default_name))
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(manifest, indent=2, sort_keys=True)+"\n")
         print(json.dumps({"path": str(path), "sha256": sha(path.read_bytes()), "manifest": manifest}, indent=2, sort_keys=True))

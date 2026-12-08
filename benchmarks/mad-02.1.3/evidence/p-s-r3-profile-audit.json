@@ -1,0 +1,16 @@
+{
+  "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+  "scenario": "P/S",
+  "seed": 21011,
+  "protocol_rule": {"repetition_1": "uniform", "repetition_2": "uniform", "repetition_3": "80% reads on 20% objects"},
+  "historical_r3": {
+    "series_id": "P-S-D1local-r3-20261208T1919Z",
+    "status": "NON_PROTOCOL_CONTROL",
+    "profile": "uniform",
+    "raw_sha256": "b0eaef9487de382ccd5633d6f8092af5b164c82e1a3050ac77d6f3eff8888b46",
+    "reason": "same trace digest as uniform repetitions 1 and 2; required skew distribution was not evidenced"
+  },
+  "valid_uniform_repetitions": ["P-S-D1local-r1-20261208T1420Z", "P-S-D1local-r2c-20261208T1954Z"],
+  "uniform_complete_count": "2/2",
+  "skew_repetition_status": "OUTSTANDING"
+}
