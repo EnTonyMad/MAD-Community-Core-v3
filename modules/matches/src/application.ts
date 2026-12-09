@@ -75,18 +75,31 @@ export interface MatchReadRepositoryPort {
 }
 
 export type MatchListResult =
-  | { status: 'ok'; items: readonly { cardRef: OpaqueMatchReference; revision: string; fields: MatchReadProjection }[]; nextCursor: MatchListCursor | null }
+  | { status: 'ok'; projectionContext: string; items: readonly { cardRef: OpaqueMatchReference; revision: string; fields: MatchReadProjection }[]; nextCursor: MatchListCursor | null }
   | { status: 'restricted' }
   | { status: 'internal-error' }
   | { status: 'invalid-query' }
   | { status: 'invalid-cursor' | 'stale-cursor' };
 
 export type MatchCardResult =
-  | { status: 'found'; revision: string; fields: MatchReadProjection }
+  | { status: 'found'; projectionContext: string; revision: string; fields: MatchReadProjection }
   /** Denial, stale authorization, and absence intentionally have the same result. */
   | { status: 'not-found' };
 
 const selectableFields: readonly MatchReadField[] = ['result', 'completeness', 'map', 'composition'];
+const projectionContexts = new Map<string, string>();
+
+/** Random stable-per-process tag for a granted field set; never encodes Access revision or a client grant. */
+function projectionContext(context: MatchReadContext, accessRevision: string, fields: readonly MatchReadField[]): string {
+  const key = [context.principalId, context.sessionId, accessRevision, ...fields].join('\u0000');
+  let token = projectionContexts.get(key);
+  if (!token) {
+    token = globalThis.crypto.randomUUID();
+    if (projectionContexts.size >= 2048) projectionContexts.delete(projectionContexts.keys().next().value!);
+    projectionContexts.set(key, token);
+  }
+  return token;
+}
 
 function normalizeFields(decision: MatchReadDecision): readonly MatchReadField[] | null {
   if (!decision.allowed || typeof decision.accessRevision !== 'string' || decision.accessRevision.length === 0 || !Array.isArray(decision.fields)) return null;
@@ -155,6 +168,7 @@ export class MatchReadApplication {
     if (page.status !== 'ok') return { status: page.status };
     return {
       status: 'ok',
+      projectionContext: projectionContext(context, initial.accessRevision, initial.fields),
       items: page.items.map((record, index) => ({ cardRef: references[index]!, revision: record.revision, fields: project(record, initial.fields) })),
       nextCursor: page.nextCursor,
     };
@@ -178,7 +192,7 @@ export class MatchReadApplication {
     }
     const current = await this.authorize(() => this.access.authorizeCard(context, matchId));
     if (!current || current.accessRevision !== initial.accessRevision || !sameFields(current.fields, initial.fields) || record === null) return { status: 'not-found' };
-    return { status: 'found', revision: record.revision, fields: project(record, initial.fields) };
+    return { status: 'found', projectionContext: projectionContext(context, initial.accessRevision, initial.fields), revision: record.revision, fields: project(record, initial.fields) };
   }
 
   private async authorize(check: () => Promise<MatchReadDecision>): Promise<{ accessRevision: string; fields: readonly MatchReadField[] } | null> {

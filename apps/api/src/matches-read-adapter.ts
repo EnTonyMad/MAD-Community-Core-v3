@@ -49,7 +49,7 @@ export function createMatchReadHttpAdapter(
     const result = await reads.list(principal, query);
     if (result.status === 'ok') {
       const items = result.items.map(item => ({ cardRef: item.cardRef, revision: item.revision, ...item.fields }));
-      return json({ items, nextCursor: result.nextCursor }, 200);
+      return json({ projectionContext: result.projectionContext, items, nextCursor: result.nextCursor }, 200);
     }
     if (result.status === 'internal-error') return json({ error: 'internal_error' }, 500);
     if (result.status === 'restricted') return json({ error: 'restricted' }, 403);
@@ -67,7 +67,7 @@ export function createMatchReadHttpAdapter(
     if (!principal) return json({ error: 'not_found' }, 404);
     const result = await reads.card(principal, reference as OpaqueMatchReference);
     if (result.status === 'not-found') return json({ error: 'not_found' }, 404);
-    return json({ revision: result.revision, ...result.fields }, 200);
+    return json({ projectionContext: result.projectionContext, revision: result.revision, ...result.fields }, 200);
   });
 
   router.all('/matches', () => json({ error: 'method_not_allowed' }, 405, { allow: 'GET' }));

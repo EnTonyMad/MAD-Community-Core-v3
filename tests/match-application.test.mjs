@@ -6,7 +6,7 @@ import { InMemoryMatchReadRepository } from '../modules/matches/src/testing/in-m
 const record = (matchId, revision = 'match-r3', outcome = 'unknown') => ({
   matchId, revision,
   playedAt: { status: 'unknown' }, format: { status: 'confirmed', value: 'CS2', evidenceRef: 'private-format-evidence' },
-  map: { status: 'confirmed', value: 'de_mirage', evidenceRef: 'private-map-evidence' },
+  map: { status: 'confirmed', value: 'Synthetic Map A', evidenceRef: 'private-map-evidence' },
   outcome, completeness: 'incomplete', statistics: 'unknown',
   teams: { status: 'confirmed', value: [{ teamId: 'private-mad-team', rosterSize: 5 }, { teamId: 'private-opponent-team', rosterSize: 5 }], evidenceRef: 'private-team-evidence' },
   participants: [
@@ -22,18 +22,27 @@ const accessFor = (state, fields = ['result', 'completeness']) => ({
   async authorizeCard() { return { allowed: state.allowed, accessRevision: state.revision, fields: state.fields ?? fields }; },
 });
 const appFor = (repo, state, fields) => new MatchReadApplication(accessFor(state, fields), repo);
+const withoutProjectionContext = value => {
+  const { projectionContext, ...publicResult } = value;
+  assert.match(projectionContext, /^[0-9a-f-]{36}$/);
+  assert.equal(projectionContext.includes('access-r'), false);
+  return publicResult;
+};
 
 test('list returns only explicit projection fields and card preserves unknown and source-independent canonical revision', async () => {
   const repository = new InMemoryMatchReadRepository([record('match-private-001')]);
   const app = appFor(repository, { allowed: true, revision: 'access-r8' });
-  assert.deepEqual(await app.list(allowedContext, { limit: 1 }), {
+  const list = await app.list(allowedContext, { limit: 1 });
+  assert.deepEqual(withoutProjectionContext(list), {
     status: 'ok',
     items: [{ cardRef: 'match-ref-1', revision: 'match-r3', fields: { result: 'unknown', completeness: 'incomplete' } }],
     nextCursor: null,
   });
-  assert.deepEqual(await app.card(allowedContext, await repository.referenceFor('match-private-001')), {
+  const card = await app.card(allowedContext, await repository.referenceFor('match-private-001'));
+  assert.deepEqual(withoutProjectionContext(card), {
     status: 'found', revision: 'match-r3', fields: { result: 'unknown', completeness: 'incomplete' },
   });
+  assert.equal(list.projectionContext, card.projectionContext);
   assert.equal(repository.calls.list, 1);
   assert.equal(repository.calls.getById, 1);
 });
@@ -48,11 +57,13 @@ test('correct continuation uses opaque cursor and deterministic order in the sam
   const first = await app.list(allowedContext, { limit: 1 });
   assert.equal(first.status, 'ok');
   if (first.status !== 'ok') return;
+  assert.match(first.projectionContext, /^[0-9a-f-]{36}$/);
   assert.deepEqual(first.items, [{ cardRef: 'match-ref-1', revision: 'match-r1', fields: { result: 'win' } }]);
   assert.equal(typeof first.nextCursor, 'string');
   const second = await app.list(allowedContext, { limit: 1, cursor: first.nextCursor });
   assert.equal(second.status, 'ok');
   if (second.status !== 'ok') return;
+  assert.equal(second.projectionContext, first.projectionContext);
   assert.deepEqual(second.items, [{ cardRef: 'match-ref-2', revision: 'match-r2', fields: { result: 'loss' } }]);
   assert.notEqual(second.nextCursor, first.nextCursor);
 });
@@ -140,7 +151,8 @@ test('repository read failures stay distinguishable from authorization denial', 
 test('projection omits fields not authorized and strips all IDs, evidence, provenance, and repository extensions', async () => {
   const repository = new InMemoryMatchReadRepository([record('match-private-a', 'match-r1', 'win')]);
   const onlyResult = appFor(repository, { allowed: true, revision: 'access-r8' }, ['result']);
-  assert.deepEqual(await onlyResult.card(allowedContext, await repository.referenceFor('match-private-a')), {
+  const onlyResultCard = await onlyResult.card(allowedContext, await repository.referenceFor('match-private-a'));
+  assert.deepEqual(withoutProjectionContext(onlyResultCard), {
     status: 'found', revision: 'match-r1', fields: { result: 'win' },
   });
   const denied = appFor(repository, { allowed: false, revision: 'access-r8' });
@@ -155,13 +167,13 @@ test('map and roster-size composition project only when each field is granted an
   const mapList = await mapOnly.list(allowedContext, { limit: 1 });
   assert.equal(mapList.status, 'ok');
   if (mapList.status !== 'ok') return;
-  assert.deepEqual(mapList.items[0]?.fields, { map: { status: 'confirmed', name: 'de_mirage' } });
+  assert.deepEqual(mapList.items[0]?.fields, { map: { status: 'confirmed', name: 'Synthetic Map A' } });
   const compositionOnly = appFor(repository, { allowed: true, revision: 'access-r8' }, ['composition']);
   const card = await compositionOnly.card(allowedContext, await repository.referenceFor('match-private-safe'));
-  assert.deepEqual(card, { status: 'found', revision: 'match-r3', fields: { composition: { status: 'confirmed', sides: [{ participantCount: 5 }, { participantCount: 5 }] } } });
+  assert.deepEqual(withoutProjectionContext(card), { status: 'found', revision: 'match-r3', fields: { composition: { status: 'confirmed', sides: [{ participantCount: 5 }, { participantCount: 5 }] } } });
   const unknownFields = appFor(repository, { allowed: true, revision: 'access-r8' }, ['map', 'composition']);
   const unknownCard = await unknownFields.card(allowedContext, await repository.referenceFor('match-private-unknown-map'));
-  assert.deepEqual(unknownCard, { status: 'found', revision: 'match-r3', fields: { map: { status: 'unknown' }, composition: { status: 'unknown' } } });
+  assert.deepEqual(withoutProjectionContext(unknownCard), { status: 'found', revision: 'match-r3', fields: { map: { status: 'unknown' }, composition: { status: 'unknown' } } });
 });
 
 test('review conflict is not exposed as a user field while unknown remains explicit', async () => {
@@ -171,7 +183,7 @@ test('review conflict is not exposed as a user field while unknown remains expli
   ]);
   const app = appFor(repository, { allowed: true, revision: 'access-r8' }, ['result', 'completeness']);
   const result = await app.list(allowedContext, { limit: 2 });
-  assert.deepEqual(result, {
+  assert.deepEqual(withoutProjectionContext(result), {
     status: 'ok',
     items: [
       { cardRef: 'match-ref-1', revision: 'match-r9', fields: { completeness: 'incomplete' } },

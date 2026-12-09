@@ -58,13 +58,15 @@ test('localhost list and opaque card link return only the authorized projection 
     });
     assert.equal(list.status, 200);
     assertNoStore(list);
-    assert.deepEqual(Object.keys(list.body).sort(), ['items', 'nextCursor']);
+    assert.deepEqual(Object.keys(list.body).sort(), ['items', 'nextCursor', 'projectionContext']);
+    assert.match(list.body.projectionContext, /^[0-9a-f-]{36}$/);
+    assert.equal(list.raw.includes('access-r'), false);
     assert.equal(list.body.items.length, 1);
     const item = list.body.items[0];
     assert.deepEqual(Object.keys(item).sort(), ['cardRef', 'completeness', 'composition', 'map', 'result', 'revision']);
     assert.equal(item.result, 'win');
     assert.equal(item.completeness, 'incomplete');
-    assert.deepEqual(item.map, { status: 'confirmed', name: 'de_mirage' });
+    assert.deepEqual(item.map, { status: 'confirmed', name: 'Synthetic Map A' });
     assert.deepEqual(item.composition, { status: 'confirmed', sides: [{ participantCount: 5 }, { participantCount: 5 }] });
     assert.equal(item.cardRef.includes('canonical-match-private'), false);
     for (const secret of ['canonical-match-private', 'person-private', 'team-private', 'source-private', 'source-v9', 'sha256:', 'evidence-private', 'diagnostic', 'statistics']) {
@@ -74,7 +76,7 @@ test('localhost list and opaque card link return only the authorized projection 
     const card = await requestHttp(baseUrl, `/api/matches/${encodeURIComponent(item.cardRef)}`);
     assert.equal(card.status, 200);
     assertNoStore(card);
-    assert.deepEqual(card.body, { revision: 'match-r1', result: 'win', completeness: 'incomplete', map: { status: 'confirmed', name: 'de_mirage' }, composition: { status: 'confirmed', sides: [{ participantCount: 5 }, { participantCount: 5 }] } });
+    assert.deepEqual(card.body, { projectionContext: list.body.projectionContext, revision: 'match-r1', result: 'win', completeness: 'incomplete', map: { status: 'confirmed', name: 'Synthetic Map A' }, composition: { status: 'confirmed', sides: [{ participantCount: 5 }, { participantCount: 5 }] } });
     for (const secret of ['canonical-match-private', 'person-private', 'team-private', 'source-private', 'source-v9', 'sha256:', 'evidence-private', 'diagnostic', 'statistics']) {
       assert.equal(card.raw.includes(secret), false, `card leaked ${secret}`);
     }
@@ -93,17 +95,18 @@ test('map and nameless composition require their own explicit grants in list and
     fixture.setGrant({ fields: ['result', 'map'] });
     const mapOnlyList = await requestHttp(baseUrl, '/api/matches?limit=1');
     assert.equal(mapOnlyList.status, 200);
-    assert.deepEqual(mapOnlyList.body.items[0].map, { status: 'confirmed', name: 'de_mirage' });
+    assert.deepEqual(mapOnlyList.body.items[0].map, { status: 'confirmed', name: 'Synthetic Map A' });
     assert.equal(Object.hasOwn(mapOnlyList.body.items[0], 'composition'), false);
     const mapOnlyCard = await requestHttp(baseUrl, `/api/matches/${encodeURIComponent(mapOnlyList.body.items[0].cardRef)}`);
-    assert.deepEqual(mapOnlyCard.body, { revision: 'match-r1', result: 'win', map: { status: 'confirmed', name: 'de_mirage' } });
+    assert.deepEqual(mapOnlyCard.body, { projectionContext: mapOnlyList.body.projectionContext, revision: 'match-r1', result: 'win', map: { status: 'confirmed', name: 'Synthetic Map A' } });
 
     fixture.setGrant({ fields: ['composition'] });
     const compositionOnlyList = await requestHttp(baseUrl, '/api/matches?limit=1');
     assert.deepEqual(compositionOnlyList.body.items[0].composition, { status: 'confirmed', sides: [{ participantCount: 5 }, { participantCount: 5 }] });
     assert.equal(Object.hasOwn(compositionOnlyList.body.items[0], 'map'), false);
     const compositionOnlyCard = await requestHttp(baseUrl, `/api/matches/${encodeURIComponent(compositionOnlyList.body.items[0].cardRef)}`);
-    assert.deepEqual(compositionOnlyCard.body, { revision: 'match-r1', composition: { status: 'confirmed', sides: [{ participantCount: 5 }, { participantCount: 5 }] } });
+    assert.deepEqual(compositionOnlyCard.body, { projectionContext: compositionOnlyList.body.projectionContext, revision: 'match-r1', composition: { status: 'confirmed', sides: [{ participantCount: 5 }, { participantCount: 5 }] } });
+    assert.notEqual(mapOnlyList.body.projectionContext, compositionOnlyList.body.projectionContext);
     for (const response of [mapOnlyList, mapOnlyCard, compositionOnlyList, compositionOnlyCard]) assertNoStore(response);
     for (const raw of [mapOnlyList.raw, mapOnlyCard.raw, compositionOnlyList.raw, compositionOnlyCard.raw]) {
       for (const secret of ['team-private-', 'person-private-', 'evidence-private', 'source-private', 'sha256:', 'diagnostic', 'steam']) assert.equal(raw.includes(secret), false, `projection leaked ${secret}`);
@@ -123,6 +126,7 @@ test('localhost cursor continuation succeeds; malformed and stale cursors return
     assert.equal(continuation.status, 200);
     assert.equal(continuation.body.items.length, 1);
     assert.equal(continuation.body.items[0].result, 'unknown');
+    assert.equal(continuation.body.projectionContext, first.body.projectionContext);
     assertNoStore(continuation);
 
     const malformed = await requestHttp(baseUrl, '/api/matches?limit=1&cursor=unknown-cursor');
@@ -135,6 +139,25 @@ test('localhost cursor continuation succeeds; malformed and stale cursors return
     assert.equal(stale.status, 409);
     assert.deepEqual(stale.body, { error: 'stale_cursor' });
     assertNoStore(stale);
+  } finally { await fixture.close(); }
+});
+
+test('effective field-grant change rotates opaque projection context while list remains allowed', async () => {
+  const fixture = createSyntheticMatchesHttpHarness();
+  const baseUrl = await fixture.start();
+  try {
+    const before = await requestHttp(baseUrl, '/api/matches?limit=1');
+    assert.equal(before.status, 200);
+    assert.ok(Object.hasOwn(before.body.items[0], 'map'));
+    const beforeContext = before.body.projectionContext;
+    fixture.setGrant({ fields: ['result', 'completeness'] });
+    const after = await requestHttp(baseUrl, `/api/matches?limit=1&cursor=${encodeURIComponent(before.body.nextCursor)}`);
+    assert.equal(after.status, 200);
+    assert.notEqual(after.body.projectionContext, beforeContext);
+    assert.deepEqual(Object.keys(after.body.items[0]).sort(), ['cardRef', 'completeness', 'result', 'revision']);
+    assert.equal(after.raw.includes(beforeContext), false);
+    assert.equal(after.raw.includes('access-r'), false);
+    assertNoStore(before); assertNoStore(after);
   } finally { await fixture.close(); }
 });
 

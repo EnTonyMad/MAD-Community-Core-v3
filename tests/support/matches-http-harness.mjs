@@ -8,7 +8,7 @@ const createRecord = (matchId, revision, outcome) => ({
   matchId, revision,
   playedAt: { status: 'confirmed', value: { instant: '2026-05-10T18:30:00Z', precision: 'minute' }, evidenceRef: 'evidence-private-date' },
   format: { status: 'confirmed', value: 'CS2', evidenceRef: 'evidence-private-format' },
-  map: { status: 'confirmed', value: 'de_mirage', evidenceRef: 'evidence-private-map' },
+  map: { status: 'confirmed', value: 'Synthetic Map A', evidenceRef: 'evidence-private-map' },
   outcome, completeness: 'incomplete', statistics: 'unknown',
   teams: { status: 'confirmed', value: [{ teamId: 'team-private-mad', rosterSize: 5 }, { teamId: 'team-private-opponents', rosterSize: 5 }], evidenceRef: 'evidence-private-teams' },
   participants: [
