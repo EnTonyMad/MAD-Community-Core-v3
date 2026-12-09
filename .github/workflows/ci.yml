@@ -10,6 +10,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
@@ -18,7 +20,13 @@ jobs:
         with:
           python-version: '3.12'
       - run: npm ci
+      - run: npm run typecheck
       - run: npm run check
-      - run: npm test
-      - run: python tools/check-migrations.py
-      - run: npx redocly lint openapi.yaml
+      - run: npm run build:web
+      - run: npm run test:unit
+      - run: npm run test:integration
+      - name: Check immutable migrations
+        env:
+          MAD_MIGRATION_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python tools/check-migrations.py
+      - run: npm run lint:openapi
