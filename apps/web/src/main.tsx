@@ -1,38 +1,42 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import type { MatchCardResponseDto, MatchListItemDto, MatchListResponseDto, MatchProjectionDto, MatchResultDto } from "../../../packages/contracts/src/index.js";
 import { InfoCell, InfoGrid } from "./info-cell";
 import "./style.css";
 
 type Locale = "ru" | "uk" | "en";
-type Outcome = "win" | "draw" | "loss" | "unknown";
-type Completeness = "complete" | "incomplete";
-type MapValue = { status: "confirmed"; name: string } | { status: "unknown" };
-type Composition = { status: "confirmed"; sides: { participantCount: number }[] } | { status: "unknown" };
-type Projection = { result?: Outcome; completeness?: Completeness; map?: MapValue; composition?: Composition; revision: string };
-type MatchListItem = Projection & { cardRef: string };
-type MatchCard = Projection & { projectionContext: string };
+type Outcome = MatchResultDto;
+type Projection = MatchProjectionDto;
+type MatchListItem = MatchListItemDto;
+type MatchCard = MatchCardResponseDto;
 type ListStatus = "loading" | "ready" | "empty" | "error" | "restricted" | "stale";
 type DetailLoad = { status: "loading" | "error" | "ready"; value?: MatchCard };
+const isOpaqueProjectionContext = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 
 function isProjection(value: unknown): value is Projection {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const projection = value as Record<string, unknown>;
-  if (typeof projection.revision !== "string") return false;
+  if (Object.keys(projection).some(key => !["cardRef", "revision", "projectionContext", "result", "completeness", "map", "composition"].includes(key))) return false;
   if (projection.result !== undefined && !["win", "draw", "loss", "unknown"].includes(String(projection.result))) return false;
   if (projection.completeness !== undefined && !["complete", "incomplete"].includes(String(projection.completeness))) return false;
   if (projection.map !== undefined) {
     const map = projection.map as Record<string, unknown> | null;
-    if (!map || (map.status !== "unknown" && !(map.status === "confirmed" && typeof map.name === "string"))) return false;
+    if (!map) return false;
+    if (map.status === "unknown") { if (Object.keys(map).length !== 1) return false; }
+    else if (map.status !== "confirmed" || typeof map.name !== "string" || map.name.length < 1 || map.name.length > 80 || Object.keys(map).length !== 2) return false;
   }
   if (projection.composition !== undefined) {
     const composition = projection.composition as Record<string, unknown> | null;
-    if (!composition || (composition.status !== "unknown" && !(composition.status === "confirmed" && Array.isArray(composition.sides) && composition.sides.every(side => !!side && typeof side === "object" && Number.isSafeInteger((side as Record<string, unknown>).participantCount) && Number((side as Record<string, unknown>).participantCount) >= 0)))) return false;
+    if (!composition) return false;
+    if (composition.status === "unknown") { if (Object.keys(composition).length !== 1) return false; }
+    else if (composition.status !== "confirmed" || Object.keys(composition).length !== 2 || !Array.isArray(composition.sides) || composition.sides.length !== 2 || !composition.sides.every(side => !!side && typeof side === "object" && Object.keys(side).length === 1 && Number.isSafeInteger((side as Record<string, unknown>).participantCount) && Number((side as Record<string, unknown>).participantCount) >= 0)) return false;
   }
   return true;
 }
 
 function isListItem(value: unknown): value is MatchListItem {
-  return isProjection(value) && typeof (value as MatchListItem).cardRef === "string";
+  const item = value as Record<string, unknown> | null;
+  return isProjection(value) && !!item && typeof item.cardRef === "string" && item.cardRef.length > 0 && item.cardRef.length <= 512 && typeof item.revision === "string" && item.revision.length > 0;
 }
 
 const copy = {
@@ -111,11 +115,11 @@ function App() {
         setListMessage("stale-cursor"); setNextCursor(null); setStatus("stale"); setPageLoading(false); return;
       }
       if (!response.ok) throw new Error("read-failed");
-      const page = body as { projectionContext: string; items: MatchListItem[]; nextCursor: string | null };
-      if (typeof page.projectionContext !== "string" || page.projectionContext.length === 0 || !Array.isArray(page.items) || !(page.nextCursor === null || typeof page.nextCursor === "string") || page.items.some(item => !isListItem(item))) throw new Error("invalid-response");
+      const page = body as MatchListResponseDto;
+      if (!isOpaqueProjectionContext(page.projectionContext) || !Array.isArray(page.items) || !(page.nextCursor === null || (typeof page.nextCursor === "string" && page.nextCursor.length <= 512)) || page.items.some(item => !isListItem(item))) throw new Error("invalid-response");
       if (cursor !== null && projectionContext.current !== page.projectionContext) { restartForChangedProjection(); return; }
       if (!isCurrent()) return;
-      setItems(previous => cursor === null ? page.items : [...previous, ...page.items.filter(item => !previous.some(existing => existing.cardRef === item.cardRef))]);
+      setItems(previous => cursor === null ? [...page.items] : [...previous, ...page.items.filter(item => !previous.some(existing => existing.cardRef === item.cardRef))]);
       projectionContext.current = page.projectionContext;
       setNextCursor(page.nextCursor);
       setStatus(page.items.length === 0 && cursor === null ? "empty" : "ready"); setListMessage(null); setPageLoading(false);
@@ -140,7 +144,7 @@ function App() {
       if (response.status === 404 || response.status === 403) { discardProtectedData("restricted"); return; }
       if (!response.ok) throw new Error("read-failed");
       const responseProjectionContext = body.projectionContext;
-      if (typeof responseProjectionContext !== "string" || responseProjectionContext.length === 0 || !isProjection(body)) throw new Error("invalid-response");
+      if (!isOpaqueProjectionContext(responseProjectionContext) || typeof body.revision !== "string" || body.revision.length === 0 || !isProjection(body)) throw new Error("invalid-response");
       if (projectionContext.current !== responseProjectionContext) { restartForChangedProjection(); return; }
       if (!isCurrent()) return;
       setDetails(previous => ({ ...previous, [item.cardRef]: { status: "ready", value: body as MatchCard } }));

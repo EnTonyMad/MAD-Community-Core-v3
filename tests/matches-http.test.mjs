@@ -1,12 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createSyntheticMatchesHttpHarness, requestHttp } from './support/matches-http-harness.mjs';
+import { assertMatchesOpenApiResponse } from './support/openapi-response-assert.mjs';
 
 const assertNoStore = response => {
   assert.match(response.headers['cache-control'], /private/);
   assert.match(response.headers['cache-control'], /no-store/);
   assert.equal(response.headers.pragma, 'no-cache');
   assert.equal(response.headers.expires, '0');
+  assert.equal(response.headers.vary, 'authorization, cookie');
+  assert.match(response.headers['content-type'], /^application\/json/);
 };
 
 test('localhost HTTP validates method, query multiplicity, limits, and rejects client-supplied privilege hints', async () => {
@@ -24,6 +27,7 @@ test('localhost HTTP validates method, query multiplicity, limits, and rejects c
       const response = await requestHttp(baseUrl, path, { headers: { 'x-role': 'President', 'x-principal-id': 'test-member' } });
       assert.equal(response.status, 400, path);
       assert.equal(response.body.error, 'invalid_query', path);
+      assertMatchesOpenApiResponse('/api/matches', 'GET', response.status, response.body);
       assertNoStore(response);
     }
 
@@ -33,18 +37,21 @@ test('localhost HTTP validates method, query multiplicity, limits, and rejects c
     });
     assert.equal(spoofed.status, 403);
     assert.deepEqual(spoofed.body, { error: 'restricted' });
+    assertMatchesOpenApiResponse('/api/matches', 'GET', spoofed.status, spoofed.body);
     assertNoStore(spoofed);
 
     const bodyAttempt = await requestHttp(baseUrl, '/api/matches', { method: 'POST', body: '{"role":"President","principalId":"test-member"}' });
     assert.equal(bodyAttempt.status, 405);
     assert.equal(bodyAttempt.headers.allow, 'GET');
     assert.deepEqual(bodyAttempt.body, { error: 'method_not_allowed' });
+    assertMatchesOpenApiResponse('/api/matches', 'GET', bodyAttempt.status, bodyAttempt.body);
     assertNoStore(bodyAttempt);
 
     const unsupportedMethod = await requestHttp(baseUrl, '/api/matches?limit=1', { method: 'DELETE' });
     assert.equal(unsupportedMethod.status, 405);
     assert.equal(unsupportedMethod.headers.allow, 'GET');
     assert.deepEqual(unsupportedMethod.body, { error: 'method_not_allowed' });
+    assertMatchesOpenApiResponse('/api/matches', 'GET', unsupportedMethod.status, unsupportedMethod.body);
     assertNoStore(unsupportedMethod);
   } finally { await fixture.close(); }
 });
@@ -57,6 +64,7 @@ test('localhost list and opaque card link return only the authorized projection 
       headers: { 'x-role': 'Guest', 'x-principal-id': 'attacker-controlled' },
     });
     assert.equal(list.status, 200);
+    assertMatchesOpenApiResponse('/api/matches', 'GET', list.status, list.body);
     assertNoStore(list);
     assert.deepEqual(Object.keys(list.body).sort(), ['items', 'nextCursor', 'projectionContext']);
     assert.match(list.body.projectionContext, /^[0-9a-f-]{36}$/);
@@ -75,6 +83,7 @@ test('localhost list and opaque card link return only the authorized projection 
 
     const card = await requestHttp(baseUrl, `/api/matches/${encodeURIComponent(item.cardRef)}`);
     assert.equal(card.status, 200);
+    assertMatchesOpenApiResponse('/api/matches/{matchRef}', 'GET', card.status, card.body);
     assertNoStore(card);
     assert.deepEqual(card.body, { projectionContext: list.body.projectionContext, revision: 'match-r1', result: 'win', completeness: 'incomplete', map: { status: 'confirmed', name: 'Synthetic Map A' }, composition: { status: 'confirmed', sides: [{ participantCount: 5 }, { participantCount: 5 }] } });
     for (const secret of ['canonical-match-private', 'person-private', 'team-private', 'source-private', 'source-v9', 'sha256:', 'evidence-private', 'diagnostic', 'statistics']) {
@@ -84,6 +93,7 @@ test('localhost list and opaque card link return only the authorized projection 
     const rawId = await requestHttp(baseUrl, '/api/matches/canonical-match-private-a');
     assert.equal(rawId.status, 404);
     assert.deepEqual(rawId.body, { error: 'not_found' });
+    assertMatchesOpenApiResponse('/api/matches/{matchRef}', 'GET', rawId.status, rawId.body);
     assertNoStore(rawId);
   } finally { await fixture.close(); }
 });
@@ -95,10 +105,12 @@ test('map and nameless composition require their own explicit grants in list and
     fixture.setGrant({ fields: ['result', 'map'] });
     const mapOnlyList = await requestHttp(baseUrl, '/api/matches?limit=1');
     assert.equal(mapOnlyList.status, 200);
+    assertMatchesOpenApiResponse('/api/matches', 'GET', mapOnlyList.status, mapOnlyList.body);
     assert.deepEqual(mapOnlyList.body.items[0].map, { status: 'confirmed', name: 'Synthetic Map A' });
     assert.equal(Object.hasOwn(mapOnlyList.body.items[0], 'composition'), false);
     const mapOnlyCard = await requestHttp(baseUrl, `/api/matches/${encodeURIComponent(mapOnlyList.body.items[0].cardRef)}`);
     assert.deepEqual(mapOnlyCard.body, { projectionContext: mapOnlyList.body.projectionContext, revision: 'match-r1', result: 'win', map: { status: 'confirmed', name: 'Synthetic Map A' } });
+    assertMatchesOpenApiResponse('/api/matches/{matchRef}', 'GET', mapOnlyCard.status, mapOnlyCard.body);
 
     fixture.setGrant({ fields: ['composition'] });
     const compositionOnlyList = await requestHttp(baseUrl, '/api/matches?limit=1');
@@ -106,6 +118,7 @@ test('map and nameless composition require their own explicit grants in list and
     assert.equal(Object.hasOwn(compositionOnlyList.body.items[0], 'map'), false);
     const compositionOnlyCard = await requestHttp(baseUrl, `/api/matches/${encodeURIComponent(compositionOnlyList.body.items[0].cardRef)}`);
     assert.deepEqual(compositionOnlyCard.body, { projectionContext: compositionOnlyList.body.projectionContext, revision: 'match-r1', composition: { status: 'confirmed', sides: [{ participantCount: 5 }, { participantCount: 5 }] } });
+    assertMatchesOpenApiResponse('/api/matches/{matchRef}', 'GET', compositionOnlyCard.status, compositionOnlyCard.body);
     assert.notEqual(mapOnlyList.body.projectionContext, compositionOnlyList.body.projectionContext);
     for (const response of [mapOnlyList, mapOnlyCard, compositionOnlyList, compositionOnlyCard]) assertNoStore(response);
     for (const raw of [mapOnlyList.raw, mapOnlyCard.raw, compositionOnlyList.raw, compositionOnlyCard.raw]) {
@@ -120,10 +133,12 @@ test('localhost cursor continuation succeeds; malformed and stale cursors return
   try {
     const first = await requestHttp(baseUrl, '/api/matches?limit=1');
     assert.equal(first.status, 200);
+    assertMatchesOpenApiResponse('/api/matches', 'GET', first.status, first.body);
     assertNoStore(first);
     assert.ok(first.body.nextCursor);
     const continuation = await requestHttp(baseUrl, `/api/matches?limit=1&cursor=${encodeURIComponent(first.body.nextCursor)}`);
     assert.equal(continuation.status, 200);
+    assertMatchesOpenApiResponse('/api/matches', 'GET', continuation.status, continuation.body);
     assert.equal(continuation.body.items.length, 1);
     assert.equal(continuation.body.items[0].result, 'unknown');
     assert.equal(continuation.body.projectionContext, first.body.projectionContext);
@@ -132,12 +147,14 @@ test('localhost cursor continuation succeeds; malformed and stale cursors return
     const malformed = await requestHttp(baseUrl, '/api/matches?limit=1&cursor=unknown-cursor');
     assert.equal(malformed.status, 400);
     assert.deepEqual(malformed.body, { error: 'invalid_cursor' });
+    assertMatchesOpenApiResponse('/api/matches', 'GET', malformed.status, malformed.body);
     assertNoStore(malformed);
 
     fixture.advanceView();
     const stale = await requestHttp(baseUrl, `/api/matches?limit=1&cursor=${encodeURIComponent(first.body.nextCursor)}`);
     assert.equal(stale.status, 409);
     assert.deepEqual(stale.body, { error: 'stale_cursor' });
+    assertMatchesOpenApiResponse('/api/matches', 'GET', stale.status, stale.body);
     assertNoStore(stale);
   } finally { await fixture.close(); }
 });
@@ -148,11 +165,13 @@ test('effective field-grant change rotates opaque projection context while list 
   try {
     const before = await requestHttp(baseUrl, '/api/matches?limit=1');
     assert.equal(before.status, 200);
+    assertMatchesOpenApiResponse('/api/matches', 'GET', before.status, before.body);
     assert.ok(Object.hasOwn(before.body.items[0], 'map'));
     const beforeContext = before.body.projectionContext;
     fixture.setGrant({ fields: ['result', 'completeness'] });
     const after = await requestHttp(baseUrl, `/api/matches?limit=1&cursor=${encodeURIComponent(before.body.nextCursor)}`);
     assert.equal(after.status, 200);
+    assertMatchesOpenApiResponse('/api/matches', 'GET', after.status, after.body);
     assert.notEqual(after.body.projectionContext, beforeContext);
     assert.deepEqual(Object.keys(after.body.items[0]).sort(), ['cardRef', 'completeness', 'result', 'revision']);
     assert.equal(after.raw.includes(beforeContext), false);
@@ -169,6 +188,7 @@ test('localhost reads fail closed after revocation; hidden and missing cards are
     const revokedList = await requestHttp(baseUrl, '/api/matches?limit=2');
     assert.equal(revokedList.status, 403);
     assert.deepEqual(revokedList.body, { error: 'restricted' });
+    assertMatchesOpenApiResponse('/api/matches', 'GET', revokedList.status, revokedList.body);
     assertNoStore(revokedList);
 
     fixture.setGrant({ active: true, revision: 'access-r3', fields: ['result', 'completeness'] });
@@ -178,12 +198,14 @@ test('localhost reads fail closed after revocation; hidden and missing cards are
     const revokedCard = await requestHttp(baseUrl, `/api/matches/${encodeURIComponent(cardRef)}`);
     assert.equal(revokedCard.status, 404);
     assert.deepEqual(revokedCard.body, { error: 'not_found' });
+    assertMatchesOpenApiResponse('/api/matches/{matchRef}', 'GET', revokedCard.status, revokedCard.body);
     assertNoStore(revokedCard);
 
     fixture.setGrant({ active: true, revision: 'access-r5', fields: ['result', 'completeness'] });
     const missingCard = await requestHttp(baseUrl, '/api/matches/not-a-known-reference');
     assert.equal(missingCard.status, revokedCard.status);
     assert.deepEqual(missingCard.body, revokedCard.body);
+    assertMatchesOpenApiResponse('/api/matches/{matchRef}', 'GET', missingCard.status, missingCard.body);
     assertNoStore(missingCard);
   } finally { await fixture.close(); }
 });
@@ -196,6 +218,7 @@ test('backend list failure returns a retryable no-store error distinct from rest
     const response = await requestHttp(baseUrl, '/api/matches?limit=1');
     assert.equal(response.status, 500);
     assert.deepEqual(response.body, { error: 'internal_error' });
+    assertMatchesOpenApiResponse('/api/matches', 'GET', response.status, response.body);
     assertNoStore(response);
   } finally { await fixture.close(); }
 });
