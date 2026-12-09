@@ -50,6 +50,7 @@ export interface MatchReadAccessPort {
 
 export type MatchListCursor = string & { readonly __matchListCursor: unique symbol };
 export type MatchListView = 'canonical-match-list-v1';
+export type OpaqueMatchReference = string & { readonly __opaqueMatchReference: unique symbol };
 
 export type RepositoryMatchListPage = {
   status: 'ok';
@@ -65,10 +66,13 @@ export interface MatchReadRepositoryPort {
     RepositoryMatchListPage | { status: 'invalid-cursor' | 'stale-cursor' }
   >;
   getById(matchId: string): Promise<CanonicalMatchReadRecord | null>;
+  /** A navigation reference is not a grant: every resolution is followed by normal Access checks. */
+  referenceFor(matchId: string): Promise<OpaqueMatchReference>;
+  resolveReference(reference: OpaqueMatchReference): Promise<string | null>;
 }
 
 export type MatchListResult =
-  | { status: 'ok'; items: readonly { revision: string; fields: MatchReadProjection }[]; nextCursor: MatchListCursor | null }
+  | { status: 'ok'; items: readonly { cardRef: OpaqueMatchReference; revision: string; fields: MatchReadProjection }[]; nextCursor: MatchListCursor | null }
   | { status: 'restricted' }
   | { status: 'invalid-query' }
   | { status: 'invalid-cursor' | 'stale-cursor' };
@@ -119,17 +123,32 @@ export class MatchReadApplication {
     } catch {
       return { status: 'restricted' };
     }
+    let references: OpaqueMatchReference[] = [];
+    if (page.status === 'ok') {
+      try {
+        references = await Promise.all(page.items.map(record => this.matches.referenceFor(record.matchId)));
+      } catch {
+        return { status: 'restricted' };
+      }
+    }
     const current = await this.authorize(() => this.access.authorizeList(context));
     if (!current || current.accessRevision !== initial.accessRevision || !sameFields(current.fields, initial.fields)) return { status: 'restricted' };
     if (page.status !== 'ok') return { status: page.status };
     return {
       status: 'ok',
-      items: page.items.map(record => ({ revision: record.revision, fields: project(record, initial.fields) })),
+      items: page.items.map((record, index) => ({ cardRef: references[index]!, revision: record.revision, fields: project(record, initial.fields) })),
       nextCursor: page.nextCursor,
     };
   }
 
-  async card(context: MatchReadContext, matchId: string): Promise<MatchCardResult> {
+  async card(context: MatchReadContext, reference: OpaqueMatchReference): Promise<MatchCardResult> {
+    let matchId: string | null;
+    try {
+      matchId = await this.matches.resolveReference(reference);
+    } catch {
+      return { status: 'not-found' };
+    }
+    if (matchId === null) return { status: 'not-found' };
     const initial = await this.authorize(() => this.access.authorizeCard(context, matchId));
     if (!initial) return { status: 'not-found' };
     let record: CanonicalMatchReadRecord | null;
