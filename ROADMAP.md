@@ -12,7 +12,7 @@
 
 ## Next, after approval
 
-1. The documentary Product Gate (01.6), including 00.6, is accepted by the owner. Stage 02 authorization covered Engineering Wave 01 only. The selected match-to-profile slice is not authorized for implementation.
+1. The documentary Product Gate (01.6), including 00.6, is accepted by the owner. Stage 02 authorization covers Engineering Wave 01; the owner's 9 December 2026 decision separately permits only isolated preliminary MAD-03.2.1 clean domain rules and mock-only MAD-03.3.1–03.3.2 on synthetic data. This does not authorize the remaining match-to-profile implementation.
 2. Wave 01 documents are accepted and integrated. Review the [MAD-02.1.3 benchmark plan](docs/MAD-02.1.3-BENCHMARK-PLAN.md); the experiment and further stage 02 work require separate authorization.
 3. Approve first module contract and owned data model.
 4. Implement one approved vertical slice with contract, migration, tests, and UI.
@@ -86,7 +86,7 @@ MAD-01.1, 01.2 и визуальная 01.4 ранее приняты. Влад�
 | 02.5 | UX первого сценария | 01.6 | Frontend | Согласованные экраны, loading/error/empty, mobile и accessibility; контекстное администрирование в пределах выбранного сценария, включая коррекцию матча с аудитом и пересчётом | E (accepted документально) |
 | 02.6 | Приёмка контрактов | 02.2–02.5 | Владелец + ChatGPT + QA | Приняты контракты, модель, результаты оценки реализуемости и общие решения синхронизации; зафиксированы тестовые примеры. Нет открытых вопросов F14–F22, способных изменить принимаемые решения фундамента. Реализация всех интеграций на этом шаге не требуется | G |
 
-Матчевые листья 02.3–02.5 и 03.1–03.3 применимы к выбранному сценарию «Матч MAD: от источника до профиля игрока» в пределах PRODUCT.md §10. До приёмки 01.6 этап 02 не начинается. До допуска реальных источников используются контролируемые тестовые данные. 02.2 и 02.3 могут проектироваться параллельно после 02.1 с согласованием общих решений; 02.5 независимо от 02.1 при выполненной 01.6. Реализация до 02.6 запрещена.
+Матчевые листья 02.3–02.5 и 03.1–03.3 применимы к выбранному сценарию «Матч MAD: от источника до профиля игрока» в пределах PRODUCT.md §10. До приёмки 01.6 этап 02 не начинается. До допуска реальных источников используются контролируемые тестовые данные. 02.2 и 02.3 могут проектироваться параллельно после 02.1 с согласованием общих решений; 02.5 независимо от 02.1 при выполненной 01.6. Исключительно по отдельному решению владельца допускаются предварительные MAD-03.2.1 (только чистые доменные правила) и mock-only MAD-03.3.1–03.3.2 (только синтетика) в изолированных ветках до MAD-02.6. Для этих предварительных работ сохраняются все зависимости и gates ROADMAP: MAD-02.6, техническая приёмка, проверка совместимости после выбора инфраструктуры и запрет интеграции, merge и deploy до прохождения соответствующих gates. Исключение не разрешает 03.2.2 и последующие работы, 03.2.1.1–03.2.1.3 вне указанного чистого доменного объёма, реальные источники/записи, физическую persistence или API.
 
 ### 03 — First Vertical Slice: одна рабочая функция целиком
 
