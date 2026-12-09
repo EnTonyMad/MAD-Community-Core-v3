@@ -158,10 +158,10 @@ function App() {
     const hasComposition = Object.hasOwn(projection, "composition");
     if (!hasResult && !hasCompleteness && !hasMap && !hasComposition) return <p>{text("noFields")}</p>;
     return <div className="lineup-teams"><div className="lineup-team">
-      {hasMap && <><span className="meta-label">{text("map")}</span><strong>{projection.map?.status === "confirmed" ? projection.map.name : <>— <span className="sr-only">{text("noData")}</span></>}</strong></>}
-      {hasComposition && <><span className="meta-label">{text("composition")}</span>{projection.composition?.status === "confirmed" ? projection.composition.sides.map((side, index) => <span className="composition-side" key={index}>{text("side")} {index + 1}: {side.participantCount} {text("participants")}</span>) : <strong>— <span className="sr-only">{text("noData")}</span></strong>}</>}
-      {hasResult && <><span className="meta-label">{text("result")}</span><strong>{outcomeText(projection.result!)}</strong></>}
-      {hasCompleteness && <><span className="meta-label">{text("completeness")}</span><strong>{projection.completeness === "incomplete" ? text("partial") : text("complete")}</strong></>}
+      {hasMap && <div className="match-meta"><span className="meta-label">{text("map")}</span><strong>{projection.map?.status === "confirmed" ? projection.map.name : <>— <span className="sr-only">{text("noData")}</span></>}</strong></div>}
+      {hasComposition && <div className="match-meta"><span className="meta-label">{text("composition")}</span>{projection.composition?.status === "confirmed" ? projection.composition.sides.map((side, index) => <span className="composition-side" key={index}>{text("side")} {index + 1}: {side.participantCount} {text("participants")}</span>) : <strong>— <span className="sr-only">{text("noData")}</span></strong>}</div>}
+      {hasResult && <div className="match-meta"><span className="meta-label">{text("result")}</span><strong>{outcomeText(projection.result!)}</strong></div>}
+      {hasCompleteness && <div className="match-meta"><span className="meta-label">{text("completeness")}</span><strong>{projection.completeness === "incomplete" ? text("partial") : text("complete")}</strong></div>}
     </div></div>;
   };
 
