@@ -5,16 +5,39 @@ import "./style.css";
 type Locale = "ru" | "uk" | "en";
 type Outcome = "win" | "draw" | "loss" | "unknown";
 type Completeness = "complete" | "incomplete";
-type Projection = { result?: Outcome; completeness?: Completeness; revision: string };
+type MapValue = { status: "confirmed"; name: string } | { status: "unknown" };
+type Composition = { status: "confirmed"; sides: { participantCount: number }[] } | { status: "unknown" };
+type Projection = { result?: Outcome; completeness?: Completeness; map?: MapValue; composition?: Composition; revision: string };
 type MatchListItem = Projection & { cardRef: string };
 type MatchCard = Projection;
 type ListStatus = "loading" | "ready" | "empty" | "error" | "restricted" | "stale";
 type DetailLoad = { status: "loading" | "error" | "ready"; value?: MatchCard };
 
+function isProjection(value: unknown): value is Projection {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const projection = value as Record<string, unknown>;
+  if (typeof projection.revision !== "string") return false;
+  if (projection.result !== undefined && !["win", "draw", "loss", "unknown"].includes(String(projection.result))) return false;
+  if (projection.completeness !== undefined && !["complete", "incomplete"].includes(String(projection.completeness))) return false;
+  if (projection.map !== undefined) {
+    const map = projection.map as Record<string, unknown> | null;
+    if (!map || (map.status !== "unknown" && !(map.status === "confirmed" && typeof map.name === "string"))) return false;
+  }
+  if (projection.composition !== undefined) {
+    const composition = projection.composition as Record<string, unknown> | null;
+    if (!composition || (composition.status !== "unknown" && !(composition.status === "confirmed" && Array.isArray(composition.sides) && composition.sides.every(side => !!side && typeof side === "object" && Number.isSafeInteger((side as Record<string, unknown>).participantCount) && Number((side as Record<string, unknown>).participantCount) >= 0)))) return false;
+  }
+  return true;
+}
+
+function isListItem(value: unknown): value is MatchListItem {
+  return isProjection(value) && typeof (value as MatchListItem).cardRef === "string";
+}
+
 const copy = {
-  ru: { home: "Главная", roster: "Ростер", cs2: "CS2", achievements: "Достижения", history: "Хроника", calendar: "Календарь", assembly: "MAD Assembly", eyebrow: "CS2 / МАТЧИ", title: "Матчи MAD", subtitle: "Архив матчей сообщества", mock: "Синтетическая демонстрация", all: "Все матчи", loading: "Загружаем матчи…", empty: "Матчей пока нет", emptyBody: "Доступные матчи появятся здесь.", error: "Не удалось загрузить матчи", retry: "Повторить", restricted: "Список недоступен", restrictedBody: "Не удалось подтвердить доступ к списку матчей.", stale: "Страница списка устарела. Обновите список.", staleNetwork: "Показаны ранее загруженные данные; они могут быть устаревшими.", next: "Следующая страница", refresh: "Обновить список", result: "Исход", completeness: "Полнота данных", complete: "Полные данные", partial: "Неполные данные", noData: "Нет данных", win: "Победа", draw: "Ничья", loss: "Поражение", match: "Матч", details: "Доступные сведения", show: "Открыть сведения", hide: "Свернуть сведения", noFields: "Нет доступных полей для показа.", group: "Комьюнити", line: "MAD Line", pageCount: (n: number) => `На странице: ${n}` },
-  uk: { home: "Головна", roster: "Ростер", cs2: "CS2", achievements: "Досягнення", history: "Хроніка", calendar: "Календар", assembly: "MAD Assembly", eyebrow: "CS2 / МАТЧІ", title: "Матчі MAD", subtitle: "Архів матчів спільноти", mock: "Синтетична демонстрація", all: "Усі матчі", loading: "Завантажуємо матчі…", empty: "Матчів поки немає", emptyBody: "Доступні матчі з’являться тут.", error: "Не вдалося завантажити матчі", retry: "Повторити", restricted: "Список недоступний", restrictedBody: "Не вдалося підтвердити доступ до списку матчів.", stale: "Сторінка списку застаріла. Оновіть список.", staleNetwork: "Показано раніше завантажені дані; вони можуть бути застарілими.", next: "Наступна сторінка", refresh: "Оновити список", result: "Результат", completeness: "Повнота даних", complete: "Повні дані", partial: "Неповні дані", noData: "Немає даних", win: "Перемога", draw: "Нічия", loss: "Поразка", match: "Матч", details: "Доступні відомості", show: "Відкрити відомості", hide: "Згорнути відомості", noFields: "Немає доступних полів для показу.", group: "Спільнота", line: "MAD Line", pageCount: (n: number) => `На сторінці: ${n}` },
-  en: { home: "Home", roster: "Roster", cs2: "CS2", achievements: "Achievements", history: "Chronicle", calendar: "Calendar", assembly: "MAD Assembly", eyebrow: "CS2 / MATCHES", title: "MAD matches", subtitle: "Community match archive", mock: "Synthetic demo", all: "All matches", loading: "Loading matches…", empty: "No matches yet", emptyBody: "Available matches will appear here.", error: "Could not load matches", retry: "Try again", restricted: "List unavailable", restrictedBody: "Could not confirm access to the match list.", stale: "The list page is stale. Refresh the list.", staleNetwork: "Previously loaded data is shown and may be out of date.", next: "Next page", refresh: "Refresh list", result: "Outcome", completeness: "Data completeness", complete: "Complete data", partial: "Incomplete data", noData: "No data", win: "Win", draw: "Draw", loss: "Loss", match: "Match", details: "Available information", show: "Open information", hide: "Hide information", noFields: "No fields are available to display.", group: "Community", line: "MAD Line", pageCount: (n: number) => `On this page: ${n}` },
+  ru: { home: "Главная", roster: "Ростер", cs2: "CS2", achievements: "Достижения", history: "Хроника", calendar: "Календарь", assembly: "MAD Assembly", eyebrow: "CS2 / МАТЧИ", title: "Матчи MAD", subtitle: "Архив матчей сообщества", mock: "Синтетическая демонстрация", all: "Все матчи", loading: "Загружаем матчи…", empty: "Матчей пока нет", emptyBody: "Доступные матчи появятся здесь.", error: "Не удалось загрузить матчи", retry: "Повторить", restricted: "Список недоступен", restrictedBody: "Не удалось подтвердить доступ к списку матчей.", stale: "Страница списка устарела. Обновите список.", staleNetwork: "Показаны ранее загруженные данные; они могут быть устаревшими.", next: "Следующая страница", refresh: "Обновить список", result: "Исход", completeness: "Полнота данных", complete: "Полные данные", partial: "Неполные данные", noData: "Нет данных", win: "Победа", draw: "Ничья", loss: "Поражение", match: "Матч", map: "Карта", composition: "Состав", side: "Сторона", participants: "участников", details: "Доступные сведения", show: "Открыть сведения", hide: "Свернуть сведения", noFields: "Нет доступных полей для показа.", group: "Комьюнити", line: "MAD Line", pageCount: (n: number) => `На странице: ${n}` },
+  uk: { home: "Головна", roster: "Ростер", cs2: "CS2", achievements: "Досягнення", history: "Хроніка", calendar: "Календар", assembly: "MAD Assembly", eyebrow: "CS2 / МАТЧІ", title: "Матчі MAD", subtitle: "Архів матчів спільноти", mock: "Синтетична демонстрація", all: "Усі матчі", loading: "Завантажуємо матчі…", empty: "Матчів поки немає", emptyBody: "Доступні матчі з’являться тут.", error: "Не вдалося завантажити матчі", retry: "Повторити", restricted: "Список недоступний", restrictedBody: "Не вдалося підтвердити доступ до списку матчів.", stale: "Сторінка списку застаріла. Оновіть список.", staleNetwork: "Показано раніше завантажені дані; вони можуть бути застарілими.", next: "Наступна сторінка", refresh: "Оновити список", result: "Результат", completeness: "Повнота даних", complete: "Повні дані", partial: "Неповні дані", noData: "Немає даних", win: "Перемога", draw: "Нічия", loss: "Поразка", match: "Матч", map: "Мапа", composition: "Склад", side: "Сторона", participants: "учасників", details: "Доступні відомості", show: "Відкрити відомості", hide: "Згорнути відомості", noFields: "Немає доступних полів для показу.", group: "Спільнота", line: "MAD Line", pageCount: (n: number) => `На сторінці: ${n}` },
+  en: { home: "Home", roster: "Roster", cs2: "CS2", achievements: "Achievements", history: "Chronicle", calendar: "Calendar", assembly: "MAD Assembly", eyebrow: "CS2 / MATCHES", title: "MAD matches", subtitle: "Community match archive", mock: "Synthetic demo", all: "All matches", loading: "Loading matches…", empty: "No matches yet", emptyBody: "Available matches will appear here.", error: "Could not load matches", retry: "Try again", restricted: "List unavailable", restrictedBody: "Could not confirm access to the match list.", stale: "The list page is stale. Refresh the list.", staleNetwork: "Previously loaded data is shown and may be out of date.", next: "Next page", refresh: "Refresh list", result: "Outcome", completeness: "Data completeness", complete: "Complete data", partial: "Incomplete data", noData: "No data", win: "Win", draw: "Draw", loss: "Loss", match: "Match", map: "Map", composition: "Composition", side: "Side", participants: "participants", details: "Available information", show: "Open information", hide: "Hide information", noFields: "No fields are available to display.", group: "Community", line: "MAD Line", pageCount: (n: number) => `On this page: ${n}` },
 };
 type TextKey = Exclude<keyof typeof copy.ru, "pageCount">;
 
@@ -65,21 +88,23 @@ function App() {
       const query = new URLSearchParams({ limit: "1" });
       if (cursor !== null) query.set("cursor", cursor);
       const response = await fetch(`/api/matches?${query}`, { method: "GET", credentials: "same-origin", cache: "no-store", headers: { accept: "application/json" }, signal: controller.signal });
-      if (epoch !== accessEpoch.current || sequence !== listSequence.current) return;
+      const isCurrent = () => epoch === accessEpoch.current && sequence === listSequence.current && listAbort.current === controller && !controller.signal.aborted;
+      if (!isCurrent()) return;
       const body = await response.json().catch(() => ({} as Record<string, unknown>)) as Record<string, unknown>;
+      if (!isCurrent()) return;
       if (response.status === 403 || body?.error === "restricted") { discardProtectedData("restricted"); return; }
       if ((response.status === 400 && body?.error === "invalid_cursor") || (response.status === 409 && body?.error === "stale_cursor")) {
         setListMessage("stale-cursor"); setNextCursor(null); setStatus("stale"); setPageLoading(false); return;
       }
       if (!response.ok) throw new Error("read-failed");
       const page = body as { items: MatchListItem[]; nextCursor: string | null };
-      if (!Array.isArray(page.items) || !(page.nextCursor === null || typeof page.nextCursor === "string") || page.items.some(item => !item || typeof item.cardRef !== "string" || typeof item.revision !== "string")) throw new Error("invalid-response");
+      if (!Array.isArray(page.items) || !(page.nextCursor === null || typeof page.nextCursor === "string") || page.items.some(item => !isListItem(item))) throw new Error("invalid-response");
       setItems(previous => cursor === null ? page.items : [...previous, ...page.items.filter(item => !previous.some(existing => existing.cardRef === item.cardRef))]);
       setNextCursor(page.nextCursor);
       setStatus(page.items.length === 0 && cursor === null ? "empty" : "ready"); setListMessage(null); setPageLoading(false);
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") return;
-      if (epoch !== accessEpoch.current || sequence !== listSequence.current) return;
+      if (epoch !== accessEpoch.current || sequence !== listSequence.current || listAbort.current !== controller || controller.signal.aborted) return;
       setPageLoading(false); setListMessage("network"); setStatus(items.length ? "stale" : "error");
     }
   };
@@ -91,23 +116,29 @@ function App() {
     setDetails(previous => ({ ...previous, [item.cardRef]: { status: "loading" } }));
     try {
       const response = await fetch(`/api/matches/${encodeURIComponent(item.cardRef)}`, { method: "GET", credentials: "same-origin", cache: "no-store", headers: { accept: "application/json" }, signal: controller.signal });
-      if (epoch !== accessEpoch.current || detailAborts.current.get(item.cardRef) !== controller) return;
+      const isCurrent = () => epoch === accessEpoch.current && detailAborts.current.get(item.cardRef) === controller && !controller.signal.aborted;
+      if (!isCurrent()) return;
       const body = await response.json().catch(() => ({} as Record<string, unknown>)) as Record<string, unknown>;
+      if (!isCurrent()) return;
       if (response.status === 404 || response.status === 403) { discardProtectedData("restricted"); return; }
       if (!response.ok) throw new Error("read-failed");
-      if (typeof body?.revision !== "string") throw new Error("invalid-response");
+      if (!isProjection(body)) throw new Error("invalid-response");
       setDetails(previous => ({ ...previous, [item.cardRef]: { status: "ready", value: body as MatchCard } }));
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") return;
-      if (epoch !== accessEpoch.current || detailAborts.current.get(item.cardRef) !== controller) return;
+      if (epoch !== accessEpoch.current || detailAborts.current.get(item.cardRef) !== controller || controller.signal.aborted) return;
       setDetails(previous => ({ ...previous, [item.cardRef]: { status: "error" } }));
     }
   };
 
   const toggleCard = (item: MatchListItem) => {
-    if (expanded === item.cardRef) { detailAborts.current.get(item.cardRef)?.abort(); setExpanded(null); return; }
+    if (expanded === item.cardRef) {
+      detailAborts.current.get(item.cardRef)?.abort(); detailAborts.current.delete(item.cardRef);
+      setDetails(previous => { const next = { ...previous }; delete next[item.cardRef]; return next; });
+      setExpanded(null); return;
+    }
     setExpanded(item.cardRef);
-    if (details[item.cardRef]?.status !== "ready") void loadCard(item);
+    void loadCard(item);
   };
   useEffect(() => { void loadList(null); }, []);
   useEffect(() => {
@@ -123,8 +154,15 @@ function App() {
     if (!projection) return null;
     const hasResult = Object.hasOwn(projection, "result");
     const hasCompleteness = Object.hasOwn(projection, "completeness");
-    if (!hasResult && !hasCompleteness) return <p>{text("noFields")}</p>;
-    return <div className="lineup-teams"><div className="lineup-team">{hasResult && <><span className="meta-label">{text("result")}</span><strong>{outcomeText(projection.result!)}</strong></>}{hasCompleteness && <><span className="meta-label">{text("completeness")}</span><strong>{projection.completeness === "incomplete" ? text("partial") : text("complete")}</strong></>}</div></div>;
+    const hasMap = Object.hasOwn(projection, "map");
+    const hasComposition = Object.hasOwn(projection, "composition");
+    if (!hasResult && !hasCompleteness && !hasMap && !hasComposition) return <p>{text("noFields")}</p>;
+    return <div className="lineup-teams"><div className="lineup-team">
+      {hasMap && <><span className="meta-label">{text("map")}</span><strong>{projection.map?.status === "confirmed" ? projection.map.name : <>— <span className="sr-only">{text("noData")}</span></>}</strong></>}
+      {hasComposition && <><span className="meta-label">{text("composition")}</span>{projection.composition?.status === "confirmed" ? projection.composition.sides.map((side, index) => <span className="composition-side" key={index}>{text("side")} {index + 1}: {side.participantCount} {text("participants")}</span>) : <strong>— <span className="sr-only">{text("noData")}</span></strong>}</>}
+      {hasResult && <><span className="meta-label">{text("result")}</span><strong>{outcomeText(projection.result!)}</strong></>}
+      {hasCompleteness && <><span className="meta-label">{text("completeness")}</span><strong>{projection.completeness === "incomplete" ? text("partial") : text("complete")}</strong></>}
+    </div></div>;
   };
 
   return <div className="app-shell">
@@ -145,7 +183,7 @@ function App() {
             const detail = details[item.cardRef];
             return <article className={`match-card ${expandedItem ? "expanded" : ""}`} key={item.cardRef}>
               <div className="match-topline"><span className="match-index">{String(index + 1).padStart(2, "0")}</span>{item.completeness && <span className={`match-status ${item.completeness === "complete" ? "confirmed" : "partial"}`}>{item.completeness === "complete" ? text("complete") : text("partial")}</span>}</div>
-              <div className="match-main"><div className="team-names"><strong>{text("match")} {String(index + 1).padStart(2, "0")}</strong></div>{item.result !== undefined && <div className={`score-block ${item.result === "unknown" ? "unknown" : "known"}`}><span className="score-label">{text("result")}</span><strong aria-label={item.result === "unknown" ? text("noData") : outcomeText(item.result)}>{item.result === "unknown" ? <>— <span className="sr-only">{text("noData")}</span></> : outcomeText(item.result)}</strong></div>}{item.completeness !== undefined && <div className="match-meta"><span className="meta-label">{text("completeness")}</span><strong>{item.completeness === "complete" ? text("complete") : text("partial")}</strong></div>}<button className="button quiet details-button" onClick={() => toggleCard(item)} aria-expanded={expandedItem} aria-controls={`details-${index}`}><Icon name="roster" /><span>{expandedItem ? text("hide") : text("show")}</span></button><button className="open-match" onClick={() => toggleCard(item)} aria-expanded={expandedItem} aria-controls={`details-${index}`} aria-label={`${text("details")}: ${index + 1}`}><Icon name="chevron" /></button></div>
+              <div className="match-main"><div className="team-names"><strong>{text("match")} {String(index + 1).padStart(2, "0")}</strong>{item.map?.status === "confirmed" && <span className="map-label">{text("map")}: {item.map.name}</span>}{item.map?.status === "unknown" && <span className="map-label">{text("map")}: — <span className="sr-only">{text("noData")}</span></span>}</div>{item.result !== undefined && <div className={`score-block ${item.result === "unknown" ? "unknown" : "known"}`}><span className="score-label">{text("result")}</span><strong aria-label={item.result === "unknown" ? text("noData") : outcomeText(item.result)}>{item.result === "unknown" ? <>— <span className="sr-only">{text("noData")}</span></> : outcomeText(item.result)}</strong></div>}{item.completeness !== undefined && <div className="match-meta"><span className="meta-label">{text("completeness")}</span><strong>{item.completeness === "complete" ? text("complete") : text("partial")}</strong></div>}<button className="button quiet details-button" onClick={() => toggleCard(item)} aria-expanded={expandedItem} aria-controls={`details-${index}`}><Icon name="roster" /><span>{expandedItem ? text("hide") : text("show")}</span></button><button className="open-match" onClick={() => toggleCard(item)} aria-expanded={expandedItem} aria-controls={`details-${index}`} aria-label={`${text("details")}: ${index + 1}`}><Icon name="chevron" /></button></div>
               {expandedItem && <div className="lineup" id={`details-${index}`}><h3>{text("details")}</h3>{detail?.status === "loading" && <p role="status">{text("loading")}</p>}{detail?.status === "error" && <div className="state-inline" role="alert"><span>{text("error")}</span><button className="button quiet" onClick={() => void loadCard(item)}>{text("retry")}</button></div>}{detail?.status === "ready" && renderProjection(detail.value)}</div>}
             </article>;
           })}{status === "stale" && <button className="button" onClick={() => void loadList(null)}>{text("refresh")}</button>}{nextCursor && <button className="button" disabled={pageLoading} onClick={() => void loadList(nextCursor)}>{pageLoading ? text("loading") : text("next")}</button>}</div>}

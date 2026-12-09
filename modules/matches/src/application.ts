@@ -1,7 +1,7 @@
 /** Read use cases for canonical matches. Policy and storage are replaceable private ports. */
 
 export type MatchOutcome = 'win' | 'draw' | 'loss' | 'unknown' | 'conflicted';
-export type MatchReadField = 'result' | 'completeness';
+export type MatchReadField = 'result' | 'completeness' | 'map' | 'composition';
 
 /** Repository-only record. This must never be returned directly to a caller. */
 export type CanonicalMatchReadRecord = {
@@ -9,6 +9,7 @@ export type CanonicalMatchReadRecord = {
   revision: string;
   playedAt: { status: 'confirmed'; value: { instant: string; precision: string }; evidenceRef: string } | { status: 'unknown' } | { status: 'conflicted' };
   format: { status: 'confirmed'; value: string; evidenceRef: string } | { status: 'unknown' } | { status: 'conflicted' };
+  map?: { status: 'confirmed'; value: string; evidenceRef: string } | { status: 'unknown' } | { status: 'conflicted' };
   outcome: MatchOutcome;
   completeness: 'complete' | 'incomplete';
   statistics: 'eligible' | 'excluded' | 'partial' | 'unknown' | 'conflicted';
@@ -34,6 +35,8 @@ export type CanonicalMatchReadRecord = {
 export type MatchReadProjection = {
   result?: Exclude<MatchOutcome, 'conflicted'>;
   completeness?: 'complete' | 'incomplete';
+  map?: { status: 'confirmed'; name: string } | { status: 'unknown' };
+  composition?: { status: 'confirmed'; sides: readonly { participantCount: number }[] } | { status: 'unknown' };
 };
 
 export type MatchReadContext = { principalId: string; sessionId: string };
@@ -83,7 +86,7 @@ export type MatchCardResult =
   /** Denial, stale authorization, and absence intentionally have the same result. */
   | { status: 'not-found' };
 
-const selectableFields: readonly MatchReadField[] = ['result', 'completeness'];
+const selectableFields: readonly MatchReadField[] = ['result', 'completeness', 'map', 'composition'];
 
 function normalizeFields(decision: MatchReadDecision): readonly MatchReadField[] | null {
   if (!decision.allowed || typeof decision.accessRevision !== 'string' || decision.accessRevision.length === 0 || !Array.isArray(decision.fields)) return null;
@@ -101,6 +104,21 @@ function project(record: CanonicalMatchReadRecord, fields: readonly MatchReadFie
   // Conflict/review state is service data (C3); it is retained in the canonical record but not disclosed here.
   if (fields.includes('result') && record.outcome !== 'conflicted') output.result = record.outcome;
   if (fields.includes('completeness')) output.completeness = record.completeness;
+  if (fields.includes('map')) {
+    const map = record.map;
+    if (map?.status === 'confirmed' && typeof map.value === 'string' && map.value.trim().length > 0 && map.value.length <= 80) {
+      output.map = { status: 'confirmed', name: map.value.trim() };
+    } else if (map?.status === 'unknown') output.map = { status: 'unknown' };
+  }
+  if (fields.includes('composition')) {
+    const teams = record.teams;
+    if (teams.status === 'confirmed') {
+      const sides = teams.value.map(team => team.rosterSize);
+      if (sides.length === 2 && sides.every(count => Number.isSafeInteger(count) && count >= 0)) {
+        output.composition = { status: 'confirmed', sides: sides.map(participantCount => ({ participantCount })) };
+      } else output.composition = { status: 'unknown' };
+    } else if (teams.status === 'unknown') output.composition = { status: 'unknown' };
+  }
   return output;
 }
 

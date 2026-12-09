@@ -61,9 +61,11 @@ test('localhost list and opaque card link return only the authorized projection 
     assert.deepEqual(Object.keys(list.body).sort(), ['items', 'nextCursor']);
     assert.equal(list.body.items.length, 1);
     const item = list.body.items[0];
-    assert.deepEqual(Object.keys(item).sort(), ['cardRef', 'completeness', 'result', 'revision']);
+    assert.deepEqual(Object.keys(item).sort(), ['cardRef', 'completeness', 'composition', 'map', 'result', 'revision']);
     assert.equal(item.result, 'win');
     assert.equal(item.completeness, 'incomplete');
+    assert.deepEqual(item.map, { status: 'confirmed', name: 'de_mirage' });
+    assert.deepEqual(item.composition, { status: 'confirmed', sides: [{ participantCount: 5 }, { participantCount: 5 }] });
     assert.equal(item.cardRef.includes('canonical-match-private'), false);
     for (const secret of ['canonical-match-private', 'person-private', 'team-private', 'source-private', 'source-v9', 'sha256:', 'evidence-private', 'diagnostic', 'statistics']) {
       assert.equal(list.raw.includes(secret), false, `list leaked ${secret}`);
@@ -72,7 +74,7 @@ test('localhost list and opaque card link return only the authorized projection 
     const card = await requestHttp(baseUrl, `/api/matches/${encodeURIComponent(item.cardRef)}`);
     assert.equal(card.status, 200);
     assertNoStore(card);
-    assert.deepEqual(card.body, { revision: 'match-r1', result: 'win', completeness: 'incomplete' });
+    assert.deepEqual(card.body, { revision: 'match-r1', result: 'win', completeness: 'incomplete', map: { status: 'confirmed', name: 'de_mirage' }, composition: { status: 'confirmed', sides: [{ participantCount: 5 }, { participantCount: 5 }] } });
     for (const secret of ['canonical-match-private', 'person-private', 'team-private', 'source-private', 'source-v9', 'sha256:', 'evidence-private', 'diagnostic', 'statistics']) {
       assert.equal(card.raw.includes(secret), false, `card leaked ${secret}`);
     }
@@ -81,6 +83,31 @@ test('localhost list and opaque card link return only the authorized projection 
     assert.equal(rawId.status, 404);
     assert.deepEqual(rawId.body, { error: 'not_found' });
     assertNoStore(rawId);
+  } finally { await fixture.close(); }
+});
+
+test('map and nameless composition require their own explicit grants in list and card projections', async () => {
+  const fixture = createSyntheticMatchesHttpHarness();
+  const baseUrl = await fixture.start();
+  try {
+    fixture.setGrant({ fields: ['result', 'map'] });
+    const mapOnlyList = await requestHttp(baseUrl, '/api/matches?limit=1');
+    assert.equal(mapOnlyList.status, 200);
+    assert.deepEqual(mapOnlyList.body.items[0].map, { status: 'confirmed', name: 'de_mirage' });
+    assert.equal(Object.hasOwn(mapOnlyList.body.items[0], 'composition'), false);
+    const mapOnlyCard = await requestHttp(baseUrl, `/api/matches/${encodeURIComponent(mapOnlyList.body.items[0].cardRef)}`);
+    assert.deepEqual(mapOnlyCard.body, { revision: 'match-r1', result: 'win', map: { status: 'confirmed', name: 'de_mirage' } });
+
+    fixture.setGrant({ fields: ['composition'] });
+    const compositionOnlyList = await requestHttp(baseUrl, '/api/matches?limit=1');
+    assert.deepEqual(compositionOnlyList.body.items[0].composition, { status: 'confirmed', sides: [{ participantCount: 5 }, { participantCount: 5 }] });
+    assert.equal(Object.hasOwn(compositionOnlyList.body.items[0], 'map'), false);
+    const compositionOnlyCard = await requestHttp(baseUrl, `/api/matches/${encodeURIComponent(compositionOnlyList.body.items[0].cardRef)}`);
+    assert.deepEqual(compositionOnlyCard.body, { revision: 'match-r1', composition: { status: 'confirmed', sides: [{ participantCount: 5 }, { participantCount: 5 }] } });
+    for (const response of [mapOnlyList, mapOnlyCard, compositionOnlyList, compositionOnlyCard]) assertNoStore(response);
+    for (const raw of [mapOnlyList.raw, mapOnlyCard.raw, compositionOnlyList.raw, compositionOnlyCard.raw]) {
+      for (const secret of ['team-private-', 'person-private-', 'evidence-private', 'source-private', 'sha256:', 'diagnostic', 'steam']) assert.equal(raw.includes(secret), false, `projection leaked ${secret}`);
+    }
   } finally { await fixture.close(); }
 });
 

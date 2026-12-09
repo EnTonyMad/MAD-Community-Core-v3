@@ -96,6 +96,7 @@ h2 { margin: 0; font-size: 16px; line-height: 1.3; font-weight: 600; }
 .match-main { min-height: 86px; padding: 12px 14px; display: grid; grid-template-columns: minmax(220px,1fr) 108px 105px 144px 34px; align-items: center; gap: 12px; }
 .team-names { display: flex; align-items: center; gap: 11px; min-width: 0; }
 .team-names strong { min-width: 0; overflow-wrap: anywhere; color: #e2e2e3; font-size: 14px; font-weight: 600; }
+.map-label { color: var(--muted); font-size: 11px; line-height: 1.3; }
 .versus { color: #82858a; font-size: 10px; font-weight: 600; letter-spacing: .08em; }
 .score-block, .match-meta { min-height: 52px; padding: 7px 10px; display: flex; flex-direction: column; justify-content: center; border-right: 1px solid var(--line); background: linear-gradient(180deg,#141619,#1c1e21); }
 .score-block { border-left: 1px solid var(--line); text-align: center; }
@@ -117,6 +118,7 @@ h2 { margin: 0; font-size: 16px; line-height: 1.3; font-weight: 600; }
 .lineup-teams { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
 .lineup-team { min-width: 0; padding: 10px 12px; border: 1px solid #3b3e43; border-radius: 4px; background: linear-gradient(180deg,#24262a,#1c1e21); }
 .lineup-team > strong { color: #efb28b; font-size: 12px; }
+.composition-side { display: block; margin-top: 4px; color: #c6c8ca; font-size: 12px; line-height: 1.4; }
 .lineup-team ul { margin: 8px 0 0; padding-left: 18px; color: #c6c8ca; font-size: 13px; line-height: 1.7; }
 .demo-note { margin-top: 12px; display: flex; align-items: center; gap: 7px; color: #a8a9ab; font-size: 11px; }
 .notice { margin: 12px 14px 0; padding: 9px 12px; display: flex; align-items: center; gap: 9px; border: 1px solid #6a533f; border-radius: 4px; color: #e4c0a4; background: #28231f; font-size: 12px; }

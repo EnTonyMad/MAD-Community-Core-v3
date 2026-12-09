@@ -6,6 +6,7 @@ import { InMemoryMatchReadRepository } from '../modules/matches/src/testing/in-m
 const record = (matchId, revision = 'match-r3', outcome = 'unknown') => ({
   matchId, revision,
   playedAt: { status: 'unknown' }, format: { status: 'confirmed', value: 'CS2', evidenceRef: 'private-format-evidence' },
+  map: { status: 'confirmed', value: 'de_mirage', evidenceRef: 'private-map-evidence' },
   outcome, completeness: 'incomplete', statistics: 'unknown',
   teams: { status: 'confirmed', value: [{ teamId: 'private-mad-team', rosterSize: 5 }, { teamId: 'private-opponent-team', rosterSize: 5 }], evidenceRef: 'private-team-evidence' },
   participants: [
@@ -116,6 +117,19 @@ test('card read fails closed when the authorization revision changes after retri
   assert.deepEqual(await app.card(allowedContext, await base.referenceFor('match-private-a')), { status: 'not-found' });
 });
 
+test('card read fails closed when only one field grant is revoked during the async read', async () => {
+  const state = { allowed: true, revision: 'access-r8', fields: ['map', 'composition'] };
+  const base = new InMemoryMatchReadRepository([record('match-private-a')]);
+  const repo = {
+    list: input => base.list(input),
+    async getById(id) { const value = await base.getById(id); state.fields = ['map']; return value; },
+    referenceFor: id => base.referenceFor(id),
+    resolveReference: ref => base.resolveReference(ref),
+  };
+  const app = appFor(repo, state, ['map', 'composition']);
+  assert.deepEqual(await app.card(allowedContext, await base.referenceFor('match-private-a')), { status: 'not-found' });
+});
+
 test('repository read failures stay distinguishable from authorization denial', async () => {
   const repository = new InMemoryMatchReadRepository([record('match-private-a')]);
   repository.list = async () => { throw new Error('synthetic read failure'); };
@@ -132,6 +146,22 @@ test('projection omits fields not authorized and strips all IDs, evidence, prove
   const denied = appFor(repository, { allowed: false, revision: 'access-r8' });
   assert.deepEqual(await denied.card(allowedContext, await repository.referenceFor('match-private-a')), { status: 'not-found' });
   assert.deepEqual(await denied.list(allowedContext, { limit: 1 }), { status: 'restricted' });
+});
+
+test('map and roster-size composition project only when each field is granted and preserve explicit unknown', async () => {
+  const unknown = { ...record('match-private-unknown-map'), map: { status: 'unknown' }, teams: { status: 'unknown' } };
+  const repository = new InMemoryMatchReadRepository([record('match-private-safe'), unknown]);
+  const mapOnly = appFor(repository, { allowed: true, revision: 'access-r8' }, ['map']);
+  const mapList = await mapOnly.list(allowedContext, { limit: 1 });
+  assert.equal(mapList.status, 'ok');
+  if (mapList.status !== 'ok') return;
+  assert.deepEqual(mapList.items[0]?.fields, { map: { status: 'confirmed', name: 'de_mirage' } });
+  const compositionOnly = appFor(repository, { allowed: true, revision: 'access-r8' }, ['composition']);
+  const card = await compositionOnly.card(allowedContext, await repository.referenceFor('match-private-safe'));
+  assert.deepEqual(card, { status: 'found', revision: 'match-r3', fields: { composition: { status: 'confirmed', sides: [{ participantCount: 5 }, { participantCount: 5 }] } } });
+  const unknownFields = appFor(repository, { allowed: true, revision: 'access-r8' }, ['map', 'composition']);
+  const unknownCard = await unknownFields.card(allowedContext, await repository.referenceFor('match-private-unknown-map'));
+  assert.deepEqual(unknownCard, { status: 'found', revision: 'match-r3', fields: { map: { status: 'unknown' }, composition: { status: 'unknown' } } });
 });
 
 test('review conflict is not exposed as a user field while unknown remains explicit', async () => {
