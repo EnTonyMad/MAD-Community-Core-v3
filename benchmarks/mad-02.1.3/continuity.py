@@ -54,13 +54,20 @@ def atomic_json(path: str | Path, value: Any) -> dict[str, Any]:
     return atomic_bytes(path, payload)
 
 
-def require_runtime_lease(lease: Any, *, minimum_seconds: int) -> None:
-    """Reject self-asserted/absent lease; this workspace has no trusted issuer."""
-    if not isinstance(lease, dict):
-        raise ContinuityBlocked("authoritative_runner_lease_unavailable")
-    # No trusted signing key / runtime attestation source is configured in this
-    # workspace. A JSON declaration, timestamp, or self-supplied hash is not proof.
-    raise ContinuityBlocked("authoritative_runner_lease_verifier_unavailable")
+def require_authoritative_runtime_window(*, minimum_seconds: int, now: datetime | None = None) -> dict[str, Any]:
+    """Fail closed: this Codex Cloud runtime has no authoritative lease source.
+
+    The only current host observation is `cloud_environment.environment_status`.
+    It reports environment phase/connectivity, but no session deadline,
+    session-independent runner, or signed runtime attestation. The benchmark
+    runner has no connector to a separate attestation service. Local JSON,
+    environment variables, timestamps, and test signatures cannot substitute.
+    """
+    if isinstance(minimum_seconds, bool) or not isinstance(minimum_seconds, int) or minimum_seconds <= 0:
+        raise ContinuityBlocked("invalid_required_runtime_window")
+    raise ContinuityBlocked(
+        "authoritative_runner_window_unavailable: Codex Cloud environment status exposes no session expiry, "
+        "session-independent runner guarantee, or signed lease source; no runner-bound verifier is connected")
 
 
 def reconcile_interrupted(checkpoint_path: str | Path, summary_path: str | Path) -> dict[str, Any] | None:

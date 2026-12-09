@@ -1,8 +1,10 @@
 import hashlib
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import telemetry_gate as telemetry
 import continuity
@@ -89,9 +91,12 @@ class TelemetryGateTests(unittest.TestCase):
 
 
 class ContinuityTests(unittest.TestCase):
-    def test_runtime_lease_fails_closed_without_trusted_issuer(self):
-        with self.assertRaisesRegex(continuity.ContinuityBlocked, "authoritative_runner_lease"):
-            continuity.require_runtime_lease({"expires_at_utc": "2099-01-01T00:00:00Z", "verified": True}, minimum_seconds=1)
+    def test_runtime_window_fails_closed_with_exact_missing_authority(self):
+        with patch.dict(os.environ, {"MAD213_RUNTIME_ATTESTATION_FILE": "/tmp/claimed.json",
+                "MAD213_RUNTIME_ATTESTATION_PUBLIC_KEY": "/tmp/claimed-key.pem"}):
+            with self.assertRaisesRegex(continuity.ContinuityBlocked,
+                    "authoritative_runner_window_unavailable: Codex Cloud environment status exposes no session expiry"):
+                continuity.require_authoritative_runtime_window(minimum_seconds=1)
 
     def test_atomic_result_readback_verifies_bytes_and_sha(self):
         with tempfile.TemporaryDirectory() as tmp:

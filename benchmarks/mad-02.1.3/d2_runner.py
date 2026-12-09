@@ -114,12 +114,12 @@ def run(series_id,repetition,out):
     if Path('/workspace') in out.parents: raise RuntimeError('private raw must remain outside Git workspace')
     out.mkdir(parents=True,exist_ok=True)
     raw=out/'private'/f'{series_id}.csv'; cp=out/'checkpoints'/f'{series_id}.json'; summary=out/'summaries'/f'{series_id}.json'
-    from continuity import ContinuityBlocked, reconcile_interrupted, require_runtime_lease
+    from continuity import ContinuityBlocked, reconcile_interrupted, require_authoritative_runtime_window
     if cp.exists() and not summary.exists(): reconcile_interrupted(cp,summary)
     for p in (raw,cp,summary):
         if p.exists(): raise RuntimeError('series ID exists; use a new complete series ID')
     try:
-        require_runtime_lease(None, minimum_seconds=600 + 1200)
+        require_authoritative_runtime_window(minimum_seconds=600 + 1200)
     except ContinuityBlocked as exc:
         raise RuntimeError(f'continuity gate blocked before resource gate or measurement: {exc}') from exc
     events,conflict_event,manifest=h.build_d2_trace(repetition)

@@ -39,14 +39,36 @@ RUN_SECONDS_FOR_VIRTUAL_DAY = 60
 LOCAL_RUNTIMES = ("d1-local-emulation", "libsql-local")
 PROVIDER_CANDIDATES = ("D1", "TURSO", "NEON")
 PROVIDER_ADAPTERS = {"D1": "workers-d1", "TURSO": "workers-turso", "NEON": "workers-neon"}
-MANDATORY_GATES = ("zero_cost", "compatibility", "quotas", "transactions", "security",
-                   "portability", "autonomy", "independent_backup_restore")
+# Stage A is limited to evidence needed to run safely. Workload compatibility,
+# transaction semantics, portability, autonomy and candidate backup/restore are
+# experiment outcomes; requiring them here would make a candidate's result a
+# precondition to measuring that result.
+MANDATORY_GATES = ("zero_cost", "quotas", "isolation", "resource_bounds",
+    "operational_telemetry", "runner_continuity", "evidence_readback")
 SCENARIOS = ("load_l", "accelerated_day_replay", "peak_concurrency",
              "dedupe_conflict", "recompute", "recovery")
 SCREENING_TO_PREFLIGHT = {"peak_concurrency": "P", "dedupe_conflict": "D2",
     "recompute": "D3", "recovery": "D4"}
 SCREEN_REQUIRED_METRICS = ("cpu_seconds", "peak_ram_bytes", "latency_p95_ns",
     "read_write_amplification", "quota_units", "storage_bytes", "network_bytes")
+L_FIXTURE_RECORDS = sum(h.SIZES["L"][:7])
+
+EXPERIMENTAL_OUTCOMES = ("workload_compatibility", "transaction_semantics", "performance",
+    "recovery_and_rto", "portability", "autonomous_operation")
+PROFILE_OUTCOME_REQUIREMENTS = {
+    "load_l": {"workload_compatible": True, "fixture_load_complete": True,
+        "canonical_state_match": True},
+    "accelerated_day_replay": {"workload_compatible": True, "fixed_window_complete": True,
+        "canonical_state_match": True},
+    "peak_concurrency": {"workload_compatible": True, "fixed_window_complete": True,
+        "canonical_state_match": True},
+    "dedupe_conflict": {"workload_compatible": True, "transaction_semantics": "PASS",
+        "canonical_state_match": True},
+    "recompute": {"workload_compatible": True, "recompute_complete": True,
+        "canonical_state_match": True},
+    "recovery": {"workload_compatible": True, "restore_attempted": True,
+        "restored_state_match": True},
+}
 
 
 def utc():
@@ -116,8 +138,40 @@ def expected_runner_source_sha256(adapter):
 
 def current_provider_gate_status():
     return {candidate: {"status": "INCONCLUSIVE", "gates": {gate: "INCONCLUSIVE" for gate in MANDATORY_GATES},
-        "blocker": "no independently verified account/quota/isolation/telemetry/continuity/backup evidence available",
-        "stage_b_authorized": False} for candidate in PROVIDER_CANDIDATES}
+        "blockers": [
+            "account_quota_and_paid_fallback_not_verified",
+            "exact_isolated_resource_binding_not_verified",
+            "authoritative_stop_before_next_operation_telemetry_not_available",
+            "trusted_runner_lifetime_and_session_independence_not_attested",
+            "runner_accessible_private_sink_and_independent_byte_readback_not_available",
+        ], "stage_b_authorized": False} for candidate in PROVIDER_CANDIDATES}
+
+
+def current_cloud_profile_matrix():
+    """Current technical disposition, without launch, provider call or result claim."""
+    rows = []
+    for provider in PROVIDER_CANDIDATES:
+        for scenario in SCENARIOS:
+            if provider == "D1":
+                status = "FAIL"
+                reason = (f"protocol budget cannot admit the mandatory L seed: {L_FIXTURE_RECORDS} logical records "
+                    "exceed the unchanged D1 per-series rows_written cap of 15000 before scenario operations")
+            else:
+                status = "INCONCLUSIVE"
+                reason = {
+                    "load_l": "no executable cloud L fixture-load runner or verified provider budget for the L seed",
+                    "accelerated_day_replay": "no cloud runner for the fixed 60-second accelerated synthetic replay",
+                    "peak_concurrency": "existing cloud entry supports only P/S; this profile is L and has no L orchestrator",
+                    "dedupe_conflict": "D2 runner is local SQLite only; no Workers D2 scenario runner exists",
+                    "recompute": "no Workers D3 recomputation runner exists",
+                    "recovery": "no Workers D4 backup/restore runner exists; D4 also requires an owner-supplied empty isolated restore resource",
+                }[scenario]
+                if provider == "TURSO" and scenario == "load_l":
+                    reason += "; adapter statement count is not substituted for billed rows_written"
+            rows.append({"provider": provider, "adapter": PROVIDER_ADAPTERS[provider],
+                "scenario": scenario, "scale": "L", "status": status, "reason": reason,
+                "provider_calls": 0, "measurement_series": 0})
+    return rows
 
 
 def verified_receipt_file(receipt, evidence_root):
@@ -194,7 +248,7 @@ def parse_utc_timestamp(value):
 
 
 def evaluate_gate_vector(gates, evidence_root=None, candidate_id=None):
-    """Derive Phase A from all eight evidence receipts; bare PASS/FAIL claims never count."""
+    """Derive safe execution admission from evidence receipts; bare statuses never count."""
     if not isinstance(gates, dict) or set(gates) != set(MANDATORY_GATES) or evidence_root is None:
         return "INCONCLUSIVE"
     verdicts = []
@@ -273,6 +327,15 @@ def evaluate_screen_profile(candidate, profile, evidence_root):
         return "FAIL", "oracle_or_authority_mismatch", summary
     if summary.get("canonical_state_match") is not True or summary.get("authority_revocation_match") is not True:
         return "INCONCLUSIVE", "oracle_or_authority_evidence_missing", summary
+    experiment = summary.get("experiment_outcomes")
+    if not isinstance(experiment, dict):
+        return "INCONCLUSIVE", "experiment_outcomes_missing", summary
+    for field, expected in PROFILE_OUTCOME_REQUIREMENTS[profile["scenario"]].items():
+        value = experiment.get(field)
+        if value is False or value == "FAIL":
+            return "FAIL", f"experiment_outcome_failed:{field}", summary
+        if type(value) is not type(expected) or value != expected:
+            return "INCONCLUSIVE", f"experiment_outcome_missing_or_invalid:{field}", summary
     if summary.get("unsupported_metrics") != []:
         return "INCONCLUSIVE", "required_metrics_unsupported", summary
     for key in SCREEN_REQUIRED_METRICS:
@@ -355,7 +418,7 @@ def deterministic_owner_recommendation(candidate_results, evidence_root):
     eligible = sorted(x["candidate_id"] for x in evaluated if x.get("status") == "PASS")
     if not eligible:
         return {"status": "NO_RECOMMENDATION", "shortlist": [], "candidate_evaluations": evaluated,
-                "reason": "no cloud candidate has eight verified Phase A gates and six complete named profiles"}
+                "reason": "no cloud candidate has seven verified safe-admission gates and six complete named profiles"}
     return {"status": "OWNER_REVIEW_ONLY", "shortlist": eligible, "candidate_evaluations": evaluated,
             "reason": "all listed candidates have complete verified screening evidence; no automatic ranking or architecture choice"}
 
@@ -380,6 +443,14 @@ def cloud_screen_route(candidate, profile, evidence_root):
             or profile.get("scenario") not in SCENARIOS):
         return {"status": "INCONCLUSIVE", "runner": None, "reason": "provider_runtime_or_profile_mismatch"}
     scenario = profile["scenario"]
+    # The fixed L fixture contains 139,300 logical records. D1's accepted
+    # per-series row-write cap is 15,000; even the canonical-record seed alone
+    # exceeds it before any provider-side count/index writes or scenario work.
+    if candidate["provider"] == "D1":
+        return {"status": "FAIL", "runner": None, "scenario": scenario,
+            "provider_adapter_available": PROVIDER_ADAPTERS[candidate["provider"]],
+            "reason": f"fixed_L_fixture_has_{L_FIXTURE_RECORDS}_records; D1_per_series_write_budget_is_15000_rows; every profile seeds L before scenario operations",
+            "provider_calls": 0}
     missing = {
         "load_l": "no existing Workers cloud L-scale SQL fixture-load runner",
         "accelerated_day_replay": "no existing Workers cloud accelerated-day replay runner",
@@ -437,7 +508,7 @@ def dispatch_existing_cloud_p_s(candidate, request, evidence_root, preflight_pay
                 "reason": "existing_provider_preflight_blocked", "blockers": preflight.get("blockers", []),
                 "provider_calls": 0}
     try:
-        continuity.require_runtime_lease(None, minimum_seconds=600 + 300 + 30)
+        continuity.require_authoritative_runtime_window(minimum_seconds=600 + 300 + 30)
     except continuity.ContinuityBlocked as exc:
         return {"status": "INCONCLUSIVE", "launched": False,
                 "reason": f"continuity_gate_blocked:{str(exc)}", "provider_calls": 0}
@@ -1110,6 +1181,7 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     plan = sub.add_parser("plan")
     provider_plan = sub.add_parser("provider-plan")
+    cloud_status = sub.add_parser("cloud-status")
     run = sub.add_parser("run-local")
     run.add_argument("--run-id", required=True)
     run.add_argument("--out", default="/tmp/mad213-screening-v1")
@@ -1131,6 +1203,8 @@ def main():
         print(json.dumps(screening_manifest(), indent=2, sort_keys=True))
     elif args.command == "provider-plan":
         print(json.dumps(provider_screening_manifest(), indent=2, sort_keys=True))
+    elif args.command == "cloud-status":
+        print(json.dumps(current_cloud_profile_matrix(), indent=2, sort_keys=True))
     elif args.command == "gates":
         print(json.dumps(current_provider_gate_status(), indent=2, sort_keys=True))
     elif args.command == "run-local":

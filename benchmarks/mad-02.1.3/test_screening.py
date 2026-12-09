@@ -53,6 +53,17 @@ class AcceleratedScreenTests(unittest.TestCase):
             if scenario == "recovery":
                 metrics["rto_seconds"] = 2.0
             series_id = f"synthetic-D1-{scenario}-r1"
+            experiment_outcomes = {"workload_compatible": True}
+            if scenario == "load_l":
+                experiment_outcomes.update({"fixture_load_complete": True, "canonical_state_match": True})
+            elif scenario in ("accelerated_day_replay", "peak_concurrency"):
+                experiment_outcomes.update({"fixed_window_complete": True, "canonical_state_match": True})
+            elif scenario == "dedupe_conflict":
+                experiment_outcomes.update({"transaction_semantics": "PASS", "canonical_state_match": True})
+            elif scenario == "recompute":
+                experiment_outcomes.update({"recompute_complete": True, "canonical_state_match": True})
+            else:
+                experiment_outcomes.update({"restore_attempted": True, "restored_state_match": True})
             summary = {"schema_version": 1, "candidate_id": candidate_id, "provider": "D1",
                 "adapter": "workers-d1", "runtime_mode": "cloud", "plan_version": screening.PROVIDER_PLAN_VERSION,
                 "plan_sha256": plan_sha, "scenario": scenario, "scale": "L", "repetition": 1,
@@ -60,6 +71,7 @@ class AcceleratedScreenTests(unittest.TestCase):
                 "runner_source_sha256": screening.expected_runner_source_sha256("workers-d1"),
                 "status": "PASS", "error_count": 0, "canonical_state_match": True,
                 "authority_revocation_match": True, "unsupported_metrics": [],
+                "experiment_outcomes": experiment_outcomes,
                 "metrics": metrics, "raw_evidence_receipt": raw_receipt}
             summary_receipt = self.write_json_receipt(f"summaries/{scenario}.json", summary)
             candidate["profiles"].append({"scenario": scenario, "scale": "L", "repetition": 1,
@@ -88,6 +100,25 @@ class AcceleratedScreenTests(unittest.TestCase):
         self.assertEqual(plan["potential_series_counts"], [6, 12, 18])
         self.assertEqual(plan["current_admitted_candidates"], 0)
         self.assertTrue(all(profile["scale"] == "L" for profile in plan["potential_provider_profile_slots"]))
+
+    def test_phase_a_contains_only_safe_execution_admission_gates(self):
+        self.assertEqual(set(screening.MANDATORY_GATES), {
+            "zero_cost", "quotas", "isolation", "resource_bounds", "operational_telemetry",
+            "runner_continuity", "evidence_readback"})
+        self.assertNotIn("compatibility", screening.MANDATORY_GATES)
+        self.assertNotIn("transactions", screening.MANDATORY_GATES)
+        self.assertNotIn("independent_backup_restore", screening.MANDATORY_GATES)
+
+    def test_cloud_profile_matrix_is_fail_closed_and_separates_budget_from_missing_runner(self):
+        rows = screening.current_cloud_profile_matrix()
+        self.assertEqual(len(rows), 18)
+        self.assertTrue(all(row["provider_calls"] == 0 and row["measurement_series"] == 0 for row in rows))
+        d1 = [row for row in rows if row["provider"] == "D1"]
+        self.assertTrue(all(row["status"] == "FAIL" for row in d1))
+        self.assertTrue(all("139300" in row["reason"] and "15000" in row["reason"] for row in d1))
+        non_d1 = [row for row in rows if row["provider"] != "D1"]
+        self.assertTrue(all(row["status"] == "INCONCLUSIVE" for row in non_d1))
+        self.assertTrue(any("local SQLite only" in row["reason"] for row in non_d1))
 
     def test_unverified_phase_a_statuses_are_inconclusive_but_proven_fail_is_fail(self):
         claimed = {name: "FAIL" if name == "zero_cost" else "PASS" for name in screening.MANDATORY_GATES}
@@ -147,6 +178,17 @@ class AcceleratedScreenTests(unittest.TestCase):
     def test_cloud_route_reports_exact_missing_capability_without_launch(self):
         candidate = self.candidate_with_six_profiles()
         candidate["gates"] = self.phase_a_gates(fail_gate=None)
+        route = screening.cloud_screen_route(candidate,
+            {"scenario": "load_l", "scale": "L", "repetition": 1,
+             "plan_version": screening.PROVIDER_PLAN_VERSION,
+             "plan_sha256": screening.provider_screening_plan_sha()}, self.root)
+        self.assertEqual(route["status"], "FAIL")
+        self.assertIn("139300", route["reason"])
+        self.assertIn("15000", route["reason"])
+        self.assertEqual(route["provider_calls"], 0)
+
+        candidate["provider"] = "NEON"
+        candidate["adapter"] = "workers-neon"
         p_profile = {"scenario": "peak_concurrency", "scale": "L", "repetition": 1,
             "plan_version": screening.PROVIDER_PLAN_VERSION,
             "plan_sha256": screening.provider_screening_plan_sha()}
@@ -161,7 +203,7 @@ class AcceleratedScreenTests(unittest.TestCase):
         self.assertIn("hardcodes local SQLite", route["reason"])
         self.assertEqual(route["provider_calls"], 0)
 
-        for scenario in ("load_l", "accelerated_day_replay", "recompute", "recovery"):
+        for scenario in ("accelerated_day_replay", "recompute", "recovery"):
             route = screening.cloud_screen_route(candidate, dict(p_profile, scenario=scenario), self.root)
             self.assertEqual(route["status"], "INCONCLUSIVE")
             self.assertIsNone(route["runner"])
@@ -183,7 +225,7 @@ class AcceleratedScreenTests(unittest.TestCase):
 
     def test_candidate_fail_is_not_collapsed_into_inconclusive(self):
         candidate = self.candidate_with_six_profiles()
-        candidate["gates"] = self.phase_a_gates(fail_gate="security")
+        candidate["gates"] = self.phase_a_gates(fail_gate="isolation")
         result = screening.evaluate_candidate_screen(candidate, self.root)
         self.assertEqual(result["phase_a"], "FAIL")
         self.assertEqual(result["status"], "FAIL")
@@ -195,6 +237,24 @@ class AcceleratedScreenTests(unittest.TestCase):
         row["summary_receipt"] = self.write_json_receipt("summaries/fail.json", summary)
         result = screening.evaluate_candidate_screen(measured, self.root)
         self.assertEqual(result["status"], "FAIL")
+
+    def test_transaction_and_recovery_results_are_outcomes_not_phase_a_gates(self):
+        candidate = self.candidate_with_six_profiles()
+        self.assertNotIn("transaction_semantics", screening.MANDATORY_GATES)
+        self.assertNotIn("restore_attempted", screening.MANDATORY_GATES)
+        d2 = next(profile for profile in candidate["profiles"] if profile["scenario"] == "dedupe_conflict")
+        summary, _ = screening.verified_json_receipt(d2["summary_receipt"], self.root)
+        summary["experiment_outcomes"]["transaction_semantics"] = "FAIL"
+        d2["summary_receipt"] = self.write_json_receipt("summaries/d2-failed.json", summary)
+        self.assertEqual(screening.evaluate_screen_profile(candidate, d2, self.root)[:2],
+            ("FAIL", "experiment_outcome_failed:transaction_semantics"))
+
+        recovery = next(profile for profile in candidate["profiles"] if profile["scenario"] == "recovery")
+        summary, _ = screening.verified_json_receipt(recovery["summary_receipt"], self.root)
+        del summary["experiment_outcomes"]["restore_attempted"]
+        recovery["summary_receipt"] = self.write_json_receipt("summaries/recovery-incomplete.json", summary)
+        self.assertEqual(screening.evaluate_screen_profile(candidate, recovery, self.root)[:2],
+            ("INCONCLUSIVE", "experiment_outcome_missing_or_invalid:restore_attempted"))
 
 
 if __name__ == "__main__":

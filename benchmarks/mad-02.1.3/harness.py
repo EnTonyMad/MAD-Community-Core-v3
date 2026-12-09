@@ -1266,9 +1266,9 @@ def run_p(scale, adapter_name, series_id, outdir, repetition):
         reconcile_interrupted(checkpoint_path, summary_path)
     if raw_path.exists() or checkpoint_path.exists() or summary_path.exists():
         raise RuntimeError("series ID already exists; use a new whole-series ID")
-    from continuity import ContinuityBlocked, require_runtime_lease
+    from continuity import ContinuityBlocked, require_authoritative_runtime_window
     try:
-        require_runtime_lease(None, minimum_seconds=600 + 300 + 30)
+        require_authoritative_runtime_window(minimum_seconds=600 + 300 + 30)
     except ContinuityBlocked as exc:
         raise RuntimeError(f"continuity gate blocked before resource gate or measurement: {exc}") from exc
     if adapter_name in WorkersHttpAdapter.PROVIDER_ENV:
