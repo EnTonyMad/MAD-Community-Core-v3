@@ -12,6 +12,19 @@ Provider measurement remains blocked by the account-level gate despite public Cl
 
 ## Checks and recovery
 
+### Offline cloud preflight diagnostic
+
+There is no provider cloud adapter or measurement entry point in this harness. The offline diagnostic below inventories missing inputs against the unchanged plan caps and session lower bounds, but it **always returns `BLOCKED`** and cannot launch a provider request or create a resource. JSON values are claims; hashes, owner declarations, resource IDs, and booleans are not verified evidence. It makes no network calls and does not establish Free-tier quota, account isolation, or session lifetime.
+
+```sh
+python3 benchmarks/mad-02.1.3/cloud_preflight.py
+python3 -m unittest discover -s benchmarks/mad-02.1.3 -p 'test_cloud_preflight.py'
+```
+
+The input option accepts a local JSON claim file for diagnostic only: `python3 benchmarks/mad-02.1.3/cloud_preflight.py --input claims.json`. Output is deliberately redacted to known schema fields and process exit 2 means the diagnostic is blocked, not a test failure. Fixed windows are lower bounds (600 seconds warm-up plus the accepted scenario window); the plan does not bound setup, probes, or cleanup duration. No caps or protocol fields are changed here.
+
+Current cloud status: D1/Workers, Turso Cloud, and Neon are not executable from this branch. D1 local emulation is Python SQLite, `libsql-local` is embedded local libSQL, and `postgres-local` is local PostgreSQL; none is a cloud provider runtime. The account-level access gate has not been passed. See the cloud-preflight section of `REPORT.md` for owner prerequisites and technical blockers.
+
 Functional smoke checks exercise deterministic S/M/L fixture generation and independent oracle rules. For each available local runtime they load full S state, test a duplicate delivery, conflict quarantine, provenance, aggregate/read/write, the authority/revoke vector, create a real isolated data copy, restore it, detect a deliberate corruption, restore from the confirmed copy, replay 20 synthetic events, and compare full state and metadata hashes to the independent oracle. Smoke checks are not protocol series and are not repeated unless code changes require it.
 
 Install the isolated local-only drivers as described in the current workspace setup; the install targets are under `/tmp` and are not repository dependencies. PostgreSQL uses only `MAD_LOCAL_POSTGRES_DSN`, which must point to loopback. The code does not read or use provider DSN variables.
