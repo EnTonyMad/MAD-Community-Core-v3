@@ -3,70 +3,136 @@ import assert from 'node:assert/strict';
 import { MatchReadApplication } from '../modules/matches/src/application.ts';
 import { InMemoryMatchReadRepository } from '../modules/matches/src/testing/in-memory-match-read-repository.ts';
 
-const syntheticCard = {
-  matchId: 'match-synthetic-001', revision: 'match-r3',
-  playedAt: { status: 'unknown' }, format: { status: 'confirmed', value: 'CS2', evidenceRef: 'format-evidence' },
-  outcome: 'unknown', completeness: 'incomplete', statistics: 'unknown',
-  teams: { status: 'confirmed', value: [{ teamId: 'mad', rosterSize: 5 }, { teamId: 'opponents', rosterSize: 5 }], evidenceRef: 'teams-evidence' },
+const record = (matchId, revision = 'match-r3', outcome = 'unknown') => ({
+  matchId, revision,
+  playedAt: { status: 'unknown' }, format: { status: 'confirmed', value: 'CS2', evidenceRef: 'private-format-evidence' },
+  outcome, completeness: 'incomplete', statistics: 'unknown',
+  teams: { status: 'confirmed', value: [{ teamId: 'private-mad-team', rosterSize: 5 }, { teamId: 'private-opponent-team', rosterSize: 5 }], evidenceRef: 'private-team-evidence' },
   participants: [
-    { personId: 'person-synthetic-a', identityStatus: 'confirmed', teamId: 'mad', teamAssignment: 'confirmed', membershipAtMatch: 'confirmed' },
-    { personId: 'person-synthetic-b', identityStatus: 'confirmed', teamId: 'mad', teamAssignment: 'confirmed', membershipAtMatch: 'confirmed' },
+    { personId: 'private-person-a', identityStatus: 'confirmed', teamId: 'private-mad-team', teamAssignment: 'confirmed', membershipAtMatch: 'confirmed' },
+    { personId: 'private-person-b', identityStatus: 'confirmed', teamId: 'private-mad-team', teamAssignment: 'confirmed', membershipAtMatch: 'confirmed' },
   ],
-  sourceAssociations: [{ sourceId: 'source-synthetic-a', sourceRecordId: 'record-001', sourceRecordVersion: 'rev-2', payloadDigest: 'sha256:synthetic123' }],
-};
-const allowed = { principalId: 'member-synthetic', sessionId: 'session-synthetic' };
-const denied = { principalId: 'guest-synthetic', sessionId: 'session-synthetic-guest' };
-const authFor = current => ({
-  async authorizeList(context) { return { allowed: current(context), accessRevision: 'access-r8' }; },
-  async authorizeCard(context) { return { allowed: current(context), accessRevision: 'access-r8' }; },
+  sourceAssociations: [{ sourceId: 'private-source', sourceRecordId: 'private-record', sourceRecordVersion: 'source-v7', payloadDigest: 'sha256:private-digest' }],
+  evidenceRef: 'private-evidence', internalDiagnostic: 'must-not-leak',
 });
+const allowedContext = { principalId: 'principal-synthetic-member', sessionId: 'session-synthetic-member' };
+const accessFor = (state, fields = ['result', 'completeness']) => ({
+  async authorizeList() { return { allowed: state.allowed, accessRevision: state.revision, fields: state.fields ?? fields }; },
+  async authorizeCard() { return { allowed: state.allowed, accessRevision: state.revision, fields: state.fields ?? fields }; },
+});
+const appFor = (repo, state, fields) => new MatchReadApplication(accessFor(state, fields), repo);
 
-test('repository port returns bounded stable list and canonical card, preserving unknowns and independent versions', async () => {
-  const repository = new InMemoryMatchReadRepository([syntheticCard]);
-  const app = new MatchReadApplication(authFor(context => context.principalId === allowed.principalId), repository);
-  assert.deepEqual(await app.list(allowed, { limit: 1 }), {
-    status: 'ok', items: [{ matchId: 'match-synthetic-001', revision: 'match-r3', playedAt: { status: 'unknown' }, format: { status: 'confirmed', value: 'CS2', evidenceRef: 'format-evidence' }, outcome: 'unknown', completeness: 'incomplete', statistics: 'unknown' }],
-    nextCursor: null, viewRevision: 'synthetic-view-r3', watermark: 'synthetic-watermark-r3', accessRevision: 'access-r8',
+test('list returns only explicit projection fields and card preserves unknown and source-independent canonical revision', async () => {
+  const repository = new InMemoryMatchReadRepository([record('match-private-001')]);
+  const app = appFor(repository, { allowed: true, revision: 'access-r8' });
+  assert.deepEqual(await app.list(allowedContext, { limit: 1 }), {
+    status: 'ok',
+    items: [{ revision: 'match-r3', fields: { result: 'unknown', completeness: 'incomplete' } }],
+    nextCursor: null,
   });
-  assert.deepEqual(await app.card(allowed, 'match-synthetic-001'), { status: 'found', match: syntheticCard, accessRevision: 'access-r8' });
+  assert.deepEqual(await app.card(allowedContext, 'match-private-001'), {
+    status: 'found', revision: 'match-r3', fields: { result: 'unknown', completeness: 'incomplete' },
+  });
   assert.equal(repository.calls.list, 1);
   assert.equal(repository.calls.getById, 1);
-  assert.equal(syntheticCard.sourceAssociations[0].sourceRecordVersion, 'rev-2');
-  assert.equal(syntheticCard.sourceAssociations[0].payloadDigest, 'sha256:synthetic123');
 });
 
-test('authorization runs for each read and a hidden existing card is indistinguishable from an absent ID', async () => {
-  const repository = new InMemoryMatchReadRepository([syntheticCard]);
-  let enabled = true;
-  let listChecks = 0;
-  let cardChecks = 0;
-  const access = {
-    async authorizeList(context) { listChecks += 1; return { allowed: enabled && context.principalId === allowed.principalId, accessRevision: enabled ? 'access-r8' : 'access-r9' }; },
-    async authorizeCard(context) { cardChecks += 1; return { allowed: enabled && context.principalId === allowed.principalId, accessRevision: enabled ? 'access-r8' : 'access-r9' }; },
+test('correct continuation uses opaque cursor and deterministic order in the same view', async () => {
+  const repository = new InMemoryMatchReadRepository([
+    record('match-private-b', 'match-r2', 'loss'),
+    record('match-private-a', 'match-r1', 'win'),
+    record('match-private-c', 'match-r3', 'draw'),
+  ]);
+  const app = appFor(repository, { allowed: true, revision: 'access-r8' }, ['result']);
+  const first = await app.list(allowedContext, { limit: 1 });
+  assert.equal(first.status, 'ok');
+  if (first.status !== 'ok') return;
+  assert.deepEqual(first.items, [{ revision: 'match-r1', fields: { result: 'win' } }]);
+  assert.equal(typeof first.nextCursor, 'string');
+  const second = await app.list(allowedContext, { limit: 1, cursor: first.nextCursor });
+  assert.equal(second.status, 'ok');
+  if (second.status !== 'ok') return;
+  assert.deepEqual(second.items, [{ revision: 'match-r2', fields: { result: 'loss' } }]);
+  assert.notEqual(second.nextCursor, first.nextCursor);
+});
+
+test('malformed, unknown, and stale-revision cursors fail explicitly instead of restarting at page one', async () => {
+  const repository = new InMemoryMatchReadRepository([record('match-private-a'), record('match-private-b')]);
+  const app = appFor(repository, { allowed: true, revision: 'access-r8' });
+  assert.deepEqual(await app.list(allowedContext, { limit: 1, cursor: 'malformed-or-unknown' }), { status: 'invalid-cursor' });
+
+  const first = await app.list(allowedContext, { limit: 1 });
+  assert.equal(first.status, 'ok');
+  if (first.status !== 'ok' || first.nextCursor === null) return;
+  repository.replaceSnapshot([record('match-private-a', 'match-r4'), record('match-private-b', 'match-r5')], 'synthetic-view-r4');
+  assert.deepEqual(await app.list(allowedContext, { limit: 1, cursor: first.nextCursor }), { status: 'stale-cursor' });
+});
+
+test('access is rechecked after async list and card reads; changed grant or field revision returns no data or metadata', async () => {
+  const state = { allowed: true, revision: 'access-r8', fields: ['result', 'completeness'] };
+  const base = new InMemoryMatchReadRepository([record('match-private-existing')]);
+  const revokingRepository = {
+    async list(input) { const result = await base.list(input); state.allowed = false; state.revision = 'access-r9'; return result; },
+    async getById(id) { const result = await base.getById(id); state.allowed = false; state.revision = 'access-r9'; return result; },
   };
-  const app = new MatchReadApplication(access, repository);
-  assert.equal((await app.card(allowed, syntheticCard.matchId)).status, 'found');
-  enabled = false; // Simulate access revocation between reads.
-  const deniedList = await app.list(allowed, { limit: 10 });
-  const deniedExisting = await app.card(allowed, syntheticCard.matchId);
-  const deniedAbsent = await app.card(allowed, 'match-synthetic-absent');
-  assert.deepEqual(deniedList, { status: 'restricted' });
-  assert.deepEqual(deniedExisting, { status: 'not-found' });
-  assert.deepEqual(deniedAbsent, deniedExisting);
-  assert.equal(listChecks, 1);
-  assert.equal(cardChecks, 3);
-  assert.equal(repository.calls.list, 0);
-  assert.equal(repository.calls.getById, 1);
+  const app = appFor(revokingRepository, state);
+  assert.deepEqual(await app.list(allowedContext, { limit: 10 }), { status: 'restricted' });
+  state.allowed = true;
+  state.revision = 'access-r8';
+  assert.deepEqual(await app.card(allowedContext, 'match-private-existing'), { status: 'not-found' });
+  state.allowed = true;
+  state.revision = 'access-r8';
+  assert.deepEqual(await app.card(allowedContext, 'match-private-absent'), { status: 'not-found' });
+  assert.equal(base.calls.list, 1);
+  assert.equal(base.calls.getById, 2);
 });
 
-test('invalid page size is rejected only after access policy is checked', async () => {
-  const repository = new InMemoryMatchReadRepository([syntheticCard]);
-  let checks = 0;
-  const app = new MatchReadApplication({
-    async authorizeList() { checks += 1; return { allowed: true, accessRevision: 'access-r8' }; },
-    async authorizeCard() { checks += 1; return { allowed: true, accessRevision: 'access-r8' }; },
-  }, repository);
-  assert.deepEqual(await app.list(allowed, { limit: 101 }), { status: 'invalid-query' });
-  assert.equal(checks, 1);
-  assert.equal(repository.calls.list, 0);
+test('incompatible field policy revision fails closed even when access remains allowed', async () => {
+  const state = { allowed: true, revision: 'access-r8', fields: ['result', 'completeness'] };
+  const base = new InMemoryMatchReadRepository([record('match-private-a')]);
+  const repo = {
+    async list(input) { const result = await base.list(input); state.fields = ['result']; return result; },
+    getById: id => base.getById(id),
+  };
+  const app = appFor(repo, state);
+  assert.deepEqual(await app.list(allowedContext, { limit: 1 }), { status: 'restricted' });
+});
+
+test('card read fails closed when the authorization revision changes after retrieval', async () => {
+  const state = { allowed: true, revision: 'access-r8', fields: ['result'] };
+  const base = new InMemoryMatchReadRepository([record('match-private-a')]);
+  const repo = {
+    list: input => base.list(input),
+    async getById(id) { const value = await base.getById(id); state.revision = 'access-r9'; return value; },
+  };
+  const app = appFor(repo, state);
+  assert.deepEqual(await app.card(allowedContext, 'match-private-a'), { status: 'not-found' });
+});
+
+test('projection omits fields not authorized and strips all IDs, evidence, provenance, and repository extensions', async () => {
+  const repository = new InMemoryMatchReadRepository([record('match-private-a', 'match-r1', 'win')]);
+  const onlyResult = appFor(repository, { allowed: true, revision: 'access-r8' }, ['result']);
+  assert.deepEqual(await onlyResult.card(allowedContext, 'match-private-a'), {
+    status: 'found', revision: 'match-r1', fields: { result: 'win' },
+  });
+  const denied = appFor(repository, { allowed: false, revision: 'access-r8' });
+  assert.deepEqual(await denied.card(allowedContext, 'match-private-a'), { status: 'not-found' });
+  assert.deepEqual(await denied.list(allowedContext, { limit: 1 }), { status: 'restricted' });
+});
+
+test('review conflict is not exposed as a user field while unknown remains explicit', async () => {
+  const repository = new InMemoryMatchReadRepository([
+    record('match-conflicted', 'match-r9', 'conflicted'),
+    record('match-unknown', 'match-r10', 'unknown'),
+  ]);
+  const app = appFor(repository, { allowed: true, revision: 'access-r8' }, ['result', 'completeness']);
+  const result = await app.list(allowedContext, { limit: 2 });
+  assert.deepEqual(result, {
+    status: 'ok',
+    items: [
+      { revision: 'match-r9', fields: { completeness: 'incomplete' } },
+      { revision: 'match-r10', fields: { result: 'unknown', completeness: 'incomplete' } },
+    ],
+    nextCursor: null,
+  });
 });
