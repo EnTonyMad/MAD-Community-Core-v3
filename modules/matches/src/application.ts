@@ -74,6 +74,7 @@ export interface MatchReadRepositoryPort {
 export type MatchListResult =
   | { status: 'ok'; items: readonly { cardRef: OpaqueMatchReference; revision: string; fields: MatchReadProjection }[]; nextCursor: MatchListCursor | null }
   | { status: 'restricted' }
+  | { status: 'internal-error' }
   | { status: 'invalid-query' }
   | { status: 'invalid-cursor' | 'stale-cursor' };
 
@@ -121,14 +122,14 @@ export class MatchReadApplication {
     try {
       page = await this.matches.list({ view: 'canonical-match-list-v1', limit: input.limit, cursor: input.cursor ?? null });
     } catch {
-      return { status: 'restricted' };
+      return { status: 'internal-error' };
     }
     let references: OpaqueMatchReference[] = [];
     if (page.status === 'ok') {
       try {
         references = await Promise.all(page.items.map(record => this.matches.referenceFor(record.matchId)));
       } catch {
-        return { status: 'restricted' };
+        return { status: 'internal-error' };
       }
     }
     const current = await this.authorize(() => this.access.authorizeList(context));

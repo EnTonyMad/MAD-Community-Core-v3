@@ -25,14 +25,17 @@ export function createSyntheticMatchesHttpHarness() {
   };
   let records = [createRecord('canonical-match-private-a', 'match-r1', 'win'), createRecord('canonical-match-private-b', 'match-r2', 'unknown')];
   let viewRevision = 'synthetic-view-r1';
+  const failNext = { list: false, card: false };
   const repository = new InMemoryMatchReadRepository(records, viewRevision);
   const repositoryPort = {
     async list(input) {
+      if (failNext.list) { failNext.list = false; throw new Error('synthetic repository unavailable'); }
       const result = await repository.list(input);
       if (accessState.revokeAfter === 'list') revoke();
       return result;
     },
     async getById(matchId) {
+      if (failNext.card) { failNext.card = false; throw new Error('synthetic repository unavailable'); }
       const result = await repository.getById(matchId);
       if (accessState.revokeAfter === 'card') revoke();
       return result;
@@ -102,6 +105,7 @@ export function createSyntheticMatchesHttpHarness() {
   return {
     accessState,
     repository,
+    async fetch(request) { return worker.fetch(request); },
     get records() { return records; },
     async start() {
       await new Promise((resolve, reject) => {
@@ -121,6 +125,7 @@ export function createSyntheticMatchesHttpHarness() {
       accessState.revision = revision;
     },
     revokeAfterRead(kind) { accessState.revokeAfter = kind; },
+    failNextRead(kind) { failNext[kind] = true; },
     advanceView() {
       viewRevision = `synthetic-view-r${Number(viewRevision.slice('synthetic-view-r'.length)) + 1}`;
       records = records.map((record, index) => ({ ...record, revision: `match-r${Number(viewRevision.slice('synthetic-view-r'.length)) + index}` }));

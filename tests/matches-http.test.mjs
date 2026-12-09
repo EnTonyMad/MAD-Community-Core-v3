@@ -137,3 +137,15 @@ test('localhost reads fail closed after revocation; hidden and missing cards are
     assertNoStore(missingCard);
   } finally { await fixture.close(); }
 });
+
+test('backend list failure returns a retryable no-store error distinct from restricted access', async () => {
+  const fixture = createSyntheticMatchesHttpHarness();
+  const baseUrl = await fixture.start();
+  try {
+    fixture.failNextRead('list');
+    const response = await requestHttp(baseUrl, '/api/matches?limit=1');
+    assert.equal(response.status, 500);
+    assert.deepEqual(response.body, { error: 'internal_error' });
+    assertNoStore(response);
+  } finally { await fixture.close(); }
+});

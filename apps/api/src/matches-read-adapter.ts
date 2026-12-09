@@ -51,6 +51,7 @@ export function createMatchReadHttpAdapter(
       const items = result.items.map(item => ({ cardRef: item.cardRef, revision: item.revision, ...item.fields }));
       return json({ items, nextCursor: result.nextCursor }, 200);
     }
+    if (result.status === 'internal-error') return json({ error: 'internal_error' }, 500);
     if (result.status === 'restricted') return json({ error: 'restricted' }, 403);
     if (result.status === 'invalid-query') return json({ error: 'invalid_query' }, 400);
     if (result.status === 'invalid-cursor') return json({ error: 'invalid_cursor' }, 400);

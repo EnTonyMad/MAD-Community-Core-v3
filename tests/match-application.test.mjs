@@ -116,6 +116,13 @@ test('card read fails closed when the authorization revision changes after retri
   assert.deepEqual(await app.card(allowedContext, await base.referenceFor('match-private-a')), { status: 'not-found' });
 });
 
+test('repository read failures stay distinguishable from authorization denial', async () => {
+  const repository = new InMemoryMatchReadRepository([record('match-private-a')]);
+  repository.list = async () => { throw new Error('synthetic read failure'); };
+  const app = appFor(repository, { allowed: true, revision: 'access-r8' });
+  assert.deepEqual(await app.list(allowedContext, { limit: 1 }), { status: 'internal-error' });
+});
+
 test('projection omits fields not authorized and strips all IDs, evidence, provenance, and repository extensions', async () => {
   const repository = new InMemoryMatchReadRepository([record('match-private-a', 'match-r1', 'win')]);
   const onlyResult = appFor(repository, { allowed: true, revision: 'access-r8' }, ['result']);
