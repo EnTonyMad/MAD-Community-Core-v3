@@ -85,12 +85,15 @@ The baseline plan requires three complete repetitions per candidate: r1/r2 are u
 
 ## Accelerated Delivery Order · local implementation
 
-`screening.py` implements version `MAD-02.1.3-B-INFRA-SCREEN-v1`: the fixed sequence is L fixture load, accelerated synthetic day replay, P/concurrency, D2 dedupe/conflict/retry, D3 recompute, D4 recovery. Candidate screening is gated on all eight Stage A gates; the current CLI intentionally marks D1, Turso and Neon INCONCLUSIVE and contains no provider measurement entry point. Local SQLite and embedded libSQL are technical validation runtimes only. The six profiles per local runtime are not provider preselection results.
+`screening.py` separates `MAD-02.1.3-B-INFRA-SCREEN-v1` local mechanics from the potential cloud profile plan `MAD-02.1.3-B-INFRA-CLOUD-SCREEN-v1`. Stage A distinguishes a hash-verified explicit FAIL from missing/invalid evidence (INCONCLUSIVE). Candidate selection rejects supplied counts: it requires exactly the six unique named L profiles in fixed order, matching cloud plan version/hash and adapter, matching current `harness.py`/`workers/worker.mjs` source digest, read-back-verified summary/raw size+SHA receipts, all required metrics, zero unexpected errors, and oracle/authority equality. It then rechecks the existing provider preflight per protocol profile. Local runtime profiles can never qualify for cloud selection.
+
+Current cloud capability routing remains fail-closed. `route-profile` returns the exact missing runner capability without provider calls. Existing `harness.py run-p` accepts Workers P only at S; the new cloud screening profile requires L. `d2_runner.py` uses local SQLite only. There is no cloud L SQL-load or accelerated replay preflight contract, no D3/D4 cloud implementation, so these profiles remain INCONCLUSIVE. `dispatch-p-s` passes an exact existing P/S request to the existing runner only after verified Phase A, cloud preflight and continuity gates; current preflight and lease gates block it before any provider call. No L profile is silently changed to S.
 
 The live local run command below supports hash-checked, series-level continuation. Complete series are reused only after private raw size/SHA read-back. Incomplete windows remain INCONCLUSIVE and can only be retried under a new attempt ID. Raw CSV output must be directed outside the repository; the committed evidence summary contains safe synthetic results and raw hashes, never raw rows. The `/tmp` destination is ephemeral and does not prove durable Library retention.
 
 ```sh
 python3 benchmarks/mad-02.1.3/screening.py plan
+python3 benchmarks/mad-02.1.3/screening.py provider-plan
 python3 benchmarks/mad-02.1.3/screening.py gates
 python3 benchmarks/mad-02.1.3/screening.py run-local \
   --run-id screen-v1-<unique-id> \
@@ -98,5 +101,7 @@ python3 benchmarks/mad-02.1.3/screening.py run-local \
   --summary-out benchmarks/mad-02.1.3/evidence/screening-v1-local-summary.json
 python3 -m unittest discover -s benchmarks/mad-02.1.3 -p 'test_screening.py' -v
 ```
+
+For candidate evidence, the bounded `evaluate-candidates` JSON input supplies named profiles and relative receipt paths only; size and SHA are re-read from `--evidence-root`. `route-profile` reports support without launching. `dispatch-p-s` accepts only the existing P/S protocol, checks the versioned historical manifest hash, then delegates to `harness.py run-p`, whose provider preflight, lease, resource, and safety checks remain authoritative. Do not place credentials in JSON.
 
 The accelerated 24-hour profile is a 60-second synthetic replay; it is not a long-duration operational window. Full 24-hour N, 30-day autonomy, RPO/RTO acceptance, recovery witness, and FG-01–FG-07 remain required by the original protocol. No local profile earns provider, cloud-quota, network, physical-row, or cold-path evidence.

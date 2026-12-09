@@ -1,56 +1,200 @@
+import hashlib
+import json
+import tempfile
 import unittest
+from unittest.mock import patch
+from pathlib import Path
 
 import screening
 
 
 class AcceleratedScreenTests(unittest.TestCase):
-    def test_plan_is_deterministic_and_has_twelve_local_l_series(self):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write_json_receipt(self, relative, value):
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+        path.write_bytes(data)
+        return {"path": relative, "size_bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+    def phase_a_gates(self, candidate_id="synthetic-D1", fail_gate=None):
+        gates = {}
+        for name in screening.MANDATORY_GATES:
+            gates[name] = self.write_json_receipt(f"phase-a/{name}.json", {
+                "schema_version": 1, "candidate_id": candidate_id, "gate": name,
+                "status": "FAIL" if name == fail_gate else "PASS",
+                "source_url": "https://provider.example/primary-evidence",
+                "observed_at_utc": "2026-12-09T00:00:00Z",
+                "fresh_until_utc": "2027-01-01T00:00:00Z", "resource_scope": "synthetic-fixture"})
+        return gates
+
+    def candidate_with_six_profiles(self, runtime_mode="cloud"):
+        candidate_id = "synthetic-D1"
+        plan_sha = screening.provider_screening_plan_sha()
+        candidate = {"candidate_id": candidate_id, "provider": "D1", "adapter": "workers-d1",
+            "runtime_mode": runtime_mode, "gates": self.phase_a_gates(candidate_id),
+            "plan_version": screening.PROVIDER_PLAN_VERSION, "plan_sha256": plan_sha, "profiles": []}
+        for scenario in screening.SCENARIOS:
+            raw_rel = f"raw/{scenario}.csv"
+            raw = ("scenario," + scenario + "\nstatus,synthetic\n").encode()
+            raw_path = self.root / raw_rel
+            raw_path.parent.mkdir(parents=True, exist_ok=True)
+            raw_path.write_bytes(raw)
+            raw_receipt = {"path": raw_rel, "size_bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+            metrics = {"cpu_seconds": 1.2, "peak_ram_bytes": 1024, "latency_p95_ns": 1000,
+                "read_write_amplification": 1.5, "quota_units": 3, "storage_bytes": 2048,
+                "network_bytes": 4096}
+            if scenario == "recovery":
+                metrics["rto_seconds"] = 2.0
+            series_id = f"synthetic-D1-{scenario}-r1"
+            summary = {"schema_version": 1, "candidate_id": candidate_id, "provider": "D1",
+                "adapter": "workers-d1", "runtime_mode": "cloud", "plan_version": screening.PROVIDER_PLAN_VERSION,
+                "plan_sha256": plan_sha, "scenario": scenario, "scale": "L", "repetition": 1,
+                "series_id": series_id,
+                "runner_source_sha256": screening.expected_runner_source_sha256("workers-d1"),
+                "status": "PASS", "error_count": 0, "canonical_state_match": True,
+                "authority_revocation_match": True, "unsupported_metrics": [],
+                "metrics": metrics, "raw_evidence_receipt": raw_receipt}
+            summary_receipt = self.write_json_receipt(f"summaries/{scenario}.json", summary)
+            candidate["profiles"].append({"scenario": scenario, "scale": "L", "repetition": 1,
+                "series_id": series_id,
+                "plan_version": screening.PROVIDER_PLAN_VERSION, "plan_sha256": plan_sha,
+                "summary_receipt": summary_receipt})
+        return candidate
+
+    def test_plan_is_deterministic_and_has_twelve_ordered_local_l_series(self):
         first = screening.screening_manifest()
-        second = screening.screening_manifest()
-        self.assertEqual(first, second)
+        self.assertEqual(first, screening.screening_manifest())
         self.assertEqual(first["series_count"], 12)
         self.assertEqual(first["provider_series_count"], 0)
         self.assertEqual({item["scale"] for item in first["series"]}, {"L"})
         self.assertEqual({item["runtime"] for item in first["series"]}, set(screening.LOCAL_RUNTIMES))
-        self.assertEqual({item["scenario"] for item in first["series"]}, set(screening.SCENARIOS))
         self.assertEqual(first["series"], [
             {"runtime": runtime, "scenario": scenario, "scale": "L", "repetition": 1}
             for runtime in screening.LOCAL_RUNTIMES for scenario in screening.SCENARIOS])
-        self.assertEqual(first["accelerated_day"]["wall_clock_seconds"], 60)
-        self.assertIn("not long-duration operation", first["accelerated_day"]["interpretation"])
 
-    def test_unknown_provider_gates_cannot_enter_stage_b(self):
-        status = screening.current_provider_gate_status()
-        self.assertEqual(set(status), set(screening.PROVIDER_CANDIDATES))
-        for candidate in status.values():
-            self.assertFalse(candidate["stage_b_authorized"])
-            self.assertTrue(all(value == "INCONCLUSIVE" for value in candidate["gates"].values()))
-        self.assertEqual(screening.evaluate_gate_vector(None), "INCONCLUSIVE")
-        self.assertEqual(screening.deterministic_owner_recommendation([
-            {"candidate_id": "D1", "gates": None, "completed_screen_series": 0,
-             "required_screen_series": 6, "required_metrics_complete": False, "latency_p95_ns": None}
-        ])["status"], "NO_RECOMMENDATION")
+    def test_provider_plan_has_eighteen_potential_l_slots_but_admits_none(self):
+        plan = screening.provider_screening_manifest()
+        self.assertEqual(plan, screening.provider_screening_manifest())
+        self.assertEqual(plan["plan_version"], screening.PROVIDER_PLAN_VERSION)
+        self.assertEqual(len(plan["potential_provider_profile_slots"]), 18)
+        self.assertEqual(plan["profiles_per_admitted_candidate"], 6)
+        self.assertEqual(plan["potential_series_counts"], [6, 12, 18])
+        self.assertEqual(plan["current_admitted_candidates"], 0)
+        self.assertTrue(all(profile["scale"] == "L" for profile in plan["potential_provider_profile_slots"]))
 
-    def test_owner_review_order_is_deterministic_only_with_complete_synthetic_proof(self):
-        passing = {gate: "PASS" for gate in screening.MANDATORY_GATES}
-        fixture = [
-            {"candidate_id": "synthetic-slow", "gates": passing, "completed_screen_series": 6,
-             "required_screen_series": 6, "required_metrics_complete": True, "latency_p95_ns": 20},
-            {"candidate_id": "synthetic-fast", "gates": passing, "completed_screen_series": 6,
-             "required_screen_series": 6, "required_metrics_complete": True, "latency_p95_ns": 10},
-        ]
-        result = screening.deterministic_owner_recommendation(fixture)
-        self.assertEqual(result["status"], "OWNER_REVIEW_ONLY")
-        self.assertEqual(result["shortlist"], ["synthetic-fast"])
-        fixture[1]["required_metrics_complete"] = False
-        self.assertEqual(screening.deterministic_owner_recommendation(fixture)["shortlist"], ["synthetic-slow"])
+    def test_unverified_phase_a_statuses_are_inconclusive_but_proven_fail_is_fail(self):
+        claimed = {name: "FAIL" if name == "zero_cost" else "PASS" for name in screening.MANDATORY_GATES}
+        self.assertEqual(screening.evaluate_gate_vector(claimed, self.root, "synthetic-D1"), "INCONCLUSIVE")
+        gates = self.phase_a_gates(fail_gate="zero_cost")
+        self.assertEqual(screening.evaluate_gate_vector(gates, self.root, "synthetic-D1"), "FAIL")
 
-    def test_resume_recognizes_legacy_complete_summary_only_with_raw_readback(self):
-        legacy = {"status": "PASS_LOCAL_SCREEN", "operation_count": 1}
-        self.assertTrue(screening.summary_is_completed(legacy, True))
-        self.assertFalse(screening.summary_is_completed(legacy, False))
-        self.assertFalse(screening.summary_is_completed(
-            {"status": "INCONCLUSIVE", "measurement_series_completed": False}, True))
+        expired = self.phase_a_gates(fail_gate="zero_cost")
+        old, _ = screening.verified_json_receipt(expired["zero_cost"], self.root)
+        old["fresh_until_utc"] = "2026-01-01T00:00:00Z"
+        expired["zero_cost"] = self.write_json_receipt("phase-a/expired.json", old)
+        self.assertEqual(screening.evaluate_gate_vector(expired, self.root, "synthetic-D1"), "INCONCLUSIVE")
+
+    def test_owner_review_requires_exact_six_named_profiles_and_verified_files(self):
+        candidate = self.candidate_with_six_profiles()
+        result = screening.deterministic_owner_recommendation([candidate], self.root)
+        self.assertEqual(result["status"], "NO_RECOMMENDATION")
+        self.assertEqual(result["shortlist"], [])
+        self.assertEqual(result["candidate_evaluations"][0]["reason"],
+                         "no_existing_preflight_contract_for:load_l")
+        for profile in candidate["profiles"]:
+            self.assertEqual(screening.evaluate_screen_profile(candidate, profile, self.root)[0], "PASS")
+
+        count_only = dict(candidate, profiles=[], completed_screen_series=6,
+                          required_screen_series=6, required_metrics_complete=True)
+        self.assertEqual(screening.evaluate_candidate_screen(count_only, self.root)["status"], "INCONCLUSIVE")
+
+        duplicate = dict(candidate, profiles=candidate["profiles"][:-1] + [candidate["profiles"][0]])
+        self.assertEqual(screening.evaluate_candidate_screen(duplicate, self.root)["reason"],
+                         "profile_order_names_missing_or_duplicate")
+        shuffled = dict(candidate, profiles=list(reversed(candidate["profiles"])))
+        self.assertEqual(screening.evaluate_candidate_screen(shuffled, self.root)["reason"],
+                         "profile_order_names_missing_or_duplicate")
+
+        local = dict(candidate, runtime_mode="local")
+        self.assertEqual(screening.evaluate_candidate_screen(local, self.root)["status"], "INCONCLUSIVE")
+
+    def test_missing_metrics_and_bad_size_sha_cannot_select(self):
+        missing = self.candidate_with_six_profiles()
+        row = missing["profiles"][0]
+        summary, _ = screening.verified_json_receipt(row["summary_receipt"], self.root)
+        summary["metrics"].pop("network_bytes")
+        row["summary_receipt"] = self.write_json_receipt("summaries/changed.json", summary)
+        self.assertEqual(screening.evaluate_candidate_screen(missing, self.root)["status"], "INCONCLUSIVE")
+
+        bad_hash = self.candidate_with_six_profiles()
+        bad_hash["profiles"][0]["summary_receipt"]["sha256"] = "0" * 64
+        self.assertEqual(screening.evaluate_candidate_screen(bad_hash, self.root)["status"], "INCONCLUSIVE")
+
+        bad_source = self.candidate_with_six_profiles()
+        row = bad_source["profiles"][0]
+        summary, _ = screening.verified_json_receipt(row["summary_receipt"], self.root)
+        summary["runner_source_sha256"] = "0" * 64
+        row["summary_receipt"] = self.write_json_receipt("summaries/wrong-runner.json", summary)
+        self.assertEqual(screening.evaluate_candidate_screen(bad_source, self.root)["status"], "INCONCLUSIVE")
+
+    def test_cloud_route_reports_exact_missing_capability_without_launch(self):
+        candidate = self.candidate_with_six_profiles()
+        candidate["gates"] = self.phase_a_gates(fail_gate=None)
+        p_profile = {"scenario": "peak_concurrency", "scale": "L", "repetition": 1,
+            "plan_version": screening.PROVIDER_PLAN_VERSION,
+            "plan_sha256": screening.provider_screening_plan_sha()}
+        route = screening.cloud_screen_route(candidate, p_profile, self.root)
+        self.assertEqual(route["status"], "INCONCLUSIVE")
+        self.assertIn("accepts S only", route["reason"])
+        self.assertEqual(route["provider_calls"], 0)
+
+        d2_profile = dict(p_profile, scenario="dedupe_conflict")
+        route = screening.cloud_screen_route(candidate, d2_profile, self.root)
+        self.assertEqual(route["status"], "INCONCLUSIVE")
+        self.assertIn("hardcodes local SQLite", route["reason"])
+        self.assertEqual(route["provider_calls"], 0)
+
+        for scenario in ("load_l", "accelerated_day_replay", "recompute", "recovery"):
+            route = screening.cloud_screen_route(candidate, dict(p_profile, scenario=scenario), self.root)
+            self.assertEqual(route["status"], "INCONCLUSIVE")
+            self.assertIsNone(route["runner"])
+
+    def test_existing_p_s_dispatch_rechecks_preflight_and_never_calls_provider_on_block(self):
+        import harness
+        candidate = self.candidate_with_six_profiles()
+        _, _, _, manifest_bytes = harness.verify_p_cloud_preflight_manifest(1)
+        request = {"scenario": "P", "scale": "S", "repetition": 1,
+            "series_id": "P-S-workers-d1-r1-screening-test",
+            "manifest_sha256": screening.digest(manifest_bytes)}
+        claims = {"schema_version": 1, "provider": "D1", "scenario": "P", "scale": "S", "repetition": 1}
+        with patch.object(screening.subprocess, "run") as runner:
+            result = screening.dispatch_existing_cloud_p_s(candidate, request, self.root, claims, self.root)
+        self.assertFalse(result["launched"])
+        self.assertEqual(result["status"], "INCONCLUSIVE")
+        self.assertEqual(result["provider_calls"], 0)
+        runner.assert_not_called()
+
+    def test_candidate_fail_is_not_collapsed_into_inconclusive(self):
+        candidate = self.candidate_with_six_profiles()
+        candidate["gates"] = self.phase_a_gates(fail_gate="security")
+        result = screening.evaluate_candidate_screen(candidate, self.root)
+        self.assertEqual(result["phase_a"], "FAIL")
+        self.assertEqual(result["status"], "FAIL")
+
+        measured = self.candidate_with_six_profiles()
+        row = measured["profiles"][0]
+        summary, _ = screening.verified_json_receipt(row["summary_receipt"], self.root)
+        summary["status"] = "FAIL"
+        row["summary_receipt"] = self.write_json_receipt("summaries/fail.json", summary)
+        result = screening.evaluate_candidate_screen(measured, self.root)
+        self.assertEqual(result["status"], "FAIL")
 
 
 if __name__ == "__main__":

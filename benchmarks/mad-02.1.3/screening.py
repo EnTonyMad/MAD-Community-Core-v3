@@ -11,9 +11,11 @@ import csv
 import fcntl
 import hashlib
 import json
+import math
 import os
 import platform
 import random
+import re
 import resource
 import shutil
 import statistics
@@ -32,13 +34,19 @@ import continuity
 BASELINE = h.BASELINE
 SEED = h.SEED
 PLAN_VERSION = "MAD-02.1.3-B-INFRA-SCREEN-v1"
+PROVIDER_PLAN_VERSION = "MAD-02.1.3-B-INFRA-CLOUD-SCREEN-v1"
 RUN_SECONDS_FOR_VIRTUAL_DAY = 60
 LOCAL_RUNTIMES = ("d1-local-emulation", "libsql-local")
 PROVIDER_CANDIDATES = ("D1", "TURSO", "NEON")
+PROVIDER_ADAPTERS = {"D1": "workers-d1", "TURSO": "workers-turso", "NEON": "workers-neon"}
 MANDATORY_GATES = ("zero_cost", "compatibility", "quotas", "transactions", "security",
                    "portability", "autonomy", "independent_backup_restore")
 SCENARIOS = ("load_l", "accelerated_day_replay", "peak_concurrency",
              "dedupe_conflict", "recompute", "recovery")
+SCREENING_TO_PREFLIGHT = {"peak_concurrency": "P", "dedupe_conflict": "D2",
+    "recompute": "D3", "recovery": "D4"}
+SCREEN_REQUIRED_METRICS = ("cpu_seconds", "peak_ram_bytes", "latency_p95_ns",
+    "read_write_amplification", "quota_units", "storage_bytes", "network_bytes")
 
 
 def utc():
@@ -77,44 +85,369 @@ def screening_manifest():
     }
 
 
+def provider_screening_manifest():
+    """Potential cloud screen only; no candidate is admitted by this manifest."""
+    profiles = [{"provider": provider, "adapter": PROVIDER_ADAPTERS[provider],
+        "scenario": scenario, "scale": "L", "repetition": 1,
+        "order": provider_index * len(SCENARIOS) + scenario_index + 1}
+        for provider_index, provider in enumerate(PROVIDER_CANDIDATES)
+        for scenario_index, scenario in enumerate(SCENARIOS)]
+    return {"plan_version": PROVIDER_PLAN_VERSION, "baseline": BASELINE, "seed": SEED,
+        "purpose": "potential provider preselection schedule; admission requires independently verified Phase A",
+        "profiles_per_admitted_candidate": len(SCENARIOS), "profile_names_in_order": list(SCENARIOS),
+        "candidate_order": list(PROVIDER_CANDIDATES), "potential_provider_profile_slots": profiles,
+        "potential_series_counts": [6, 12, 18], "current_admitted_candidates": 0,
+        "current_provider_series": 0, "local_runtimes_eligible": False,
+        "full_protocol_and_acceptance_criteria_unchanged": True}
+
+
+def provider_screening_plan_sha():
+    return digest(bytes_for(provider_screening_manifest()))
+
+
+def expected_runner_source_sha256(adapter):
+    if adapter not in PROVIDER_ADAPTERS.values():
+        return None
+    root = Path(__file__).parent
+    sources = {name: digest((root / name).read_bytes())
+               for name in ("harness.py", "workers/worker.mjs")}
+    return digest(bytes_for(sources))
+
+
 def current_provider_gate_status():
     return {candidate: {"status": "INCONCLUSIVE", "gates": {gate: "INCONCLUSIVE" for gate in MANDATORY_GATES},
         "blocker": "no independently verified account/quota/isolation/telemetry/continuity/backup evidence available",
         "stage_b_authorized": False} for candidate in PROVIDER_CANDIDATES}
 
 
-def evaluate_gate_vector(gates):
-    """Pure rule; only test fixtures exercise the PASS branch.
+def verified_receipt_file(receipt, evidence_root):
+    """Stream-check a file's actual byte count and SHA without trusting the receipt."""
+    if not isinstance(receipt, dict) or set(receipt) != {"path", "size_bytes", "sha256"}:
+        return None, "receipt_missing_or_invalid"
+    rel = receipt.get("path")
+    if not isinstance(rel, str) or not rel or Path(rel).is_absolute() or ".." in Path(rel).parts:
+        return None, "receipt_path_invalid"
+    root = Path(evidence_root).resolve()
+    candidate_path = root / rel
+    current = root
+    for component in Path(rel).parts:
+        current = current / component
+        if current.is_symlink():
+            return None, "receipt_symlink_not_allowed"
+    path = candidate_path.resolve()
+    try:
+        path.relative_to(root)
+        if path.is_symlink() or not path.is_file():
+            return None, "receipt_file_missing_or_invalid"
+        stat_size = path.stat().st_size
+        hasher = hashlib.sha256()
+        counted = 0
+        with path.open("rb") as stream:
+            while True:
+                chunk = stream.read(1024 * 1024)
+                if not chunk:
+                    break
+                counted += len(chunk)
+                hasher.update(chunk)
+    except (OSError, ValueError):
+        return None, "receipt_file_unreadable"
+    if (stat_size != counted or not isinstance(receipt.get("size_bytes"), int) or receipt["size_bytes"] != counted
+            or not isinstance(receipt.get("sha256"), str)
+            or receipt["sha256"].lower() != hasher.hexdigest()):
+        return None, "receipt_size_or_sha_mismatch"
+    return path, None
 
-    The live CLI supplies no caller claims and has no evidence verifier, so all
-    real provider candidates remain INCONCLUSIVE until that verifier exists.
-    """
-    if not isinstance(gates, dict) or set(gates) != set(MANDATORY_GATES):
+
+def verified_receipt_bytes(receipt, evidence_root, max_bytes=1024 * 1024):
+    path, error = verified_receipt_file(receipt, evidence_root)
+    if error:
+        return None, error
+    try:
+        if path.stat().st_size > max_bytes:
+            return None, "receipt_document_oversize"
+        return path.read_bytes(), None
+    except OSError:
+        return None, "receipt_file_unreadable"
+
+
+def verified_json_receipt(receipt, evidence_root):
+    data, error = verified_receipt_bytes(receipt, evidence_root)
+    if error:
+        return None, error
+    try:
+        value = json.loads(data)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None, "receipt_json_invalid"
+    return (value, None) if isinstance(value, dict) else (None, "receipt_json_not_object")
+
+
+def parse_utc_timestamp(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+    return parsed.astimezone(timezone.utc)
+
+
+def evaluate_gate_vector(gates, evidence_root=None, candidate_id=None):
+    """Derive Phase A from all eight evidence receipts; bare PASS/FAIL claims never count."""
+    if not isinstance(gates, dict) or set(gates) != set(MANDATORY_GATES) or evidence_root is None:
         return "INCONCLUSIVE"
-    return "PASS" if all(gates.get(name) == "PASS" for name in MANDATORY_GATES) else "INCONCLUSIVE"
+    verdicts = []
+    for gate_name in MANDATORY_GATES:
+        receipt, error = verified_json_receipt(gates.get(gate_name), evidence_root)
+        if error:
+            verdicts.append("INCONCLUSIVE")
+            continue
+        if (receipt.get("schema_version") != 1 or receipt.get("candidate_id") != candidate_id
+                or receipt.get("gate") != gate_name or receipt.get("status") not in ("PASS", "FAIL")
+                or not isinstance(receipt.get("source_url"), str) or not receipt["source_url"].startswith("https://")
+                or not isinstance(receipt.get("resource_scope"), str) or not receipt["resource_scope"]):
+            verdicts.append("INCONCLUSIVE")
+            continue
+        observed_at = parse_utc_timestamp(receipt.get("observed_at_utc"))
+        fresh_until = parse_utc_timestamp(receipt.get("fresh_until_utc"))
+        now = datetime.now(timezone.utc)
+        if observed_at is None or fresh_until is None or observed_at > now or fresh_until <= now:
+            verdicts.append("INCONCLUSIVE")
+            continue
+        verdicts.append(receipt["status"])
+    if "FAIL" in verdicts:
+        return "FAIL"
+    if len(verdicts) == len(MANDATORY_GATES) and all(x == "PASS" for x in verdicts):
+        return "PASS"
+    return "INCONCLUSIVE"
 
 
-def deterministic_owner_recommendation(candidate_results):
-    """Return an owner-review shortlist only if every precondition has evidence."""
-    eligible = []
-    for item in candidate_results:
-        gates = evaluate_gate_vector(item.get("gates"))
-        series = item.get("completed_screen_series")
-        required = item.get("required_screen_series")
-        metrics_complete = item.get("required_metrics_complete") is True
-        if gates == "PASS" and isinstance(series, int) and series == required and metrics_complete:
-            eligible.append(item)
+def _metric_number(metrics, key, *, integer=False, positive=False):
+    value = metrics.get(key) if isinstance(metrics, dict) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return False
+    if value < 0 or (positive and value <= 0):
+        return False
+    return not integer or isinstance(value, int)
+
+
+def evaluate_screen_profile(candidate, profile, evidence_root):
+    """Validate one named profile against immutable summary and raw file receipts."""
+    expected_plan_sha = provider_screening_plan_sha()
+    if (not isinstance(profile, dict) or profile.get("scenario") not in SCENARIOS
+            or profile.get("scale") != "L" or profile.get("repetition") != 1
+            or profile.get("plan_version") != PROVIDER_PLAN_VERSION or profile.get("plan_sha256") != expected_plan_sha):
+        return "INCONCLUSIVE", "profile_identity_or_plan_mismatch", None
+    summary, error = verified_json_receipt(profile.get("summary_receipt"), evidence_root)
+    if error:
+        return "INCONCLUSIVE", error, None
+    expected_runtime = PROVIDER_ADAPTERS.get(candidate.get("provider"))
+    if (candidate.get("runtime_mode") != "cloud" or candidate.get("adapter") != expected_runtime
+            or summary.get("schema_version") != 1
+            or summary.get("candidate_id") != candidate.get("candidate_id")
+            or summary.get("provider") != candidate.get("provider")
+            or summary.get("adapter") != expected_runtime or summary.get("runtime_mode") != "cloud"
+            or summary.get("plan_version") != PROVIDER_PLAN_VERSION or summary.get("plan_sha256") != expected_plan_sha
+            or summary.get("scenario") != profile["scenario"] or summary.get("scale") != "L"
+            or summary.get("repetition") != 1 or not isinstance(profile.get("series_id"), str)
+            or not profile["series_id"] or summary.get("series_id") != profile["series_id"]
+            or summary.get("runner_source_sha256") != expected_runner_source_sha256(expected_runtime)):
+        return "INCONCLUSIVE", "summary_candidate_runtime_or_profile_mismatch", summary
+    raw_receipt = summary.get("raw_evidence_receipt")
+    _, raw_error = verified_receipt_file(raw_receipt, evidence_root)
+    if raw_error:
+        return "INCONCLUSIVE", "raw_" + raw_error, summary
+    status = summary.get("status")
+    if status == "FAIL":
+        return "FAIL", "evidence_summary_reports_fail", summary
+    if status != "PASS":
+        return "INCONCLUSIVE", "evidence_summary_not_pass", summary
+    metrics = summary.get("metrics")
+    error_count = summary.get("error_count")
+    if isinstance(error_count, int) and not isinstance(error_count, bool) and error_count > 0:
+        return "FAIL", "unexpected_errors_reported", summary
+    if isinstance(error_count, bool) or error_count != 0:
+        return "INCONCLUSIVE", "error_count_missing_or_invalid", summary
+    if summary.get("canonical_state_match") is False or summary.get("authority_revocation_match") is False:
+        return "FAIL", "oracle_or_authority_mismatch", summary
+    if summary.get("canonical_state_match") is not True or summary.get("authority_revocation_match") is not True:
+        return "INCONCLUSIVE", "oracle_or_authority_evidence_missing", summary
+    if summary.get("unsupported_metrics") != []:
+        return "INCONCLUSIVE", "required_metrics_unsupported", summary
+    for key in SCREEN_REQUIRED_METRICS:
+        if not _metric_number(metrics, key, integer=key in ("peak_ram_bytes", "latency_p95_ns", "storage_bytes", "network_bytes"),
+                              positive=key in ("peak_ram_bytes", "latency_p95_ns")):
+            return "INCONCLUSIVE", "required_metric_missing_or_invalid:" + key, summary
+    if profile["scenario"] == "recovery" and not _metric_number(metrics, "rto_seconds"):
+        return "INCONCLUSIVE", "required_metric_missing_or_invalid:rto_seconds", summary
+    return "PASS", "complete_verified_profile", summary
+
+
+def evaluate_candidate_screen(candidate, evidence_root):
+    candidate_id = candidate.get("candidate_id") if isinstance(candidate, dict) else None
+    if not isinstance(candidate, dict) or candidate.get("provider") not in PROVIDER_CANDIDATES:
+        return {"status": "INCONCLUSIVE", "reason": "candidate_identity_missing_or_invalid"}
+    phase_a = evaluate_gate_vector(candidate.get("gates"), evidence_root, candidate_id)
+    if phase_a == "FAIL":
+        return {"candidate_id": candidate_id, "phase_a": phase_a, "status": "FAIL",
+                "reason": "verified_mandatory_gate_failed"}
+    if phase_a != "PASS":
+        return {"candidate_id": candidate_id, "phase_a": phase_a, "status": "INCONCLUSIVE",
+                "reason": "mandatory_phase_a_evidence_missing_or_invalid"}
+    if (candidate.get("plan_version") != PROVIDER_PLAN_VERSION
+            or candidate.get("plan_sha256") != provider_screening_plan_sha()
+            or candidate.get("runtime_mode") != "cloud"
+            or candidate.get("adapter") != PROVIDER_ADAPTERS[candidate["provider"]]):
+        return {"candidate_id": candidate_id, "phase_a": phase_a, "status": "INCONCLUSIVE",
+                "reason": "candidate_plan_adapter_or_local_mode_mismatch"}
+    profiles = candidate.get("profiles")
+    if not isinstance(profiles, list) or len(profiles) != len(SCENARIOS):
+        return {"candidate_id": candidate_id, "phase_a": phase_a, "status": "INCONCLUSIVE",
+                "reason": "requires_exactly_six_named_profiles"}
+    names = [profile.get("scenario") if isinstance(profile, dict) else None for profile in profiles]
+    if len(profiles) != len(SCENARIOS) or names != list(SCENARIOS):
+        return {"candidate_id": candidate_id, "phase_a": phase_a, "status": "INCONCLUSIVE",
+                "reason": "profile_order_names_missing_or_duplicate"}
+    series_ids = [profile.get("series_id") if isinstance(profile, dict) else None for profile in profiles]
+    if (any(not isinstance(series_id, str) or not series_id for series_id in series_ids)
+            or len(set(series_ids)) != len(SCENARIOS)):
+        return {"candidate_id": candidate_id, "phase_a": phase_a, "status": "INCONCLUSIVE",
+                "reason": "profile_series_ids_missing_or_duplicate"}
+    evaluated = []
+    for profile in profiles:
+        status, reason, summary = evaluate_screen_profile(candidate, profile, evidence_root)
+        evaluated.append({"scenario": profile["scenario"], "status": status, "reason": reason,
+                          "metrics": summary.get("metrics") if summary and status == "PASS" else None})
+    if any(row["status"] == "FAIL" for row in evaluated):
+        overall = "FAIL"
+        return {"candidate_id": candidate_id, "phase_a": phase_a, "status": overall,
+                "profiles": evaluated, "reason": "verified_profile_failure"}
+    if not all(row["status"] == "PASS" for row in evaluated):
+        overall = "INCONCLUSIVE"
+        return {"candidate_id": candidate_id, "phase_a": phase_a, "status": overall,
+                "profiles": evaluated, "reason": "six_profile_evidence_incomplete"}
+    from cloud_preflight import evaluate_preflight
+    for profile in profiles:
+        preflight_scenario = SCREENING_TO_PREFLIGHT.get(profile["scenario"])
+        if preflight_scenario is None:
+            return {"candidate_id": candidate_id, "phase_a": phase_a, "status": "INCONCLUSIVE",
+                "profiles": evaluated, "reason": f"no_existing_preflight_contract_for:{profile['scenario']}"}
+        claims = profile.get("preflight_claims")
+        if (not isinstance(claims, dict) or claims.get("provider") != candidate["provider"]
+                or claims.get("scenario") != preflight_scenario or claims.get("scale") != "L"
+                or claims.get("repetition") != 1):
+            return {"candidate_id": candidate_id, "phase_a": phase_a, "status": "INCONCLUSIVE",
+                "profiles": evaluated, "reason": f"preflight_evidence_missing_or_scope_mismatch:{profile['scenario']}"}
+        gate = evaluate_preflight(claims)
+        if gate.get("launch_permitted") is not True:
+            return {"candidate_id": candidate_id, "phase_a": phase_a, "status": "INCONCLUSIVE",
+                "profiles": evaluated, "reason": f"provider_preflight_blocked:{profile['scenario']}",
+                "preflight_blockers": gate.get("blockers", [])}
+    overall = "PASS"
+    return {"candidate_id": candidate_id, "phase_a": phase_a, "status": overall,
+            "profiles": evaluated, "reason": None if overall == "PASS" else "six-profile-evidence-incomplete_or_failed"}
+
+
+def deterministic_owner_recommendation(candidate_results, evidence_root):
+    """Shortlist only fully verified cloud candidates; do not infer ranking from supplied counts."""
+    evaluated = [evaluate_candidate_screen(item, evidence_root) for item in candidate_results]
+    eligible = sorted(x["candidate_id"] for x in evaluated if x.get("status") == "PASS")
     if not eligible:
-        return {"status": "NO_RECOMMENDATION", "shortlist": [],
-                "reason": "no candidate has independently verified Stage A gates and complete Stage B metrics"}
-    eligible.sort(key=lambda x: (x["latency_p95_ns"], x["candidate_id"]))
-    best = eligible[0]["latency_p95_ns"]
-    tied = [x["candidate_id"] for x in eligible if x["latency_p95_ns"] == best]
-    if len(tied) > 1:
-        return {"status": "OWNER_REVIEW_TIE", "shortlist": tied,
-                "reason": "equal measured score; no automatic exclusion or architecture choice"}
-    return {"status": "OWNER_REVIEW_ONLY", "shortlist": [tied[0]],
-            "reason": "evidence-complete measured preselection; owner retains final decision"}
+        return {"status": "NO_RECOMMENDATION", "shortlist": [], "candidate_evaluations": evaluated,
+                "reason": "no cloud candidate has eight verified Phase A gates and six complete named profiles"}
+    return {"status": "OWNER_REVIEW_ONLY", "shortlist": eligible, "candidate_evaluations": evaluated,
+            "reason": "all listed candidates have complete verified screening evidence; no automatic ranking or architecture choice"}
+
+
+def cloud_screen_route(candidate, profile, evidence_root):
+    """Fail-closed capability route for B profiles; returns a disposition, never launches cloud work."""
+    if not isinstance(candidate, dict) or not isinstance(profile, dict):
+        return {"status": "INCONCLUSIVE", "runner": None, "reason": "candidate_or_profile_missing"}
+    phase_a = evaluate_gate_vector(candidate.get("gates"), evidence_root, candidate.get("candidate_id"))
+    if phase_a == "FAIL":
+        return {"status": "FAIL", "runner": None, "reason": "verified_phase_a_gate_failed"}
+    if phase_a != "PASS":
+        return {"status": "INCONCLUSIVE", "runner": None, "reason": "phase_a_not_verified_pass"}
+    if (candidate.get("provider") not in PROVIDER_ADAPTERS
+            or candidate.get("runtime_mode") != "cloud"
+            or candidate.get("adapter") != PROVIDER_ADAPTERS.get(candidate.get("provider"))
+            or candidate.get("plan_version") != PROVIDER_PLAN_VERSION
+            or candidate.get("plan_sha256") != provider_screening_plan_sha()
+            or profile.get("plan_version") != PROVIDER_PLAN_VERSION
+            or profile.get("plan_sha256") != provider_screening_plan_sha()
+            or profile.get("scale") != "L" or profile.get("repetition") != 1
+            or profile.get("scenario") not in SCENARIOS):
+        return {"status": "INCONCLUSIVE", "runner": None, "reason": "provider_runtime_or_profile_mismatch"}
+    scenario = profile["scenario"]
+    missing = {
+        "load_l": "no existing Workers cloud L-scale SQL fixture-load runner",
+        "accelerated_day_replay": "no existing Workers cloud accelerated-day replay runner",
+        "peak_concurrency": "existing harness.py run-p cloud adapter accepts S only; L profile support is missing",
+        "dedupe_conflict": "existing d2_runner hardcodes local SQLite; no Workers D2 adapter exists",
+        "recompute": "no existing Workers cloud D3 recompute runner",
+        "recovery": "no existing Workers cloud isolated backup/restore D4 runner",
+    }[scenario]
+    return {"status": "INCONCLUSIVE", "runner": None, "scenario": scenario,
+            "provider_adapter_available": PROVIDER_ADAPTERS[candidate["provider"]],
+            "reason": missing, "provider_calls": 0}
+
+
+def dispatch_existing_cloud_p_s(candidate, request, evidence_root, preflight_payload, outdir):
+    """Narrow P/S route into the existing Workers runner; every gate is rechecked before invocation."""
+    candidate_id = candidate.get("candidate_id") if isinstance(candidate, dict) else None
+    phase_a = evaluate_gate_vector(candidate.get("gates") if isinstance(candidate, dict) else None,
+                                   evidence_root, candidate_id)
+    if phase_a == "FAIL":
+        return {"status": "FAIL", "launched": False, "reason": "verified_phase_a_gate_failed"}
+    if phase_a != "PASS":
+        return {"status": "INCONCLUSIVE", "launched": False, "reason": "phase_a_not_verified_pass"}
+    if not isinstance(request, dict):
+        return {"status": "INCONCLUSIVE", "launched": False, "reason": "request_missing_or_invalid"}
+    provider = candidate.get("provider")
+    adapter = PROVIDER_ADAPTERS.get(provider)
+    repetition = request.get("repetition")
+    series_id = request.get("series_id")
+    if (candidate.get("runtime_mode") != "cloud" or candidate.get("adapter") != adapter
+            or request.get("scenario") != "P" or request.get("scale") != "S"
+            or isinstance(repetition, bool) or repetition not in (1, 2, 3)
+            or not isinstance(series_id, str)
+            or len(series_id) > 128
+            or not re.fullmatch(fr"P-S-{re.escape(adapter)}-r{repetition}-[A-Za-z0-9][A-Za-z0-9-]*", series_id)):
+        return {"status": "INCONCLUSIVE", "launched": False,
+                "reason": "only exact existing P/S cloud profile is routable"}
+    try:
+        import harness as accepted_harness
+        _, _, _, p_manifest_bytes = accepted_harness.verify_p_cloud_preflight_manifest(repetition)
+    except (OSError, ValueError, RuntimeError):
+        return {"status": "INCONCLUSIVE", "launched": False,
+                "reason": "existing_versioned_P_S_cloud_manifest_invalid"}
+    if request.get("manifest_sha256") != digest(p_manifest_bytes):
+        return {"status": "INCONCLUSIVE", "launched": False,
+                "reason": "P_S_manifest_receipt_mismatch"}
+    from cloud_preflight import evaluate_preflight
+    gate_payload = dict(preflight_payload) if isinstance(preflight_payload, dict) else {}
+    if (gate_payload.get("provider") != provider or gate_payload.get("scenario") != "P"
+            or gate_payload.get("scale") != "S" or gate_payload.get("repetition") != repetition):
+        return {"status": "INCONCLUSIVE", "launched": False,
+                "reason": "preflight_evidence_scope_mismatch"}
+    preflight = evaluate_preflight(gate_payload)
+    if preflight.get("launch_permitted") is not True:
+        return {"status": "INCONCLUSIVE", "launched": False,
+                "reason": "existing_provider_preflight_blocked", "blockers": preflight.get("blockers", []),
+                "provider_calls": 0}
+    try:
+        continuity.require_runtime_lease(None, minimum_seconds=600 + 300 + 30)
+    except continuity.ContinuityBlocked as exc:
+        return {"status": "INCONCLUSIVE", "launched": False,
+                "reason": f"continuity_gate_blocked:{str(exc)}", "provider_calls": 0}
+    command = [sys.executable, str(Path(__file__).with_name("harness.py")), "run-p",
+        "--scale", "S", "--adapter", adapter, "--series-id", series_id,
+        "--repetition", str(repetition), "--out", str(outdir)]
+    # The existing run-p entry point repeats preflight, lease and resource checks.
+    completed = subprocess.run(command, check=False, capture_output=True, text=True)
+    return {"status": "RUNNER_EXITED", "launched": True, "exit_code": completed.returncode,
+            "provider_calls": None, "runner": "harness.py run-p", "series_id": series_id}
 
 
 def summary_is_completed(summary, raw_readback_ok):
@@ -719,9 +1052,10 @@ def run_all(run_id, outdir, safe_summary_path=None):
                 raise RuntimeError(f"screen profile exhausted three attempts: {entry['runtime']} {entry['scenario']}")
         provider_gates = current_provider_gate_status()
         decision = deterministic_owner_recommendation([
-            {"candidate_id": name, "gates": None, "completed_screen_series": 0,
-             "required_screen_series": 6, "required_metrics_complete": False,
-             "latency_p95_ns": None} for name in PROVIDER_CANDIDATES])
+            {"candidate_id": name, "provider": name, "adapter": PROVIDER_ADAPTERS[name],
+             "runtime_mode": "cloud", "gates": {gate: "INCONCLUSIVE" for gate in MANDATORY_GATES},
+             "plan_version": PLAN_VERSION, "plan_sha256": plan_sha, "profiles": []}
+            for name in PROVIDER_CANDIDATES], evidence_root=outdir / "verified-screen-evidence")
         latest = {}
         for result in results:
             runtime_key = result["runtime"]
@@ -761,23 +1095,69 @@ def run_all(run_id, outdir, safe_summary_path=None):
         return summary
 
 
+def read_bounded_json(path, max_bytes=1024 * 1024):
+    data = Path(path).read_bytes()
+    if len(data) > max_bytes:
+        raise ValueError("selection input exceeds size limit")
+    value = json.loads(data)
+    if not isinstance(value, dict):
+        raise ValueError("selection input must be a JSON object")
+    return value
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     plan = sub.add_parser("plan")
+    provider_plan = sub.add_parser("provider-plan")
     run = sub.add_parser("run-local")
     run.add_argument("--run-id", required=True)
     run.add_argument("--out", default="/tmp/mad213-screening-v1")
     run.add_argument("--summary-out")
     gates = sub.add_parser("gates")
+    evaluate = sub.add_parser("evaluate-candidates")
+    evaluate.add_argument("--input", required=True)
+    evaluate.add_argument("--evidence-root", required=True)
+    dispatch = sub.add_parser("dispatch-p-s")
+    dispatch.add_argument("--input", required=True,
+        help="JSON object with candidate, request and preflight_claims; claims are revalidated and do not prove access")
+    dispatch.add_argument("--evidence-root", required=True)
+    dispatch.add_argument("--out", default="/tmp/mad213-cloud-private")
+    route = sub.add_parser("route-profile")
+    route.add_argument("--input", required=True, help="JSON object with candidate and one named L profile")
+    route.add_argument("--evidence-root", required=True)
     args = parser.parse_args()
     if args.command == "plan":
         print(json.dumps(screening_manifest(), indent=2, sort_keys=True))
+    elif args.command == "provider-plan":
+        print(json.dumps(provider_screening_manifest(), indent=2, sort_keys=True))
     elif args.command == "gates":
         print(json.dumps(current_provider_gate_status(), indent=2, sort_keys=True))
     elif args.command == "run-local":
         result = run_all(args.run_id, args.out, args.summary_out)
         print(json.dumps(result, indent=2, sort_keys=True))
+    elif args.command == "evaluate-candidates":
+        value = read_bounded_json(args.input)
+        candidates = value.get("candidates")
+        if not isinstance(candidates, list):
+            raise ValueError("input must contain a candidates list")
+        result = deterministic_owner_recommendation(candidates, args.evidence_root)
+        print(json.dumps(result, indent=2, sort_keys=True))
+        if result["status"] == "NO_RECOMMENDATION":
+            raise SystemExit(2)
+    elif args.command == "dispatch-p-s":
+        value = read_bounded_json(args.input)
+        result = dispatch_existing_cloud_p_s(value.get("candidate"), value.get("request"),
+            args.evidence_root, value.get("preflight_claims"), args.out)
+        print(json.dumps(result, indent=2, sort_keys=True))
+        if not result.get("launched"):
+            raise SystemExit(2)
+    elif args.command == "route-profile":
+        value = read_bounded_json(args.input)
+        result = cloud_screen_route(value.get("candidate"), value.get("profile"), args.evidence_root)
+        print(json.dumps(result, indent=2, sort_keys=True))
+        if result.get("status") != "PASS":
+            raise SystemExit(2)
 
 
 if __name__ == "__main__":
