@@ -16,26 +16,71 @@ import {
 const personA = 'person-A';
 const personB = 'person-B';
 const instant = value => value;
-const members = (membershipAtMatch = 'confirmed') => [
-  { personId: personA, teamId: 'mad', membershipAtMatch },
-  { personId: personB, teamId: 'mad', membershipAtMatch },
-  ...Array.from({ length: 3 }, (_, i) => ({ personId: `r${i}`, teamId: 'mad', membershipAtMatch: 'not_member' })),
-  ...Array.from({ length: 5 }, (_, i) => ({ personId: `o${i}`, teamId: 'opponents', membershipAtMatch: 'not_member' })),
+const participants = () => [
+  { identityStatus: 'confirmed', identityEvidenceRef: 'id-A', personId: personA, teamId: 'mad', teamAssignment: 'confirmed', teamEvidenceRef: 'team-A', membershipAtMatch: 'confirmed', membershipEvidenceRef: 'membership-A' },
+  { identityStatus: 'confirmed', identityEvidenceRef: 'id-B', personId: personB, teamId: 'mad', teamAssignment: 'confirmed', teamEvidenceRef: 'team-B', membershipAtMatch: 'confirmed', membershipEvidenceRef: 'membership-B' },
+  ...Array.from({ length: 3 }, (_, i) => ({ identityStatus: 'confirmed', identityEvidenceRef: `id-r${i}`, personId: `r${i}`, teamId: 'mad', teamAssignment: 'confirmed', teamEvidenceRef: `team-r${i}`, membershipAtMatch: 'not_member', membershipEvidenceRef: `membership-r${i}` })),
+  ...Array.from({ length: 5 }, (_, i) => ({ identityStatus: 'confirmed', identityEvidenceRef: `id-o${i}`, personId: `o${i}`, teamId: 'opponents', teamAssignment: 'confirmed', teamEvidenceRef: `team-o${i}`, membershipAtMatch: 'not_member', membershipEvidenceRef: `membership-o${i}` })),
 ];
+const confirmed = value => ({ status: 'confirmed', value, evidenceRef: 'synthetic-evidence' });
 
-test('membership uses half-open historical periods and keeps unknown boundaries explicit', () => {
-  const at = instant('2026-04-10T18:00:00Z');
+test('membership distinguishes confirmed-open, closed and unknown bounds at exact half-open boundaries', () => {
+  const start = instant('2026-04-10T18:00:00Z');
+  const end = instant('2026-05-01T00:00:00Z');
+  const exactTime = at => ({ status: 'confirmed', at, precision: 'instant', evidenceRef: 'match-time' });
   const period = {
-    membershipPeriodId: 'membership-A-1', personId: personA,
-    startsAt: instant('2026-04-10T18:00:00Z'), endsAt: instant('2026-05-01T00:00:00Z'),
-    revision: 1, evidenceRef: 'synthetic-membership-evidence-A',
+    membershipPeriodId: 'membership-A-1', personId: personA, revision: 1,
+    startsAt: { status: 'confirmed', at: start, precision: 'instant', evidenceRef: 'start-A' },
+    endsAt: { status: 'confirmed', kind: 'closed', at: end, precision: 'instant', evidenceRef: 'end-A' },
   };
-  assert.equal(membershipAtMatch(personA, at, [period]).status, 'confirmed');
-  assert.deepEqual(membershipAtMatch(personA, instant('2026-05-01T00:00:00Z'), [period]), {
+  const openPeriod = {
+    ...period, membershipPeriodId: 'membership-A-open',
+    endsAt: { status: 'confirmed', kind: 'open', confirmedThrough: end, evidenceRef: 'active-membership-A' },
+  };
+  assert.deepEqual(membershipAtMatch(personA, exactTime(instant('2026-04-10T17:59:59Z')), [period]), {
     status: 'not_member', reason: 'outside-confirmed-periods',
   });
-  assert.equal(membershipAtMatch(personA, at, [{ ...period, startsAt: null }]).status, 'unknown');
-  assert.equal(membershipAtMatch(personA, at, []).status, 'unknown');
+  assert.equal(membershipAtMatch(personA, exactTime(start), [period]).status, 'confirmed');
+  assert.deepEqual(membershipAtMatch(personA, exactTime(end), [period]), {
+    status: 'not_member', reason: 'outside-confirmed-periods',
+  });
+  assert.equal(membershipAtMatch(personA, exactTime(end), [openPeriod]).status, 'confirmed');
+  assert.equal(membershipAtMatch(personA, exactTime(instant('2026-05-02T00:00:00Z')), [openPeriod]).status, 'unknown');
+  assert.equal(membershipAtMatch(personA, exactTime(end), [{ ...openPeriod, startsAt: { status: 'unknown' } }]).status, 'unknown');
+  assert.equal(membershipAtMatch(personA, { status: 'unknown' }, [openPeriod]).status, 'unknown');
+  assert.equal(membershipAtMatch(personA, { status: 'confirmed', at: 'not-an-instant', precision: 'instant', evidenceRef: 'bad-time' }, [openPeriod]).status, 'unknown');
+  assert.equal(membershipAtMatch(personA, { status: 'confirmed', at: end, precision: 'instant', evidenceRef: '' }, [openPeriod]).status, 'unknown');
+  assert.equal(membershipAtMatch(personA, { status: 'confirmed', at: start, precision: 'approximate', evidenceRef: 'coarse-time' }, [period]).status, 'unknown');
+  assert.equal(membershipAtMatch(personA, exactTime(start), [{ ...period, startsAt: { status: 'unknown' } }]).status, 'unknown');
+  assert.equal(membershipAtMatch(personA, exactTime(start), [{ ...period, endsAt: { status: 'unknown' } }]).status, 'unknown');
+  assert.equal(membershipAtMatch(personA, exactTime(start), [{ ...period, startsAt: { ...period.startsAt, evidenceRef: '' } }]).status, 'unknown');
+  assert.equal(membershipAtMatch(personA, exactTime(start), []).status, 'unknown');
+});
+
+test('membership re-entry remains a separate period and overlapping evidence stays conflicted', () => {
+  const mkPeriod = (id, start, end, revision = 1) => ({
+    membershipPeriodId: id, personId: personA, revision,
+    startsAt: { status: 'confirmed', at: instant(start), precision: 'instant', evidenceRef: `${id}-start` },
+    endsAt: { status: 'confirmed', kind: 'closed', at: instant(end), precision: 'instant', evidenceRef: `${id}-end` },
+  });
+  const first = mkPeriod('membership-A-1', '2026-01-01T00:00:00Z', '2026-02-01T00:00:00Z');
+  const second = mkPeriod('membership-A-2', '2026-04-10T18:00:00Z', '2026-06-01T00:00:00Z', 2);
+  const at = value => ({ status: 'confirmed', at: instant(value), precision: 'instant', evidenceRef: 'match-time' });
+  assert.deepEqual(membershipAtMatch(personA, at('2026-04-10T18:00:00Z'), [first, second]), {
+    status: 'confirmed', membershipPeriodId: 'membership-A-2', revision: 2,
+    evidenceRef: 'membership-A-2-start;membership-A-2-end',
+  });
+  assert.deepEqual(membershipAtMatch(personA, at('2026-03-01T00:00:00Z'), [first, second]), {
+    status: 'not_member', reason: 'outside-confirmed-periods',
+  });
+  const overlap = mkPeriod('membership-A-overlap', '2026-05-01T00:00:00Z', '2026-07-01T00:00:00Z', 3);
+  assert.deepEqual(membershipAtMatch(personA, at('2026-05-15T00:00:00Z'), [second, overlap]), {
+    status: 'conflicted', reason: 'overlapping-membership-evidence',
+  });
+  assert.deepEqual(membershipAtMatch(personA, at('2026-04-15T00:00:00Z'), [second, { ...overlap, startsAt: { status: 'unknown' } }]), {
+    status: 'conflicted', reason: 'overlapping-membership-evidence',
+  });
+  assert.equal(membershipAtMatch(personA, at('2026-01-15T00:00:00Z'), [mkPeriod('bad-period', '2026-02-01T00:00:00Z', '2026-02-01T00:00:00Z')]).status, 'conflicted');
 });
 
 test('only confirmed external accounts resolve identity; a nickname cannot resolve a person', () => {
@@ -57,14 +102,19 @@ test('only confirmed external accounts resolve identity; a nickname cannot resol
 
 test('MAD match requires two confirmed MAD members on the same team; 5x5 and concession govern statistics', () => {
   const base = {
-    game: 'CS2', teamSizes: [5, 5], participants: members(), outcome: 'win',
+    format: confirmed('CS2'), teams: confirmed([{ teamId: 'mad', rosterSize: 5 }, { teamId: 'opponents', rosterSize: 5 }]),
+    participants: participants(), outcome: 'win',
     completeness: 'complete', concession: false,
   };
   assert.deepEqual(assessMatch(base), {
     madMatch: 'confirmed', outcome: 'win', completeness: 'complete', statistics: 'eligible', reasons: [],
   });
-  assert.equal(assessMatch({ ...base, participants: members('unknown') }).madMatch, 'not_confirmed');
-  assert.equal(assessMatch({ ...base, teamSizes: [4, 4] }).statistics, 'excluded');
+  assert.equal(assessMatch({ ...base, participants: participants().map(p => ({ ...p, membershipAtMatch: 'unknown' })) }).madMatch, 'not_confirmed');
+  assert.equal(assessMatch({ ...base, participants: participants().map(p => ({ ...p, identityEvidenceRef: null })) }).madMatch, 'not_confirmed');
+  const splitMembers = participants().map(p => p.personId === personB ? { ...p, teamId: 'opponents' } : p);
+  assert.equal(assessMatch({ ...base, participants: splitMembers }).madMatch, 'not_confirmed');
+  const duplicatePerson = participants().map(p => p.personId === personB ? { ...p, personId: personA } : p);
+  assert.equal(assessMatch({ ...base, participants: duplicatePerson }).madMatch, 'not_confirmed');
   assert.equal(assessMatch({ ...base, concession: true }).statistics, 'excluded');
   const partial = assessMatch({ ...base, completeness: 'incomplete', outcome: 'unknown' });
   assert.equal(partial.completeness, 'incomplete');
@@ -72,6 +122,16 @@ test('MAD match requires two confirmed MAD members on the same team; 5x5 and con
   assert.equal(partial.statistics, 'unknown');
   assert.ok(partial.reasons.includes('outcome-unknown'));
   assert.equal(assessMatch({ ...base, completeness: 'incomplete' }).statistics, 'partial');
+  assert.equal(assessMatch({ ...base, format: { status: 'unknown' } }).statistics, 'unknown');
+  assert.equal(assessMatch({ ...base, format: { status: 'conflicted' } }).statistics, 'conflicted');
+  assert.equal(assessMatch({ ...base, teams: { status: 'unknown' } }).statistics, 'unknown');
+  assert.equal(assessMatch({ ...base, teams: { status: 'conflicted' } }).statistics, 'conflicted');
+  assert.equal(assessMatch({ ...base, teams: confirmed([{ teamId: 'mad', rosterSize: 4 }, { teamId: 'opponents', rosterSize: 4 }]) }).statistics, 'excluded');
+  assert.equal(assessMatch({ ...base, teams: confirmed([{ teamId: 'mad', rosterSize: 5 }, { teamId: 'mad', rosterSize: 5 }]) }).statistics, 'conflicted');
+  assert.equal(assessMatch({ ...base, teams: { status: 'conflicted' }, concession: true }).statistics, 'excluded');
+  assert.equal(assessMatch({ ...base, participants: participants().map(p => p.teamId === 'opponents' ? { ...p, teamId: 'third-team' } : p) }).statistics, 'conflicted');
+  assert.equal(assessMatch({ ...base, participants: participants().slice(0, 6), completeness: 'incomplete' }).statistics, 'partial');
+  assert.equal(assessMatch({ ...base, participants: participants().slice(0, 6), completeness: 'complete' }).statistics, 'conflicted');
 });
 
 test('two synthetic source records associate to one canonical ID only with explicit same-match evidence', () => {
