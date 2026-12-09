@@ -645,14 +645,25 @@ class LocalPostgresAdapter:
 
 
 class WorkersHttpAdapter:
-    """P/S adapter for a separately authorized Worker endpoint; secrets are env-only."""
+    """Bounded Workers adapter for P/S or one fixed L screening profile."""
     PROVIDER_ENV = {"workers-d1": "D1", "workers-turso": "TURSO", "workers-neon": "NEON"}
     label = ""
     MAX_WORKER_REQUESTS_PER_SERIES = 12_000
 
-    def __init__(self, name, series_id, repetition, manifest_sha256):
+    SCREEN_SCENARIOS = {"load_l", "accelerated_day_replay", "peak_concurrency",
+        "dedupe_conflict", "recompute", "recovery"}
+
+    def __init__(self, name, series_id, repetition, manifest_sha256, *,
+                 scenario="P", scale="S", route="p", expected_primary_resource_id=None,
+                 expected_restore_resource_id=None):
         provider = self.PROVIDER_ENV.get(name)
         if not provider: raise RuntimeError("unsupported Workers provider adapter")
+        if route not in ("p", "screen"):
+            raise RuntimeError("unsupported Workers route")
+        if route == "p" and (scenario != "P" or scale != "S" or repetition not in (1, 2, 3)):
+            raise RuntimeError("P/S Workers route accepts only the fixed P/S identity")
+        if route == "screen" and (scenario not in self.SCREEN_SCENARIOS or scale != "L" or repetition != 1):
+            raise RuntimeError("Workers screen route accepts only a fixed L profile")
         endpoint = os.environ.get("MAD213_WORKER_URL", "")
         token = os.environ.get("MAD213_BENCHMARK_TOKEN", "")
         if not endpoint or not token:
@@ -665,9 +676,28 @@ class WorkersHttpAdapter:
             raise RuntimeError("benchmark bearer token is below the minimum length; no request attempted")
         self._urllib_request = urllib.request
         self._url_error = urllib.error.URLError
-        self.endpoint = endpoint.rstrip("/") + "/mad213/p"
+        self.endpoint = endpoint.rstrip("/") + f"/mad213/{route}"
         self._token = token
         self.provider = provider
+        self.route = route
+        self.scenario = scenario
+        self.scale = scale
+        self.primary_resource_id = os.environ.get("MAD213_PRIMARY_RESOURCE_ID", "")
+        self.restore_resource_id = os.environ.get("MAD213_RESTORE_RESOURCE_ID", "")
+        if not self.primary_resource_id:
+            raise RuntimeError("MAD213_PRIMARY_RESOURCE_ID is required; no request attempted")
+        if route == "screen" and (not expected_primary_resource_id
+                or self.primary_resource_id != expected_primary_resource_id):
+            raise RuntimeError("primary Worker resource does not match verified profile binding; no request attempted")
+        if route == "screen" and expected_restore_resource_id is not None and (
+                self.restore_resource_id != expected_restore_resource_id):
+            raise RuntimeError("restore Worker resource does not match verified profile binding; no request attempted")
+        if route == "screen" and scenario == "recovery" and (not expected_restore_resource_id
+                or not self.restore_resource_id or self.restore_resource_id == self.primary_resource_id):
+            raise RuntimeError("recovery requires a distinct verified restore resource; no request attempted")
+        if scenario == "recovery" and (not self.restore_resource_id
+                or self.restore_resource_id == self.primary_resource_id):
+            raise RuntimeError("recovery requires a distinct MAD213_RESTORE_RESOURCE_ID; no request attempted")
         self.label = f"WORKERS_{provider}"
         self.series_id = series_id
         self.repetition = repetition
@@ -679,45 +709,74 @@ class WorkersHttpAdapter:
         self.provider_rows_written = 0
         self.provider_rows_read_complete = True
         self.provider_rows_written_complete = True
+        self.stop_reason = None
         self.operation_lock = threading.RLock()
+        self._counter_lock = threading.Lock()
         self._opener = urllib.request.build_opener(_NoRedirectHandler())
 
     def call(self, operation, payload=None, *, target=None):
-        if self.request_count >= self.MAX_WORKER_REQUESTS_PER_SERIES:
-            raise RuntimeError("Workers per-series request cap reached; next request blocked")
-        body = json.dumps({"baseline": BASELINE, "scenario": "P", "scale": "S",
+        selected_target = target or self.target
+        if selected_target not in ("primary", "restore"):
+            raise RuntimeError("invalid Worker resource target; no request attempted")
+        resource_id = self.primary_resource_id if selected_target == "primary" else self.restore_resource_id
+        if not resource_id:
+            raise RuntimeError("Worker resource binding is unconfigured; no request attempted")
+        body = json.dumps({"baseline": BASELINE, "scenario": self.scenario, "scale": self.scale,
             "repetition": self.repetition, "series_id": self.series_id,
             "manifest_sha256": self.manifest_sha256, "operation": operation,
             "claimed_at_utc": payload.get("claimed_at_utc") if operation == "claim_series" else None,
-            "target": target or self.target, "payload": payload or {}}, separators=(",", ":")).encode()
+            "target": selected_target, "resource_id": resource_id, "payload": payload or {}}, separators=(",", ":")).encode()
         request = self._urllib_request.Request(self.endpoint, body,
             {"content-type": "application/json", "authorization": f"Bearer {self._token}"}, method="POST")
-        self.request_count += 1
+        with self._counter_lock:
+            if self.stop_reason:
+                raise RuntimeError(f"Workers series stopped before next request: {self.stop_reason}")
+            if self.request_count >= self.MAX_WORKER_REQUESTS_PER_SERIES:
+                self.stop_reason = "per_series_worker_request_cap"
+                raise RuntimeError("Workers per-series request cap reached; next request blocked")
+            self.request_count += 1
         try:
             with self._opener.open(request, timeout=15) as response:
-                if response.status != 200: raise RuntimeError(f"Worker adapter HTTP {response.status}")
+                if response.status != 200:
+                    self.stop_reason = "worker_rejected_request"
+                    raise RuntimeError(f"Worker adapter HTTP {response.status}")
                 result = json.loads(response.read(1024 * 1024))
         except self._url_error as exc:
+            self.stop_reason = "transport_failure"
             status = getattr(getattr(exc, "fp", None), "status", None)
             if status is not None: raise RuntimeError(f"Worker adapter HTTP {status}") from None
             raise RuntimeError("Worker adapter request failed; endpoint details redacted") from None
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            self.stop_reason = "invalid_transport_response"
+            raise RuntimeError("Worker adapter returned an invalid response; series stopped") from None
         if result.get("provider") != self.provider or result.get("runtime") != self.label:
+            with self._counter_lock: self.stop_reason = "provider_identity_mismatch"
             raise RuntimeError("Worker response provider identity mismatch")
+        if result.get("resource_id") != resource_id:
+            with self._counter_lock: self.stop_reason = "resource_identity_mismatch"
+            raise RuntimeError("Worker response resource identity mismatch; stop before next request")
         usage = result.get("usage")
         if not isinstance(usage, dict) or not isinstance(usage.get("statements"), int):
+            with self._counter_lock: self.stop_reason = "statement_telemetry_missing"
             raise RuntimeError("Worker statement telemetry missing; no measurement is valid")
-        self.statement_count += usage["statements"]
+        with self._counter_lock:
+            self.statement_count += usage["statements"]
         for key, attribute, completeness in (
             ("rows_read", "provider_rows_read", "provider_rows_read_complete"),
             ("rows_written", "provider_rows_written", "provider_rows_written_complete"),
         ):
             value = usage.get(key)
             if value is None:
-                setattr(self, completeness, False)
+                with self._counter_lock: setattr(self, completeness, False)
             elif isinstance(value, int) and value >= 0:
-                setattr(self, attribute, getattr(self, attribute) + value)
+                with self._counter_lock: setattr(self, attribute, getattr(self, attribute) + value)
             else:
+                with self._counter_lock: self.stop_reason = f"invalid_{key}_telemetry"
                 raise RuntimeError(f"invalid Worker {key} telemetry")
+        if self.route == "screen" and (not self.provider_rows_read_complete
+                or not self.provider_rows_written_complete):
+            with self._counter_lock: self.stop_reason = "provider_row_telemetry_missing"
+            raise RuntimeError("provider row telemetry unavailable; stop before next request")
         return result.get("result")
 
     def load(self, records):
@@ -749,7 +808,7 @@ class WorkersHttpAdapter:
         return sorted(rows, key=lambda row: f'{row["_collection"]}/{row["id"]}')
 
     def snapshot_restore(self, _backup_path):
-        # Uses only an owner-created isolated restore DB. No provisioning or deletes.
+        # Legacy P/S smoke helper uses only an owner-created isolated restore DB.
         cursor = ""
         while True:
             page = self.call("export_page", {"after_id": cursor, "limit": 30}, target="primary")
@@ -762,6 +821,50 @@ class WorkersHttpAdapter:
         return self.canonical_state()
 
     def restore_existing(self, _backup_path): return self.canonical_state()
+
+    def prepare_independent_backup(self):
+        """Copy the measured primary namespace to the owner-bound restore resource, keeping primary active."""
+        if not self.restore_resource_id or self.restore_resource_id == self.primary_resource_id:
+            raise RuntimeError("recovery requires a distinct isolated restore resource")
+        cursor = ""
+        while True:
+            page = self.call("export_page", {"after_id": cursor, "limit": 30}, target="primary")
+            if page:
+                self.call("restore_records", {"records": page}, target="restore")
+            if len(page) < 30:
+                break
+            cursor = page[-1]["id"]
+        metadata = self.call("export_metadata", target="primary")
+        self.call("restore_metadata", metadata, target="restore")
+        self.target = "primary"
+        primary_state = self.canonical_state()
+        self.target = "restore"
+        copied_state = self.canonical_state()
+        if canonical_bytes(primary_state) != canonical_bytes(copied_state):
+            raise RuntimeError("independent restore resource differs from primary oracle state")
+        self._independent_backup_state_sha256 = sha(canonical_bytes(copied_state))
+        primary_metadata = self.call("export_metadata", target="primary")
+        restore_metadata = self.call("export_metadata", target="restore")
+        if canonical_bytes(primary_metadata) != canonical_bytes(restore_metadata):
+            raise RuntimeError("independent restore resource metadata differs from primary")
+        self._independent_backup_metadata_sha256 = sha(canonical_bytes(restore_metadata))
+        self.target = "primary"
+        return copied_state
+
+    def restore_from_independent_backup(self):
+        """Select and verify the isolated, pre-copied restore resource; never mutate the primary."""
+        if not self.restore_resource_id or self.restore_resource_id == self.primary_resource_id:
+            raise RuntimeError("recovery requires a distinct isolated restore resource")
+        self.target = "restore"
+        restored = self.canonical_state()
+        expected = getattr(self, "_independent_backup_state_sha256", None)
+        if expected and sha(canonical_bytes(restored)) != expected:
+            raise RuntimeError("independent restore read-back hash mismatch")
+        metadata = self.metadata_state()
+        expected_metadata = getattr(self, "_independent_backup_metadata_sha256", None)
+        if expected_metadata and sha(canonical_bytes(metadata)) != expected_metadata:
+            raise RuntimeError("independent restore metadata read-back hash mismatch")
+        return restored
     def close(self): pass
 
 

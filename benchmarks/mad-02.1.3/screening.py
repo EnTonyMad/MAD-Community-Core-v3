@@ -47,7 +47,8 @@ MANDATORY_GATES = ("zero_cost", "quotas", "isolation", "resource_bounds",
     "operational_telemetry", "runner_continuity", "evidence_readback")
 SCENARIOS = ("load_l", "accelerated_day_replay", "peak_concurrency",
              "dedupe_conflict", "recompute", "recovery")
-SCREENING_TO_PREFLIGHT = {"peak_concurrency": "P", "dedupe_conflict": "D2",
+SCREENING_TO_PREFLIGHT = {"load_l": "D1", "accelerated_day_replay": "D1",
+    "peak_concurrency": "P", "dedupe_conflict": "D2",
     "recompute": "D3", "recovery": "D4"}
 SCREEN_REQUIRED_METRICS = ("cpu_seconds", "peak_ram_bytes", "latency_p95_ns",
     "read_write_amplification", "quota_units", "storage_bytes", "network_bytes")
@@ -156,18 +157,20 @@ def current_cloud_profile_matrix():
                 status = "FAIL"
                 reason = (f"protocol budget cannot admit the mandatory L seed: {L_FIXTURE_RECORDS} logical records "
                     "exceed the unchanged D1 per-series rows_written cap of 15000 before scenario operations")
+            elif provider == "TURSO":
+                status = "FAIL"
+                reason = (f"protocol budget cannot admit the mandatory L seed: {L_FIXTURE_RECORDS} canonical rows "
+                    "exceed the unchanged Turso per-series rows_written cap of 100000 before scenario operations")
             else:
                 status = "INCONCLUSIVE"
                 reason = {
-                    "load_l": "no executable cloud L fixture-load runner or verified provider budget for the L seed",
-                    "accelerated_day_replay": "no cloud runner for the fixed 60-second accelerated synthetic replay",
-                    "peak_concurrency": "existing cloud entry supports only P/S; this profile is L and has no L orchestrator",
-                    "dedupe_conflict": "D2 runner is local SQLite only; no Workers D2 scenario runner exists",
-                    "recompute": "no Workers D3 recomputation runner exists",
-                    "recovery": "no Workers D4 backup/restore runner exists; D4 also requires an owner-supplied empty isolated restore resource",
+                    "load_l": "Workers L-load code path exists; safe account/quota/telemetry/continuity/read-back evidence is not admitted",
+                    "accelerated_day_replay": "Workers 60-second replay code path exists; safe account/quota/telemetry/continuity/read-back evidence is not admitted",
+                    "peak_concurrency": "Workers L peak orchestration code path exists; safe account/quota/telemetry/continuity/read-back evidence is not admitted",
+                    "dedupe_conflict": "Workers D2 screen code path exists; transaction outcome and safe execution admission are not measured",
+                    "recompute": "Workers D3 screen code path exists; safe execution admission is not verified",
+                    "recovery": "Workers D4 path requires a separate owner-bound empty restore resource and safe execution admission; neither is currently proven",
                 }[scenario]
-                if provider == "TURSO" and scenario == "load_l":
-                    reason += "; adapter statement count is not substituted for billed rows_written"
             rows.append({"provider": provider, "adapter": PROVIDER_ADAPTERS[provider],
                 "scenario": scenario, "scale": "L", "status": status, "reason": reason,
                 "provider_calls": 0, "measurement_series": 0})
@@ -424,7 +427,7 @@ def deterministic_owner_recommendation(candidate_results, evidence_root):
 
 
 def cloud_screen_route(candidate, profile, evidence_root):
-    """Fail-closed capability route for B profiles; returns a disposition, never launches cloud work."""
+    """Validate a named profile and identify its real Workers dispatch entry point."""
     if not isinstance(candidate, dict) or not isinstance(profile, dict):
         return {"status": "INCONCLUSIVE", "runner": None, "reason": "candidate_or_profile_missing"}
     phase_a = evaluate_gate_vector(candidate.get("gates"), evidence_root, candidate.get("candidate_id"))
@@ -432,36 +435,196 @@ def cloud_screen_route(candidate, profile, evidence_root):
         return {"status": "FAIL", "runner": None, "reason": "verified_phase_a_gate_failed"}
     if phase_a != "PASS":
         return {"status": "INCONCLUSIVE", "runner": None, "reason": "phase_a_not_verified_pass"}
-    if (candidate.get("provider") not in PROVIDER_ADAPTERS
-            or candidate.get("runtime_mode") != "cloud"
-            or candidate.get("adapter") != PROVIDER_ADAPTERS.get(candidate.get("provider"))
+    identity, error = _cloud_screen_identity(candidate, profile)
+    if error:
+        return {"status": "FAIL" if error.startswith("fixed_L_fixture") else "INCONCLUSIVE",
+            "runner": None, "reason": error, "provider_calls": 0}
+    scenario = identity["scenario"]
+    return {"status": "READY", "runner": "screening.dispatch_cloud_screen_profile", "scenario": scenario,
+            "provider_adapter_available": PROVIDER_ADAPTERS[candidate["provider"]],
+            "reason": "dispatcher invokes the provider-specific Workers route only after safe-admission, exact resource binding, telemetry, continuity and evidence read-back checks",
+            "provider_calls": 0}
+
+
+def _cloud_screen_identity(candidate, profile):
+    if not isinstance(candidate, dict) or not isinstance(profile, dict):
+        return None, "candidate_or_profile_missing"
+    provider = candidate.get("provider")
+    scenario = profile.get("scenario")
+    if (provider not in PROVIDER_ADAPTERS or candidate.get("runtime_mode") != "cloud"
+            or candidate.get("adapter") != PROVIDER_ADAPTERS[provider]
             or candidate.get("plan_version") != PROVIDER_PLAN_VERSION
             or candidate.get("plan_sha256") != provider_screening_plan_sha()
             or profile.get("plan_version") != PROVIDER_PLAN_VERSION
             or profile.get("plan_sha256") != provider_screening_plan_sha()
-            or profile.get("scale") != "L" or profile.get("repetition") != 1
-            or profile.get("scenario") not in SCENARIOS):
-        return {"status": "INCONCLUSIVE", "runner": None, "reason": "provider_runtime_or_profile_mismatch"}
-    scenario = profile["scenario"]
-    # The fixed L fixture contains 139,300 logical records. D1's accepted
-    # per-series row-write cap is 15,000; even the canonical-record seed alone
-    # exceeds it before any provider-side count/index writes or scenario work.
-    if candidate["provider"] == "D1":
-        return {"status": "FAIL", "runner": None, "scenario": scenario,
-            "provider_adapter_available": PROVIDER_ADAPTERS[candidate["provider"]],
-            "reason": f"fixed_L_fixture_has_{L_FIXTURE_RECORDS}_records; D1_per_series_write_budget_is_15000_rows; every profile seeds L before scenario operations",
-            "provider_calls": 0}
-    missing = {
-        "load_l": "no existing Workers cloud L-scale SQL fixture-load runner",
-        "accelerated_day_replay": "no existing Workers cloud accelerated-day replay runner",
-        "peak_concurrency": "existing harness.py run-p cloud adapter accepts S only; L profile support is missing",
-        "dedupe_conflict": "existing d2_runner hardcodes local SQLite; no Workers D2 adapter exists",
-        "recompute": "no existing Workers cloud D3 recompute runner",
-        "recovery": "no existing Workers cloud isolated backup/restore D4 runner",
-    }[scenario]
-    return {"status": "INCONCLUSIVE", "runner": None, "scenario": scenario,
-            "provider_adapter_available": PROVIDER_ADAPTERS[candidate["provider"]],
-            "reason": missing, "provider_calls": 0}
+            or scenario not in SCENARIOS or profile.get("scale") != "L"
+            or profile.get("repetition") != 1 or not isinstance(profile.get("series_id"), str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{2,127}", profile["series_id"])):
+        return None, "provider_runtime_or_profile_mismatch"
+    if provider in ("D1", "TURSO"):
+        cap = 15_000 if provider == "D1" else 100_000
+        return None, f"fixed_L_fixture_has_{L_FIXTURE_RECORDS}_canonical_rows; {provider}_per_series_rows_written_cap_is_{cap}; every profile seeds L before scenario operations"
+    return {"provider": provider, "adapter": PROVIDER_ADAPTERS[provider], "scenario": scenario,
+            "scale": "L", "repetition": 1}, None
+
+
+def dispatch_cloud_screen_profile(candidate, profile, evidence_root, preflight_payload,
+                                  outdir, evidence_sink=None):
+    """Run one existing cloud screen only after all safety evidence is independently verified.
+
+    evidence_sink must implement verify_roundtrip(bytes) and
+    persist_and_readback(path, size_bytes, sha256). It is deliberately injected:
+    no public repository or implicit local directory is treated as private storage.
+    """
+    identity, error = _cloud_screen_identity(candidate, profile)
+    if error:
+        status = "FAIL" if error.startswith("fixed_L_fixture") else "INCONCLUSIVE"
+        return {"status": status, "launched": False, "provider_calls": 0, "reason": error}
+    phase_a = evaluate_gate_vector(candidate.get("gates"), evidence_root, candidate.get("candidate_id"))
+    if phase_a == "FAIL":
+        return {"status": "FAIL", "launched": False, "provider_calls": 0,
+                "reason": "verified_phase_a_gate_failed"}
+    if phase_a != "PASS":
+        return {"status": "INCONCLUSIVE", "launched": False, "provider_calls": 0,
+                "reason": "phase_a_not_verified_pass"}
+    isolation, why = verified_json_receipt(candidate["gates"].get("isolation"), evidence_root)
+    primary_id = isolation.get("primary_resource_id") if not why else None
+    restore_id = isolation.get("restore_resource_id") if not why else None
+    if not primary_id or not isinstance(primary_id, str) or (identity["scenario"] == "recovery"
+            and (not isinstance(restore_id, str) or not restore_id or restore_id == primary_id)):
+        return {"status": "INCONCLUSIVE", "launched": False, "provider_calls": 0,
+                "reason": "isolation_receipt_must_bind_exact_primary_and_distinct_restore_resource_ids"}
+    request = dict(preflight_payload) if isinstance(preflight_payload, dict) else {}
+    preflight_scenario = SCREENING_TO_PREFLIGHT[identity["scenario"]]
+    if (request.get("provider") != identity["provider"] or request.get("scenario") != preflight_scenario
+            or request.get("scale") != "L" or request.get("repetition") != 1):
+        return {"status": "INCONCLUSIVE", "launched": False, "provider_calls": 0,
+                "reason": "provider_preflight_evidence_scope_mismatch"}
+    from cloud_preflight import evaluate_preflight, SCENARIO_WINDOWS_SECONDS
+    gate = evaluate_preflight(request)
+    if gate.get("launch_permitted") is not True:
+        return {"status": "INCONCLUSIVE", "launched": False, "provider_calls": 0,
+                "reason": "provider_preflight_blocked", "blockers": gate.get("blockers", [])}
+    # L-load and 60-second replay use the existing D1 preflight envelope (75m),
+    # which is conservative for these preliminary profiles and does not change their workload.
+    scenario_window = SCENARIO_WINDOWS_SECONDS[preflight_scenario]
+    minimum = 600 + scenario_window
+    try:
+        continuity.require_authoritative_runtime_window(minimum_seconds=minimum)
+    except continuity.ContinuityBlocked as exc:
+        return {"status": "INCONCLUSIVE", "launched": False, "provider_calls": 0,
+                "reason": f"continuity_gate_blocked:{exc}"}
+    if evidence_sink is None or not callable(getattr(evidence_sink, "verify_roundtrip", None)):
+        return {"status": "INCONCLUSIVE", "launched": False, "provider_calls": 0,
+                "reason": "independent_private_evidence_sink_roundtrip_unavailable"}
+    probe = b"MAD-02.1.3 synthetic evidence sink probe v1"
+    try:
+        receipt = evidence_sink.verify_roundtrip(probe)
+    except Exception:
+        receipt = None
+    if not isinstance(receipt, dict) or receipt.get("size_bytes") != len(probe) or receipt.get("sha256") != digest(probe):
+        return {"status": "INCONCLUSIVE", "launched": False, "provider_calls": 0,
+                "reason": "independent_private_evidence_sink_readback_mismatch"}
+    try:
+        import harness as accepted_harness
+        fixture = h.flattened_fixture(h.build_fixture("L"))
+        fixture_sha = h.sha(h.canonical_bytes(fixture))
+        series_id = profile["series_id"]
+        adapter = accepted_harness.WorkersHttpAdapter(identity["adapter"], series_id, 1,
+            profile["plan_sha256"], scenario=identity["scenario"], scale="L", route="screen",
+            expected_primary_resource_id=primary_id,
+            expected_restore_resource_id=restore_id if identity["scenario"] == "recovery" else None)
+    except Exception as exc:
+        return {"status": "INCONCLUSIVE", "launched": False, "provider_calls": 0,
+                "reason": f"workers_adapter_not_configured:{type(exc).__name__}"}
+    outdir = Path(outdir)
+    if Path("/workspace") in outdir.resolve().parents or not outdir.is_absolute():
+        adapter.close()
+        return {"status": "INCONCLUSIVE", "launched": False, "provider_calls": 0,
+                "reason": "cloud_raw_output_must_be_outside_repository_workspace"}
+    run_id = uuid.uuid4().hex
+    raw_path = outdir / "private" / f"{series_id}.csv"
+    summary_path = outdir / "series" / f"{series_id}.json"
+    if any(path.exists() for path in (raw_path, summary_path)):
+        adapter.close()
+        return {"status": "INCONCLUSIVE", "launched": False, "provider_calls": 0,
+                "reason": "cloud_series_output_path_already_exists"}
+    raw_path.parent.mkdir(parents=True, exist_ok=True)
+    journal = RawJournal(raw_path, {"run_id": run_id, "series_id": series_id,
+        "runtime": adapter.label, "scenario": identity["scenario"], "scale": "L"})
+    try:
+        adapter.call("claim_series", {"claimed_at_utc": utc()})
+        if identity["scenario"] != "load_l":
+            adapter.load(fixture)
+        for role, grants in h.authority_rules().items():
+            adapter.set_authority(role, grants)
+        details = run_scenario(adapter, journal, identity["scenario"], fixture, fixture_sha)
+        journal.close()
+        raw_size = raw_path.stat().st_size
+        raw_sha = digest(raw_path.read_bytes())
+        persisted = evidence_sink.persist_and_readback(raw_path, raw_size, raw_sha)
+        if not isinstance(persisted, dict) or persisted.get("size_bytes") != raw_size or persisted.get("sha256") != raw_sha:
+            raise RuntimeError("private_evidence_sink_readback_mismatch")
+        status = "PASS" if details.get("status") == "PASS_LOCAL_SCREEN" and not adapter.stop_reason else "INCONCLUSIVE"
+        details.update({"status": status, "classification": "cloud Workers provider measurement",
+            "provider": identity["provider"], "adapter": identity["adapter"], "resource_id": primary_id,
+            "series_id": series_id, "run_id": run_id, "baseline": BASELINE, "seed": SEED,
+            "manifest_sha256": profile["plan_sha256"], "fixture_sha256": fixture_sha,
+            "raw_csv_bytes": raw_size, "raw_csv_sha256": raw_sha,
+            "provider_rows_read": adapter.provider_rows_read if adapter.provider_rows_read_complete else None,
+            "provider_rows_written": adapter.provider_rows_written if adapter.provider_rows_written_complete else None,
+            "stop_reason": adapter.stop_reason, "experiment_outcomes": {
+                "workload_compatible": details.get("oracle_match") is True,
+                "fixture_load_complete": details.get("state_match") is True if identity["scenario"] == "load_l" else None,
+                "canonical_state_match": details.get("oracle_match") is True,
+                "fixed_window_complete": details.get("deadline_met") is True if identity["scenario"] == "accelerated_day_replay" else None,
+                "transaction_semantics": None, "restore_attempted": identity["scenario"] == "recovery",
+                "restored_state_match": details.get("oracle_match") is True if identity["scenario"] == "recovery" else None},
+            "raw_storage": "private evidence sink; independently read back"})
+        continuity.atomic_json(summary_path, details)
+        summary_bytes = summary_path.read_bytes()
+        summary_receipt = evidence_sink.persist_and_readback(summary_path, len(summary_bytes), digest(summary_bytes))
+        if not isinstance(summary_receipt, dict) or summary_receipt.get("size_bytes") != len(summary_bytes) or summary_receipt.get("sha256") != digest(summary_bytes):
+            raise RuntimeError("private_summary_sink_readback_mismatch")
+        continuity.atomic_json(outdir / "checkpoints" / f"{series_id}.json", {
+            "status": status, "series_id": series_id, "raw_sha256": raw_sha,
+            "raw_bytes": raw_size, "updated_utc": utc(), "next_series_requires_new_id": True})
+        return {"status": status, "launched": True, "provider_calls": adapter.request_count,
+                "series_id": series_id, "raw_sha256": raw_sha, "raw_bytes": raw_size,
+                "summary_sha256": digest(summary_bytes), "details": details}
+    except Exception as exc:
+        try:
+            journal.close()
+        except Exception:
+            pass
+        raw_bytes = raw_path.stat().st_size if raw_path.exists() else 0
+        raw_sha = digest(raw_path.read_bytes()) if raw_path.exists() else None
+        partial = {"status": "INCONCLUSIVE", "classification": "partial cloud attempt; not a completed measurement",
+            "series_id": series_id, "run_id": run_id, "provider": identity["provider"],
+            "adapter": identity["adapter"], "scenario": identity["scenario"], "scale": "L",
+            "repetition": 1, "baseline": BASELINE, "seed": SEED, "fixture_sha256": fixture_sha,
+            "provider_calls": adapter.request_count, "stop_reason": adapter.stop_reason,
+            "failure_class": type(exc).__name__, "raw_csv_bytes": raw_bytes,
+            "raw_csv_sha256": raw_sha, "measurement_series_completed": False,
+            "resume_policy": "preserve this attempt; any retry requires a new allowlisted series ID"}
+        if raw_path.exists():
+            try:
+                receipt = evidence_sink.persist_and_readback(raw_path, raw_bytes, raw_sha)
+                partial["raw_private_readback"] = (isinstance(receipt, dict)
+                    and receipt.get("size_bytes") == raw_bytes and receipt.get("sha256") == raw_sha)
+            except Exception:
+                partial["raw_private_readback"] = False
+        try:
+            continuity.atomic_json(summary_path, partial)
+            continuity.atomic_json(outdir / "checkpoints" / f"{series_id}.json", {
+                "status": "INCONCLUSIVE", "series_id": series_id, "raw_sha256": raw_sha,
+                "raw_bytes": raw_bytes, "provider_calls": adapter.request_count,
+                "updated_utc": utc(), "next_series_requires_new_id": True})
+        except OSError:
+            partial["checkpoint_write"] = "failed"
+        return {**partial, "launched": True}
+    finally:
+        adapter.close()
 
 
 def dispatch_existing_cloud_p_s(candidate, request, evidence_root, preflight_payload, outdir):
@@ -825,9 +988,14 @@ def run_scenario(adapter, journal, scenario, all_rows, fixture_sha):
             adapter.set_authority(role, grants)
         before = h.canonical_bytes(adapter.canonical_state())
         expected_before_sha = h.sha(before)
-        backup_path = Path(adapter.path).parent / "confirmed-independent-copy.db"
-        # This local file copy only proves emulator restore semantics. It is not an independent medium.
-        copied = adapter.snapshot_restore(str(backup_path))
+        metadata_before = adapter.metadata_state()
+        adapter_path = getattr(adapter, "path", None)
+        backup_path = (Path(adapter_path).parent / "confirmed-independent-copy.db" if adapter_path
+            else Path("/tmp") / f"mad213-screen-backup-{journal.info['series_id']}.receipt")
+        # The Workers path copies to a separately bound empty restore resource;
+        # local adapters retain their established file-copy smoke behavior.
+        prepare_backup = getattr(adapter, "prepare_independent_backup", None)
+        copied = prepare_backup() if callable(prepare_backup) else adapter.snapshot_restore(str(backup_path))
         if h.canonical_bytes(copied) != before:
             raise RuntimeError("screen recovery snapshot differs from pre-incident oracle")
         replay = [{"id": f"screen-replay-{i:02d}", "_collection": "screen-replay",
@@ -839,21 +1007,31 @@ def run_scenario(adapter, journal, scenario, all_rows, fixture_sha):
                         lambda k=key, r=row: adapter.put(k, r))
         target_rows = h.flattened_fixture(h.build_fixture("L")) + replay
         target_rows.sort(key=lambda row: f"{row['_collection']}/{row['id']}")
-        latest_corrupt = {"id": "sentinel", "_collection": "screen-corruption", "kind": "intentional"}
-        adapter.put("screen-corruption/sentinel", latest_corrupt)
+        corrupt_target = adapter.canonical_state()[0]
+        latest_corrupt = {**corrupt_target, "screen_corruption_marker": "synthetic-only"}
+        corrupt_key = f"{corrupt_target['_collection']}/{corrupt_target['id']}"
+        adapter.put(corrupt_key, latest_corrupt)
         recovery_started = time.monotonic_ns()
-        adapter.restore_existing(str(backup_path))
+        restore_backup = getattr(adapter, "restore_from_independent_backup", None)
+        if callable(restore_backup):
+            restore_backup()
+        else:
+            adapter.restore_existing(str(backup_path))
         for row in replay:
             adapter.put(f"{row['_collection']}/{row['id']}", row)
         actual = h.canonical_bytes(adapter.canonical_state())
         metadata = adapter.metadata_state()
         state_match = actual == h.canonical_bytes(target_rows)
+        metadata_match = h.canonical_bytes(metadata) == h.canonical_bytes(metadata_before)
         rto = (time.monotonic_ns()-recovery_started)/1e9
         details.update({"state_before_backup_sha256": expected_before_sha,
             "state_after_restore_sha256": h.sha(actual), "oracle_match": state_match,
+            "metadata_match": metadata_match,
             "replayed_events": len(replay), "rpo_lost_synthetic_events": 0 if state_match else None,
-            "rto_seconds_local_restore_only": rto, "independent_backup_gate": "INCONCLUSIVE",
-            "backup_medium": "same local runtime filesystem; not independent",
+            "rto_seconds_local_restore_only": rto,
+            "independent_backup_gate": "INCONCLUSIVE" if adapter_path else "OWNER_BOUND_SEPARATE_RESOURCE",
+            "backup_medium": "same local runtime filesystem; not independent" if adapter_path
+                else "separate provider resource binding; account isolation still requires safe-admission evidence",
             "metadata_after_restore": metadata,
             "authority_vector_pass": h.check_authority_vector(adapter)})
     else:
@@ -887,7 +1065,7 @@ def run_scenario(adapter, journal, scenario, all_rows, fixture_sha):
     if scenario == "load_l":
         oracle_match = oracle_match and h.canonical_bytes(observed_state) == oracle_fixture
     if scenario == "recovery":
-        oracle_match = oracle_match and details["oracle_match"]
+        oracle_match = oracle_match and details["oracle_match"] and details["metadata_match"]
     if scenario in ("accelerated_day_replay", "peak_concurrency"):
         oracle_match = oracle_match and details["oracle_state_match"]
     if scenario == "accelerated_day_replay":
@@ -1230,7 +1408,7 @@ def main():
         value = read_bounded_json(args.input)
         result = cloud_screen_route(value.get("candidate"), value.get("profile"), args.evidence_root)
         print(json.dumps(result, indent=2, sort_keys=True))
-        if result.get("status") != "PASS":
+        if result.get("status") != "READY":
             raise SystemExit(2)
 
 

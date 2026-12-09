@@ -158,3 +158,133 @@ test("Worker rejects a non-allowlisted series before provider initialization", a
   assert.equal(response.status, 403);
   assert.equal(touches, 0);
 });
+
+test("screen route binds an L-profile request to the exact primary D1 resource before repository work", async () => {
+  const calls = [];
+  const binding = {
+    prepare(text) { return { bind(...args) { return { async all() {
+      calls.push({ text, args });
+      return { success: true, results: [{ series_id: args[0] }], meta: { rows_read: 0, rows_written: 1 } };
+    } }; } }; },
+    async batch(statements) { calls.push({ batch: statements.length }); return statements.map(() => ({
+      success: true, results: [], meta: { rows_read: 0, rows_written: 1 },
+    })); },
+  };
+  const worker = createWorker();
+  const env = { MAD213_CLOUD_MEASUREMENT_ENABLED: "1", MAD213_CLOUD_SCREEN_ENABLED: "1",
+    MAD213_BENCHMARK_TOKEN: "synthetic-token-value-only", MAD213_PROVIDER: "D1",
+    MAD213_ALLOWED_SERIES_IDS: "L-screen-load-001", MAD213_PRIMARY_RESOURCE_ID: "test-primary-001",
+    MAD213_RESTORE_RESOURCE_ID: "test-restore-001", BENCHMARK_DB: binding };
+  const request = (resourceId) => new Request("https://worker.invalid/mad213/screen", { method: "POST",
+    headers: { authorization: "Bearer synthetic-token-value-only", "content-type": "application/json" },
+    body: JSON.stringify({ baseline: "ca8959c112b356a60b83f644268b470789654e09",
+      scenario: "load_l", scale: "L", repetition: 1, series_id: "L-screen-load-001",
+      manifest_sha256: "a".repeat(64), resource_id: resourceId, target: "primary", operation: "claim_series",
+      claimed_at_utc: "2026-12-09T00:00:00Z", payload: {} }) });
+  const accepted = await worker.fetch(request("test-primary-001"), env);
+  assert.equal(accepted.status, 200);
+  const payload = await accepted.json();
+  assert.equal(payload.provider, "D1");
+  assert.equal(payload.resource_id, "test-primary-001");
+  assert.equal(payload.result, true);
+  assert.equal(calls.length, 1);
+
+  const mismatch = await worker.fetch(request("wrong-resource"), env);
+  assert.equal(mismatch.status, 403);
+  assert.deepEqual(await mismatch.json(), { error: "resource binding identity mismatch" });
+  assert.equal(calls.length, 1, "misbound resource must fail before repository access");
+});
+
+test("screen recovery refuses a missing or aliased restore resource before provider access", async () => {
+  let touches = 0;
+  const worker = createWorker();
+  const env = { MAD213_CLOUD_MEASUREMENT_ENABLED: "1", MAD213_CLOUD_SCREEN_ENABLED: "1",
+    MAD213_BENCHMARK_TOKEN: "synthetic-token-value-only", MAD213_PROVIDER: "D1",
+    MAD213_ALLOWED_SERIES_IDS: "L-screen-recovery-001", MAD213_PRIMARY_RESOURCE_ID: "same-resource",
+    MAD213_RESTORE_RESOURCE_ID: "same-resource",
+    BENCHMARK_DB: { prepare() { touches++; throw new Error("must not touch"); }, batch() { touches++; } } };
+  const response = await worker.fetch(new Request("https://worker.invalid/mad213/screen", { method: "POST",
+    headers: { authorization: "Bearer synthetic-token-value-only", "content-type": "application/json" },
+    body: JSON.stringify({ baseline: "ca8959c112b356a60b83f644268b470789654e09",
+      scenario: "recovery", scale: "L", repetition: 1, series_id: "L-screen-recovery-001",
+      manifest_sha256: "b".repeat(64), resource_id: "same-resource", target: "primary",
+      operation: "claim_series", claimed_at_utc: "2026-12-09T00:00:00Z", payload: {} }) }), env);
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { error: "independent restore resource unavailable" });
+  assert.equal(touches, 0);
+});
+
+test("screen recovery restore_records reaches only the separately bound restore D1 resource", async () => {
+  const touched = { primary: 0, restore: 0 };
+  const binding = (name) => ({
+    prepare(text) { return { bind(...args) { return { text, args }; } }; },
+    async batch(statements) {
+      touched[name] += statements.length;
+      return statements.map(() => ({ success: true, results: [], meta: { rows_read: 0, rows_written: 1 } }));
+    },
+  });
+  const worker = createWorker();
+  const env = { MAD213_CLOUD_MEASUREMENT_ENABLED: "1", MAD213_CLOUD_SCREEN_ENABLED: "1",
+    MAD213_BENCHMARK_TOKEN: "synthetic-token-value-only", MAD213_PROVIDER: "D1",
+    MAD213_ALLOWED_SERIES_IDS: "L-screen-recovery-002", MAD213_PRIMARY_RESOURCE_ID: "primary-id",
+    MAD213_RESTORE_RESOURCE_ID: "restore-id", BENCHMARK_DB: binding("primary"),
+    BENCHMARK_RESTORE_DB: binding("restore") };
+  const response = await worker.fetch(new Request("https://worker.invalid/mad213/screen", { method: "POST",
+    headers: { authorization: "Bearer synthetic-token-value-only", "content-type": "application/json" },
+    body: JSON.stringify({ baseline: "ca8959c112b356a60b83f644268b470789654e09",
+      scenario: "recovery", scale: "L", repetition: 1, series_id: "L-screen-recovery-002",
+      manifest_sha256: "c".repeat(64), resource_id: "restore-id", target: "restore",
+      operation: "restore_records", payload: { records: [{ id: "synthetic-record-001",
+        body: { id: "synthetic-record-001", _collection: "synthetic" } }] } }) }), env);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).resource_id, "restore-id");
+  assert.deepEqual(touched, { primary: 0, restore: 1 });
+});
+
+test("screen route reaches the injected Turso libSQL transport and reports unavailable row telemetry", async () => {
+  const calls = [];
+  const worker = createWorker({ createLibsqlClient() { return {
+    async execute(query) { calls.push(query); return { rows: [{ series_id: "L-screen-turso-001" }], rowsAffected: 1 }; },
+    async batch() { throw new Error("unexpected synthetic operation"); }, close() {},
+  }; } });
+  const env = { MAD213_CLOUD_MEASUREMENT_ENABLED: "1", MAD213_CLOUD_SCREEN_ENABLED: "1",
+    MAD213_BENCHMARK_TOKEN: "synthetic-token-value-only", MAD213_PROVIDER: "TURSO",
+    MAD213_ALLOWED_SERIES_IDS: "L-screen-turso-001", MAD213_PRIMARY_RESOURCE_ID: "turso-resource-001",
+    TURSO_DATABASE_URL: "libsql://synthetic.invalid", TURSO_AUTH_TOKEN: "synthetic-token" };
+  const response = await worker.fetch(new Request("https://worker.invalid/mad213/screen", { method: "POST",
+    headers: { authorization: "Bearer synthetic-token-value-only", "content-type": "application/json" },
+    body: JSON.stringify({ baseline: "ca8959c112b356a60b83f644268b470789654e09",
+      scenario: "load_l", scale: "L", repetition: 1, series_id: "L-screen-turso-001",
+      manifest_sha256: "d".repeat(64), resource_id: "turso-resource-001", target: "primary",
+      operation: "claim_series", claimed_at_utc: "2026-12-09T00:00:00Z", payload: {} }) }), env);
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.provider, "TURSO");
+  assert.equal(result.usage.rows_read, null);
+  assert.equal(result.usage.rows_written, 1);
+  assert.equal(calls.length, 1);
+});
+
+test("screen route reaches the injected Neon HTTP transport and reports unavailable row telemetry", async () => {
+  const calls = [];
+  const worker = createWorker({ neon(url) { assert.equal(url, "postgres://synthetic.invalid/db"); return {
+    async query(text, args) { calls.push({ text, args }); return [{ series_id: "L-screen-neon-001" }]; },
+    async transaction() { throw new Error("unexpected synthetic operation"); },
+  }; } });
+  const env = { MAD213_CLOUD_MEASUREMENT_ENABLED: "1", MAD213_CLOUD_SCREEN_ENABLED: "1",
+    MAD213_BENCHMARK_TOKEN: "synthetic-token-value-only", MAD213_PROVIDER: "NEON",
+    MAD213_ALLOWED_SERIES_IDS: "L-screen-neon-001", MAD213_PRIMARY_RESOURCE_ID: "neon-resource-001",
+    NEON_DATABASE_URL: "postgres://synthetic.invalid/db" };
+  const response = await worker.fetch(new Request("https://worker.invalid/mad213/screen", { method: "POST",
+    headers: { authorization: "Bearer synthetic-token-value-only", "content-type": "application/json" },
+    body: JSON.stringify({ baseline: "ca8959c112b356a60b83f644268b470789654e09",
+      scenario: "load_l", scale: "L", repetition: 1, series_id: "L-screen-neon-001",
+      manifest_sha256: "e".repeat(64), resource_id: "neon-resource-001", target: "primary",
+      operation: "claim_series", claimed_at_utc: "2026-12-09T00:00:00Z", payload: {} }) }), env);
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.provider, "NEON");
+  assert.equal(result.usage.rows_read, null);
+  assert.equal(result.usage.rows_written, null);
+  assert.equal(calls.length, 1);
+});

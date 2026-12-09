@@ -116,9 +116,12 @@ class AcceleratedScreenTests(unittest.TestCase):
         d1 = [row for row in rows if row["provider"] == "D1"]
         self.assertTrue(all(row["status"] == "FAIL" for row in d1))
         self.assertTrue(all("139300" in row["reason"] and "15000" in row["reason"] for row in d1))
-        non_d1 = [row for row in rows if row["provider"] != "D1"]
-        self.assertTrue(all(row["status"] == "INCONCLUSIVE" for row in non_d1))
-        self.assertTrue(any("local SQLite only" in row["reason"] for row in non_d1))
+        turso = [row for row in rows if row["provider"] == "TURSO"]
+        self.assertTrue(all(row["status"] == "FAIL" for row in turso))
+        self.assertTrue(all("100000" in row["reason"] for row in turso))
+        neon = [row for row in rows if row["provider"] == "NEON"]
+        self.assertTrue(all(row["status"] == "INCONCLUSIVE" for row in neon))
+        self.assertTrue(any("code path exists" in row["reason"] for row in neon))
 
     def test_unverified_phase_a_statuses_are_inconclusive_but_proven_fail_is_fail(self):
         claimed = {name: "FAIL" if name == "zero_cost" else "PASS" for name in screening.MANDATORY_GATES}
@@ -138,7 +141,7 @@ class AcceleratedScreenTests(unittest.TestCase):
         self.assertEqual(result["status"], "NO_RECOMMENDATION")
         self.assertEqual(result["shortlist"], [])
         self.assertEqual(result["candidate_evaluations"][0]["reason"],
-                         "no_existing_preflight_contract_for:load_l")
+                         "preflight_evidence_missing_or_scope_mismatch:load_l")
         for profile in candidate["profiles"]:
             self.assertEqual(screening.evaluate_screen_profile(candidate, profile, self.root)[0], "PASS")
 
@@ -181,7 +184,7 @@ class AcceleratedScreenTests(unittest.TestCase):
         route = screening.cloud_screen_route(candidate,
             {"scenario": "load_l", "scale": "L", "repetition": 1,
              "plan_version": screening.PROVIDER_PLAN_VERSION,
-             "plan_sha256": screening.provider_screening_plan_sha()}, self.root)
+             "plan_sha256": screening.provider_screening_plan_sha(), "series_id": "synthetic-screen-load-r1"}, self.root)
         self.assertEqual(route["status"], "FAIL")
         self.assertIn("139300", route["reason"])
         self.assertIn("15000", route["reason"])
@@ -191,22 +194,25 @@ class AcceleratedScreenTests(unittest.TestCase):
         candidate["adapter"] = "workers-neon"
         p_profile = {"scenario": "peak_concurrency", "scale": "L", "repetition": 1,
             "plan_version": screening.PROVIDER_PLAN_VERSION,
-            "plan_sha256": screening.provider_screening_plan_sha()}
+            "plan_sha256": screening.provider_screening_plan_sha(), "series_id": "synthetic-screen-peak-r1"}
         route = screening.cloud_screen_route(candidate, p_profile, self.root)
-        self.assertEqual(route["status"], "INCONCLUSIVE")
-        self.assertIn("accepts S only", route["reason"])
+        self.assertEqual(route["status"], "READY")
+        self.assertEqual(route["runner"], "screening.dispatch_cloud_screen_profile")
         self.assertEqual(route["provider_calls"], 0)
 
         d2_profile = dict(p_profile, scenario="dedupe_conflict")
+        d2_profile["series_id"] = "synthetic-screen-d2-r1"
         route = screening.cloud_screen_route(candidate, d2_profile, self.root)
-        self.assertEqual(route["status"], "INCONCLUSIVE")
-        self.assertIn("hardcodes local SQLite", route["reason"])
+        self.assertEqual(route["status"], "READY")
+        self.assertEqual(route["runner"], "screening.dispatch_cloud_screen_profile")
         self.assertEqual(route["provider_calls"], 0)
 
-        for scenario in ("accelerated_day_replay", "recompute", "recovery"):
-            route = screening.cloud_screen_route(candidate, dict(p_profile, scenario=scenario), self.root)
-            self.assertEqual(route["status"], "INCONCLUSIVE")
-            self.assertIsNone(route["runner"])
+        for scenario in ("accelerated_day_replay", "recompute", "recovery", "load_l", "peak_concurrency"):
+            route = screening.cloud_screen_route(candidate, dict(p_profile, scenario=scenario,
+                series_id=f"synthetic-screen-{scenario}-r1"), self.root)
+            self.assertEqual(route["status"], "READY")
+            self.assertEqual(route["provider_adapter_available"], "workers-neon")
+            self.assertEqual(route["provider_calls"], 0)
 
     def test_existing_p_s_dispatch_rechecks_preflight_and_never_calls_provider_on_block(self):
         import harness
@@ -222,6 +228,33 @@ class AcceleratedScreenTests(unittest.TestCase):
         self.assertEqual(result["status"], "INCONCLUSIVE")
         self.assertEqual(result["provider_calls"], 0)
         runner.assert_not_called()
+
+    def test_cloud_screen_dispatch_fails_closed_before_network_without_gate_receipts(self):
+        candidate = self.candidate_with_six_profiles()
+        candidate["provider"] = "NEON"
+        candidate["adapter"] = "workers-neon"
+        candidate["gates"] = {}
+        profile = {"scenario": "dedupe_conflict", "scale": "L", "repetition": 1,
+            "plan_version": screening.PROVIDER_PLAN_VERSION,
+            "plan_sha256": screening.provider_screening_plan_sha(), "series_id": "synthetic-screen-d2-r1"}
+        result = screening.dispatch_cloud_screen_profile(candidate, profile, self.root, {}, self.root)
+        self.assertEqual(result["status"], "INCONCLUSIVE")
+        self.assertFalse(result["launched"])
+        self.assertEqual(result["provider_calls"], 0)
+        self.assertEqual(result["reason"], "phase_a_not_verified_pass")
+
+    def test_d1_and_turso_l_screen_fail_on_fixed_budget_before_any_worker_call(self):
+        candidate = self.candidate_with_six_profiles()
+        profile = {"scenario": "load_l", "scale": "L", "repetition": 1,
+            "plan_version": screening.PROVIDER_PLAN_VERSION,
+            "plan_sha256": screening.provider_screening_plan_sha(), "series_id": "synthetic-screen-load-r1"}
+        for provider, adapter in (("D1", "workers-d1"), ("TURSO", "workers-turso")):
+            candidate.update({"provider": provider, "adapter": adapter})
+            result = screening.dispatch_cloud_screen_profile(candidate, profile, self.root, {}, self.root)
+            self.assertEqual(result["status"], "FAIL")
+            self.assertFalse(result["launched"])
+            self.assertEqual(result["provider_calls"], 0)
+            self.assertIn("fixed_L_fixture", result["reason"])
 
     def test_candidate_fail_is_not_collapsed_into_inconclusive(self):
         candidate = self.candidate_with_six_profiles()

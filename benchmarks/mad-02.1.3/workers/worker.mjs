@@ -1,6 +1,8 @@
 import { createRepository, MAX_STATEMENTS_PER_INVOCATION } from "./repositories.mjs";
 
 const SERIES_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{2,127}$/;
+const SCREEN_SCENARIOS = new Set(["load_l", "accelerated_day_replay", "peak_concurrency",
+  "dedupe_conflict", "recompute", "recovery"]);
 const REPOSITORIES = new WeakMap();
 
 function sameSecret(left, right) {
@@ -112,8 +114,11 @@ async function invoke(repo, operation, payload, seriesId, input) {
 export function createWorker(dependencies = {}) {
   return {
     async fetch(request, env) {
-      if (request.method !== "POST" || new URL(request.url).pathname !== "/mad213/p") return json({ error: "not found" }, 404);
+      const path = new URL(request.url).pathname;
+      const route = path === "/mad213/p" ? "p" : path === "/mad213/screen" ? "screen" : null;
+      if (request.method !== "POST" || !route) return json({ error: "not found" }, 404);
       if (env.MAD213_CLOUD_MEASUREMENT_ENABLED !== "1") return json({ error: "cloud measurement is disabled" }, 503);
+      if (route === "screen" && env.MAD213_CLOUD_SCREEN_ENABLED !== "1") return json({ error: "cloud screening is disabled" }, 503);
       const token = env.MAD213_BENCHMARK_TOKEN;
       if (!token || !sameSecret(request.headers.get("authorization")?.replace(/^Bearer /, ""), token)) return json({ error: "unauthorized" }, 401);
       const provider = env.MAD213_PROVIDER;
@@ -127,20 +132,32 @@ export function createWorker(dependencies = {}) {
           ? env.MAD213_ALLOWED_SERIES_IDS.split(",").map(value => value.trim()).filter(Boolean)
           : [];
         if (!allowedSeries.includes(seriesId)) return json({ error: "series id is not allowlisted" }, 403);
+        const expectedScenario = route === "p" ? input.scenario === "P" && input.scale === "S"
+          && [1, 2, 3].includes(input.repetition)
+          : SCREEN_SCENARIOS.has(input.scenario) && input.scale === "L" && input.repetition === 1;
         if (input.baseline !== "ca8959c112b356a60b83f644268b470789654e09"
-            || input.scenario !== "P" || input.scale !== "S" || ![1, 2, 3].includes(input.repetition)
+            || !expectedScenario
             || typeof input.manifest_sha256 !== "string" || !/^[a-f0-9]{64}$/.test(input.manifest_sha256)) {
           return json({ error: "unsupported benchmark identity" }, 400);
+        }
+        const target = input.target === "restore" ? "restore" : input.target === "primary" || input.target === undefined ? "primary" : null;
+        if (!target) return json({ error: "invalid target" }, 400);
+        const resourceId = target === "primary" ? env.MAD213_PRIMARY_RESOURCE_ID : env.MAD213_RESTORE_RESOURCE_ID;
+        if (typeof resourceId !== "string" || !resourceId || input.resource_id !== resourceId) {
+          return json({ error: "resource binding identity mismatch" }, 403);
+        }
+        if (input.scenario === "recovery" && (!env.MAD213_PRIMARY_RESOURCE_ID
+            || !env.MAD213_RESTORE_RESOURCE_ID
+            || env.MAD213_PRIMARY_RESOURCE_ID === env.MAD213_RESTORE_RESOURCE_ID)) {
+          return json({ error: "independent restore resource unavailable" }, 503);
         }
         if (input.operation === "claim_series"
             && (typeof input.claimed_at_utc !== "string" || !Number.isFinite(Date.parse(input.claimed_at_utc)))) {
           return json({ error: "claim timestamp is invalid" }, 400);
         }
-        const target = input.target === "restore" ? "restore" : input.target === "primary" || input.target === undefined ? "primary" : null;
-        if (!target) return json({ error: "invalid target" }, 400);
         const repo = await repository(provider, target, env, dependencies);
         const outcome = await invoke(repo, input.operation, input.payload ?? {}, seriesId, input);
-        return json({ provider, runtime: `WORKERS_${provider}`, ...outcome });
+        return json({ provider, runtime: `WORKERS_${provider}`, resource_id: resourceId, ...outcome });
       } catch {
         // Never echo URLs, SDK errors, SQL, request fields, or secret-bearing environment values.
         return json({ error: "adapter operation failed" }, 502);
