@@ -19,6 +19,8 @@ import sys
 import threading
 import time
 import uuid
+import urllib.error
+import urllib.request
 from urllib.parse import urlsplit
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait, FIRST_COMPLETED
@@ -606,6 +608,132 @@ class LocalPostgresAdapter:
             raise RuntimeError("local PostgreSQL target failed container ownership/binding/resource proof; no connection attempted")
 
 
+class WorkersHttpAdapter:
+    """P/S adapter for a separately authorized Worker endpoint; secrets are env-only."""
+    PROVIDER_ENV = {"workers-d1": "D1", "workers-turso": "TURSO", "workers-neon": "NEON"}
+    label = ""
+    MAX_WORKER_REQUESTS_PER_SERIES = 12_000
+
+    def __init__(self, name, series_id, repetition, manifest_sha256):
+        provider = self.PROVIDER_ENV.get(name)
+        if not provider: raise RuntimeError("unsupported Workers provider adapter")
+        endpoint = os.environ.get("MAD213_WORKER_URL", "")
+        token = os.environ.get("MAD213_BENCHMARK_TOKEN", "")
+        if not endpoint or not token:
+            raise RuntimeError("MAD213_WORKER_URL and MAD213_BENCHMARK_TOKEN are required; no request attempted")
+        parsed = urlsplit(endpoint)
+        if (parsed.scheme != "https" or not parsed.hostname or parsed.path not in ("", "/") or parsed.username or parsed.password
+                or parsed.query or parsed.fragment):
+            raise RuntimeError("Worker endpoint must be an HTTPS URL without credentials/query/fragment; no request attempted")
+        if len(token) < 32:
+            raise RuntimeError("benchmark bearer token is below the minimum length; no request attempted")
+        self._urllib_request = urllib.request
+        self._url_error = urllib.error.URLError
+        self.endpoint = endpoint.rstrip("/") + "/mad213/p"
+        self._token = token
+        self.provider = provider
+        self.label = f"WORKERS_{provider}"
+        self.series_id = series_id
+        self.repetition = repetition
+        self.manifest_sha256 = manifest_sha256
+        self.target = "primary"
+        self.statement_count = 0
+        self.request_count = 0
+        self.provider_rows_read = 0
+        self.provider_rows_written = 0
+        self.provider_rows_read_complete = True
+        self.provider_rows_written_complete = True
+        self.operation_lock = threading.RLock()
+        self._opener = urllib.request.build_opener(_NoRedirectHandler())
+
+    def call(self, operation, payload=None, *, target=None):
+        if self.request_count >= self.MAX_WORKER_REQUESTS_PER_SERIES:
+            raise RuntimeError("Workers per-series request cap reached; next request blocked")
+        body = json.dumps({"baseline": BASELINE, "scenario": "P", "scale": "S",
+            "repetition": self.repetition, "series_id": self.series_id,
+            "manifest_sha256": self.manifest_sha256, "operation": operation,
+            "claimed_at_utc": payload.get("claimed_at_utc") if operation == "claim_series" else None,
+            "target": target or self.target, "payload": payload or {}}, separators=(",", ":")).encode()
+        request = self._urllib_request.Request(self.endpoint, body,
+            {"content-type": "application/json", "authorization": f"Bearer {self._token}"}, method="POST")
+        self.request_count += 1
+        try:
+            with self._opener.open(request, timeout=15) as response:
+                if response.status != 200: raise RuntimeError(f"Worker adapter HTTP {response.status}")
+                result = json.loads(response.read(1024 * 1024))
+        except self._url_error as exc:
+            status = getattr(getattr(exc, "fp", None), "status", None)
+            if status is not None: raise RuntimeError(f"Worker adapter HTTP {status}") from None
+            raise RuntimeError("Worker adapter request failed; endpoint details redacted") from None
+        if result.get("provider") != self.provider or result.get("runtime") != self.label:
+            raise RuntimeError("Worker response provider identity mismatch")
+        usage = result.get("usage")
+        if not isinstance(usage, dict) or not isinstance(usage.get("statements"), int):
+            raise RuntimeError("Worker statement telemetry missing; no measurement is valid")
+        self.statement_count += usage["statements"]
+        for key, attribute, completeness in (
+            ("rows_read", "provider_rows_read", "provider_rows_read_complete"),
+            ("rows_written", "provider_rows_written", "provider_rows_written_complete"),
+        ):
+            value = usage.get(key)
+            if value is None:
+                setattr(self, completeness, False)
+            elif isinstance(value, int) and value >= 0:
+                setattr(self, attribute, getattr(self, attribute) + value)
+            else:
+                raise RuntimeError(f"invalid Worker {key} telemetry")
+        return result.get("result")
+
+    def load(self, records):
+        batch_size = 10 if self.provider != "NEON" else 30
+        for offset in range(0, len(records), batch_size):
+            self.call("load", {"records": records[offset:offset + batch_size]})
+
+    def claim_series(self):
+        claimed = self.call("claim_series", {"claimed_at_utc": datetime.now(timezone.utc).isoformat()})
+        if not claimed: raise RuntimeError("series ID already claimed; choose a new complete-series ID")
+        return claimed
+
+    def put(self, key, value): self.call("put", {"key": key, "value": value})
+    def get(self, key): return self.call("get", {"key": key})
+    def aggregate(self): return self.call("aggregate")
+    def list_collection(self, collection): return self.call("list", {"collection": collection})
+    def get_authority(self, role): return self.call("get_authority", {"role": role})
+    def record_conflict(self, key, body): self.call("record_conflict", {"key": key, "value": body})
+    def set_authority(self, role, grants): self.call("set_authority", {"role": role, "grants": grants})
+    def metadata_state(self): return self.call("metadata")
+
+    def canonical_state(self):
+        rows, cursor = [], ""
+        while True:
+            page = self.call("export_page", {"after_id": cursor, "limit": 30})
+            rows.extend(item["body"] for item in page)
+            if len(page) < 30: break
+            cursor = page[-1]["id"]
+        return sorted(rows, key=lambda row: f'{row["_collection"]}/{row["id"]}')
+
+    def snapshot_restore(self, _backup_path):
+        # Uses only an owner-created isolated restore DB. No provisioning or deletes.
+        cursor = ""
+        while True:
+            page = self.call("export_page", {"after_id": cursor, "limit": 30}, target="primary")
+            if page: self.call("restore_records", {"records": page}, target="restore")
+            if len(page) < 30: break
+            cursor = page[-1]["id"]
+        metadata = self.call("export_metadata", target="primary")
+        self.call("restore_metadata", metadata, target="restore")
+        self.target = "restore"
+        return self.canonical_state()
+
+    def restore_existing(self, _backup_path): return self.canonical_state()
+    def close(self): pass
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise RuntimeError("Worker endpoint redirected; request blocked")
+
+
 def write_fixture(scale, outdir):
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
@@ -662,7 +790,15 @@ def checkpoint(path, state):
     os.replace(tmp, path)
 
 
-def make_adapter(name, workdir):
+def sync_provider_checkpoint(journal, adapter, status="IN_PROGRESS"):
+    if not isinstance(adapter, WorkersHttpAdapter): return
+    journal.checkpoint_data["provider_requests_total"] = adapter.request_count
+    journal.checkpoint_data["provider_rows_read_total"] = adapter.provider_rows_read if adapter.provider_rows_read_complete else None
+    journal.checkpoint_data["provider_rows_written_total"] = adapter.provider_rows_written if adapter.provider_rows_written_complete else None
+    journal.save(status)
+
+
+def make_adapter(name, workdir, series_id=None, repetition=None, manifest_sha256=None):
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     if name == "d1-local-emulation":
@@ -671,6 +807,10 @@ def make_adapter(name, workdir):
         return LibSQLLocalAdapter(workdir / "database.db")
     if name == "postgres-local":
         return LocalPostgresAdapter()
+    if name in WorkersHttpAdapter.PROVIDER_ENV:
+        if not series_id or repetition not in (1, 2, 3) or not manifest_sha256:
+            raise RuntimeError("Workers adapter needs the fixed P/S series identity")
+        return WorkersHttpAdapter(name, series_id, repetition, manifest_sha256)
     raise ValueError(f"unsupported adapter {name}")
 
 
@@ -738,11 +878,11 @@ class SeriesJournal:
         self.series_id, self.runtime = series_id, runtime
         self.raw_path, self.checkpoint_path = Path(raw_path), Path(checkpoint_path)
         self.raw_path.parent.mkdir(parents=True, exist_ok=True)
-        self.raw = self.raw_path.open("w", newline="", encoding="utf-8")
+        self.raw = self.raw_path.open("x", newline="", encoding="utf-8")
         self.writer = csv.DictWriter(self.raw, fieldnames=["baseline", "seed", "scale", "scenario", "series_id", "runtime", "phase", "sequence", "command_id", "segment", "virtual_session",
             "operation", "probe_category", "input_kind", "input_key", "unique_command", "payload_multiplier", "p95_packet", "payload_bytes",
             "start_utc", "end_utc", "start_monotonic_ns", "end_monotonic_ns", "latency_ns", "status", "result_digest",
-            "instrumented_adapter_statement_count", "provider_requests"])
+            "instrumented_adapter_statement_count", "provider_requests", "provider_rows_read", "provider_rows_written"])
         self.writer.writeheader()
         self.lock = threading.RLock()
         self.counts = {"R": 0, "W": 0, "U": 0, "A": 0, "errors": 0, "completed": 0}
@@ -753,6 +893,11 @@ class SeriesJournal:
         self.unique_commands = 0
         self.raw_rows = 0
         self.uninstrumented_count = 0
+        self.provider_requests = 0
+        self.provider_rows_read = 0
+        self.provider_rows_written = 0
+        self.provider_rows_read_complete = True
+        self.provider_rows_written_complete = True
         self.checkpoint_data = checkpoint_data
         self.resource_observations = []
         self.start_utc = datetime.now(timezone.utc).isoformat()
@@ -778,6 +923,18 @@ class SeriesJournal:
                 self.poll_counts[row["input_key"]] = self.poll_counts.get(row["input_key"], 0) + 1
             self.counts["completed"] += 1
             self.counts["errors"] += row["status"] != "ok"
+            if isinstance(row.get("provider_requests"), int):
+                self.provider_requests += row["provider_requests"]
+                self.checkpoint_data["provider_requests_total"] = self.checkpoint_data.get("provider_requests_total", 0) + row["provider_requests"]
+            for key, attr, complete in (("provider_rows_read", "provider_rows_read", "provider_rows_read_complete"),
+                                        ("provider_rows_written", "provider_rows_written", "provider_rows_written_complete")):
+                value = row.get(key)
+                if value is None:
+                    setattr(self, complete, False)
+                else:
+                    setattr(self, attr, getattr(self, attr) + value)
+            self.checkpoint_data["provider_rows_read_total"] = self.provider_rows_read if self.provider_rows_read_complete else None
+            self.checkpoint_data["provider_rows_written_total"] = self.provider_rows_written if self.provider_rows_written_complete else None
             phase_counts["errors"] += row["status"] != "ok"
             self.raw_rows += 1
             if row["phase"].startswith("P-") and row["operation"] != "POLL" and row["instrumented_adapter_statement_count"] is None:
@@ -807,8 +964,13 @@ class SeriesJournal:
             "updated_monotonic_ns": time.monotonic_ns(), "raw_sha256_so_far": sha(self.raw_path.read_bytes())})
 
     def finish(self, status):
+        if not self.raw.closed:
+            self.raw.flush()
+            os.fsync(self.raw.fileno())
         self.save(status)
-        self.raw.close()
+        if not self.raw.closed:
+            self.raw.close()
+            os.chmod(self.raw_path, 0o444)
 
     def observe_resources(self):
         snapshot = local_resource_snapshot(self.raw_path.parent.parent)
@@ -833,6 +995,9 @@ def measured_call(adapter, journal, phase, sequence, command, virtual_session):
         start_utc = datetime.now(timezone.utc).isoformat()
         start_ns = time.monotonic_ns()
         before = getattr(adapter, "statement_count", None) if adapter is not None else None
+        requests_before = getattr(adapter, "request_count", 0) if adapter is not None else 0
+        rows_read_before = getattr(adapter, "provider_rows_read", None) if adapter is not None else None
+        rows_written_before = getattr(adapter, "provider_rows_written", None) if adapter is not None else None
         status, result_digest, payload_bytes = "ok", "", None
         try:
             result = callback()
@@ -844,6 +1009,10 @@ def measured_call(adapter, journal, phase, sequence, command, virtual_session):
             status, result_digest = "error:" + type(exc).__name__, str(exc)[:200]
         after = getattr(adapter, "statement_count", None) if adapter is not None else None
         instrumented = after-before if before is not None and after is not None else None
+        provider_rows_read = (adapter.provider_rows_read - rows_read_before
+            if isinstance(adapter, WorkersHttpAdapter) and adapter.provider_rows_read_complete and rows_read_before is not None else None)
+        provider_rows_written = (adapter.provider_rows_written - rows_written_before
+            if isinstance(adapter, WorkersHttpAdapter) and adapter.provider_rows_written_complete and rows_written_before is not None else None)
         end_ns = time.monotonic_ns()
         journal.row({"series_id": journal.series_id, "runtime": journal.runtime, "phase": phase,
             "sequence": sequence, "command_id": command_id, "segment": segment, "virtual_session": virtual_session,
@@ -853,7 +1022,9 @@ def measured_call(adapter, journal, phase, sequence, command, virtual_session):
             "start_utc": start_utc, "end_utc": datetime.now(timezone.utc).isoformat(),
             "start_monotonic_ns": start_ns, "end_monotonic_ns": end_ns, "latency_ns": end_ns-start_ns,
             "status": status, "result_digest": result_digest,
-            "instrumented_adapter_statement_count": instrumented, "provider_requests": 0})
+            "instrumented_adapter_statement_count": instrumented,
+            "provider_requests": (getattr(adapter, "request_count", 0) - requests_before) if adapter is not None else 0,
+            "provider_rows_read": provider_rows_read, "provider_rows_written": provider_rows_written})
         return status == "ok", end_ns
 
     if operation == "POLL":
@@ -1041,6 +1212,13 @@ def local_resource_snapshot(outdir):
 def run_p(scale, adapter_name, series_id, outdir, repetition):
     if scale != "S": raise RuntimeError("runner currently accepts only protocol P/S")
     if repetition not in (1, 2, 3): raise RuntimeError("protocol P/S requires repetition 1, 2, or 3")
+    if adapter_name in WorkersHttpAdapter.PROVIDER_ENV:
+        from cloud_preflight import evaluate_preflight
+        provider = WorkersHttpAdapter.PROVIDER_ENV[adapter_name]
+        cloud_gate = evaluate_preflight({"schema_version": 1, "provider": provider, "scenario": "P",
+            "scale": "S", "repetition": repetition})
+        if not cloud_gate["launch_permitted"]:
+            raise RuntimeError("cloud run blocked by verified-account/resource gate; no cloud or provider request attempted")
     outdir = Path(outdir).resolve()
     if Path("/workspace") in outdir.parents:
         raise RuntimeError("raw measurements must remain outside Git workspace")
@@ -1066,14 +1244,15 @@ def run_p(scale, adapter_name, series_id, outdir, repetition):
     manifest_sha = sha(manifest_bytes)
     raw_path = outdir / "private" / f"{series_id}.csv"
     checkpoint_path = outdir / "checkpoints" / f"{series_id}.json"
-    if raw_path.exists() or checkpoint_path.exists():
+    summary_path = outdir / "summaries" / f"{series_id}.json"
+    if raw_path.exists() or checkpoint_path.exists() or summary_path.exists():
         raise RuntimeError("series ID already exists; use a new whole-series ID")
     workdir = outdir / f"runtime-{adapter_name}-{series_id}"
     rows = build_fixture("S")
     oracle = flattened_fixture(rows)
     targets = [{"id": f"p-target-{i:04d}", "kind": "synthetic-p-update-target", "version": 0,
                 "_collection": "benchmark-targets"} for i in range(256)]
-    adapter = make_adapter(adapter_name, workdir)
+    adapter = make_adapter(adapter_name, workdir, series_id, repetition, manifest_sha)
     info = {"baseline": BASELINE, "seed": SEED, "scale": "S", "scenario": "P", "repetition": repetition,
         "provider_requests": 0, "fixture_sha256": sha(canonical_bytes(oracle)), "trace_sha256": trace_manifest["commands_sha256"],
         "manifest_sha256": manifest_sha, "runtime_identity": adapter.label, "resource_gate": gate,
@@ -1087,6 +1266,9 @@ def run_p(scale, adapter_name, series_id, outdir, repetition):
     journal.save("PREPARED")
     process_cpu_start = time.process_time()
     try:
+        if isinstance(adapter, WorkersHttpAdapter):
+            adapter.claim_series()
+            sync_provider_checkpoint(journal, adapter, "PREPARED")
         adapter.load(oracle + targets)
         adapter.record_conflict("conflict-match-000", {"event": "conflicting-synthetic-delivery", "outcome": "quarantined"})
         for role, grants in authority_rules().items(): adapter.set_authority(role, grants)
@@ -1094,6 +1276,10 @@ def run_p(scale, adapter_name, series_id, outdir, repetition):
         base_expected.sort(key=lambda x: f'{x["_collection"]}/{x["id"]}')
         if canonical_bytes(adapter.canonical_state()) != canonical_bytes(base_expected):
             raise RuntimeError("fixture load did not match independent oracle; P window not started")
+        if adapter.aggregate() != len(base_expected):
+            raise RuntimeError("fixture aggregate did not match independent oracle; P window not started")
+        sync_provider_checkpoint(journal, adapter, "PREPARED")
+        provider_requests_before_probes = getattr(adapter, "request_count", 0)
 
         cold_commands = protocol_probe_commands("cold-probe")
         for seq, command in enumerate(cold_commands): measured_call(adapter, journal, "cold-probe", seq, command, seq)
@@ -1118,6 +1304,9 @@ def run_p(scale, adapter_name, series_id, outdir, repetition):
             print(json.dumps(result, sort_keys=True), flush=True)
             return result
 
+        provider_requests_before_p = getattr(adapter, "request_count", 0)
+        sync_provider_checkpoint(journal, adapter, "PREPARED")
+
         phase10 = timed_phase(adapter, journal, "P-10x", phases["10x"], 300, 50, polls)
         if not phase10["complete"] or journal.resource_exceeded:
             result = {"status": "INCONCLUSIVE", "reason": "P-10x_window_counts_errors_or_resource_gate",
@@ -1130,6 +1319,8 @@ def run_p(scale, adapter_name, series_id, outdir, repetition):
             return result
 
         phase30 = timed_phase(adapter, journal, "P-30x", phases["30x"], 30, 50)
+        provider_requests_after_p = getattr(adapter, "request_count", 0)
+        sync_provider_checkpoint(journal, adapter, "IN_PROGRESS")
         expected = oracle + [dict(x, version=1) for x in targets]
         expected += [{"id": f"p-write-{i:04d}", "kind": "synthetic-p-write", "version": 1} for i in range(184)]
         expected.sort(key=lambda x: f'{x["_collection"]}/{x["id"]}' if "_collection" in x else x["id"])
@@ -1139,16 +1330,20 @@ def run_p(scale, adapter_name, series_id, outdir, repetition):
         backup_path = outdir / "backups" / f"{series_id}.copy"
         copied = adapter.snapshot_restore(str(backup_path))
         restored_hash = sha(canonical_bytes(adapter.canonical_state()))
+        provider_requests_after_restore = getattr(adapter, "request_count", 0)
         p_counts = {key: journal.counts_by_phase.get("P-10x", {}).get(key, 0) + journal.counts_by_phase.get("P-30x", {}).get(key, 0)
                     for key in ("R", "W", "U", "A")}
         p_unique = sum(journal.counts_by_phase.get(p, {}).get("unique_commands", 0) for p in ("P-10x", "P-30x"))
         expected_polls = {"F08": 2, "F18": 2, "F12": 2}
         p_errors = sum(journal.counts_by_phase.get(p, {}).get("errors", 0) for p in ("P-10x", "P-30x"))
         metadata_ok = canonical_bytes(adapter.metadata_state()) == canonical_bytes(metadata_for_oracle()) and all(check_authority_vector(adapter).values())
+        sync_provider_checkpoint(journal, adapter, "IN_PROGRESS")
         state_ok = actual_hash == expected_hash and sha(canonical_bytes(copied)) == expected_hash and restored_hash == expected_hash
         counts_ok = (phase30["complete"] and p_counts == trace_manifest["classifications"] and p_unique == trace_manifest["unique_interactive_commands"]
             and journal.poll_counts == expected_polls and p_errors == 0 and journal.uninstrumented_count == 0
-            and journal.counts["errors"] == 0 and state_ok and metadata_ok and not journal.resource_exceeded)
+            and journal.counts["errors"] == 0 and state_ok and metadata_ok and not journal.resource_exceeded
+            and (not isinstance(adapter, WorkersHttpAdapter) or adapter.request_count <= 12_000
+                 and adapter.provider_rows_read_complete and adapter.provider_rows_written_complete))
         journal.raw.flush()
         raw_sha = sha(raw_path.read_bytes())
         result = {"status": "SERIES_COMPLETE" if counts_ok else "INCONCLUSIVE", "series_id": series_id,
@@ -1169,7 +1364,15 @@ def run_p(scale, adapter_name, series_id, outdir, repetition):
             "actual_state_sha256": actual_hash, "restored_state_sha256": restored_hash, "metadata_match": metadata_ok,
             "instrumented_adapter_statement_counters": journal.counts_by_phase,
             "resource_monitor_observations": journal.resource_observations,
-            "uninstrumented_measurements": journal.uninstrumented_count, "provider_requests": 0,
+            "uninstrumented_measurements": journal.uninstrumented_count,
+            "provider_requests": getattr(adapter, "request_count", 0),
+            "provider_rows_read": getattr(adapter, "provider_rows_read", None) if getattr(adapter, "provider_rows_read_complete", False) else None,
+            "provider_rows_written": getattr(adapter, "provider_rows_written", None) if getattr(adapter, "provider_rows_written_complete", False) else None,
+            "provider_request_breakdown": {"fixture_and_oracle": provider_requests_before_probes,
+                "probes_and_warmup": provider_requests_before_p - provider_requests_before_probes,
+                "P_windows": provider_requests_after_p - provider_requests_before_p,
+                "post_window_copy_and_verification": provider_requests_after_restore - provider_requests_after_p,
+                "total": getattr(adapter, "request_count", 0)},
             "raw_evidence_id": raw_path.name, "raw_sha256": raw_sha,
             "limitations": {"cloud_cold_path": "INCONCLUSIVE", "rows_scanned": None, "network_bytes": None,
                 "provider_cpu_and_quota": "not measured", "D1_worker_and_vendor_characteristics": "not measured",
@@ -1206,7 +1409,7 @@ def main():
     c.add_argument("--next-series", required=True)
     r = sub.add_parser("run-p")
     r.add_argument("--scale", choices=("S",), default="S")
-    r.add_argument("--adapter", choices=("d1-local-emulation", "libsql-local", "postgres-local"), required=True)
+    r.add_argument("--adapter", choices=("d1-local-emulation", "libsql-local", "postgres-local", "workers-d1", "workers-turso", "workers-neon"), required=True)
     r.add_argument("--series-id", required=True)
     r.add_argument("--repetition", choices=(1, 2, 3), type=int, required=True)
     r.add_argument("--out", default="/tmp/mad213-private")

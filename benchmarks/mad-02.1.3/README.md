@@ -1,6 +1,6 @@
 # MAD-02.1.3 synthetic benchmark harness
 
-Isolated synthetic work on baseline `ca8959c112b356a60b83f644268b470789654e09`, continuing Draft PR #30. No provider accounts, DSNs, cloud resources, live sources, or external API calls are used. The accepted benchmark protocol is unchanged.
+Isolated synthetic work on baseline `ca8959c112b356a60b83f644268b470789654e09`, continuing Draft PR #30. No provider credentials, cloud resources, live sources, or provider runtime API calls are used in this work. The accepted benchmark protocol is unchanged.
 
 ## Runtime identities
 
@@ -8,22 +8,29 @@ Isolated synthetic work on baseline `ca8959c112b356a60b83f644268b470789654e09`, 
 * `LIBSQL_LOCAL_EMBEDDED_NOT_TURSO`: local embedded libSQL through `@libsql/client` file runtime. It is not Turso Cloud.
 * `LOCAL_POSTGRES_17_NOT_NEON`: isolated PostgreSQL 17 in Docker, loopback-only, 1 CPU/1 GiB/pids 128. It is not Neon.
 
-Provider measurement remains blocked by the account-level gate despite public Cloud preflight. No provider setup or request is permitted in this work.
+Provider measurement remains blocked by the account-level gate despite public Cloud preflight. The Workers cloud adapter source is present but no provider setup, deployment, request, or cloud measurement is permitted in this work.
 
 ## Checks and recovery
 
 ### Offline cloud preflight diagnostic
 
-There is no provider cloud adapter or measurement entry point in this harness. The offline diagnostic below inventories missing inputs against the unchanged plan caps and session lower bounds, but it **always returns `BLOCKED`** and cannot launch a provider request or create a resource. JSON values are claims; hashes, owner declarations, resource IDs, and booleans are not verified evidence. It makes no network calls and does not establish Free-tier quota, account isolation, or session lifetime.
+The P/S code path now contains a Cloudflare Worker endpoint and a Python adapter for Workers+D1, Workers+Turso, and Workers+Neon. It is not deployed or configured. The existing offline diagnostic inventories missing inputs against the unchanged plan caps and session lower bounds, but it **always returns `BLOCKED`** and the P/S runner refuses before creating output or contacting an endpoint. JSON values are claims; hashes, owner declarations, resource IDs, and booleans are not verified evidence. The diagnostic makes no provider calls and does not establish Free-tier quota, account isolation, or session lifetime.
 
 ```sh
 python3 benchmarks/mad-02.1.3/cloud_preflight.py
 python3 -m unittest discover -s benchmarks/mad-02.1.3 -p 'test_cloud_preflight.py'
+(cd benchmarks/mad-02.1.3/workers && npm ci && npm run check && npm test)
 ```
 
 The input option accepts a local JSON claim file for diagnostic only: `python3 benchmarks/mad-02.1.3/cloud_preflight.py --input claims.json`. Output is deliberately redacted to known schema fields and process exit 2 means the diagnostic is blocked, not a test failure. Fixed windows are lower bounds (600 seconds warm-up plus the accepted scenario window); the plan does not bound setup, probes, or cleanup duration. No caps or protocol fields are changed here.
 
-Current cloud status: D1/Workers, Turso Cloud, and Neon are not executable from this branch. D1 local emulation is Python SQLite, `libsql-local` is embedded local libSQL, and `postgres-local` is local PostgreSQL; none is a cloud provider runtime. The account-level access gate has not been passed. See the cloud-preflight section of `REPORT.md` for owner prerequisites and technical blockers.
+The Worker adapter uses D1 bindings, `@libsql/client/web` 0.18.0, and `@neondatabase/serverless` 1.2.2. Wrangler 4.172.1 is pinned for local bundle checks. Each provider has a Worker config template with measurements disabled; the D1 template has invalid resource ID placeholders. `schema.sql` is for newly created benchmark databases only and is not applied by code. SDK credentials are read only from runtime bindings/secrets: D1 bindings `BENCHMARK_DB` and `BENCHMARK_RESTORE_DB`; Turso secrets `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`, `TURSO_RESTORE_DATABASE_URL`, `TURSO_RESTORE_AUTH_TOKEN`; Neon secrets `NEON_DATABASE_URL` and `NEON_RESTORE_DATABASE_URL`. The Worker gate/token/allowlist are runtime values, not committed credentials. No Worker or database was deployed or contacted. Official APIs: [Cloudflare D1 Worker API](https://developers.cloudflare.com/d1/worker-api/), [Turso TypeScript SDK](https://docs.turso.tech/sdk/ts/quickstart), and [Neon serverless driver](https://neon.com/docs/serverless/serverless-driver).
+
+The accepted P/S runner adapter names are `workers-d1`, `workers-turso`, and `workers-neon`. For example, `python3 benchmarks/mad-02.1.3/harness.py run-p --scale S --adapter workers-d1 --series-id P-S-workers-d1-r1-<unique-id> --repetition 1 --out /tmp/mad213-cloud-private` currently stops at the existing verified account/resource gate before creating output or making a network request. Do not deploy the templates or run this command until the report's clearance conditions, runtime resource telemetry, session lifetime, isolated primary/restore databases, runner continuity, and private evidence storage are verified. Confirmation or access alone does not clear it.
+
+The adapters enforce a 12,000 Worker-request per-series ceiling client-side and send at most 30 SQL statements per Worker request. D1 returns rows-read/written from D1 result metadata when present; Turso and Neon SDK responses do not provide the exact provider billing counters needed for all plan budgets. Provider network bytes, Turso billed rows read, Neon CU-hours, Worker p95 CPU and account-wide daily quota are not inferred from logical operations. Those unsupported measurements remain INCONCLUSIVE and keep the gate closed.
+
+Worker series claim a unique series/manifest/repetition in the benchmark schema before loading; claimed IDs cannot be reused. Raw CSVs open exclusively, checkpoints record the running hash and observed Worker-request/DB-row counters, and a closed CSV is made read-only. This is local file protection and hashing, not durable storage; private Library read-back is still required before any future cloud measurement.
 
 Functional smoke checks exercise deterministic S/M/L fixture generation and independent oracle rules. For each available local runtime they load full S state, test a duplicate delivery, conflict quarantine, provenance, aggregate/read/write, the authority/revoke vector, create a real isolated data copy, restore it, detect a deliberate corruption, restore from the confirmed copy, replay 20 synthetic events, and compare full state and metadata hashes to the independent oracle. Smoke checks are not protocol series and are not repeated unless code changes require it.
 

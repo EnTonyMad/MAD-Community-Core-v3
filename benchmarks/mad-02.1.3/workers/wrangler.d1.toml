@@ -1,0 +1,18 @@
+name = "mad213-d1-synthetic-p-s"
+main = "worker.mjs"
+compatibility_date = "2026-12-09"
+workers_dev = true
+
+[vars]
+MAD213_PROVIDER = "D1"
+MAD213_CLOUD_MEASUREMENT_ENABLED = "0"
+
+[[d1_databases]]
+binding = "BENCHMARK_DB"
+database_name = "REPLACE_WITH_NEW_ISOLATED_MAD213_PRIMARY"
+database_id = "REPLACE_WITH_NEW_ISOLATED_D1_ID"
+
+[[d1_databases]]
+binding = "BENCHMARK_RESTORE_DB"
+database_name = "REPLACE_WITH_NEW_ISOLATED_MAD213_RESTORE"
+database_id = "REPLACE_WITH_NEW_ISOLATED_RESTORE_D1_ID"

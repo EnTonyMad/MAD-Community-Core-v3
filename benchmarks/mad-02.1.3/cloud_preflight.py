@@ -3,8 +3,8 @@
 
 This module reads local JSON claims only. It has no provider SDK, network client,
 provisioning, or launch operation. Claims in that JSON are never promoted to
-verified account facts: no trusted evidence verifier or cloud adapter exists in
-this benchmark harness.
+verified account facts; it cannot clear the account/resource gate for the
+separately implemented but undeployed P/S Worker adapters.
 """
 from __future__ import annotations
 
@@ -236,14 +236,18 @@ def evaluate_preflight(payload: Any, *, now: datetime | None = None) -> dict[str
         _check_remaining(quota.get("remaining_per_candidate"), per_candidate, "remaining_candidate_quota", blockers)
         # Explicit bound values remain untrusted claims even if their arithmetic fits.
         blockers.add("provider_usage_bounds_unverified_and_uninstrumented")
+        if provider == "D1":
+            blockers.add("d1_worker_cpu_and_account_daily_usage_not_verified")
+        elif provider == "TURSO":
+            blockers.add("turso_live_row_and_network_metering_not_available_in_sdk_contract")
+        elif provider == "NEON":
+            blockers.add("neon_live_cu_and_network_metering_not_available_in_sdk_contract")
     else:
         per_series, per_day, per_candidate = {}, {}, {}
 
-    # No Workers+D1, Workers+Turso Cloud, or Workers+Neon cloud adapter or
-    # provider launch command exists in this revision. Never let input JSON
-    # enable a launch.
-    blockers.add("cloud_provider_adapters_not_implemented")
-    blockers.add("cloud_measurement_entrypoint_not_implemented")
+    # Adapters and a P/S entry point are being prepared. Input JSON alone cannot
+    # verify quotas/isolation or clear the live gate, so it cannot enable a launch.
+    blockers.add("cloud_measurement_gate_not_cleared_by_verified_evidence")
     blockers.add("trusted_evidence_verifier_not_implemented")
 
     budget_blocker_prefixes = (
@@ -276,10 +280,12 @@ def evaluate_preflight(payload: Any, *, now: datetime | None = None) -> dict[str
             "owner_evidence_required": ["provider_quota_evidence_unverifiable_without_account_access",
                                         "isolation_evidence_unverifiable_without_account_access",
                                         "session_expiry_claim_unverified"],
-            "technical_runner_blockers": ["cloud_provider_adapters_not_implemented",
-                                           "cloud_measurement_entrypoint_not_implemented",
+            "technical_runner_blockers": ["cloud_measurement_gate_not_cleared_by_verified_evidence",
                                            "trusted_evidence_verifier_not_implemented",
                                            "provider_usage_bounds_unverified_and_uninstrumented",
+                                           "d1_worker_cpu_and_account_daily_usage_not_verified",
+                                           "turso_live_row_and_network_metering_not_available_in_sdk_contract",
+                                           "neon_live_cu_and_network_metering_not_available_in_sdk_contract",
                                            "probe_setup_and_cleanup_duration_not_bounded_by_plan"],
         },
         "note": "Diagnostic only. Input fields are claims, never verified quota, isolation, session lifetime, or provider measurements.",

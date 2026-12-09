@@ -58,7 +58,7 @@ class CloudPreflightTests(unittest.TestCase):
         self.assertEqual(result["status"], "BLOCKED")
         self.assertFalse(result["input_claims_within_internal_caps"])
         self.assertIn("session_deadline_missing_or_invalid", result["blockers"])
-        self.assertIn("cloud_provider_adapters_not_implemented", result["blockers"])
+        self.assertIn("cloud_measurement_gate_not_cleared_by_verified_evidence", result["blockers"])
 
     def test_owner_declaration_and_fake_hash_are_not_verified_evidence(self):
         result = gate.evaluate_preflight(complete_claim(), now=NOW)
@@ -133,8 +133,7 @@ class CloudPreflightTests(unittest.TestCase):
                 self.assertEqual(result["provider_requests"], 0)
                 self.assertEqual(result["resources_created"], 0)
                 self.assertEqual(result["measurement_started"], False)
-                self.assertIn("cloud_provider_adapters_not_implemented", result["blockers"])
-                self.assertIn("cloud_measurement_entrypoint_not_implemented", result["blockers"])
+                self.assertIn("cloud_measurement_gate_not_cleared_by_verified_evidence", result["blockers"])
 
     def test_unknown_secret_like_fields_are_not_echoed(self):
         payload = complete_claim()
