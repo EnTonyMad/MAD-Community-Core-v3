@@ -33,8 +33,10 @@ D2/S local SQLite emulation is available through `d2_runner.py`. The D2/S manife
 
 ```sh
 python3 benchmarks/mad-02.1.3/d2_runner.py preflight --out /tmp/mad213-private
-python3 benchmarks/mad-02.1.3/d2_runner.py run --series-id D2-S-d1local-r1-<unique-id> --out /tmp/mad213-private
+python3 benchmarks/mad-02.1.3/d2_runner.py run --series-id D2-S-D1local-r2-<unique-id> --repetition 2 --out /tmp/mad213-private
 ```
+
+Use the same command form for repetition 3 with an ID beginning `D2-S-D1local-r3-`. The runner requires the repetition number explicitly and checks that it agrees with the unique series ID, generated and committed repetition manifest, checkpoint, CSV rows, and final summary. The r1 manifest remains unchanged; r1/r2/r3 manifests have identical workload parameters and command digests, differing only in the repetition index. Run repeats sequentially, with a fresh live resource gate for each; never join or resume a partial 1,200-second window.
 
 The P/S trace is fixed by seed `21011`, independent of series ID and runtime. It has 4,030 unique R commands, including 1,229 nested A classifications, 184 W, 256 U, and six scheduled synthetic poll attempts (F08×2, F18×2, F12×2). Each probe batch is 2 list, 2 card, 2 profile, 2 aggregate, 2 permission reads. Exactly 202 deterministically selected 5% p95 read packets carry 2× serialized payload. The runner records actual UTC and monotonic times, per-command input, payload marker/size, outcome, and measured adapter statement deltas; uninstrumented counters remain null. It checks completion inside the allotted window, exact class counts, errors, resource headroom, oracle state and rights. Cloud cold-path results remain INCONCLUSIVE.
 

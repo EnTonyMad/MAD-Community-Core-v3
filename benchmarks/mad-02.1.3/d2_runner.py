@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Protocol D2 local SQLite emulator runner. Synthetic-only; no network access."""
 from __future__ import annotations
-import argparse, csv, hashlib, heapq, importlib.util, json, os, platform, random, resource, sqlite3, sys, time, statistics, signal
+import argparse, csv, hashlib, heapq, importlib.util, json, os, platform, random, resource, sqlite3, sys, time, statistics, signal, re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -56,7 +56,15 @@ def retries_for_target(target):
 
 def preflight(out):
     """Functional semantics gate only; intentionally has no elapsed protocol window."""
-    _, conflict_event, manifest=h.build_d2_trace(); events,_,_=h.build_d2_trace()
+    events, conflict_event, manifest=h.build_d2_trace(1)
+    common_manifest={k:v for k,v in manifest.items() if k!='repetition'}
+    for repetition in (1,2,3):
+        _, _, generated=h.build_d2_trace(repetition)
+        path=HERE/f'evidence/d2-s-trace-manifest-r{repetition}.json'
+        if not path.is_file() or json.loads(path.read_bytes())!=generated:
+            raise RuntimeError(f'D2 repetition {repetition} manifest does not match deterministic generator')
+        if {k:v for k,v in generated.items() if k!='repetition'}!=common_manifest:
+            raise RuntimeError('D2 repetitions differ in required protocol parameters')
     if manifest['deliveries'] != {'unique':100,'duplicates':10,'conflicts':1,'additional_retries':10,'total':121}:
         raise RuntimeError('D2 manifest count gate failed')
     if len(events)!=100 or len(manifest['read_actions'])!=100 or len(manifest['permission_actions'])!=20:
@@ -91,12 +99,17 @@ def preflight(out):
             'authority':sorted(h.authority_rules().items())}
         assert h.canonical_bytes(a.metadata_state())==h.canonical_bytes(expected_meta)
     finally: a.close()
-    print(json.dumps({'status':'PREFLIGHT_PASS','manifest_counts':manifest['deliveries'],
+    print(json.dumps({'status':'PREFLIGHT_PASS','verified_repetitions':[1,2,3],
+      'common_protocol_parameters_sha256':h.sha(h.canonical_bytes(common_manifest)),
+      'manifest_counts':manifest['deliveries'],
       'unique_duplicate_conflict':'PASS','selected_retry_schedule':'PASS','planned_outage_retry_count':len(planned_fault_retry_offsets()),'oracle_state_and_quarantine':'PASS','authority_revoke_vector':'PASS',
       'isolated_copy_restore':'PASS','measurement_series':0,'fake_clock':False,'provider_requests':0},sort_keys=True))
 
 
-def run(series_id,out):
+def run(series_id,repetition,out):
+    if repetition not in (1,2,3): raise ValueError('D2 requires repetition 1, 2, or 3')
+    if not re.fullmatch(fr'D2-S-D1local-r{repetition}-[A-Za-z0-9][A-Za-z0-9-]*',series_id):
+        raise ValueError(f'series ID must encode the selected repetition: D2-S-D1local-r{repetition}-<unique-id>')
     out=Path(out).resolve()
     if Path('/workspace') in out.parents: raise RuntimeError('private raw must remain outside Git workspace')
     out.mkdir(parents=True,exist_ok=True)
@@ -104,8 +117,8 @@ def run(series_id,out):
     if not gate['pass']: raise RuntimeError('live resource gate failed; no D2 series started')
     if hasattr(os,'sched_setaffinity'): os.sched_setaffinity(0,set(sorted(os.sched_getaffinity(0))[:4]))
     resource.setrlimit(resource.RLIMIT_AS,(8*1024**3,8*1024**3))
-    events,conflict_event,manifest=h.build_d2_trace()
-    manifest_path=HERE/'evidence/d2-s-trace-manifest-r1.json'
+    events,conflict_event,manifest=h.build_d2_trace(repetition)
+    manifest_path=HERE/f'evidence/d2-s-trace-manifest-r{repetition}.json'
     manifest_bytes=manifest_path.read_bytes()
     if json.loads(manifest_bytes)!=manifest: raise RuntimeError('committed D2 manifest mismatch')
     manifest_sha=h.sha(manifest_bytes)
@@ -115,7 +128,7 @@ def run(series_id,out):
     raw.parent.mkdir(parents=True,exist_ok=True); cp.parent.mkdir(parents=True,exist_ok=True); summary.parent.mkdir(parents=True,exist_ok=True)
     work=out/f'runtime-d2-{series_id}'; work.mkdir(parents=True,exist_ok=True)
     adapter=h.SQLiteAdapter(str(work/'database.sqlite'))
-    columns=['baseline','seed','scenario','scale','series_id','runtime','phase','sequence','command_id','operation','input_key','input_sha256','planned_offset_s','actual_offset_s','start_utc','end_utc','start_monotonic_ns','end_monotonic_ns','latency_ns','outcome','expected_fault','result_sha256','statement_delta','provider_requests']
+    columns=['baseline','seed','scenario','scale','repetition','series_id','runtime','manifest_sha256','phase','sequence','command_id','operation','input_key','input_sha256','planned_offset_s','actual_offset_s','start_utc','end_utc','start_monotonic_ns','end_monotonic_ns','latency_ns','outcome','expected_fault','result_sha256','statement_delta','provider_requests']
     f=raw.open('w',newline='',encoding='utf-8'); writer=csv.DictWriter(f,fieldnames=columns); writer.writeheader(); f.flush()
     base=h.flattened_fixture(h.build_fixture('S')); oracle_events=events
     for role,grants in h.authority_rules().items(): adapter.set_authority(role,grants)
@@ -138,7 +151,7 @@ def run(series_id,out):
         return {'public':lambda:g['read_public'] and not g['read_internal'] and not g['write'],
           'internal':lambda:g['read_internal'] and not g['write'],'moderator':lambda:g['write']=='moderation_only',
           'technical':lambda:g['write']=='technical_only','revoked':lambda:not g['read_internal'] and not g['write'] and not g['active_session']}[role]()
-    state={'baseline':h.BASELINE,'seed':h.SEED,'scenario':'D2','scale':'S','series_id':series_id,'manifest_sha256':manifest_sha,
+    state={'baseline':h.BASELINE,'seed':h.SEED,'scenario':'D2','scale':'S','repetition':repetition,'series_id':series_id,'measurement_id':series_id,'manifest_sha256':manifest_sha,
       'trace_sha256':manifest['commands_sha256'],'runtime':adapter.label,'resource_gate':gate,'status':'PREPARED','provider_requests':0,
       'updated_utc':utc(),'updated_monotonic_ns':time.monotonic_ns()}; h.checkpoint(cp,state)
     def mark_interrupted(signum, frame):
@@ -149,7 +162,7 @@ def run(series_id,out):
     signal.signal(signal.SIGINT,mark_interrupted)
     # Raw row writer is shared by cold probes, warm-up, warm probe, and D2 window.
     def write_row(phase,seq,cid,op,key,input_value,planned,start_ns,startutc,offset,outcome,expected_fault,result,delta):
-        end_ns=time.monotonic_ns(); writer.writerow({'baseline':h.BASELINE,'seed':h.SEED,'scenario':'D2','scale':'S','series_id':series_id,'runtime':adapter.label,'phase':phase,
+        end_ns=time.monotonic_ns(); writer.writerow({'baseline':h.BASELINE,'seed':h.SEED,'scenario':'D2','scale':'S','repetition':repetition,'series_id':series_id,'runtime':adapter.label,'manifest_sha256':manifest_sha,'phase':phase,
           'sequence':seq,'command_id':cid,'operation':op,'input_key':key,'input_sha256':digest(input_value) if input_value is not None else '',
           'planned_offset_s':planned,'actual_offset_s':offset,'start_utc':startutc,'end_utc':utc(),'start_monotonic_ns':start_ns,'end_monotonic_ns':end_ns,
           'latency_ns':end_ns-start_ns,'outcome':outcome,'expected_fault':expected_fault,'result_sha256':digest(result) if result is not None else '',
@@ -287,10 +300,10 @@ def run(series_id,out):
             vals.sort(); n=len(vals); percentiles[op]={'n':n,'p50_ns':int(statistics.median(vals)),
               'p95_ns':vals[min(n-1,int(.95*n))] if n>=100 else None,
               'p99_ns':vals[min(n-1,int(.99*n))] if n>=100 else None}
-        result={'status':'SERIES_COMPLETE' if passed else 'INCONCLUSIVE','series_id':series_id,'runtime':adapter.label,'baseline':h.BASELINE,'seed':h.SEED,'scenario':'D2','scale':'S','repetition':1,
+        result={'status':'SERIES_COMPLETE' if passed else 'INCONCLUSIVE','series_id':series_id,'measurement_id':series_id,'runtime':adapter.label,'baseline':h.BASELINE,'seed':h.SEED,'scenario':'D2','scale':'S','repetition':repetition,
           'runner_commit':h.runner_commit(),'python':platform.python_version(),'sqlite_runtime':sqlite3.sqlite_version,'sqlite_module':sqlite3.version,'platform':platform.platform(),
           'manifest_sha256':manifest_sha,'trace_sha256':manifest['commands_sha256'],'raw_sha256':raw_sha,'raw_bytes':raw.stat().st_size,
-          'private_raw_evidence_id':raw.name,'reproduction_command':['python3','benchmarks/mad-02.1.3/d2_runner.py','run','--series-id',series_id,'--out',str(out)],
+          'private_raw_evidence_id':raw.name,'reproduction_command':['python3','benchmarks/mad-02.1.3/d2_runner.py','run','--series-id',series_id,'--repetition',str(repetition),'--out',str(out)],
           'warmup':warm_result,'D2_window':{'start_utc':d2_start_utc,'end_utc':utc(),'start_monotonic_ns':d2_start_ns,'actual_s':actual_duration,'planned_s':1200},
           'counts':counts,'latency_percentiles':percentiles,'expected_state_sha256':expected_state_sha,'actual_state_sha256':actual_sha,'restored_state_sha256':restored_sha,'metadata_match':metadata_ok,'authority_revoke_vector':authority_ok,
           'runtime_gate':gate,'resource_monitor_observations':resource_samples,'provider_requests':0,'cold_path_status':'INCONCLUSIVE; local SQLite does not confirm Worker/DB cold path','limitations':{'provider_metrics':'not measured','physical_statement_counts':None,'candidate_verdict':'INCONCLUSIVE until full required repeat matrix and provider evidence'},
@@ -309,8 +322,8 @@ def run(series_id,out):
 def main():
     p=argparse.ArgumentParser(); sub=p.add_subparsers(dest='command',required=True)
     a=sub.add_parser('preflight'); a.add_argument('--out',default='/tmp/mad213-private')
-    b=sub.add_parser('run'); b.add_argument('--series-id',required=True); b.add_argument('--out',default='/tmp/mad213-private')
+    b=sub.add_parser('run'); b.add_argument('--series-id',required=True); b.add_argument('--repetition',required=True,type=int,choices=(1,2,3)); b.add_argument('--out',default='/tmp/mad213-private')
     args=p.parse_args()
     if args.command=='preflight': preflight(args.out)
-    else: run(args.series_id,args.out)
+    else: run(args.series_id,args.repetition,args.out)
 if __name__=='__main__': main()

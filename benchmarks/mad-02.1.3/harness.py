@@ -195,8 +195,10 @@ def build_p_trace(repetition=1):
     return phases, polls, manifest
 
 
-def build_d2_trace():
-    """Deterministic D2 deliveries; retries are scheduled from each first actual attempt."""
+def build_d2_trace(repetition=1):
+    """Deterministic D2 deliveries; repetitions share protocol inputs and differ only by index."""
+    if repetition not in (1, 2, 3):
+        raise ValueError("protocol D2 requires repetition 1, 2, or 3")
     events = [{"id": f"d2-event-{i:03d}", "_collection": "d2-events", "kind": "synthetic-d2-event",
         "sequence": i, "payload": f"d2-payload-{SEED}-{i:03d}", "idempotency_key": f"d2-key-{i:03d}",
         "provenance": ["synthetic-d2-fixture"]} for i in range(100)]
@@ -215,7 +217,7 @@ def build_d2_trace():
         "command_ids": [f"d2-delivery-retry-{i:03d}-5s", f"d2-delivery-retry-{i:03d}-30s"]}
         for i in range(95, 100)]
     conflict_event = dict(events[0], payload=f"conflicting-payload-{SEED}-d2-event-000", conflict_version=2)
-    manifest = {"baseline": BASELINE, "seed": SEED, "scenario": "D2", "scale": "S", "repetition": 1,
+    manifest = {"baseline": BASELINE, "seed": SEED, "scenario": "D2", "scale": "S", "repetition": repetition,
         "duration_s": 1200, "events_sha256": sha(canonical_bytes(events)),
         "deliveries": {"unique": 100, "duplicates": 10, "conflicts": 1, "additional_retries": 10, "total": 121},
         "fault_window_s": {"start_inclusive": 300, "end_exclusive": 360, "mode": "local SQLite operation fault injector"},
