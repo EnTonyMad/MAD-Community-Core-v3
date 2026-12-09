@@ -783,11 +783,8 @@ def functional(outdir="/tmp/mad213-functional"):
 
 
 def checkpoint(path, state):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(state, sort_keys=True, indent=2) + "\n")
-    os.replace(tmp, path)
+    from continuity import atomic_json
+    atomic_json(path, state)
 
 
 def sync_provider_checkpoint(journal, adapter, status="IN_PROGRESS"):
@@ -1223,6 +1220,29 @@ def run_p(scale, adapter_name, series_id, outdir, repetition):
     if Path("/workspace") in outdir.parents:
         raise RuntimeError("raw measurements must remain outside Git workspace")
     outdir.mkdir(parents=True, exist_ok=True)
+    raw_path = outdir / "private" / f"{series_id}.csv"
+    checkpoint_path = outdir / "checkpoints" / f"{series_id}.json"
+    summary_path = outdir / "summaries" / f"{series_id}.json"
+    from continuity import reconcile_interrupted
+    # Reconcile a previous run for this exact ID before the reuse guard below;
+    # the same ID stays consumed and cannot be stitched or restarted.
+    if checkpoint_path.exists() and not summary_path.exists():
+        reconcile_interrupted(checkpoint_path, summary_path)
+    if raw_path.exists() or checkpoint_path.exists() or summary_path.exists():
+        raise RuntimeError("series ID already exists; use a new whole-series ID")
+    from continuity import ContinuityBlocked, require_runtime_lease
+    try:
+        require_runtime_lease(None, minimum_seconds=600 + 300 + 30)
+    except ContinuityBlocked as exc:
+        raise RuntimeError(f"continuity gate blocked before resource gate or measurement: {exc}") from exc
+    phases, polls, trace_manifest = build_p_trace(repetition)
+    manifest_name = "p-s-trace-manifest-r3-skew.json" if repetition == 3 else "p-s-trace-manifest.json"
+    manifest_path = Path(__file__).parent / "evidence" / manifest_name
+    manifest_bytes = manifest_path.read_bytes()
+    committed_manifest = json.loads(manifest_bytes)
+    if committed_manifest != trace_manifest:
+        raise RuntimeError("committed deterministic P/S trace manifest mismatch; no series started")
+    manifest_sha = sha(manifest_bytes)
     gate = resource_gate(outdir)
     print("LIVE_RESOURCE_GATE " + json.dumps(gate, sort_keys=True), flush=True)
     if not gate["pass"]: raise RuntimeError("live local resource gate failed; no series started")
@@ -1233,20 +1253,6 @@ def run_p(scale, adapter_name, series_id, outdir, repetition):
         resource.setrlimit(resource.RLIMIT_AS, (8*1024**3, 8*1024**3))
     except (ImportError, OSError, ValueError):
         raise RuntimeError("could not enforce 8 GiB runner limit; no series started")
-
-    phases, polls, trace_manifest = build_p_trace(repetition)
-    manifest_name = "p-s-trace-manifest-r3-skew.json" if repetition == 3 else "p-s-trace-manifest.json"
-    manifest_path = Path(__file__).parent / "evidence" / manifest_name
-    manifest_bytes = manifest_path.read_bytes()
-    committed_manifest = json.loads(manifest_bytes)
-    if committed_manifest != trace_manifest:
-        raise RuntimeError("committed deterministic P/S trace manifest mismatch; no series started")
-    manifest_sha = sha(manifest_bytes)
-    raw_path = outdir / "private" / f"{series_id}.csv"
-    checkpoint_path = outdir / "checkpoints" / f"{series_id}.json"
-    summary_path = outdir / "summaries" / f"{series_id}.json"
-    if raw_path.exists() or checkpoint_path.exists() or summary_path.exists():
-        raise RuntimeError("series ID already exists; use a new whole-series ID")
     workdir = outdir / f"runtime-{adapter_name}-{series_id}"
     rows = build_fixture("S")
     oracle = flattened_fixture(rows)
@@ -1300,7 +1306,8 @@ def run_p(scale, adapter_name, series_id, outdir, repetition):
                 "utc_recorded": datetime.now(timezone.utc).isoformat(), "measurement_series_completed": 0}
             journal.finish("INCONCLUSIVE")
             (outdir / "summaries").mkdir(exist_ok=True)
-            (outdir / "summaries" / f"{series_id}.json").write_text(json.dumps(result, indent=2, sort_keys=True)+"\n")
+            from continuity import atomic_json
+            atomic_json(outdir / "summaries" / f"{series_id}.json", result)
             print(json.dumps(result, sort_keys=True), flush=True)
             return result
 
@@ -1314,7 +1321,8 @@ def run_p(scale, adapter_name, series_id, outdir, repetition):
                 "measurement_series_completed": 0, "provider_requests": 0}
             journal.finish("INCONCLUSIVE")
             (outdir / "summaries").mkdir(exist_ok=True)
-            (outdir / "summaries" / f"{series_id}.json").write_text(json.dumps(result, indent=2, sort_keys=True)+"\n")
+            from continuity import atomic_json
+            atomic_json(outdir / "summaries" / f"{series_id}.json", result)
             print(json.dumps(result, sort_keys=True), flush=True)
             return result
 
@@ -1383,7 +1391,10 @@ def run_p(scale, adapter_name, series_id, outdir, repetition):
             "measurement_series_completed": int(counts_ok)}
         journal.finish("COMPLETE" if counts_ok else "INCONCLUSIVE")
         (outdir / "summaries").mkdir(exist_ok=True)
-        (outdir / "summaries" / f"{series_id}.json").write_text(json.dumps(result, indent=2, sort_keys=True)+"\n")
+        from continuity import atomic_json
+        result_path = outdir / "summaries" / f"{series_id}.json"
+        result_receipt = atomic_json(result_path, result)
+        atomic_json(str(result_path) + ".receipt.json", result_receipt)
         print(json.dumps(result, indent=2, sort_keys=True), flush=True)
         return result
     except KeyboardInterrupt:

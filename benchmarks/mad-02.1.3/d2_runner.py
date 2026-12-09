@@ -113,18 +113,24 @@ def run(series_id,repetition,out):
     out=Path(out).resolve()
     if Path('/workspace') in out.parents: raise RuntimeError('private raw must remain outside Git workspace')
     out.mkdir(parents=True,exist_ok=True)
-    gate=h.resource_gate(out); print('LIVE_RESOURCE_GATE '+json.dumps(gate,sort_keys=True),flush=True)
-    if not gate['pass']: raise RuntimeError('live resource gate failed; no D2 series started')
-    if hasattr(os,'sched_setaffinity'): os.sched_setaffinity(0,set(sorted(os.sched_getaffinity(0))[:4]))
-    resource.setrlimit(resource.RLIMIT_AS,(8*1024**3,8*1024**3))
+    raw=out/'private'/f'{series_id}.csv'; cp=out/'checkpoints'/f'{series_id}.json'; summary=out/'summaries'/f'{series_id}.json'
+    from continuity import ContinuityBlocked, reconcile_interrupted, require_runtime_lease
+    if cp.exists() and not summary.exists(): reconcile_interrupted(cp,summary)
+    for p in (raw,cp,summary):
+        if p.exists(): raise RuntimeError('series ID exists; use a new complete series ID')
+    try:
+        require_runtime_lease(None, minimum_seconds=600 + 1200)
+    except ContinuityBlocked as exc:
+        raise RuntimeError(f'continuity gate blocked before resource gate or measurement: {exc}') from exc
     events,conflict_event,manifest=h.build_d2_trace(repetition)
     manifest_path=HERE/f'evidence/d2-s-trace-manifest-r{repetition}.json'
     manifest_bytes=manifest_path.read_bytes()
     if json.loads(manifest_bytes)!=manifest: raise RuntimeError('committed D2 manifest mismatch')
     manifest_sha=h.sha(manifest_bytes)
-    raw=out/'private'/f'{series_id}.csv'; cp=out/'checkpoints'/f'{series_id}.json'; summary=out/'summaries'/f'{series_id}.json'
-    for p in (raw,cp,summary):
-        if p.exists(): raise RuntimeError('series ID exists; use a new complete series ID')
+    gate=h.resource_gate(out); print('LIVE_RESOURCE_GATE '+json.dumps(gate,sort_keys=True),flush=True)
+    if not gate['pass']: raise RuntimeError('live resource gate failed; no D2 series started')
+    if hasattr(os,'sched_setaffinity'): os.sched_setaffinity(0,set(sorted(os.sched_getaffinity(0))[:4]))
+    resource.setrlimit(resource.RLIMIT_AS,(8*1024**3,8*1024**3))
     raw.parent.mkdir(parents=True,exist_ok=True); cp.parent.mkdir(parents=True,exist_ok=True); summary.parent.mkdir(parents=True,exist_ok=True)
     work=out/f'runtime-d2-{series_id}'; work.mkdir(parents=True,exist_ok=True)
     adapter=h.SQLiteAdapter(str(work/'database.sqlite'))
@@ -309,7 +315,9 @@ def run(series_id,repetition,out):
           'runtime_gate':gate,'resource_monitor_observations':resource_samples,'provider_requests':0,'cold_path_status':'INCONCLUSIVE; local SQLite does not confirm Worker/DB cold path','limitations':{'provider_metrics':'not measured','physical_statement_counts':None,'candidate_verdict':'INCONCLUSIVE until full required repeat matrix and provider evidence'},
           'retry_outcomes':retry_completions}
         state.update({'status':result['status'],'result':result,'raw_sha256':raw_sha,'updated_utc':utc(),'updated_monotonic_ns':time.monotonic_ns()}); h.checkpoint(cp,state)
-        summary.write_text(json.dumps(result,indent=2,sort_keys=True)+'\n')
+        from continuity import atomic_json
+        summary_receipt=atomic_json(summary,result)
+        atomic_json(str(summary)+'.receipt.json',summary_receipt)
         try: print(json.dumps(result,indent=2,sort_keys=True),flush=True)
         except BrokenPipeError: pass  # evidence and checkpoint are durable before console output
         return result

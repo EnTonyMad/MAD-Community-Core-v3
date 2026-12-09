@@ -10,6 +10,21 @@ Isolated synthetic work on baseline `ca8959c112b356a60b83f644268b470789654e09`, 
 
 Provider measurement remains blocked by the account-level gate despite public Cloud preflight. The Workers cloud adapter source is present but no provider setup, deployment, request, or cloud measurement is permitted in this work.
 
+## Read-only telemetry and continuity gates
+
+`telemetry_gate.py` validates a provider snapshot against exact account/resource IDs, complete UTC window, observation time, counter set, and remaining reserve. It makes no network calls. No snapshot from caller-supplied JSON or app counters can open a live gate. Current source limits are recorded in `CONTRACTS`: Cloudflare Analytics GraphQL is explicitly not the billing source, and Workers analytics can lag in the latest minutes; D1 result metadata is per-query only and does not provide account-wide daily Workers CPU/request headroom; Turso's Platform API returns per-database interval totals (`rows_read`, `rows_written`, `storage_bytes`, `bytes_synced`) but documents no bounded update latency/observation timestamp; Neon consumption metrics return `compute_unit_seconds` and public network bytes for supported usage-based plans, update about every 15 minutes, and are unavailable on Free. These are suitable for later reconciliation, not stop-before-next-operation in this short benchmark. See official sources: [Cloudflare Analytics GraphQL](https://developers.cloudflare.com/analytics/graphql-api/), [Workers metrics and analytics](https://developers.cloudflare.com/workers/observability/metrics-and-analytics/), [D1 Worker API](https://developers.cloudflare.com/d1/worker-api/), [Turso database usage API](https://docs.turso.tech/api-reference/databases/usage), [Neon consumption metrics](https://neon.com/docs/guides/consumption-metrics), [Neon billing usage](https://neon.com/docs/introduction/monitor-usage).
+
+`continuity.py` provides atomic local writes with fsync and read-back byte/SHA receipt, and marks an abandoned PREPARED/IN_PROGRESS checkpoint INCONCLUSIVE without resuming it. P/S and D2 runners now require an authoritative runner lease before the live resource gate; this Cloud session has no trusted lease issuer/verifier, expiry bound, session-independent runner, or durable raw-evidence sink, so both refuse before measurement. Checkpoint heartbeats already record UTC/monotonic update time and current raw hash; summary receipt sidecars confirm only the local filesystem copy. They do not prove survival after the Cloud session ends. A subsequent attempt must use a fresh complete series ID and cannot stitch the old window.
+
+Reproducible local checks:
+
+```sh
+python3 -m unittest discover -s benchmarks/mad-02.1.3 -p 'test_telemetry_continuity.py' -v
+python3 -m py_compile benchmarks/mad-02.1.3/{continuity,telemetry_gate,harness,d2_runner}.py
+```
+
+The tests verify identity/window/freshness/reserve rejection, delayed-feed rejection, atomic byte/SHA read-back, interrupted checkpoint recovery, untrusted lease rejection, and that both runners stop before the live resource gate. They are not benchmark measurements. The real-window continuity check remains blocked until an independently supervised free runner and persistent owner-only destination are proven; local simulation cannot substitute for that evidence.
+
 ## Checks and recovery
 
 ### Offline cloud preflight diagnostic
