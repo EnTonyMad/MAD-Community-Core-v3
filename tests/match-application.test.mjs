@@ -27,10 +27,10 @@ test('list returns only explicit projection fields and card preserves unknown an
   const app = appFor(repository, { allowed: true, revision: 'access-r8' });
   assert.deepEqual(await app.list(allowedContext, { limit: 1 }), {
     status: 'ok',
-    items: [{ revision: 'match-r3', fields: { result: 'unknown', completeness: 'incomplete' } }],
+    items: [{ cardRef: 'match-ref-1', revision: 'match-r3', fields: { result: 'unknown', completeness: 'incomplete' } }],
     nextCursor: null,
   });
-  assert.deepEqual(await app.card(allowedContext, 'match-private-001'), {
+  assert.deepEqual(await app.card(allowedContext, await repository.referenceFor('match-private-001')), {
     status: 'found', revision: 'match-r3', fields: { result: 'unknown', completeness: 'incomplete' },
   });
   assert.equal(repository.calls.list, 1);
@@ -47,12 +47,12 @@ test('correct continuation uses opaque cursor and deterministic order in the sam
   const first = await app.list(allowedContext, { limit: 1 });
   assert.equal(first.status, 'ok');
   if (first.status !== 'ok') return;
-  assert.deepEqual(first.items, [{ revision: 'match-r1', fields: { result: 'win' } }]);
+  assert.deepEqual(first.items, [{ cardRef: 'match-ref-1', revision: 'match-r1', fields: { result: 'win' } }]);
   assert.equal(typeof first.nextCursor, 'string');
   const second = await app.list(allowedContext, { limit: 1, cursor: first.nextCursor });
   assert.equal(second.status, 'ok');
   if (second.status !== 'ok') return;
-  assert.deepEqual(second.items, [{ revision: 'match-r2', fields: { result: 'loss' } }]);
+  assert.deepEqual(second.items, [{ cardRef: 'match-ref-2', revision: 'match-r2', fields: { result: 'loss' } }]);
   assert.notEqual(second.nextCursor, first.nextCursor);
 });
 
@@ -74,17 +74,20 @@ test('access is rechecked after async list and card reads; changed grant or fiel
   const revokingRepository = {
     async list(input) { const result = await base.list(input); state.allowed = false; state.revision = 'access-r9'; return result; },
     async getById(id) { const result = await base.getById(id); state.allowed = false; state.revision = 'access-r9'; return result; },
+    referenceFor: id => base.referenceFor(id),
+    resolveReference: ref => base.resolveReference(ref),
   };
   const app = appFor(revokingRepository, state);
   assert.deepEqual(await app.list(allowedContext, { limit: 10 }), { status: 'restricted' });
   state.allowed = true;
   state.revision = 'access-r8';
-  assert.deepEqual(await app.card(allowedContext, 'match-private-existing'), { status: 'not-found' });
+  const hiddenRef = await base.referenceFor('match-private-existing');
+  assert.deepEqual(await app.card(allowedContext, hiddenRef), { status: 'not-found' });
   state.allowed = true;
   state.revision = 'access-r8';
-  assert.deepEqual(await app.card(allowedContext, 'match-private-absent'), { status: 'not-found' });
+  assert.deepEqual(await app.card(allowedContext, 'invalid-match-reference'), { status: 'not-found' });
   assert.equal(base.calls.list, 1);
-  assert.equal(base.calls.getById, 2);
+  assert.equal(base.calls.getById, 1);
 });
 
 test('incompatible field policy revision fails closed even when access remains allowed', async () => {
@@ -93,6 +96,8 @@ test('incompatible field policy revision fails closed even when access remains a
   const repo = {
     async list(input) { const result = await base.list(input); state.fields = ['result']; return result; },
     getById: id => base.getById(id),
+    referenceFor: id => base.referenceFor(id),
+    resolveReference: ref => base.resolveReference(ref),
   };
   const app = appFor(repo, state);
   assert.deepEqual(await app.list(allowedContext, { limit: 1 }), { status: 'restricted' });
@@ -104,19 +109,21 @@ test('card read fails closed when the authorization revision changes after retri
   const repo = {
     list: input => base.list(input),
     async getById(id) { const value = await base.getById(id); state.revision = 'access-r9'; return value; },
+    referenceFor: id => base.referenceFor(id),
+    resolveReference: ref => base.resolveReference(ref),
   };
   const app = appFor(repo, state);
-  assert.deepEqual(await app.card(allowedContext, 'match-private-a'), { status: 'not-found' });
+  assert.deepEqual(await app.card(allowedContext, await base.referenceFor('match-private-a')), { status: 'not-found' });
 });
 
 test('projection omits fields not authorized and strips all IDs, evidence, provenance, and repository extensions', async () => {
   const repository = new InMemoryMatchReadRepository([record('match-private-a', 'match-r1', 'win')]);
   const onlyResult = appFor(repository, { allowed: true, revision: 'access-r8' }, ['result']);
-  assert.deepEqual(await onlyResult.card(allowedContext, 'match-private-a'), {
+  assert.deepEqual(await onlyResult.card(allowedContext, await repository.referenceFor('match-private-a')), {
     status: 'found', revision: 'match-r1', fields: { result: 'win' },
   });
   const denied = appFor(repository, { allowed: false, revision: 'access-r8' });
-  assert.deepEqual(await denied.card(allowedContext, 'match-private-a'), { status: 'not-found' });
+  assert.deepEqual(await denied.card(allowedContext, await repository.referenceFor('match-private-a')), { status: 'not-found' });
   assert.deepEqual(await denied.list(allowedContext, { limit: 1 }), { status: 'restricted' });
 });
 
@@ -130,8 +137,8 @@ test('review conflict is not exposed as a user field while unknown remains expli
   assert.deepEqual(result, {
     status: 'ok',
     items: [
-      { revision: 'match-r9', fields: { completeness: 'incomplete' } },
-      { revision: 'match-r10', fields: { result: 'unknown', completeness: 'incomplete' } },
+      { cardRef: 'match-ref-1', revision: 'match-r9', fields: { completeness: 'incomplete' } },
+      { cardRef: 'match-ref-2', revision: 'match-r10', fields: { result: 'unknown', completeness: 'incomplete' } },
     ],
     nextCursor: null,
   });

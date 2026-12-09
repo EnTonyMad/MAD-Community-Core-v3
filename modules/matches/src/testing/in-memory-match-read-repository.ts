@@ -1,5 +1,5 @@
 /** Synthetic-only adapter for examples and repository-port contract tests. Not durable storage. */
-import type { CanonicalMatchReadRecord, MatchListCursor, MatchReadRepositoryPort, RepositoryMatchListPage } from '../application.ts';
+import type { CanonicalMatchReadRecord, MatchListCursor, MatchReadRepositoryPort, OpaqueMatchReference, RepositoryMatchListPage } from '../application.ts';
 
 type CursorPosition = { view: string; revision: string; nextIndex: number };
 
@@ -8,6 +8,8 @@ export class InMemoryMatchReadRepository implements MatchReadRepositoryPort {
   private records: readonly CanonicalMatchReadRecord[];
   private viewRevision: string;
   private readonly cursors = new Map<string, CursorPosition>();
+  private readonly references = new Map<string, string>();
+  private readonly referencesByMatchId = new Map<string, string>();
   private nextCursorId = 1;
 
   constructor(records: readonly CanonicalMatchReadRecord[], viewRevision = 'synthetic-view-r3') {
@@ -45,5 +47,19 @@ export class InMemoryMatchReadRepository implements MatchReadRepositoryPort {
   async getById(matchId: string): Promise<CanonicalMatchReadRecord | null> {
     this.calls.getById += 1;
     return this.records.find(record => record.matchId === matchId) ?? null;
+  }
+
+  async referenceFor(matchId: string): Promise<OpaqueMatchReference> {
+    let reference = this.referencesByMatchId.get(matchId);
+    if (!reference) {
+      reference = `match-ref-${this.referencesByMatchId.size + 1}`;
+      this.referencesByMatchId.set(matchId, reference);
+      this.references.set(reference, matchId);
+    }
+    return reference as OpaqueMatchReference;
+  }
+
+  async resolveReference(reference: OpaqueMatchReference): Promise<string | null> {
+    return this.references.get(reference) ?? null;
   }
 }
