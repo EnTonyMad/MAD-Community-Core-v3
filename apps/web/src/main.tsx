@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { mockMatchRepository, type MatchRecord } from "./mock-match-repository";
 import "./style.css";
@@ -22,17 +22,28 @@ function App() {
   const [state, setState] = useState<ViewState>("ready");
   const [openMatch, setOpenMatch] = useState<string | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const mobileNavToggleRef = useRef<HTMLButtonElement>(null);
   const [reload, setReload] = useState(0);
   const [matches, setMatches] = useState<MatchRecord[]>([]);
   const t = useMemo(() => copy[locale], [locale]);
   useEffect(() => { document.documentElement.lang = locale; }, [locale]);
   useEffect(() => { void mockMatchRepository.list().then(setMatches); }, []);
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setMobileNavOpen(false);
+      mobileNavToggleRef.current?.focus();
+    };
+    document.addEventListener("keydown", closeOnEscape);
+    return () => document.removeEventListener("keydown", closeOnEscape);
+  }, [mobileNavOpen]);
   const text = (key: TextKey) => t[key];
   const teamName = (name: string) => name === "Unknown" ? t.unknown : name;
   const retry = () => { setState("loading"); window.setTimeout(() => { setState("ready"); setReload((value) => value + 1); }, 550); };
 
   return <div className="app-shell">
-    <header className={`topbar ${mobileNavOpen ? "mobile-nav-open" : ""}`}><a className="brand" href="#matches" aria-label="M.A.D. — Democracy and Humiliation"><img className="brand-logo" src="/assets/mad-original-logo.png" alt="" /></a><button type="button" className="mobile-nav-toggle button" aria-expanded={mobileNavOpen} aria-controls="main-nav-list" aria-label={`${locale === "en" ? "Current section" : locale === "uk" ? "Поточний розділ" : "Текущий раздел"}: ${text("cs2")}. ${locale === "en" ? "Open sections" : locale === "uk" ? "Відкрити розділи" : "Открыть разделы"}`} onClick={() => setMobileNavOpen((open) => !open)}><span>{text("cs2")}</span><span className="mobile-menu-label">{locale === "en" ? "Sections" : locale === "uk" ? "Розділи" : "Разделы"}</span></button><nav id="main-nav-list" className="main-nav" aria-label={locale === "en" ? "Main navigation" : locale === "uk" ? "Основна навігація" : "Основная навигация"}>{([["home", "home"], ["roster", "roster"], ["cs2", "cs2"], ["achievements", "trophy"], ["history", "history"], ["calendar", "calendar"], ["assembly", "assembly"]] as const).map(([key, icon]) => <a key={key} className={`nav-button ${key === "cs2" ? "is-selected" : ""}`} href="#matches" aria-current={key === "cs2" ? "page" : undefined} onClick={() => setMobileNavOpen(false)}><span>{text(key)}</span></a>)}</nav><div className="locale-switch" aria-label="Language">{(["ru", "uk", "en"] as Locale[]).map((lang) => <button className={`locale-button ${locale === lang ? "is-selected" : ""}`} key={lang} onClick={() => setLocale(lang)} aria-pressed={locale === lang}>{lang.toUpperCase()}</button>)}</div></header>
+    <header className={`topbar ${mobileNavOpen ? "mobile-nav-open" : ""}`}><a className="brand" href="#matches" aria-label="M.A.D. — Democracy and Humiliation"><img className="brand-logo" src="/assets/mad-original-logo.png" alt="" /></a><button ref={mobileNavToggleRef} type="button" className="mobile-nav-toggle button" aria-expanded={mobileNavOpen} aria-controls="main-nav-list" aria-label={`${locale === "en" ? "Current section" : locale === "uk" ? "Поточний розділ" : "Текущий раздел"}: ${text("cs2")}. ${locale === "en" ? "Open sections" : locale === "uk" ? "Відкрити розділи" : "Открыть разделы"}`} onClick={() => setMobileNavOpen((open) => !open)}><span>{text("cs2")}</span><span className="mobile-menu-label">{locale === "en" ? "Sections" : locale === "uk" ? "Розділи" : "Разделы"}</span></button><nav id="main-nav-list" className="main-nav" aria-label={locale === "en" ? "Main navigation" : locale === "uk" ? "Основна навігація" : "Основная навигация"}>{([["home", "home"], ["roster", "roster"], ["cs2", "cs2"], ["achievements", "trophy"], ["history", "history"], ["calendar", "calendar"], ["assembly", "assembly"]] as const).map(([key, icon]) => <a key={key} className={`nav-button ${key === "cs2" ? "is-selected" : ""}`} href="#matches" aria-current={key === "cs2" ? "page" : undefined} onClick={() => setMobileNavOpen(false)}><span>{text(key)}</span></a>)}</nav><div className="locale-switch" aria-label="Language">{(["ru", "uk", "en"] as Locale[]).map((lang) => <button className={`locale-button ${locale === lang ? "is-selected" : ""}`} key={lang} onClick={() => setLocale(lang)} aria-pressed={locale === lang}>{lang.toUpperCase()}</button>)}</div></header>
     <div className="workspace">
       <aside className="side-rail"><div className="side-heading">{text("cs2")}</div><a className="side-link selected" href="#matches"><Icon name="matches" /><span>{locale === "en" ? "Matches" : locale === "uk" ? "Матчі" : "Матчи"}</span></a><a className="side-link" href="#matches"><span className="side-indent">{locale === "en" ? "Statistics" : locale === "uk" ? "Статистика" : "Статистика"}</span></a><div className="side-bottom"><span className="status-dot" />{text("group")}</div></aside>
       <main className="content" id="matches">
