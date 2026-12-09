@@ -111,7 +111,7 @@ Series `P-S-D1local-r2c-20261208T1954Z` verified the wake-up correction. Live re
 
 Manifest SHA `8e0f4a6c39c29997753e86823d391a0a33bfcbd3d36004d1ed5d24e932ad8b08`; trace SHA `a9038bcfb42a8c3fb479bb758ba3403289fd29c81cb81ab0f4665982148368ec`; raw SHA `1b80aa5e01e8fb60c04450a072d1456e1162863585bf2026ea5d396f9531de29`. The private Space Library upload confirmed 2,176,634 bytes and the same SHA. Safe summary: `evidence/p-s-d1local-r2c-summary.json`.
 
-The local D1-emulation P/S run has two complete uniform repetitions (r1/r2c, 2/2) and one complete required skew repetition (r3, 1/1). The old uniform r3 is retained as a factual **NON-PROTOCOL CONTROL**, not counted toward the protocol. D2/S now has two complete local repetitions (r1d/r2, 2/3); earlier r1/r1b/r1c attempts are INCONCLUSIVE and excluded, and r3 remains outstanding. The aggregate verdict remains **INCONCLUSIVE** because local SQLite emulation does not provide Worker/provider, cloud cold-path, quota, network, or other unavailable telemetry, and other required series/repeats remain outstanding. No overall benchmark PASS is claimed.
+The local D1-emulation P/S run has two complete uniform repetitions (r1/r2c, 2/2) and one complete required skew repetition (r3, 1/1). The old uniform r3 is retained as a factual **NON-PROTOCOL CONTROL**, not counted toward the protocol. D2/S now has three complete local repetitions (r1d/r2/r3, 3/3); earlier r1/r1b/r1c attempts are INCONCLUSIVE and excluded. The aggregate verdict remains **INCONCLUSIVE** because local SQLite emulation does not provide Worker/provider, cloud cold-path, quota, network, or other unavailable telemetry, and other required series/repeats remain outstanding. No overall benchmark PASS is claimed.
 
 ## D2/S repetition metadata correction
 
@@ -128,6 +128,16 @@ Preparation included 10 cold probes, a real 600.000143 s/120-operation warm-up (
 Expected canonical state, observed canonical state, and independently copied/restored state SHA-256 all match: `9972be3d79672fac06f3d793766d0f775f6c39d5cc9b1f7c984f05789e862a8c`. Metadata including one quarantined conflict and the authority/revocation vector passed. Nineteen periodic resource samples passed. Latency percentiles by operation: DELIVERY n=121 p50 3,555,223 ns / p95 7,225,886 ns / p99 43,294,141 ns; READ n=100 p50 230,983 ns / p95 1,191,065 ns / p99 3,214,763 ns; PERMISSION n=20 p50 168,075 ns / p95/p99 null because n<100. Physical statement counts remain uninstrumented/null.
 
 Manifest SHA-256 `1581026c9b6fd1308afe84f9b06d3789b6450320f5b2a004d85fa50e8c813255`; trace SHA-256 `46e0711387d9376c46c0ca6300eea4def8596e2a3c3d7705830e0bde52ff63a6`; raw CSV 191,220 bytes, SHA-256 `36f1b13f07edf4217ab1b60943da1b1d0861b8ef0180f5fd203acb164e72ba2b`. The raw file was uploaded to the existing owner-only Space Library; subsequent read-back verified exact size/SHA and the sharing snapshot showed no direct or inherited grants. Safe summary: `evidence/d2-s-d1local-r2-summary.json`.
+
+## D2/S repetition 3 completed locally
+
+Series `D2-S-D1local-r3-20261209T0133Z-ef20`, measurement ID identical, completed on the committed runner at `f64024c601c148ac1517a87a9571685fab824e6d`; scheduler `heap-dispatch-v1`; runtime `D1_LOCAL_EMULATION` (Python sqlite3, not a provider runtime); Python 3.12.14, SQLite 3.53.1 / module 2.6.0, Linux 6.18.64 x86_64/glibc 2.41. The fresh live gate passed: 3 effective CPUs, 8 GiB memory limit, 5,423,677,440 bytes free, 256 MiB reserve. No overlapping candidate series or provider requests occurred.
+
+Preparation included 10 cold probes, a real 600.000235 s/120-operation warm-up (`01:33:55.255218Z`–`01:43:55.255420Z`), and 10 warm probes. The continuous D2 window was 1,200.000147 s (`2026-12-09T01:43:55.260873Z`–`2026-12-09T02:03:55.354238Z`). Counts: 121 deliveries (100 unique, 10 duplicates, 1 conflict, 10 retries), 100 result reads, 20 permission checks, six expected simulated database failures, zero unexpected errors or mismatches. Retry deadlines and fault outcomes followed the unchanged plan.
+
+Expected canonical state, observed canonical state, and independently copied/restored state SHA-256 all match: `9972be3d79672fac06f3d793766d0f775f6c39d5cc9b1f7c984f05789e862a8c`. Metadata including one quarantined conflict and the authority/revocation vector passed. Nineteen periodic resource samples passed. Latency percentiles: DELIVERY n=121 p50 3,885,486 ns / p95 7,964,269 ns / p99 12,761,123 ns; READ n=100 p50 239,309 ns / p95 1,189,663 ns / p99 1,689,243 ns; PERMISSION n=20 p50 168,488 ns / p95/p99 null because n<100. Physical statement counts remain uninstrumented/null.
+
+Manifest SHA-256 `f554bd298d5f8aad5ccb81d424a065b9397edba19637567cf10caaf5dc179462`; trace SHA-256 `46e0711387d9376c46c0ca6300eea4def8596e2a3c3d7705830e0bde52ff63a6`; raw CSV 191,221 bytes, SHA-256 `c2ddc00fa90c4b9af36eb3e3d0698c325555b54de715528ee45f4ff21c87197a`. The raw file was uploaded to the existing owner-only Space Library; subsequent read-back verified exact size/SHA and the sharing snapshot showed no direct or inherited grants. Safe summary: `evidence/d2-s-d1local-r3-summary.json`.
 
 ## Measurement status and resume
 
