@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { InfoCell, InfoGrid } from "./info-cell";
 import "./style.css";
 
 type Locale = "ru" | "uk" | "en";
@@ -170,8 +171,8 @@ function App() {
   const text = (key: TextKey) => t[key];
   const outcomeText = (outcome: Outcome) => outcome === "unknown" ? t.noData : outcome === "win" ? t.win : outcome === "draw" ? t.draw : t.loss;
   const renderProjection = (projection: Projection | undefined) => {
-    if (projection?.composition?.status === "confirmed") return <div className="lineup-teams">{projection.composition.sides.map((side, index) => <div className="lineup-team" key={index}><span className="meta-label">{text("composition")} · {text("side")} {index + 1}</span><strong>{side.participantCount} {text("participants")}</strong></div>)}</div>;
-    if (projection?.composition?.status === "unknown") return <div className="lineup-teams"><div className="lineup-team"><span className="meta-label">{text("composition")}</span><strong>— <span className="sr-only">{text("noData")}</span></strong></div></div>;
+    if (projection?.composition?.status === "confirmed") return <InfoGrid columns={projection.composition.sides.length} className="composition-info-grid">{projection.composition.sides.map((side, index) => <InfoCell key={index} label={`${text("composition")} · ${text("side")} ${index + 1}`} value={<>{side.participantCount} {text("participants")}</>} numeric unknownLabel={text("noData")} />)}</InfoGrid>;
+    if (projection?.composition?.status === "unknown") return <InfoGrid columns={1} className="composition-info-grid"><InfoCell label={text("composition")} value="—" unknown unknownLabel={text("noData")} /></InfoGrid>;
     return null;
   };
 
@@ -191,8 +192,13 @@ function App() {
             const expandedItem = expanded === item.cardRef;
             const detail = details[item.cardRef];
             return <article className={`match-card ${expandedItem ? "expanded" : ""}`} key={item.cardRef}>
-              <div className="match-topline"><span className="match-index">{String(index + 1).padStart(2, "0")}</span>{item.completeness && <span className={`match-status ${item.completeness === "complete" ? "confirmed" : "partial"}`}>{item.completeness === "complete" ? text("complete") : text("partial")}</span>}</div>
-              <div className="match-main"><div className="team-names"><strong>{text("match")} {String(index + 1).padStart(2, "0")}</strong>{item.map?.status === "confirmed" && <span className="map-label">{text("map")}: {item.map.name}</span>}{item.map?.status === "unknown" && <span className="map-label">{text("map")}: — <span className="sr-only">{text("noData")}</span></span>}</div>{item.result !== undefined && <div className={`score-block ${item.result === "unknown" ? "unknown" : "known"}`}><span className="score-label">{text("result")}</span><strong aria-label={item.result === "unknown" ? text("noData") : outcomeText(item.result)}>{item.result === "unknown" ? <>— <span className="sr-only">{text("noData")}</span></> : outcomeText(item.result)}</strong></div>}{item.completeness !== undefined && <div className="match-meta"><span className="meta-label">{text("completeness")}</span><strong>{item.completeness === "complete" ? text("complete") : text("partial")}</strong></div>}</div>
+              <div className="match-topline"><span className="match-index">{String(index + 1).padStart(2, "0")}</span></div>
+              <div className="match-main"><strong className="match-title">{text("match")} {String(index + 1).padStart(2, "0")}</strong>{[item.map, item.result, item.completeness].some(value => value !== undefined) && <InfoGrid columns={[item.map, item.result, item.completeness].filter(value => value !== undefined).length} className="match-info-grid">
+                {item.map?.status === "confirmed" && <InfoCell label={text("map")} value={item.map.name} unknownLabel={text("noData")} />}
+                {item.map?.status === "unknown" && <InfoCell label={text("map")} value="—" unknown unknownLabel={text("noData")} />}
+                {item.result !== undefined && <InfoCell label={text("result")} value={outcomeText(item.result)} unknown={item.result === "unknown"} unknownLabel={text("noData")} status={item.result === "win" ? "positive" : "neutral"} />}
+                {item.completeness !== undefined && <InfoCell label={text("completeness")} value={item.completeness === "complete" ? text("complete") : text("partial")} status={item.completeness === "complete" ? "positive" : "partial"} compact unknownLabel={text("noData")} />}
+              </InfoGrid>}</div>
               <button className="button quiet details-button" onClick={() => toggleCard(item)} aria-expanded={expandedItem} aria-controls={`details-${index}`}><Icon name="roster" /><span>{expandedItem ? text("hide") : text("show")}</span></button>
               {expandedItem && <div className="lineup" id={`details-${index}`} aria-busy={detail?.status === "loading"}>{detail?.status === "loading" && <p role="status">{text("loading")}</p>}{detail?.status === "error" && <div className="state-inline" role="alert"><span>{text("error")}</span><button className="button quiet" onClick={() => void loadCard(item)}>{text("retry")}</button></div>}{detail?.status === "ready" && renderProjection(detail.value)}</div>}
             </article>;
