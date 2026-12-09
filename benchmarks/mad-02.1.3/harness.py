@@ -197,6 +197,42 @@ def build_p_trace(repetition=1):
     return phases, polls, manifest
 
 
+P_CLOUD_PREFLIGHT_MANIFEST_VERSION = 1
+
+
+def expected_p_cloud_preflight_manifest(repetition):
+    """Build versioned future-cloud metadata without rewriting historical traces."""
+    if repetition not in (1, 2, 3):
+        raise ValueError("P cloud preflight manifest requires repetition 1, 2, or 3")
+    source_name = "p-s-trace-manifest-r3-skew.json" if repetition == 3 else "p-s-trace-manifest.json"
+    source_bytes = (Path(__file__).parent / "evidence" / source_name).read_bytes()
+    _, _, trace_manifest = build_p_trace(repetition)
+    return {
+        "format": "MAD-02.1.3-P-S-cloud-preflight-manifest",
+        "manifest_version": P_CLOUD_PREFLIGHT_MANIFEST_VERSION,
+        "baseline": BASELINE,
+        "scenario": "P",
+        "scale": "S",
+        "repetition": repetition,
+        "source_historical_manifest": source_name,
+        "source_historical_manifest_sha256": sha(source_bytes),
+        "trace_manifest": trace_manifest,
+    }
+
+
+def verify_p_cloud_preflight_manifest(repetition, path=None):
+    """Strictly compare the dedicated cloud manifest to deterministic rules."""
+    path = Path(path) if path else (Path(__file__).parent / "evidence" /
+        f"p-s-cloud-preflight-manifest-v{P_CLOUD_PREFLIGHT_MANIFEST_VERSION}-r{repetition}.json")
+    raw = path.read_bytes()
+    actual = json.loads(raw)
+    expected = expected_p_cloud_preflight_manifest(repetition)
+    if actual != expected:
+        raise RuntimeError("versioned P/S cloud preflight manifest mismatch; no series started")
+    phases, polls, trace_manifest = build_p_trace(repetition)
+    return phases, polls, trace_manifest, raw
+
+
 def build_d2_trace(repetition=1):
     """Deterministic D2 deliveries; repetitions share protocol inputs and differ only by index."""
     if repetition not in (1, 2, 3):
@@ -1235,13 +1271,16 @@ def run_p(scale, adapter_name, series_id, outdir, repetition):
         require_runtime_lease(None, minimum_seconds=600 + 300 + 30)
     except ContinuityBlocked as exc:
         raise RuntimeError(f"continuity gate blocked before resource gate or measurement: {exc}") from exc
-    phases, polls, trace_manifest = build_p_trace(repetition)
-    manifest_name = "p-s-trace-manifest-r3-skew.json" if repetition == 3 else "p-s-trace-manifest.json"
-    manifest_path = Path(__file__).parent / "evidence" / manifest_name
-    manifest_bytes = manifest_path.read_bytes()
-    committed_manifest = json.loads(manifest_bytes)
-    if committed_manifest != trace_manifest:
-        raise RuntimeError("committed deterministic P/S trace manifest mismatch; no series started")
+    if adapter_name in WorkersHttpAdapter.PROVIDER_ENV:
+        phases, polls, trace_manifest, manifest_bytes = verify_p_cloud_preflight_manifest(repetition)
+    else:
+        phases, polls, trace_manifest = build_p_trace(repetition)
+        manifest_name = "p-s-trace-manifest-r3-skew.json" if repetition == 3 else "p-s-trace-manifest.json"
+        manifest_path = Path(__file__).parent / "evidence" / manifest_name
+        manifest_bytes = manifest_path.read_bytes()
+        committed_manifest = json.loads(manifest_bytes)
+        if committed_manifest != trace_manifest:
+            raise RuntimeError("committed deterministic P/S trace manifest mismatch; no series started")
     manifest_sha = sha(manifest_bytes)
     gate = resource_gate(outdir)
     print("LIVE_RESOURCE_GATE " + json.dumps(gate, sort_keys=True), flush=True)

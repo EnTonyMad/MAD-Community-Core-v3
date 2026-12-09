@@ -11,6 +11,41 @@ import d2_runner
 
 
 class TelemetryGateTests(unittest.TestCase):
+    def test_versioned_cloud_preflight_manifests_cover_uniform_and_skew(self):
+        evidence = Path(harness.__file__).parent / "evidence"
+        historical = {name: (evidence / name).read_bytes() for name in (
+            "p-s-trace-manifest.json", "p-s-trace-manifest-r3-skew.json")}
+        for repetition, expected_profile in ((1, "uniform"), (2, "uniform"), (3, "skew-80pct-20pct-objects")):
+            phases, polls, trace, raw = harness.verify_p_cloud_preflight_manifest(repetition)
+            self.assertTrue(phases["10x"] and phases["30x"] and len(polls) == 6)
+            wrapper = json.loads(raw)
+            self.assertEqual(wrapper["manifest_version"], 1)
+            self.assertEqual(wrapper["repetition"], repetition)
+            self.assertEqual(wrapper["trace_manifest"], trace)
+            self.assertEqual(trace["read_profile"]["profile"], expected_profile)
+            self.assertEqual(wrapper["source_historical_manifest_sha256"],
+                hashlib.sha256((evidence / wrapper["source_historical_manifest"]).read_bytes()).hexdigest())
+        self.assertEqual(historical, {name: (evidence / name).read_bytes() for name in historical})
+
+    def test_versioned_cloud_preflight_rejects_wrong_repetition_or_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "wrong.json"
+            original = json.loads(harness.verify_p_cloud_preflight_manifest(1)[3])
+            original["repetition"] = 2
+            path.write_text(json.dumps(original))
+            with self.assertRaisesRegex(RuntimeError, "manifest mismatch"):
+                harness.verify_p_cloud_preflight_manifest(1, path)
+            original = json.loads(harness.verify_p_cloud_preflight_manifest(2)[3])
+            del original["trace_manifest"]["read_profile"]
+            path.write_text(json.dumps(original))
+            with self.assertRaisesRegex(RuntimeError, "manifest mismatch"):
+                harness.verify_p_cloud_preflight_manifest(2, path)
+            original = json.loads(harness.verify_p_cloud_preflight_manifest(3)[3])
+            original["trace_manifest"]["read_profile"]["profile"] = "uniform"
+            path.write_text(json.dumps(original))
+            with self.assertRaisesRegex(RuntimeError, "manifest mismatch"):
+                harness.verify_p_cloud_preflight_manifest(3, path)
+
     def test_account_resource_window_must_match_and_be_complete(self):
         snap = {"account_id": "acct-synthetic", "resource_ids": ["db-primary", "db-restore"],
                 "window_start_utc": "2026-12-09T10:00:00Z", "window_end_utc": "2026-12-09T10:01:00Z",
