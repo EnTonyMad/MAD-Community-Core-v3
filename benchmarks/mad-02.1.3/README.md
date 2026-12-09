@@ -82,3 +82,21 @@ The optional PostgreSQL adapter is `LOCAL_POSTGRES_17_NOT_NEON`. Before it loads
 Warm-up and P phases use real monotonic windows: 600 seconds warm-up, then 300 and 30 seconds. There are no fake clocks or joined windows. Raw CSV/checkpoints stay in the Cloud runner's private `/tmp/mad213-private`, not GitHub. No durable closed artifact store is attached to this session, so `/tmp` survival after environment replacement is not guaranteed. Commit only safe synthetic manifests and summary hashes. A new whole series must use a new ID; an interrupted window is INCONCLUSIVE.
 
 The baseline plan requires three complete repetitions per candidate: r1/r2 are uniform and r3 is 80% of reads on 20% of objects. The historical r3 raw file is preserved as a factual uniform control and is not a protocol repetition. Valid uniform P/S repetitions are r1 and corrected r2c (2/2 for the uniform profile); the skew r3 protocol repeat completed as `P-S-D1local-r3-skew-20261208T2030Z` (1/1). Two earlier r2 attempts remain separately marked INCONCLUSIVE; the due-deadline wake-up fix was included in r2c and the pending r3 harness. The aggregate candidate verdict remains INCONCLUSIVE because provider/cold-path telemetry is unavailable locally. The code stores the exact argv in each synthetic summary. See `REPORT.md` and the per-series evidence files under `evidence/`.
+
+## Accelerated Delivery Order · local implementation
+
+`screening.py` implements version `MAD-02.1.3-B-INFRA-SCREEN-v1`: the fixed sequence is L fixture load, accelerated synthetic day replay, P/concurrency, D2 dedupe/conflict/retry, D3 recompute, D4 recovery. Candidate screening is gated on all eight Stage A gates; the current CLI intentionally marks D1, Turso and Neon INCONCLUSIVE and contains no provider measurement entry point. Local SQLite and embedded libSQL are technical validation runtimes only. The six profiles per local runtime are not provider preselection results.
+
+The live local run command below supports hash-checked, series-level continuation. Complete series are reused only after private raw size/SHA read-back. Incomplete windows remain INCONCLUSIVE and can only be retried under a new attempt ID. Raw CSV output must be directed outside the repository; the committed evidence summary contains safe synthetic results and raw hashes, never raw rows. The `/tmp` destination is ephemeral and does not prove durable Library retention.
+
+```sh
+python3 benchmarks/mad-02.1.3/screening.py plan
+python3 benchmarks/mad-02.1.3/screening.py gates
+python3 benchmarks/mad-02.1.3/screening.py run-local \
+  --run-id screen-v1-<unique-id> \
+  --out /tmp/mad213-screening-v1-<unique-id> \
+  --summary-out benchmarks/mad-02.1.3/evidence/screening-v1-local-summary.json
+python3 -m unittest discover -s benchmarks/mad-02.1.3 -p 'test_screening.py' -v
+```
+
+The accelerated 24-hour profile is a 60-second synthetic replay; it is not a long-duration operational window. Full 24-hour N, 30-day autonomy, RPO/RTO acceptance, recovery witness, and FG-01–FG-07 remain required by the original protocol. No local profile earns provider, cloud-quota, network, physical-row, or cold-path evidence.

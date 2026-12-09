@@ -214,3 +214,44 @@ Manifest SHA-256 `f554bd298d5f8aad5ccb81d424a065b9397edba19637567cf10caaf5dc1794
 Full P/S duration is real 600 s warm-up plus 300 s 10× and 30 s 30× load, with both 10-probe batches. No accelerated clocks are used. The runner refuses a reused series ID; any interruption is INCONCLUSIVE and a later run starts a new complete ID.
 
 For r2/r3, use this same branch and local runtime, repetition numbers 2 and 3, and a new series ID per repeat. Run the live resource gate before each; never resume or stitch an interrupted window. Save each complete raw CSV to the same owner-only Space Library and verify the receipt SHA. Keep raw rows out of public GitHub. Local `/tmp` copies may disappear if the Cloud workspace changes; the verified Library copies remain available.
+
+## Accelerated Delivery Order · local screen v1
+
+**Applicability/version:** this additive procedure and harness version `MAD-02.1.3-B-INFRA-SCREEN-v1` apply only from this implementation checkpoint. Baseline is `ca8959c112b356a60b83f644268b470789654e09`. Historical protocol manifests, raw evidence, and completed P/S and D2/S series were not changed or rerun. The full 54-series-per-provider protocol, original windows, budgets, stop conditions, RPO/RTO, 30-day autonomy, recovery witness, and FG-01–FG-07 remain in force.
+
+### A–D implementation
+
+* Stage A has eight mandatory gates: zero cost/no paid fallback, compatibility, verified remaining quota/reserve, transactions, security/isolation, portability, autonomous operation, and independent backup/restore. Missing or unbounded evidence is INCONCLUSIVE; opinion is not evidence. The current machine and connected account state do not prove these gates for any provider.
+* The deterministic six-profile preliminary sequence is L SQL load, accelerated day replay, P concurrency, D2 dedupe/conflict/retries, D3 recompute, and D4 recovery. It runs serially. That yields 6/12/18 provider series only for 1/2/3 candidates whose complete Stage A gate passes. Current cloud plan has zero admitted candidates and zero provider measurement series.
+* The pure owner-review selector requires all gates, all six profile results and complete metrics. No evidence means `NO_RECOMMENDATION`; ties stay for owner review. A result cannot select a database or waive portability to the owner's own server.
+* Full acceptance proceeds only after owner review and independent provider admission. The original full matrix and real windows, complete telemetry, recovery witness, RPO ≤24 h, RTO ≤4 h, 30-day autonomy, independent backups and FG-01–FG-07 are not shortened.
+
+### Actual local run
+
+The runner command was `python3 benchmarks/mad-02.1.3/screening.py run-local --run-id screen-v1-20261209T1910Z-b71e --out /tmp/mad213-screening-v1-run-b71e --summary-out benchmarks/mad-02.1.3/evidence/screening-v1-local-summary.json`. The runner's live resource gate returned pass before the sequence and each series; the executed code path refuses before a series on a failed gate. The first implementation did not retain numeric gate snapshots, so this report does not claim those exact per-series resource quantities. The runner now saves private per-series gate receipts for future runs. No other local benchmark process overlapped. No provider call/resource, account operation, Worker deployment, or real workload occurred.
+
+Run interval from actual series UTC timestamps: `2026-12-09T19:07:34.606821Z` through `2026-12-09T19:15:06.427915Z`. Run/manifest ID: `screen-v1-20261209T1910Z-b71e`; plan SHA-256: `7ccf102ed553b0630d28ce2a99e1b8439bdd0c1cda9a356ef118ef5b4e4748a1`. The plan is exactly 12 logical profiles (2 local runtimes × 6 scenarios). There were 12/12 complete local-screen profiles and 12 `PASS_LOCAL_SCREEN` statuses; no provider PASS is implied. Fourteen main-run raw attempts are retained: the 12 successful profiles, one failed/inconclusive first day-replay attempt (`ValueError`, never stitched; corrected retry used a fresh `-attempt2` ID), and one extra successful `load_l` retry caused by a legacy checkpoint lacking the completion flag. That duplicate did not count as an extra logical profile. One earlier incomplete load attempt (`NameError`) is recorded separately and also retained. Resume now recognizes legacy completion only when operation count, raw byte count, and raw SHA read-back agree; it preserves every attempt and uses a new ID for an incomplete window.
+
+Runtime identities:
+
+* `D1_LOCAL_EMULATION`: Python 3.12.14 / SQLite 3.53.1; explicitly Python SQLite, not Workers or Cloudflare D1.
+* `LIBSQL_LOCAL_EMBEDDED_NOT_TURSO`: Node v24.22.3 / `@libsql/client` 0.15.15, local embedded file runtime, not Turso Cloud.
+
+Each full profile recorded UTC/monotonic operation timestamps and raw input/result hashes, counts, adapter statement deltas, process CPU time, sampled peak RSS, latency samples, local database bytes, canonical state and rights comparisons. The 60-second replay submitted 9,108 operations (7,440 reads including 2,270 nested aggregate classifications, 341 writes, 473 updates, plus 854 separately counted background attempts) and completed inside its 60.25-second gate. It represents a synthetic 24-hour schedule compressed to 60 wall-clock seconds and is not continuity or long-duration evidence. P submitted the fixed trace plus six scheduled local mock polls. D2 delivered the fixed 121-event composition; D3 ran 950 operations; D4 copied/restored an isolated local file and replayed 20 synthetic events. State/rights checks passed for each complete local profile.
+
+Adapter statement amplification was instrumented; physical rows read/written, provider quota units, network bytes and provider cold metrics remain null. Local restore RTO is only local runtime timing. Latency p95/p99 are null when sample count is below 100. No quota, storage billing, CPU Workers metric, long-duration result, or provider comparison was measured. Synthetic pass status is limited to the local harness/oracle behavior.
+
+The safe synthetic summary is [evidence/screening-v1-local-summary.json](evidence/screening-v1-local-summary.json), 90,836 bytes, SHA-256 `b9a55953e471d2bb49eeb63985a92e67f1664099358201870a3b9d71dfecb4c1`. The deterministic plan is [evidence/screening-v1-plan.json](evidence/screening-v1-plan.json), 2,684 bytes, canonical manifest SHA-256 `7ccf102ed553b0630d28ce2a99e1b8439bdd0c1cda9a356ef118ef5b4e4748a1`, file SHA-256 `5d238a9a784c52af6b32b277730ea44bc5cb622735c06b0ea74cee544c886f1a`. The summary includes all 15 raw CSV attempt hashes and sizes (14 main-run files plus one earlier incomplete attempt), totaling 14,326,275 bytes, and full safe per-series summary data. Raw CSV contents remain outside the repository in this session's ephemeral private `/tmp` workspace; that is not a durable Library receipt. The existing session does not expose a verified upload/read-back action for the established private Library, so durable preservation is unconfirmed. The workspace's `/tmp` lifetime is bounded by this execution environment and may end with its replacement; do not treat these raw copies as long-term preserved.
+
+The final runner file SHA-256 is `4c60a4841ab74a9064d1ba90419b7edb4ccdbc4cf6d785b58a9c37c6ca8f389a`. The runner did not persist its launch-time source hash; this was an uncommitted working-tree execution. The plan/trace identity and all raw hashes are fixed, but exact runner-source provenance at launch is not recoverable from the raw logs, so this local screen is not a provider-selection result or final acceptance evidence.
+
+### Reproduction and verification
+
+```sh
+python3 benchmarks/mad-02.1.3/screening.py plan
+python3 benchmarks/mad-02.1.3/screening.py gates
+PYTHONPATH=benchmarks/mad-02.1.3 python3 -m unittest discover -s benchmarks/mad-02.1.3 -p 'test_screening.py' -v
+python3 -m py_compile benchmarks/mad-02.1.3/screening.py
+```
+
+The plan/gate/selection/resume tests are functional checks only, not measurement runs. The only measurement runs in this checkpoint were the 12 complete local synthetic screening profiles above. The cloud gate remains closed for D1, Turso and Neon: exact account quota/reserve, account/resource isolation, timely authoritative telemetry, trusted session-independent uninterrupted runner, and durable private raw read-back are unproven. No provider requests were made.
