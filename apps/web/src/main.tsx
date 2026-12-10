@@ -251,10 +251,9 @@ function App() {
     if (item.score?.status === "unknown") cells.push(<InfoCell key="score" label={text("score")} value="—" unknown unknownLabel={text("noData")} numeric />);
     else if (item.score?.status === "confirmed") {
       const order = item.score.madSide === 1 ? [1, 0] as const : [0, 1] as const;
-      const scoreText = item.teams?.status === "confirmed"
-        ? `${item.teams.sides[order[0]].name ?? `${text("side")} ${order[0] + 1}`} ${item.score.sides[order[0]].score} : ${item.score.sides[order[1]].score} ${item.teams.sides[order[1]].name ?? `${text("side")} ${order[1] + 1}`}`
-        : `${text("side")} 1 ${item.score.sides[0].score} : ${item.score.sides[1].score} ${text("side")} 2`;
-      cells.push(<InfoCell key="score" label={text("score")} value={scoreText} unknownLabel={text("noData")} numeric />);
+      const firstSide = item.teams?.status === "confirmed" ? item.teams.sides[order[0]].name ?? `${text("side")} ${order[0] + 1}` : `${text("side")} ${order[0] + 1}`;
+      const secondSide = item.teams?.status === "confirmed" ? item.teams.sides[order[1]].name ?? `${text("side")} ${order[1] + 1}` : `${text("side")} ${order[1] + 1}`;
+      cells.push(<InfoCell key="score" label={`${text("score")} · ${firstSide} / ${secondSide}`} value={`${item.score.sides[order[0]].score} : ${item.score.sides[order[1]].score}`} unknownLabel={text("noData")} numeric />);
     }
     if (item.map?.status === "confirmed") cells.push(<InfoCell key="map" label={text("map")} value={item.map.name} unknownLabel={text("noData")} />);
     if (item.map?.status === "unknown") cells.push(<InfoCell key="map" label={text("map")} value="—" unknown unknownLabel={text("noData")} />);
