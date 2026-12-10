@@ -8,6 +8,7 @@ import {
   assessMatch,
   assessReceiptDelivery,
   associateSourceRecord,
+  aggregateMatchStatistics,
   processingKey,
   receiptKey,
   sourceRecordKey,
@@ -23,6 +24,36 @@ const participants = () => [
   ...Array.from({ length: 5 }, (_, i) => ({ identityStatus: 'confirmed', identityEvidenceRef: `id-o${i}`, personId: `o${i}`, teamId: 'opponents', teamAssignment: 'confirmed', teamEvidenceRef: `team-o${i}`, membershipAtMatch: 'not_member', membershipEvidenceRef: `membership-o${i}` })),
 ];
 const confirmed = value => ({ status: 'confirmed', value, evidenceRef: 'synthetic-evidence' });
+
+test('match statistics deduplicate canonical IDs and sum raw fractions before presentation rounding', () => {
+  const first = { canonicalMatchId: 'match-a', revision: 'r1', outcome: 'win', eligible: true, completeness: 'complete', statistics: { kills: 10, deaths: 5, assists: 4, damage: 1000, roundsPlayed: 10, headshotKills: 4, kast: { numerator: 8, denominator: 10, method: 'kast-v1' }, rating: { value: 1.2, method: 'rating-v1' }, accuracy: { numerator: 30, denominator: 50, method: 'sacc-v1' } } };
+  const second = { canonicalMatchId: 'match-b', revision: 'r1', outcome: 'draw', eligible: true, completeness: 'incomplete', statistics: { kills: 6, deaths: 3, assists: 2, damage: 500, roundsPlayed: 10, headshotKills: 3, kast: { numerator: 7, denominator: 10, method: 'kast-v1' }, rating: { value: 1.0, method: 'rating-v1' }, accuracy: { numerator: 40, denominator: 50, method: 'sacc-v1' } } };
+  const result = aggregateMatchStatistics([first, second, first]);
+  assert.equal(result.matches, 2);
+  assert.deepEqual([result.wins, result.draws, result.losses], [1, 1, 0]);
+  assert.equal(result.kills, 16);
+  assert.equal(result.deaths, 8);
+  assert.equal(result.plusMinus, 8);
+  assert.deepEqual(result.kd, { status: 'confirmed', numerator: 16, denominator: 8, coverage: 'incomplete' });
+  assert.deepEqual(result.adr, { status: 'confirmed', numerator: 1500, denominator: 20, coverage: 'incomplete' });
+  assert.deepEqual(result.headshotPercent, { status: 'confirmed', numerator: 700, denominator: 16, coverage: 'incomplete' });
+  assert.deepEqual(result.winPercent, { status: 'confirmed', numerator: 100, denominator: 2, coverage: 'incomplete' });
+  assert.deepEqual(result.kast, { status: 'confirmed', numerator: 15, denominator: 20, coverage: 'incomplete' });
+  assert.deepEqual(result.accuracy, { status: 'confirmed', numerator: 70, denominator: 100, coverage: 'incomplete' });
+  assert.deepEqual(result.rating, { status: 'unknown' });
+});
+
+test('unknown outcomes stay out of WIN% while zero denominators stay unknown and confirmed zero remains zero', () => {
+  const result = aggregateMatchStatistics([
+    { canonicalMatchId: 'match-unknown', revision: 'r1', outcome: 'unknown', eligible: true, completeness: 'complete', statistics: { kills: 0, deaths: 0, assists: 0, damage: 0, roundsPlayed: 0, headshotKills: 0 } },
+  ]);
+  assert.equal(result.matches, 1);
+  assert.deepEqual(result.winPercent, { status: 'unknown' });
+  assert.deepEqual(result.kd, { status: 'unknown' });
+  assert.deepEqual(result.adr, { status: 'unknown' });
+  assert.deepEqual(result.headshotPercent, { status: 'unknown' });
+  assert.equal(result.kills, 0);
+});
 
 test('membership distinguishes confirmed-open, closed and unknown bounds at exact half-open boundaries', () => {
   const start = instant('2026-04-10T18:00:00Z');

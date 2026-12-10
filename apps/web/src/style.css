@@ -111,6 +111,12 @@ h2 { margin: 0; font-size: 16px; line-height: 1.3; font-weight: 600; }
 .info-cell:has(.sr-only) .info-cell__value { color: #888b90; font-weight: 500; }
 .composition-info-grid { width: 100%; }
 .lineup { padding: 13px 16px 15px; border-top: 1px solid #49453f; background: #1a1c20; }
+.player-table-scroll { width: 100%; max-width: 100%; min-width: 0; overflow-x: auto; }
+.player-stats-table { width: 100%; min-width: 720px; border-collapse: collapse; color: #d7d8da; font-size: 11px; text-align: start; }
+.player-stats-table th, .player-stats-table td { padding: 7px 8px; border-bottom: 1px solid var(--line); text-align: start; vertical-align: top; white-space: nowrap; }
+.player-stats-table tbody th { font-weight: 600; white-space: normal; }
+.player-stats-table small { display: block; color: var(--muted); font-size: 10px; font-weight: 400; }
+.player-stats-table .button { margin-top: 5px; }
 .button { min-height: 36px; padding: 7px 12px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; color: #d6d7d9; font-size: 12px; font-weight: 500; line-height: 1.25; cursor: pointer; }
 .button:disabled { opacity: .55; cursor: not-allowed; }
 .button:active { background: linear-gradient(145deg,#34363a,#3b3d41 52%,#44464a); box-shadow: inset 0 2px 4px #0008,inset 1px 0 #0005,inset -1px 0 #0005,inset 0 -1px #ffffff0c; }

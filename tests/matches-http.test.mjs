@@ -127,6 +127,33 @@ test('map and nameless composition require their own explicit grants in list and
   } finally { await fixture.close(); }
 });
 
+test('new match fields are independently omitted when their exact field grant is absent', async () => {
+  const fixture = createSyntheticMatchesHttpHarness({ scenario: 'archive' });
+  const baseUrl = await fixture.start();
+  try {
+    fixture.setGrant({ fields: ['score'] });
+    const scoreOnly = await requestHttp(baseUrl, '/api/matches?limit=1');
+    assert.equal(scoreOnly.status, 200);
+    const scoreItem = scoreOnly.body.items[0];
+    assert.deepEqual(scoreItem.score, { status: 'confirmed', sides: [{ score: 13 }, { score: 9 }], madSide: 0 });
+    for (const field of ['matchDate', 'matchFormat', 'teams', 'participants', 'concession']) assert.equal(field in scoreItem, false);
+
+    fixture.setGrant({ fields: ['historicalPlayerNickname'] });
+    const nickOnly = await requestHttp(baseUrl, '/api/matches?limit=1');
+    const participants = nickOnly.body.items[0].participants;
+    assert.equal(participants[0].matchNickname, 'HistoricalNickA');
+    for (const field of ['currentMadNickname', 'organizationRole', 'profileRef', 'statistics']) assert.equal(field in participants[0], false);
+    assert.equal(participants[2].kind, 'external');
+    assert.equal(participants[2].profileRef, undefined);
+
+    fixture.setGrant({ fields: ['currentMadNickname'] });
+    const currentOnly = await requestHttp(baseUrl, '/api/matches?limit=1');
+    assert.equal(currentOnly.body.items[0].participants[0].currentMadNickname, 'CurrentNickA');
+    assert.equal('matchNickname' in currentOnly.body.items[0].participants[0], false);
+    assert.equal(currentOnly.body.items[0].participants[2].currentMadNickname, undefined);
+  } finally { await fixture.close(); }
+});
+
 test('localhost cursor continuation succeeds; malformed and stale cursors return safe explicit errors', async () => {
   const fixture = createSyntheticMatchesHttpHarness();
   const baseUrl = await fixture.start();
@@ -244,13 +271,27 @@ test('loopback archive demo exposes multiple cursor pages and varied synthetic o
     assert.equal(new Set(items.map(item => item.cardRef)).size, 5);
     assert.deepEqual(items.map(item => item.result), ['win', 'loss', 'draw', 'unknown', 'win']);
     assert.deepEqual(items.map(item => item.completeness), ['complete', 'incomplete', 'complete', 'incomplete', 'incomplete']);
+    assert.deepEqual(items[0].matchDate, { status: 'confirmed', precision: 'date-time', instant: '2026-12-01T18:30:00.000Z' });
+    assert.equal(items[0].matchFormat, 'CS2');
+    assert.deepEqual(items[0].score, { status: 'confirmed', sides: [{ score: 13 }, { score: 9 }], madSide: 0 });
+    assert.deepEqual(items[0].teams, { status: 'confirmed', sides: [{ name: 'Synthetic MAD' }, { name: 'Synthetic Opponents' }] });
+    assert.deepEqual(items[3].result, 'unknown');
+    assert.deepEqual(items[3].score, { status: 'unknown' });
+    assert.equal(items[3].concession, 'confirmed');
     assert.deepEqual(items[2].map, { status: 'unknown' });
     assert.deepEqual(items[4].map, { status: 'unknown' });
+    assert.equal(items[0].participants[0].kind, 'member');
+    assert.equal(items[0].participants[0].profileRef.startsWith('participant-'), true);
+    assert.equal(items[0].participants[2].kind, 'external');
+    assert.equal(items[0].participants[2].profileRef, undefined);
+    assert.equal(items[0].participants[2].currentMadNickname, undefined);
+    assert.equal(items[0].participants[2].statistics.kills, 4);
     const card = await requestHttp(baseUrl, `/api/matches/${encodeURIComponent(items[0].cardRef)}`);
     assert.equal(card.status, 200);
     assertNoStore(card);
     assert.deepEqual(card.body.map, { status: 'confirmed', name: 'Synthetic Map A' });
     assert.deepEqual(card.body.composition, { status: 'confirmed', sides: [{ participantCount: 5 }, { participantCount: 5 }] });
-    assert.equal(JSON.stringify(items).includes('canonical-match-private'), false);
+    const safeJson = JSON.stringify({ items, card: card.body });
+    for (const privateValue of ['canonical-match-private', 'person-private', 'team-private', 'evidence-private', 'payloadDigest', 'method']) assert.equal(safeJson.includes(privateValue), false, `HTTP projection leaked ${privateValue}`);
   } finally { await fixture.close(); }
 });

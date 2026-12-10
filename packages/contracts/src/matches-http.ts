@@ -11,12 +11,55 @@ export type MatchCompositionDto =
   | { status: "confirmed"; sides: readonly [MatchSideCompositionDto, MatchSideCompositionDto] }
   | { status: "unknown" };
 
+export type MatchDateDto =
+  | { status: "confirmed"; precision: "date-time"; instant: string }
+  | { status: "confirmed"; precision: "day"; day: string }
+  | { status: "confirmed"; precision: "month"; month: string }
+  | { status: "confirmed"; precision: "year"; year: number }
+  | { status: "unknown" };
+
+export type MetricRatioDto =
+  | { status: "confirmed"; numerator: number; denominator: number; coverage: "complete" | "incomplete" }
+  | { status: "unknown" };
+
+export type PlayerStatisticsDto = {
+  kills: number | null;
+  deaths: number | null;
+  assists: number | null;
+  damage: number | null;
+  roundsPlayed: number | null;
+  headshotKills: number | null;
+  plusMinus: number | null;
+  kast: MetricRatioDto;
+  rating: { status: "confirmed"; value: number; coverage: "complete" | "incomplete" } | { status: "unknown" };
+  accuracy: MetricRatioDto;
+};
+
+export type MatchParticipantDto = {
+  side: 0 | 1 | null;
+  kind: "member" | "external" | "unknown";
+  matchNickname?: string | null;
+  currentMadNickname?: string | null;
+  organizationRole?: string | null;
+  profileRef?: string;
+  statistics?: PlayerStatisticsDto;
+};
+
+export type MatchTeamsDto = { status: "confirmed"; sides: readonly [{ name: string | null }, { name: string | null }] } | { status: "unknown" };
+export type MatchScoreDto = { status: "confirmed"; sides: readonly [{ score: number }, { score: number }]; madSide?: 0 | 1 } | { status: "unknown" };
+
 /** All data fields are optional and absent when not granted by the trusted Access policy. */
 export type MatchProjectionDto = {
   result?: MatchResultDto;
   completeness?: MatchCompletenessDto;
   map?: MatchMapDto;
   composition?: MatchCompositionDto;
+  matchDate?: MatchDateDto;
+  matchFormat?: string;
+  teams?: MatchTeamsDto;
+  score?: MatchScoreDto;
+  concession?: "confirmed";
+  participants?: readonly MatchParticipantDto[];
 };
 
 export type MatchListItemDto = MatchProjectionDto & {

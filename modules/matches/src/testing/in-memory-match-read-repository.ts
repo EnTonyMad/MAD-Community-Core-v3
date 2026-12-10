@@ -1,5 +1,5 @@
 /** Synthetic-only adapter for examples and repository-port contract tests. Not durable storage. */
-import type { CanonicalMatchReadRecord, MatchListCursor, MatchReadRepositoryPort, OpaqueMatchReference, RepositoryMatchListPage } from '../application.ts';
+import type { CanonicalMatchReadRecord, MatchListCursor, MatchReadRepositoryPort, OpaqueMatchReference, OpaqueProfileReference, RepositoryMatchListPage } from '../application.ts';
 
 type CursorPosition = { view: string; revision: string; nextIndex: number };
 
@@ -11,6 +11,7 @@ export class InMemoryMatchReadRepository implements MatchReadRepositoryPort {
   private readonly references = new Map<string, string>();
   private readonly referencesByMatchId = new Map<string, string>();
   private nextCursorId = 1;
+  private readonly profileReferences = new Map<string, OpaqueProfileReference>();
 
   constructor(records: readonly CanonicalMatchReadRecord[], viewRevision = 'synthetic-view-r3') {
     this.records = records;
@@ -61,5 +62,14 @@ export class InMemoryMatchReadRepository implements MatchReadRepositoryPort {
 
   async resolveReference(reference: OpaqueMatchReference): Promise<string | null> {
     return this.references.get(reference) ?? null;
+  }
+
+  async profileReferenceFor(personId: string): Promise<OpaqueProfileReference> {
+    let reference = this.profileReferences.get(personId);
+    if (!reference) {
+      reference = `participant-${crypto.randomUUID()}` as OpaqueProfileReference;
+      this.profileReferences.set(personId, reference);
+    }
+    return reference;
   }
 }

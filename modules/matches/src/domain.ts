@@ -6,6 +6,167 @@ export type ReceiptKey = string & { readonly __receiptKey: unique symbol };
 export type ProcessingKey = string & { readonly __processingKey: unique symbol };
 export type PayloadDigest = `sha256:${string}`;
 
+/** Confirmed match-time fact. All full instants are normalized to UTC at the trusted ingest boundary. */
+export type MatchDateFact =
+  | { status: 'confirmed'; precision: 'date-time'; instant: string; evidenceRef: string }
+  | { status: 'confirmed'; precision: 'day'; day: string; evidenceRef: string }
+  | { status: 'confirmed'; precision: 'month'; month: string; evidenceRef: string }
+  | { status: 'confirmed'; precision: 'year'; year: number; evidenceRef: string }
+  | { status: 'unknown' }
+  | { status: 'conflicted' };
+
+/** Scores stay attached to the actual source sides; a MAD-side orientation is separate evidence. */
+export type MatchScoreFact =
+  | { status: 'confirmed'; sides: readonly [{ teamId: string; score: number }, { teamId: string; score: number }]; evidenceRef: string }
+  | { status: 'unknown' }
+  | { status: 'conflicted' };
+
+function kyivLocalMidnightUtc(year: number, month: number, day: number): string {
+  const desiredWallTime = Date.UTC(year, month - 1, day);
+  let guess = desiredWallTime;
+  const formatter = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Kyiv', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const values = Object.fromEntries(formatter.formatToParts(new Date(guess)).map(part => [part.type, part.value]));
+    const wall = Date.UTC(Number(values.year), Number(values.month) - 1, Number(values.day), Number(values.hour), Number(values.minute), Number(values.second));
+    const correction = desiredWallTime - wall;
+    if (!correction) break;
+    guess += correction;
+  }
+  return new Date(guess).toISOString();
+}
+
+/** Convert a half-open pair of Kyiv calendar dates into UTC instants. */
+export function kyivCalendarRangeBounds(fromDay: string, toDay: string): { from: string; to: string } | null {
+  const valid = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`)) && new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
+  if (!valid(fromDay) || !valid(toDay) || fromDay >= toDay) return null;
+  const parse = (value: string) => value.split('-').map(Number);
+  const [fromYear, fromMonth, fromDate] = parse(fromDay);
+  const [toYear, toMonth, toDate] = parse(toDay);
+  return { from: kyivLocalMidnightUtc(fromYear!, fromMonth!, fromDate!), to: kyivLocalMidnightUtc(toYear!, toMonth!, toDate!) };
+}
+
+/** Domain calendar interval; [from,to) follows Europe/Kyiv local midnight and historical DST. */
+export function kyivCalendarBounds(referenceInstant: string, period: 'current-month' | 'current-year'): { from: string; to: string } {
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Kyiv', year: 'numeric', month: '2-digit' }).formatToParts(new Date(referenceInstant));
+  const year = Number(parts.find(part => part.type === 'year')?.value);
+  const month = Number(parts.find(part => part.type === 'month')?.value);
+  if (period === 'current-year') return { from: kyivLocalMidnightUtc(year, 1, 1), to: kyivLocalMidnightUtc(year + 1, 1, 1) };
+  const nextYear = month === 12 ? year + 1 : year;
+  const nextMonth = month === 12 ? 1 : month + 1;
+  return { from: kyivLocalMidnightUtc(year, month, 1), to: kyivLocalMidnightUtc(nextYear, nextMonth, 1) };
+}
+
+export type MetricMeasure =
+  | { status: 'confirmed'; numerator: number; denominator: number; coverage: 'complete' | 'incomplete' }
+  | { status: 'unknown' };
+
+export type PlayerMatchStatistics = {
+  kills?: number;
+  deaths?: number;
+  assists?: number;
+  damage?: number;
+  roundsPlayed?: number;
+  headshotKills?: number;
+  kast?: { numerator: number; denominator: number; method: string };
+  rating?: { value: number; method: string };
+  accuracy?: { numerator: number; denominator: number; method: string };
+};
+
+export type StatisticMatchInput = {
+  canonicalMatchId: string;
+  revision: string;
+  outcome: 'win' | 'draw' | 'loss' | 'unknown' | 'conflicted';
+  eligible: boolean;
+  completeness: 'complete' | 'incomplete';
+  statistics: PlayerMatchStatistics;
+};
+
+export type MatchStatistics = {
+  matches: number;
+  wins: number;
+  draws: number;
+  losses: number;
+  kills: number | null;
+  deaths: number | null;
+  assists: number | null;
+  plusMinus: number | null;
+  kd: MetricMeasure;
+  adr: MetricMeasure;
+  headshotPercent: MetricMeasure;
+  winPercent: MetricMeasure;
+  kast: MetricMeasure;
+  rating: { status: 'confirmed'; value: number; method: string; coverage: 'complete' | 'incomplete' } | { status: 'unknown' };
+  accuracy: MetricMeasure;
+  completeness: 'complete' | 'incomplete';
+};
+
+const ratio = (numerator: number, denominator: number, incomplete: boolean): MetricMeasure =>
+  denominator > 0
+    ? { status: 'confirmed', numerator, denominator, coverage: incomplete ? 'incomplete' : 'complete' }
+    : { status: 'unknown' };
+
+/**
+ * Deterministic aggregation over canonical match facts. Replayed rows are deduplicated by canonical ID;
+ * callers replace a canonical revision before calling this function after an accepted correction.
+ */
+export function aggregateMatchStatistics(input: readonly StatisticMatchInput[]): MatchStatistics {
+  const byMatch = new Map<string, StatisticMatchInput>();
+  for (const item of input) if (!byMatch.has(item.canonicalMatchId)) byMatch.set(item.canonicalMatchId, item);
+  const eligible = [...byMatch.values()].filter(item => item.eligible);
+  const knownOutcomes = eligible.filter(item => ['win', 'draw', 'loss'].includes(item.outcome));
+  const wins = knownOutcomes.filter(item => item.outcome === 'win').length;
+  const draws = knownOutcomes.filter(item => item.outcome === 'draw').length;
+  const losses = knownOutcomes.filter(item => item.outcome === 'loss').length;
+  const sumKnown = (key: 'kills' | 'deaths' | 'assists') => {
+    const present = eligible.filter(item => Number.isSafeInteger(item.statistics[key]) && item.statistics[key]! >= 0);
+    return { value: present.length ? present.reduce((sum, item) => sum + item.statistics[key]!, 0) : null, incomplete: present.length !== eligible.length || eligible.some(item => item.completeness === 'incomplete') };
+  };
+  const kills = sumKnown('kills');
+  const deaths = sumKnown('deaths');
+  const assists = sumKnown('assists');
+  const pairs = (numeratorKey: 'kills' | 'headshotKills' | 'damage', denominatorKey: 'deaths' | 'kills' | 'roundsPlayed') => {
+    const rows = eligible.filter(item => Number.isFinite(item.statistics[numeratorKey]) && item.statistics[numeratorKey]! >= 0
+      && Number.isFinite(item.statistics[denominatorKey]) && item.statistics[denominatorKey]! >= 0);
+    return {
+      numerator: rows.reduce((sum, item) => sum + item.statistics[numeratorKey]!, 0),
+      denominator: rows.reduce((sum, item) => sum + item.statistics[denominatorKey]!, 0),
+      incomplete: rows.length !== eligible.length || rows.some(item => item.completeness === 'incomplete'),
+    };
+  };
+  const kd = pairs('kills', 'deaths');
+  const adr = pairs('damage', 'roundsPlayed');
+  const hs = pairs('headshotKills', 'kills');
+  const metricRows = (key: 'kast' | 'accuracy') => eligible.filter(item => item.statistics[key] !== undefined);
+  const combineMetric = (key: 'kast' | 'accuracy'): MetricMeasure => {
+    const rows = metricRows(key);
+    if (!rows.length) return { status: 'unknown' };
+    const method = rows[0]!.statistics[key]!.method;
+    if (rows.some(item => item.statistics[key]!.method !== method)) return { status: 'unknown' };
+    const numerator = rows.reduce((sum, item) => sum + item.statistics[key]!.numerator, 0);
+    const denominator = rows.reduce((sum, item) => sum + item.statistics[key]!.denominator, 0);
+    return ratio(numerator, denominator, rows.length !== eligible.length || rows.some(item => item.completeness === 'incomplete'));
+  };
+  const ratingRows = eligible.filter(item => item.statistics.rating !== undefined);
+  const ratingMethod = ratingRows[0]?.statistics.rating?.method;
+  // Rating aggregation is not defined by a ratio. Expose only a single eligible match value;
+  // multiple ratings remain unknown until a method-specific aggregation rule is approved.
+  const rating = ratingMethod && ratingRows.length === 1 && ratingRows.length === eligible.length
+    ? { status: 'confirmed' as const, value: ratingRows[0]!.statistics.rating!.value, method: ratingMethod, coverage: ratingRows[0]!.completeness === 'incomplete' ? 'incomplete' as const : 'complete' as const }
+    : { status: 'unknown' as const };
+  return {
+    matches: eligible.length, wins, draws, losses,
+    kills: kills.value, deaths: deaths.value, assists: assists.value,
+    plusMinus: kills.value !== null && deaths.value !== null ? kills.value - deaths.value : null,
+    kd: kills.value === null || deaths.value === null ? { status: 'unknown' } : ratio(kd.numerator, kd.denominator, kd.incomplete),
+    adr: ratio(adr.numerator, adr.denominator, adr.incomplete),
+    headshotPercent: (() => { const value = ratio(hs.numerator * 100, hs.denominator, hs.incomplete); return value; })(),
+    winPercent: ratio(wins * 100, knownOutcomes.length, knownOutcomes.length !== eligible.length || eligible.some(item => item.completeness === 'incomplete')),
+    kast: combineMetric('kast'), rating,
+    accuracy: combineMetric('accuracy'),
+    completeness: eligible.every(item => item.completeness === 'complete') ? 'complete' : 'incomplete',
+  };
+}
+
 export type SourceRecordIdentity = {
   sourceId: string;
   sourceRecordId: string;

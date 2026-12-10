@@ -2,7 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { MatchCardResponseDto, MatchListItemDto, MatchListResponseDto, MatchProjectionDto, MatchResultDto } from "../../../packages/contracts/src/index.js";
 import { InfoCell, InfoGrid } from "./info-cell";
-import { MatchComposition } from "./roster-profile";
+import { MatchComposition, MatchParticipantTable } from "./roster-profile";
+import { formatMatchDate } from "./match-date";
 import "./style.css";
 
 type Locale = "ru" | "uk" | "en";
@@ -14,10 +15,30 @@ type ListStatus = "loading" | "ready" | "empty" | "error" | "restricted" | "stal
 type DetailLoad = { status: "loading" | "error" | "ready"; value?: MatchCard };
 const isOpaqueProjectionContext = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 
+function isMetricRatio(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const metric = value as Record<string, unknown>;
+  return metric.status === "unknown" ? Object.keys(metric).length === 1
+    : metric.status === "confirmed" && typeof metric.numerator === "number" && metric.numerator >= 0 && typeof metric.denominator === "number" && metric.denominator > 0 && ["complete", "incomplete"].includes(String(metric.coverage)) && Object.keys(metric).length === 4;
+}
+
+function isPlayerStatistics(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const stats = value as Record<string, unknown>;
+  const keys = ["kills", "deaths", "assists", "damage", "roundsPlayed", "headshotKills", "plusMinus", "kast", "rating", "accuracy"];
+  if (Object.keys(stats).some(key => !keys.includes(key)) || keys.some(key => !(key in stats))) return false;
+  for (const key of keys.slice(0, 6)) if (stats[key] !== null && (typeof stats[key] !== "number" || !Number.isFinite(stats[key]) || Number(stats[key]) < 0)) return false;
+  if (stats.plusMinus !== null && (typeof stats.plusMinus !== "number" || !Number.isFinite(stats.plusMinus))) return false;
+  if (!isMetricRatio(stats.kast) || !isMetricRatio(stats.accuracy)) return false;
+  const rating = stats.rating as Record<string, unknown> | null;
+  return !!rating && (rating.status === "unknown" ? Object.keys(rating).length === 1 : rating.status === "confirmed" && typeof rating.value === "number" && Number.isFinite(rating.value) && ["complete", "incomplete"].includes(String(rating.coverage)) && Object.keys(rating).length === 3);
+}
+
 function isProjection(value: unknown): value is Projection {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const projection = value as Record<string, unknown>;
-  if (Object.keys(projection).some(key => !["cardRef", "revision", "projectionContext", "result", "completeness", "map", "composition"].includes(key))) return false;
+  const allowed = ["cardRef", "revision", "projectionContext", "result", "completeness", "map", "composition", "matchDate", "matchFormat", "teams", "score", "concession", "participants"];
+  if (Object.keys(projection).some(key => !allowed.includes(key))) return false;
   if (projection.result !== undefined && !["win", "draw", "loss", "unknown"].includes(String(projection.result))) return false;
   if (projection.completeness !== undefined && !["complete", "incomplete"].includes(String(projection.completeness))) return false;
   if (projection.map !== undefined) {
@@ -32,6 +53,44 @@ function isProjection(value: unknown): value is Projection {
     if (composition.status === "unknown") { if (Object.keys(composition).length !== 1) return false; }
     else if (composition.status !== "confirmed" || Object.keys(composition).length !== 2 || !Array.isArray(composition.sides) || composition.sides.length !== 2 || !composition.sides.every(side => !!side && typeof side === "object" && Object.keys(side).length === 1 && Number.isSafeInteger((side as Record<string, unknown>).participantCount) && Number((side as Record<string, unknown>).participantCount) >= 0)) return false;
   }
+  if (projection.matchDate !== undefined) {
+    const date = projection.matchDate as Record<string, unknown> | null;
+    if (!date) return false;
+    if (date.status === "unknown") { if (Object.keys(date).length !== 1) return false; }
+    else if (date.status !== "confirmed") return false;
+    else if (date.precision === "date-time") { if (Object.keys(date).length !== 3 || typeof date.instant !== "string" || !/^\d{4}-\d\d-\d\dT.*Z$/.test(date.instant) || !Number.isFinite(Date.parse(date.instant))) return false; }
+    else if (date.precision === "day") { if (Object.keys(date).length !== 3 || typeof date.day !== "string" || !/^\d{4}-\d\d-\d\d$/.test(date.day)) return false; }
+    else if (date.precision === "month") { if (Object.keys(date).length !== 3 || typeof date.month !== "string" || !/^\d{4}-\d\d$/.test(date.month)) return false; }
+    else if (date.precision === "year") { if (Object.keys(date).length !== 3 || !Number.isInteger(date.year) || Number(date.year) < 1) return false; }
+    else return false;
+  }
+  if (projection.matchFormat !== undefined && (typeof projection.matchFormat !== "string" || projection.matchFormat.length > 40)) return false;
+  if (projection.teams !== undefined) {
+    const teams = projection.teams as Record<string, unknown> | null;
+    if (!teams) return false;
+    if (teams.status === "unknown") { if (Object.keys(teams).length !== 1) return false; }
+    else if (teams.status !== "confirmed" || Object.keys(teams).length !== 2 || !Array.isArray(teams.sides) || teams.sides.length !== 2 || !teams.sides.every(side => !!side && typeof side === "object" && Object.keys(side).length === 1 && ((side as Record<string, unknown>).name === null || typeof (side as Record<string, unknown>).name === "string"))) return false;
+  }
+  if (projection.score !== undefined) {
+    const score = projection.score as Record<string, unknown> | null;
+    if (!score) return false;
+    if (score.status === "unknown") { if (Object.keys(score).length !== 1) return false; }
+    else if (score.status !== "confirmed" || Object.keys(score).some(key => !["status", "sides", "madSide"].includes(key)) || (score.madSide !== undefined && score.madSide !== 0 && score.madSide !== 1) || !Array.isArray(score.sides) || score.sides.length !== 2 || !score.sides.every(side => !!side && typeof side === "object" && Object.keys(side).length === 1 && Number.isSafeInteger((side as Record<string, unknown>).score) && Number((side as Record<string, unknown>).score) >= 0)) return false;
+  }
+  if (projection.concession !== undefined && projection.concession !== "confirmed") return false;
+  if (projection.participants !== undefined) {
+    if (!Array.isArray(projection.participants) || projection.participants.some(participant => {
+      if (!participant || typeof participant !== "object" || Array.isArray(participant)) return true;
+      const row = participant as Record<string, unknown>;
+      if (Object.keys(row).some(key => !["side", "kind", "matchNickname", "currentMadNickname", "organizationRole", "profileRef", "statistics"].includes(key))) return true;
+      if (!(row.side === null || row.side === 0 || row.side === 1) || !["member", "external", "unknown"].includes(String(row.kind))) return true;
+      if (row.matchNickname !== undefined && !(row.matchNickname === null || typeof row.matchNickname === "string")) return true;
+      if (row.currentMadNickname !== undefined && !(row.currentMadNickname === null || typeof row.currentMadNickname === "string")) return true;
+      if (row.organizationRole !== undefined && !(row.organizationRole === null || typeof row.organizationRole === "string")) return true;
+      if (row.profileRef !== undefined && (typeof row.profileRef !== "string" || row.profileRef.length > 128)) return true;
+      return row.statistics !== undefined && !isPlayerStatistics(row.statistics);
+    })) return false;
+  }
   return true;
 }
 
@@ -41,9 +100,9 @@ function isListItem(value: unknown): value is MatchListItem {
 }
 
 const copy = {
-  ru: { home: "Главная", roster: "Ростер", cs2: "CS2", achievements: "Достижения", history: "Хроника", calendar: "Календарь", assembly: "MAD Assembly", eyebrow: "CS2 / МАТЧИ", title: "Архив матчей", subtitle: "Архив матчей сообщества", mock: "Синтетическая демонстрация", all: "Список матчей", loading: "Загружаем матчи…", empty: "Матчей пока нет", emptyBody: "Доступные матчи появятся здесь.", error: "Не удалось загрузить матчи", retry: "Повторить", restricted: "Список недоступен", restrictedBody: "Не удалось подтвердить доступ к списку матчей.", stale: "Страница списка устарела. Обновите список.", staleNetwork: "Показаны ранее загруженные данные; они могут быть устаревшими.", next: "Следующая страница", refresh: "Обновить список", result: "Исход", completeness: "Полнота данных", complete: "Полные данные", partial: "Неполные данные", noData: "Нет данных", win: "Победа", draw: "Ничья", loss: "Поражение", match: "Матч", map: "Карта", composition: "Состав", side: "Сторона", participants: "участников", details: "Доступные сведения", show: "Открыть сведения", hide: "Свернуть сведения", noFields: "Нет доступных полей для показа.", group: "Комьюнити", line: "MAD Line", pageCount: (n: number) => `На странице: ${n}` },
-  uk: { home: "Головна", roster: "Ростер", cs2: "CS2", achievements: "Досягнення", history: "Хроніка", calendar: "Календар", assembly: "MAD Assembly", eyebrow: "CS2 / МАТЧІ", title: "Архів матчів", subtitle: "Архів матчів спільноти", mock: "Синтетична демонстрація", all: "Список матчів", loading: "Завантажуємо матчі…", empty: "Матчів поки немає", emptyBody: "Доступні матчі з’являться тут.", error: "Не вдалося завантажити матчі", retry: "Повторити", restricted: "Список недоступний", restrictedBody: "Не вдалося підтвердити доступ до списку матчів.", stale: "Сторінка списку застаріла. Оновіть список.", staleNetwork: "Показано раніше завантажені дані; вони можуть бути застарілими.", next: "Наступна сторінка", refresh: "Оновити список", result: "Результат", completeness: "Повнота даних", complete: "Повні дані", partial: "Неповні дані", noData: "Немає даних", win: "Перемога", draw: "Нічия", loss: "Поразка", match: "Матч", map: "Мапа", composition: "Склад", side: "Сторона", participants: "учасників", details: "Доступні відомості", show: "Відкрити відомості", hide: "Згорнути відомості", noFields: "Немає доступних полів для показу.", group: "Спільнота", line: "MAD Line", pageCount: (n: number) => `На сторінці: ${n}` },
-  en: { home: "Home", roster: "Roster", cs2: "CS2", achievements: "Achievements", history: "Chronicle", calendar: "Calendar", assembly: "MAD Assembly", eyebrow: "CS2 / MATCHES", title: "Match archive", subtitle: "Community match archive", mock: "Synthetic demo", all: "Match list", loading: "Loading matches…", empty: "No matches yet", emptyBody: "Available matches will appear here.", error: "Could not load matches", retry: "Try again", restricted: "List unavailable", restrictedBody: "Could not confirm access to the match list.", stale: "The list page is stale. Refresh the list.", staleNetwork: "Previously loaded data is shown and may be out of date.", next: "Next page", refresh: "Refresh list", result: "Outcome", completeness: "Data completeness", complete: "Complete data", partial: "Incomplete data", noData: "No data", win: "Win", draw: "Draw", loss: "Loss", match: "Match", map: "Map", composition: "Composition", side: "Side", participants: "participants", details: "Available information", show: "Open information", hide: "Hide information", noFields: "No fields are available to display.", group: "Community", line: "MAD Line", pageCount: (n: number) => `On this page: ${n}` },
+  ru: { home: "Главная", roster: "Ростер", cs2: "CS2", achievements: "Достижения", history: "Хроника", calendar: "Календарь", assembly: "MAD Assembly", eyebrow: "CS2 / МАТЧИ", title: "Архив матчей", subtitle: "Архив матчей сообщества", mock: "Синтетическая демонстрация", all: "Список матчей", loading: "Загружаем матчи…", empty: "Матчей пока нет", emptyBody: "Доступные матчи появятся здесь.", error: "Не удалось загрузить матчи", retry: "Повторить", restricted: "Список недоступен", restrictedBody: "Не удалось подтвердить доступ к списку матчей.", stale: "Страница списка устарела. Обновите список.", staleNetwork: "Показаны ранее загруженные данные; они могут быть устаревшими.", next: "Следующая страница", refresh: "Обновить список", result: "Исход", completeness: "Полнота данных", complete: "Полные данные", partial: "Неполные данные", noData: "Нет данных", win: "Победа", draw: "Ничья", loss: "Поражение", match: "Матч", map: "Карта", date: "Дата", format: "Формат", teams: "Команды", score: "Счёт", concession: "Капитуляция", participant: "Игрок", currentNickname: "Текущий ник MAD", role: "Роль", actions: "Действия", openProfile: "Открыть профиль", incompleteCoverage: "неполные", composition: "Состав", side: "Сторона", participants: "участников", details: "Доступные сведения", show: "Открыть сведения", hide: "Свернуть сведения", noFields: "Нет доступных полей для показа.", group: "Комьюнити", line: "MAD Line", pageCount: (n: number) => `На странице: ${n}` },
+  uk: { home: "Головна", roster: "Ростер", cs2: "CS2", achievements: "Досягнення", history: "Хроніка", calendar: "Календар", assembly: "MAD Assembly", eyebrow: "CS2 / МАТЧІ", title: "Архів матчів", subtitle: "Архів матчів спільноти", mock: "Синтетична демонстрація", all: "Список матчів", loading: "Завантажуємо матчі…", empty: "Матчів поки немає", emptyBody: "Доступні матчі з’являться тут.", error: "Не вдалося завантажити матчі", retry: "Повторити", restricted: "Список недоступний", restrictedBody: "Не вдалося підтвердити доступ до списку матчів.", stale: "Сторінка списку застаріла. Оновіть список.", staleNetwork: "Показано раніше завантажені дані; вони можуть бути застарілими.", next: "Наступна сторінка", refresh: "Оновити список", result: "Результат", completeness: "Повнота даних", complete: "Повні дані", partial: "Неповні дані", noData: "Немає даних", win: "Перемога", draw: "Нічия", loss: "Поразка", match: "Матч", map: "Мапа", date: "Дата", format: "Формат", teams: "Команди", score: "Рахунок", concession: "Капітуляція", participant: "Гравець", currentNickname: "Поточний нік MAD", role: "Роль", actions: "Дії", openProfile: "Відкрити профіль", incompleteCoverage: "неповні", composition: "Склад", side: "Сторона", participants: "учасників", details: "Доступні відомості", show: "Відкрити відомості", hide: "Згорнути відомості", noFields: "Немає доступних полів для показу.", group: "Спільнота", line: "MAD Line", pageCount: (n: number) => `На сторінці: ${n}` },
+  en: { home: "Home", roster: "Roster", cs2: "CS2", achievements: "Achievements", history: "Chronicle", calendar: "Calendar", assembly: "MAD Assembly", eyebrow: "CS2 / MATCHES", title: "Match archive", subtitle: "Community match archive", mock: "Synthetic demo", all: "Match list", loading: "Loading matches…", empty: "No matches yet", emptyBody: "Available matches will appear here.", error: "Could not load matches", retry: "Try again", restricted: "List unavailable", restrictedBody: "Could not confirm access to the match list.", stale: "The list page is stale. Refresh the list.", staleNetwork: "Previously loaded data is shown and may be out of date.", next: "Next page", refresh: "Refresh list", result: "Outcome", completeness: "Data completeness", complete: "Complete data", partial: "Incomplete data", noData: "No data", win: "Win", draw: "Draw", loss: "Loss", match: "Match", map: "Map", date: "Date", format: "Format", teams: "Teams", score: "Score", concession: "Concession", participant: "Player", currentNickname: "Current MAD nickname", role: "Role", actions: "Actions", openProfile: "Open profile", incompleteCoverage: "incomplete", composition: "Composition", side: "Side", participants: "participants", details: "Available information", show: "Open information", hide: "Hide information", noFields: "No fields are available to display.", group: "Community", line: "MAD Line", pageCount: (n: number) => `On this page: ${n}` },
 };
 type TextKey = Exclude<keyof typeof copy.ru, "pageCount">;
 
@@ -175,10 +234,34 @@ function App() {
 
   const text = (key: TextKey) => t[key];
   const outcomeText = (outcome: Outcome) => outcome === "unknown" ? t.noData : outcome === "win" ? t.win : outcome === "draw" ? t.draw : t.loss;
-  const renderProjection = (projection: Projection | undefined) => {
-    if (projection?.composition?.status === "confirmed") return <MatchComposition sides={projection.composition.sides} labels={{ composition: text("composition"), side: text("side"), participants: text("participants"), noData: text("noData") }} />;
-    if (projection?.composition?.status === "unknown") return <InfoGrid columns={1} className="composition-info-grid"><InfoCell label={text("composition")} value="—" unknown unknownLabel={text("noData")} /></InfoGrid>;
-    return null;
+  const renderProjection = (projection: Projection | undefined) => projection && <>
+    {projection.composition?.status === "confirmed" && <MatchComposition sides={projection.composition.sides} labels={{ composition: text("composition"), side: text("side"), participants: text("participants"), noData: text("noData") }} />}
+    {projection.composition?.status === "unknown" && <InfoGrid columns={1} className="composition-info-grid"><InfoCell label={text("composition")} value="—" unknown unknownLabel={text("noData")} /></InfoGrid>}
+    {projection.participants && <MatchParticipantTable participants={projection.participants} labels={{ participant: text("participant"), side: text("side"), currentNickname: text("currentNickname"), role: text("role"), noData: text("noData"), actions: text("actions"), openProfile: text("openProfile"), incomplete: text("incompleteCoverage") }} />}
+  </>;
+  const matchSummary = (item: MatchListItem) => {
+    const cells: React.ReactNode[] = [];
+    if (item.matchDate) cells.push(<InfoCell key="date" label={text("date")} value={item.matchDate.status === "unknown" ? "—" : formatMatchDate(item.matchDate, locale)} unknown={item.matchDate.status === "unknown"} unknownLabel={text("noData")} />);
+    if (item.matchFormat !== undefined) cells.push(<InfoCell key="format" label={text("format")} value={item.matchFormat} unknownLabel={text("noData")} />);
+    if (item.teams?.status === "unknown") cells.push(<InfoCell key="teams" label={text("teams")} value="—" unknown unknownLabel={text("noData")} />);
+    else if (item.teams?.status === "confirmed") {
+      const [left, right] = item.teams.sides;
+      cells.push(<InfoCell key="teams" label={text("teams")} value={`${left.name ?? `${text("side")} 1`} · ${right.name ?? `${text("side")} 2}`} `} unknownLabel={text("noData")} />);
+    }
+    if (item.score?.status === "unknown") cells.push(<InfoCell key="score" label={text("score")} value="—" unknown unknownLabel={text("noData")} numeric />);
+    else if (item.score?.status === "confirmed") {
+      const order = item.score.madSide === 1 ? [1, 0] as const : [0, 1] as const;
+      const scoreText = item.teams?.status === "confirmed"
+        ? `${item.teams.sides[order[0]].name ?? `${text("side")} ${order[0] + 1}`} ${item.score.sides[order[0]].score} : ${item.score.sides[order[1]].score} ${item.teams.sides[order[1]].name ?? `${text("side")} ${order[1] + 1}`}`
+        : `${text("side")} 1 ${item.score.sides[0].score} : ${item.score.sides[1].score} ${text("side")} 2`;
+      cells.push(<InfoCell key="score" label={text("score")} value={scoreText} unknownLabel={text("noData")} numeric />);
+    }
+    if (item.map?.status === "confirmed") cells.push(<InfoCell key="map" label={text("map")} value={item.map.name} unknownLabel={text("noData")} />);
+    if (item.map?.status === "unknown") cells.push(<InfoCell key="map" label={text("map")} value="—" unknown unknownLabel={text("noData")} />);
+    if (item.result !== undefined) cells.push(<InfoCell key="result" label={text("result")} value={outcomeText(item.result)} unknown={item.result === "unknown"} unknownLabel={text("noData")} status={item.result === "win" ? "positive" : "neutral"} />);
+    if (item.concession === "confirmed") cells.push(<InfoCell key="concession" label={text("result")} value={text("concession")} unknownLabel={text("noData")} status="partial" />);
+    if (item.completeness !== undefined) cells.push(<InfoCell key="completeness" label={text("completeness")} value={item.completeness === "complete" ? text("complete") : text("partial")} status={item.completeness === "complete" ? "positive" : "partial"} compact unknownLabel={text("noData")} />);
+    return cells;
   };
 
   return <div className="app-shell">
@@ -198,12 +281,7 @@ function App() {
             const detail = details[item.cardRef];
             return <article className={`match-card ${expandedItem ? "expanded" : ""}`} key={item.cardRef}>
               <div className="match-topline"><span className="match-index">{String(index + 1).padStart(2, "0")}</span></div>
-              <div className="match-main"><strong className="match-title">{text("match")} {String(index + 1).padStart(2, "0")}</strong>{[item.map, item.result, item.completeness].some(value => value !== undefined) && <InfoGrid columns={[item.map, item.result, item.completeness].filter(value => value !== undefined).length} className="match-info-grid">
-                {item.map?.status === "confirmed" && <InfoCell label={text("map")} value={item.map.name} unknownLabel={text("noData")} />}
-                {item.map?.status === "unknown" && <InfoCell label={text("map")} value="—" unknown unknownLabel={text("noData")} />}
-                {item.result !== undefined && <InfoCell label={text("result")} value={outcomeText(item.result)} unknown={item.result === "unknown"} unknownLabel={text("noData")} status={item.result === "win" ? "positive" : "neutral"} />}
-                {item.completeness !== undefined && <InfoCell label={text("completeness")} value={item.completeness === "complete" ? text("complete") : text("partial")} status={item.completeness === "complete" ? "positive" : "partial"} compact unknownLabel={text("noData")} />}
-              </InfoGrid>}</div>
+              <div className="match-main"><strong className="match-title">{text("match")} {String(index + 1).padStart(2, "0")}</strong>{matchSummary(item).length > 0 && <InfoGrid columns={matchSummary(item).length} className="match-info-grid">{matchSummary(item)}</InfoGrid>}</div>
               <button className="button quiet details-button" onClick={() => toggleCard(item)} aria-expanded={expandedItem} aria-controls={`details-${index}`}><Icon name="roster" /><span>{expandedItem ? text("hide") : text("show")}</span></button>
               {expandedItem && <div className="lineup" id={`details-${index}`} aria-busy={detail?.status === "loading"}>
                 {(detail?.status === "loading" || detail?.status === "error") && <div className="state-inline">

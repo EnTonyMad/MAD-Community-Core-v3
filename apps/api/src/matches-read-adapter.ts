@@ -33,6 +33,43 @@ function projectHttpFields(fields: MatchReadProjection): MatchProjectionDto {
       ? { status: 'confirmed', sides: [{ participantCount: first.participantCount }, { participantCount: second.participantCount }] }
       : { status: 'unknown' };
   }
+  const date = fields.matchDate;
+  if (date) {
+    if (date.status === 'unknown') output.matchDate = { status: 'unknown' };
+    else if (date.precision === 'date-time') output.matchDate = { status: 'confirmed', precision: 'date-time', instant: date.instant };
+    else if (date.precision === 'day') output.matchDate = { status: 'confirmed', precision: 'day', day: date.day };
+    else if (date.precision === 'month') output.matchDate = { status: 'confirmed', precision: 'month', month: date.month };
+    else output.matchDate = { status: 'confirmed', precision: 'year', year: date.year };
+  }
+  if (fields.matchFormat !== undefined) output.matchFormat = fields.matchFormat;
+  if (fields.teams?.status === 'unknown') output.teams = { status: 'unknown' };
+  else if (fields.teams?.status === 'confirmed' && fields.teams.sides.length === 2) {
+    output.teams = { status: 'confirmed', sides: [{ name: fields.teams.sides[0]!.name }, { name: fields.teams.sides[1]!.name }] };
+  }
+  if (fields.score?.status === 'unknown') output.score = { status: 'unknown' };
+  else if (fields.score?.status === 'confirmed' && fields.score.sides.length === 2) {
+    output.score = { status: 'confirmed', sides: [{ score: fields.score.sides[0]!.score }, { score: fields.score.sides[1]!.score }], ...(fields.score.madSide === 0 || fields.score.madSide === 1 ? { madSide: fields.score.madSide } : {}) };
+  }
+  if (fields.concession === 'confirmed') output.concession = 'confirmed';
+  if (fields.participants) output.participants = fields.participants.map(participant => {
+    const row: NonNullable<MatchProjectionDto['participants']>[number] = {
+      side: participant.side === 0 || participant.side === 1 ? participant.side : null,
+      kind: participant.kind,
+    };
+    if (participant.matchNickname !== undefined) row.matchNickname = participant.matchNickname;
+    if (participant.currentMadNickname !== undefined) row.currentMadNickname = participant.currentMadNickname;
+    if (participant.organizationRole !== undefined) row.organizationRole = participant.organizationRole;
+    if (participant.profileRef) row.profileRef = participant.profileRef;
+    if (participant.statistics) {
+      const stats = participant.statistics;
+      row.statistics = {
+        kills: stats.kills, deaths: stats.deaths, assists: stats.assists, damage: stats.damage,
+        roundsPlayed: stats.roundsPlayed, headshotKills: stats.headshotKills, plusMinus: stats.plusMinus,
+        kast: stats.kast, rating: stats.rating, accuracy: stats.accuracy,
+      };
+    }
+    return row;
+  });
   return output;
 }
 

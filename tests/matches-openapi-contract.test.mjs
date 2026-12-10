@@ -21,7 +21,7 @@ test('match read contract documents its unversioned wire path and versioned sche
 
 test('only approved optional projection fields and explicit unknown states are in the wire schema', () => {
   const projection = components.schemas.MatchProjectionFields;
-  assert.deepEqual(Object.keys(projection.properties).sort(), ['completeness', 'composition', 'map', 'result']);
+  assert.deepEqual(Object.keys(projection.properties).sort(), ['completeness', 'composition', 'concession', 'map', 'matchDate', 'matchFormat', 'participants', 'result', 'score', 'teams']);
   assert.equal(projection.required, undefined);
   assert.deepEqual(components.schemas.MatchResult.enum, ['win', 'draw', 'loss', 'unknown']);
   assert.deepEqual(components.schemas.MatchCompleteness.enum, ['complete', 'incomplete']);
@@ -40,7 +40,7 @@ test('only approved optional projection fields and explicit unknown states are i
 
   for (const name of ['MatchProjectionFields', 'MatchListItem', 'MatchListResponse', 'MatchCardResponse']) {
     const serialized = JSON.stringify(components.schemas[name]);
-    for (const unsupported of ['playedAt', 'score', 'teamName', 'displayName', 'steamId', 'statistics', 'evidenceRef', 'sourceRecordId']) assert.equal(serialized.includes(unsupported), false, `${name} must not disclose ${unsupported}`);
+    for (const unsupported of ['playedAt', 'personId', 'teamId', 'steamId', 'evidenceRef', 'sourceRecordId', 'payloadDigest', 'identityEvidenceRef', 'method']) assert.equal(serialized.includes(unsupported), false, `${name} must not disclose ${unsupported}`);
   }
 });
 

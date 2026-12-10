@@ -206,6 +206,141 @@ components:
             status:
               type: string
               const: unknown
+    MatchDate:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [status, precision, instant]
+          properties:
+            status: { type: string, const: confirmed }
+            precision: { type: string, const: date-time }
+            instant: { type: string, format: date-time, pattern: 'Z$' }
+        - type: object
+          additionalProperties: false
+          required: [status, precision, day]
+          properties:
+            status: { type: string, const: confirmed }
+            precision: { type: string, const: day }
+            day: { type: string, format: date }
+        - type: object
+          additionalProperties: false
+          required: [status, precision, month]
+          properties:
+            status: { type: string, const: confirmed }
+            precision: { type: string, const: month }
+            month: { type: string, pattern: '^\\d{4}-\\d{2}$' }
+        - type: object
+          additionalProperties: false
+          required: [status, precision, year]
+          properties:
+            status: { type: string, const: confirmed }
+            precision: { type: string, const: year }
+            year: { type: integer, minimum: 1 }
+        - type: object
+          additionalProperties: false
+          required: [status]
+          properties:
+            status: { type: string, const: unknown }
+    MetricRatio:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [status, numerator, denominator, coverage]
+          properties:
+            status: { type: string, const: confirmed }
+            numerator: { type: number, minimum: 0 }
+            denominator: { type: number, minimum: 1 }
+            coverage: { type: string, enum: [complete, incomplete] }
+        - type: object
+          additionalProperties: false
+          required: [status]
+          properties:
+            status: { type: string, const: unknown }
+    MatchTeamNames:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [status, sides]
+          properties:
+            status: { type: string, const: confirmed }
+            sides:
+              type: array
+              minItems: 2
+              maxItems: 2
+              items:
+                type: object
+                additionalProperties: false
+                required: [name]
+                properties:
+                  name: { type: [string, 'null'], maxLength: 80 }
+        - type: object
+          additionalProperties: false
+          required: [status]
+          properties:
+            status: { type: string, const: unknown }
+    MatchScore:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [status, sides]
+          properties:
+            status: { type: string, const: confirmed }
+            madSide: { type: integer, enum: [0, 1] }
+            sides:
+              type: array
+              minItems: 2
+              maxItems: 2
+              items:
+                type: object
+                additionalProperties: false
+                required: [score]
+                properties:
+                  score: { type: integer, minimum: 0 }
+        - type: object
+          additionalProperties: false
+          required: [status]
+          properties:
+            status: { type: string, const: unknown }
+    PlayerStatistics:
+      type: object
+      additionalProperties: false
+      required: [kills, deaths, assists, damage, roundsPlayed, headshotKills, plusMinus, kast, rating, accuracy]
+      properties:
+        kills: { type: [integer, 'null'], minimum: 0 }
+        deaths: { type: [integer, 'null'], minimum: 0 }
+        assists: { type: [integer, 'null'], minimum: 0 }
+        damage: { type: [number, 'null'], minimum: 0 }
+        roundsPlayed: { type: [integer, 'null'], minimum: 0 }
+        headshotKills: { type: [integer, 'null'], minimum: 0 }
+        plusMinus: { type: [integer, 'null'] }
+        kast: { $ref: '#/components/schemas/MetricRatio' }
+        rating:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [status, value, coverage]
+              properties:
+                status: { type: string, const: confirmed }
+                value: { type: number }
+                coverage: { type: string, enum: [complete, incomplete] }
+            - type: object
+              additionalProperties: false
+              required: [status]
+              properties:
+                status: { type: string, const: unknown }
+        accuracy: { $ref: '#/components/schemas/MetricRatio' }
+    MatchParticipant:
+      type: object
+      additionalProperties: false
+      required: [side, kind]
+      properties:
+        side: { type: [integer, 'null'], enum: [0, 1, null] }
+        kind: { type: string, enum: [member, external, unknown] }
+        matchNickname: { type: [string, 'null'], maxLength: 80 }
+        currentMadNickname: { type: [string, 'null'], maxLength: 80 }
+        organizationRole: { type: [string, 'null'], maxLength: 80 }
+        profileRef: { type: string, minLength: 1, maxLength: 128 }
+        statistics: { $ref: '#/components/schemas/PlayerStatistics' }
     MatchProjectionFields:
       type: object
       properties:
@@ -217,6 +352,22 @@ components:
           $ref: '#/components/schemas/MatchMap'
         composition:
           $ref: '#/components/schemas/MatchComposition'
+        matchDate:
+          $ref: '#/components/schemas/MatchDate'
+        matchFormat:
+          type: string
+          maxLength: 40
+        teams:
+          $ref: '#/components/schemas/MatchTeamNames'
+        score:
+          $ref: '#/components/schemas/MatchScore'
+        concession:
+          type: string
+          const: confirmed
+        participants:
+          type: array
+          items:
+            $ref: '#/components/schemas/MatchParticipant'
     MatchListItem:
       allOf:
         - $ref: '#/components/schemas/MatchProjectionFields'
