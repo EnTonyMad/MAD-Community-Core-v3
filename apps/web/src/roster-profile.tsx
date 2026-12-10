@@ -15,7 +15,7 @@ export function ParticipantRoster({ members, onSelect }: { members: readonly Pre
   return <div className="match-list" aria-label="Синтетический список участников">
     {members.map((member, index) => <article className="match-card" key={index}>
       <div className="match-main"><div><strong className="match-title">{member.displayName}</strong><p className="panel-note">{member.role}</p></div>
-        <button className="button quiet" type="button" onClick={() => onSelect(index)}>Открыть профиль</button>
+        <button className="button quiet" type="button" data-member-trigger={index} onClick={() => onSelect(index)}>Открыть профиль</button>
       </div>
     </article>)}
   </div>;
