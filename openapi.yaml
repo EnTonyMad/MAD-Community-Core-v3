@@ -127,6 +127,52 @@ paths:
           $ref: '#/components/responses/MethodNotAllowed'
         '500':
           $ref: '#/components/responses/InternalError'
+  /api/matches/profiles/{profileRef}:
+    get:
+      operationId: getMatchProfileStatistics
+      summary: Read an authorized member profile and match history
+      security: []
+      x-mad-access-boundary: A profile reference is navigation only; every contributing match is reauthorized on the trusted server.
+      description: >-
+        Only profile fields granted by current server-side Access are present. Member profile reads
+        resolve an opaque reference and recheck Access for all contributing matches before response.
+        Period boundaries use Europe/Kyiv calendar dates. Date-time precision is required for bounded
+        periods; coarse dates remain outside bounded aggregates. Responses are never cached.
+      parameters:
+        - name: profileRef
+          in: path
+          required: true
+          description: Opaque profile navigation reference returned only with an authorized match projection.
+          schema: { type: string, minLength: 1, maxLength: 128 }
+        - name: period
+          in: query
+          required: false
+          schema: { type: string, enum: [all, current-month, current-year, custom], default: all }
+        - name: from
+          in: query
+          required: false
+          description: Inclusive Kyiv calendar date, required with to when period=custom.
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          required: false
+          description: Exclusive Kyiv calendar date, required with from when period=custom.
+          schema: { type: string, format: date }
+      responses:
+        '200':
+          description: Authorized profile fields; omitted fields were not granted.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+            Pragma: { $ref: '#/components/headers/PragmaNoCache' }
+            Expires: { $ref: '#/components/headers/ExpiresNoCache' }
+            Vary: { $ref: '#/components/headers/VaryIdentity' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MatchProfileResponse' }
+        '400': { $ref: '#/components/responses/InvalidListRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '500': { $ref: '#/components/responses/InternalError' }
 components:
   headers:
     CacheControlNoStore:
@@ -341,6 +387,60 @@ components:
         organizationRole: { type: [string, 'null'], maxLength: 80 }
         profileRef: { type: string, minLength: 1, maxLength: 128 }
         statistics: { $ref: '#/components/schemas/PlayerStatistics' }
+    MatchProfileStatistics:
+      type: object
+      additionalProperties: false
+      required: [matches, wins, draws, losses, kills, deaths, assists, plusMinus, kd, adr, headshotPercent, winPercent, kast, rating, accuracy, completeness]
+      properties:
+        matches: { type: integer, minimum: 0 }
+        wins: { type: integer, minimum: 0 }
+        draws: { type: integer, minimum: 0 }
+        losses: { type: integer, minimum: 0 }
+        kills: { type: [integer, 'null'], minimum: 0 }
+        deaths: { type: [integer, 'null'], minimum: 0 }
+        assists: { type: [integer, 'null'], minimum: 0 }
+        plusMinus: { type: [integer, 'null'] }
+        kd: { $ref: '#/components/schemas/MetricRatio' }
+        adr: { $ref: '#/components/schemas/MetricRatio' }
+        headshotPercent: { $ref: '#/components/schemas/MetricRatio' }
+        winPercent: { $ref: '#/components/schemas/MetricRatio' }
+        kast: { $ref: '#/components/schemas/MetricRatio' }
+        rating: { $ref: '#/components/schemas/PlayerStatistics/properties/rating' }
+        accuracy: { $ref: '#/components/schemas/MetricRatio' }
+        completeness: { $ref: '#/components/schemas/MatchCompleteness' }
+    MatchProfileHistoryItem:
+      type: object
+      additionalProperties: false
+      properties:
+        date: { $ref: '#/components/schemas/MatchDate' }
+        result: { oneOf: [{ $ref: '#/components/schemas/MatchResult' }, { type: 'null' }] }
+        map: { $ref: '#/components/schemas/MatchMap' }
+    MatchMembershipHistory:
+      oneOf:
+        - type: string
+          const: unknown
+        - type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [from, to]
+            properties:
+              from: { $ref: '#/components/schemas/MatchDate' }
+              to: { oneOf: [{ $ref: '#/components/schemas/MatchDate' }, { type: 'null' }] }
+    MatchProfileResponse:
+      type: object
+      additionalProperties: false
+      required: [projectionContext]
+      properties:
+        projectionContext: { type: string, format: uuid }
+        nickname: { type: [string, 'null'], maxLength: 80 }
+        role: { type: [string, 'null'], maxLength: 80 }
+        avatar: { type: [string, 'null'], maxLength: 128 }
+        history:
+          type: array
+          items: { $ref: '#/components/schemas/MatchProfileHistoryItem' }
+        membershipHistory: { $ref: '#/components/schemas/MatchMembershipHistory' }
+        statistics: { $ref: '#/components/schemas/MatchProfileStatistics' }
     MatchProjectionFields:
       type: object
       properties:

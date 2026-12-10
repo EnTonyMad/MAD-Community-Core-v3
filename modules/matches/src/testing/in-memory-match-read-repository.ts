@@ -12,6 +12,7 @@ export class InMemoryMatchReadRepository implements MatchReadRepositoryPort {
   private readonly referencesByMatchId = new Map<string, string>();
   private nextCursorId = 1;
   private readonly profileReferences = new Map<string, OpaqueProfileReference>();
+  private readonly personIdsByProfileReference = new Map<OpaqueProfileReference, string>();
 
   constructor(records: readonly CanonicalMatchReadRecord[], viewRevision = 'synthetic-view-r3') {
     this.records = records;
@@ -69,7 +70,16 @@ export class InMemoryMatchReadRepository implements MatchReadRepositoryPort {
     if (!reference) {
       reference = `participant-${crypto.randomUUID()}` as OpaqueProfileReference;
       this.profileReferences.set(personId, reference);
+      this.personIdsByProfileReference.set(reference, personId);
     }
     return reference;
+  }
+
+  async resolveProfileReference(reference: OpaqueProfileReference): Promise<string | null> {
+    return this.personIdsByProfileReference.get(reference) ?? null;
+  }
+
+  async recordsForPerson(personId: string): Promise<readonly CanonicalMatchReadRecord[]> {
+    return this.records.filter(record => record.participants.some(participant => participant.personId === personId));
   }
 }

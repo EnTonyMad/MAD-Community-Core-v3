@@ -117,6 +117,13 @@ h2 { margin: 0; font-size: 16px; line-height: 1.3; font-weight: 600; }
 .player-stats-table tbody th { font-weight: 600; white-space: normal; }
 .player-stats-table small { display: block; color: var(--muted); font-size: 10px; font-weight: 400; }
 .player-stats-table .button { margin-top: 5px; }
+.profile-statistics { padding: 10px 13px 14px; border-top: 1px solid var(--line); }
+.profile-statistics h3 { margin: 12px 0 6px; font-size: 14px; }
+.profile-statistics ul { margin: 0; padding-inline-start: 20px; color: #d7d8da; font-size: 12px; }
+.profile-period-controls { min-height: 0; display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 8px; }
+.profile-period-controls label { align-self: center; color: var(--muted); font-size: 12px; }
+.profile-period-controls select, .profile-period-controls input { min-height: 34px; padding: 5px 8px; border: 1px solid #45484e; border-radius: 4px; color: #e2e2e3; background: #191b1f; font: inherit; }
+.profile-stats-grid { grid-template-columns: repeat(4,minmax(0,1fr)); }
 .button { min-height: 36px; padding: 7px 12px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; color: #d6d7d9; font-size: 12px; font-weight: 500; line-height: 1.25; cursor: pointer; }
 .button:disabled { opacity: .55; cursor: not-allowed; }
 .button:active { background: linear-gradient(145deg,#34363a,#3b3d41 52%,#44464a); box-shadow: inset 0 2px 4px #0008,inset 1px 0 #0005,inset -1px 0 #0005,inset 0 -1px #ffffff0c; }
@@ -188,6 +195,7 @@ h2 { margin: 0; font-size: 16px; line-height: 1.3; font-weight: 600; }
   .info-cell__value { font-size: 15px; }
   .preview-info-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .preview-info-grid .info-cell { min-height: 48px; }
+  .profile-stats-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .info-preview { padding: 20px 11px 32px; }
   .info-preview__header { margin-bottom: 20px; }
   .details-button { justify-self: start; }

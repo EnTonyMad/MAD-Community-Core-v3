@@ -78,6 +78,24 @@ export type MatchCardResponseDto = MatchProjectionDto & {
   revision: string;
 };
 
+export type MatchProfilePeriodDto = "all" | "current-month" | "current-year" | "custom";
+export type MatchProfileStatisticsDto = {
+  matches: number; wins: number; draws: number; losses: number;
+  kills: number | null; deaths: number | null; assists: number | null; plusMinus: number | null;
+  kd: MetricRatioDto; adr: MetricRatioDto; headshotPercent: MetricRatioDto; winPercent: MetricRatioDto; kast: MetricRatioDto;
+  rating: { status: "confirmed"; value: number; coverage: "complete" | "incomplete" } | { status: "unknown" };
+  accuracy: MetricRatioDto; completeness: MatchCompletenessDto;
+};
+export type MatchProfileProjectionDto = {
+  nickname?: string | null;
+  role?: string | null;
+  avatar?: string | null;
+  history?: readonly { date?: MatchDateDto; result?: MatchResultDto | null; map?: MatchMapDto }[];
+  membershipHistory?: "unknown" | readonly { from: MatchDateDto; to: MatchDateDto | null }[];
+  statistics?: MatchProfileStatisticsDto;
+};
+export type MatchProfileResponseDto = MatchProfileProjectionDto & { projectionContext: string };
+
 export type MatchReadErrorDto =
   | { error: "invalid_query" }
   | { error: "invalid_cursor" }

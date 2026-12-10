@@ -1,6 +1,7 @@
 import type { RefObject } from "react";
-import type { MatchParticipantDto } from "../../../packages/contracts/src/matches-http.js";
+import type { MatchParticipantDto, MatchProfileResponseDto } from "../../../packages/contracts/src/matches-http.js";
 import { InfoCell, InfoGrid } from "./info-cell";
+import { formatMatchDate } from "./match-date";
 
 export type CompositionSide = { participantCount: number };
 
@@ -17,10 +18,11 @@ export type PreviewMember = {
   history?: readonly { period: string; result: string; map: string }[];
 };
 
-export function MatchParticipantTable({ participants, labels, onOpenProfile }: {
+export function MatchParticipantTable({ participants, labels, onOpenProfile, triggerCardRef }: {
   participants: readonly MatchParticipantDto[];
   labels: { participant: string; side: string; currentNickname: string; role: string; noData: string; actions: string; openProfile: string; incomplete: string };
-  onOpenProfile?: (profileRef: string) => void;
+  onOpenProfile?: (profileRef: string, index: number) => void;
+  triggerCardRef?: string;
 }) {
   const hasStats = participants.some(participant => participant.statistics !== undefined);
   const number = (value: number | null | undefined) => value === null || value === undefined ? "—" : new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(value);
@@ -40,7 +42,7 @@ export function MatchParticipantTable({ participants, labels, onOpenProfile }: {
           <th scope="row"><span>{participant.matchNickname ?? "—"}</span>
             {participant.currentMadNickname && <small>{labels.currentNickname}: {participant.currentMadNickname}</small>}
             {participant.organizationRole && <small>{labels.role}: {participant.organizationRole}</small>}
-            {participant.profileRef && onOpenProfile && <button className="button quiet" type="button" onClick={() => onOpenProfile(participant.profileRef!)}>{labels.openProfile}</button>}
+            {participant.profileRef && onOpenProfile && <button className="button quiet" type="button" data-profile-trigger={index} data-profile-trigger-card={triggerCardRef} onClick={() => onOpenProfile(participant.profileRef!, index)}>{labels.openProfile}</button>}
           </th>
           <td>{participant.side === null ? "—" : `${labels.side} ${participant.side + 1}`}</td>
           {hasStats && <>
@@ -57,6 +59,31 @@ export function MatchParticipantTable({ participants, labels, onOpenProfile }: {
       })}</tbody>
     </table>
   </div>;
+}
+
+export function MatchProfileDisplay({ profile, locale, labels }: { profile: MatchProfileResponseDto; locale: "ru" | "uk" | "en"; labels: { noData: string; incomplete: string; matches: string; wins: string; draws: string; losses: string; kills: string; deaths: string; assists: string; kd: string; adr: string; hs: string; winRate: string; kast: string; rating: string; accuracy: string; history: string; membershipHistory: string; present: string; win: string; draw: string; loss: string } }) {
+  const stats = profile.statistics;
+  const fraction = (value: NonNullable<NonNullable<MatchProfileResponseDto["statistics"]>["kd"]>, scale: number, digits: number) => value.status === "confirmed" && value.denominator > 0
+    ? `${((value.numerator / value.denominator) * scale).toFixed(digits)}${scale === 100 ? "%" : ""}${value.coverage === "incomplete" ? ` · ${labels.incomplete}` : ""}` : "—";
+  const count = (value: number | null | undefined) => value === null || value === undefined ? "—" : new Intl.NumberFormat(locale === "uk" ? "uk-UA" : locale === "ru" ? "ru-RU" : "en-GB").format(value);
+  const cells = stats ? [
+    { label: `${labels.matches} · W/D/L`, value: `${stats.matches} · ${stats.wins}/${stats.draws}/${stats.losses}` },
+    { label: labels.kills, value: count(stats.kills) }, { label: labels.deaths, value: count(stats.deaths) }, { label: labels.assists, value: count(stats.assists) },
+    { label: labels.kd, value: fraction(stats.kd, 1, 2), unknown: stats.kd.status === "unknown" },
+    { label: labels.adr, value: fraction(stats.adr, 1, 1), unknown: stats.adr.status === "unknown" },
+    { label: labels.hs, value: fraction(stats.headshotPercent, 100, 1), unknown: stats.headshotPercent.status === "unknown" },
+    { label: labels.winRate, value: fraction(stats.winPercent, 100, 1), unknown: stats.winPercent.status === "unknown" },
+    { label: labels.kast, value: fraction(stats.kast, 100, 1), unknown: stats.kast.status === "unknown" },
+    { label: labels.rating, value: stats.rating.status === "confirmed" ? `${stats.rating.value.toFixed(2)}${stats.rating.coverage === "incomplete" ? ` · ${labels.incomplete}` : ""}` : "—", unknown: stats.rating.status === "unknown" },
+    { label: labels.accuracy, value: fraction(stats.accuracy, 100, 1), unknown: stats.accuracy.status === "unknown" },
+  ] : [];
+  return <section className="profile-statistics" aria-label={labels.history}>
+    {stats && <InfoGrid columns={4} className="profile-stats-grid">{cells.map(cell => <InfoCell key={cell.label} label={cell.label} value={cell.value} unknown={cell.unknown ?? cell.value === "—"} unknownLabel={labels.noData} numeric />)}</InfoGrid>}
+    <h3>{labels.history}</h3>
+    {profile.history?.length ? <ul>{profile.history.map((row, index) => <li key={index}>{row.date ? formatMatchDate(row.date, locale) : "—"} · {row.result === "win" ? labels.win : row.result === "draw" ? labels.draw : row.result === "loss" ? labels.loss : "—"} · {row.map?.status === "confirmed" ? row.map.name : "—"}</li>)}</ul> : <p>— · {labels.noData}</p>}
+    <h3>{labels.membershipHistory}</h3>
+    {profile.membershipHistory === "unknown" || profile.membershipHistory === undefined ? <p>— · {labels.noData}</p> : <ul>{profile.membershipHistory.map((period, index) => <li key={index}>{formatMatchDate(period.from, locale)} — {period.to ? formatMatchDate(period.to, locale) : labels.present}</li>)}</ul>}
+  </section>;
 }
 
 export function ParticipantRoster({ members, onSelect }: { members: readonly PreviewMember[]; onSelect: (index: number) => void }) {

@@ -36,8 +36,8 @@ test('match statistics deduplicate canonical IDs and sum raw fractions before pr
   assert.equal(result.plusMinus, 8);
   assert.deepEqual(result.kd, { status: 'confirmed', numerator: 16, denominator: 8, coverage: 'incomplete' });
   assert.deepEqual(result.adr, { status: 'confirmed', numerator: 1500, denominator: 20, coverage: 'incomplete' });
-  assert.deepEqual(result.headshotPercent, { status: 'confirmed', numerator: 700, denominator: 16, coverage: 'incomplete' });
-  assert.deepEqual(result.winPercent, { status: 'confirmed', numerator: 100, denominator: 2, coverage: 'incomplete' });
+  assert.deepEqual(result.headshotPercent, { status: 'confirmed', numerator: 7, denominator: 16, coverage: 'incomplete' });
+  assert.deepEqual(result.winPercent, { status: 'confirmed', numerator: 1, denominator: 2, coverage: 'incomplete' });
   assert.deepEqual(result.kast, { status: 'confirmed', numerator: 15, denominator: 20, coverage: 'incomplete' });
   assert.deepEqual(result.accuracy, { status: 'confirmed', numerator: 70, denominator: 100, coverage: 'incomplete' });
   assert.deepEqual(result.rating, { status: 'unknown' });

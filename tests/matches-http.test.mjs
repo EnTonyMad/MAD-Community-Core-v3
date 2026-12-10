@@ -295,3 +295,68 @@ test('loopback archive demo exposes multiple cursor pages and varied synthetic o
     for (const privateValue of ['canonical-match-private', 'person-private', 'team-private', 'evidence-private', 'payloadDigest', 'method']) assert.equal(safeJson.includes(privateValue), false, `HTTP projection leaked ${privateValue}`);
   } finally { await fixture.close(); }
 });
+
+test('opaque member profile reads reauthorize contributing matches and aggregate only granted synthetic fields', async () => {
+  const fixture = createSyntheticMatchesHttpHarness({ scenario: 'archive' });
+  const baseUrl = await fixture.start();
+  try {
+    const list = await requestHttp(baseUrl, '/api/matches?limit=2');
+    const profileRef = list.body.items[0].participants[0].profileRef;
+    const profile = await requestHttp(baseUrl, `/api/matches/profiles/${encodeURIComponent(profileRef)}?period=all`);
+    assert.equal(profile.status, 200);
+    assertMatchesOpenApiResponse('/api/matches/profiles/{profileRef}', 'GET', profile.status, profile.body);
+    assertNoStore(profile);
+    assert.equal(profile.body.nickname, 'CurrentNickA');
+    assert.equal(profile.body.history.length, 5);
+    assert.equal(profile.body.membershipHistory.length, 2);
+    assert.deepEqual(profile.body.membershipHistory[0], { from: { status: 'confirmed', precision: 'day', day: '2022-01-01' }, to: { status: 'confirmed', precision: 'day', day: '2023-03-15' } });
+    assert.deepEqual([profile.body.statistics.matches, profile.body.statistics.wins, profile.body.statistics.draws, profile.body.statistics.losses], [4, 2, 1, 1]);
+    assert.deepEqual(profile.body.statistics.winPercent, { status: 'confirmed', numerator: 2, denominator: 4, coverage: 'incomplete' });
+    assert.equal(profile.raw.includes('person-private-a'), false);
+    for (const secret of ['evidence-private', 'membership-proof-private', 'team-private', 'source-private', 'sha256:', 'method', 'diagnostic']) assert.equal(profile.raw.includes(secret), false);
+
+    const custom = await requestHttp(baseUrl, `/api/matches/profiles/${encodeURIComponent(profileRef)}?period=custom&from=2026-12-01&to=2027-01-01`);
+    assert.equal(custom.status, 200);
+    assert.equal(custom.body.history.length, 3);
+    assertMatchesOpenApiResponse('/api/matches/profiles/{profileRef}', 'GET', custom.status, custom.body);
+
+    const currentMonth = await requestHttp(baseUrl, `/api/matches/profiles/${encodeURIComponent(profileRef)}?period=current-month`);
+    assert.equal(currentMonth.status, 200);
+    assert.equal(currentMonth.body.history.length, 3);
+    assert.equal(currentMonth.body.statistics.matches, 3);
+    const currentYear = await requestHttp(baseUrl, `/api/matches/profiles/${encodeURIComponent(profileRef)}?period=current-year`);
+    assert.equal(currentYear.status, 200);
+    assert.equal(currentYear.body.history.length, 4);
+    assert.equal(currentYear.body.statistics.matches, 4);
+
+    fixture.failNextRead('profile');
+    const failed = await requestHttp(baseUrl, `/api/matches/profiles/${encodeURIComponent(profileRef)}`);
+    assert.equal(failed.status, 500); assert.deepEqual(failed.body, { error: 'internal_error' }); assertNoStore(failed);
+    fixture.revokeAfterRead('profile');
+    const revokedDuringRead = await requestHttp(baseUrl, `/api/matches/profiles/${encodeURIComponent(profileRef)}`);
+    assert.equal(revokedDuringRead.status, 404); assert.deepEqual(revokedDuringRead.body, { error: 'not_found' }); assertNoStore(revokedDuringRead);
+
+    fixture.setGrant({ active: true, revision: 'access-r2', fields: ['memberProfile', 'profileStatistics'] });
+    const statsOnly = await requestHttp(baseUrl, `/api/matches/profiles/${encodeURIComponent(profileRef)}`);
+    assert.equal(statsOnly.status, 200);
+    assert.equal(Object.hasOwn(statsOnly.body, 'statistics'), true);
+    for (const field of ['nickname', 'role', 'avatar', 'history', 'membershipHistory']) assert.equal(Object.hasOwn(statsOnly.body, field), false);
+    assertMatchesOpenApiResponse('/api/matches/profiles/{profileRef}', 'GET', statsOnly.status, statsOnly.body);
+
+    fixture.setGrant({ fields: ['memberProfile', 'matchHistory'] });
+    const historyWithoutFields = await requestHttp(baseUrl, `/api/matches/profiles/${encodeURIComponent(profileRef)}`);
+    assert.equal(historyWithoutFields.status, 200);
+    assert.equal(Object.hasOwn(historyWithoutFields.body, 'history'), false);
+    assertMatchesOpenApiResponse('/api/matches/profiles/{profileRef}', 'GET', historyWithoutFields.status, historyWithoutFields.body);
+
+    fixture.setPrincipal('guest');
+    const revoked = await requestHttp(baseUrl, `/api/matches/profiles/${encodeURIComponent(profileRef)}`);
+    const absent = await requestHttp(baseUrl, '/api/matches/profiles/participant-not-known');
+    assert.equal(revoked.status, 404); assert.deepEqual(revoked.body, { error: 'not_found' });
+    assert.deepEqual(absent.body, revoked.body); assertNoStore(revoked); assertNoStore(absent);
+    const invalid = await requestHttp(baseUrl, `/api/matches/profiles/${encodeURIComponent(profileRef)}?period=custom&from=2026-12-31&to=2026-12-01`);
+    assert.equal(invalid.status, 400); assert.deepEqual(invalid.body, { error: 'invalid_query' }); assertNoStore(invalid);
+    const ignoredRange = await requestHttp(baseUrl, `/api/matches/profiles/${encodeURIComponent(profileRef)}?period=all&from=2026-12-01`);
+    assert.equal(ignoredRange.status, 400); assert.deepEqual(ignoredRange.body, { error: 'invalid_query' }); assertNoStore(ignoredRange);
+  } finally { await fixture.close(); }
+});

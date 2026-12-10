@@ -1,6 +1,6 @@
 /** Read use cases for canonical matches. Policy and storage are replaceable private ports. */
 
-import { aggregateMatchStatistics, kyivCalendarBounds } from './domain.ts';
+import { aggregateMatchStatistics, kyivCalendarBounds, kyivCalendarRangeBounds } from './domain.ts';
 import type { MatchDateFact, MatchScoreFact, PlayerMatchStatistics, StatisticMatchInput } from './domain.ts';
 
 export type MatchOutcome = 'win' | 'draw' | 'loss' | 'unknown' | 'conflicted';
@@ -112,6 +112,8 @@ export interface MatchReadRepositoryPort {
   referenceFor(matchId: string): Promise<OpaqueMatchReference>;
   resolveReference(reference: OpaqueMatchReference): Promise<string | null>;
   profileReferenceFor(personId: string): Promise<OpaqueProfileReference>;
+  resolveProfileReference(reference: OpaqueProfileReference): Promise<string | null>;
+  recordsForPerson(personId: string): Promise<readonly CanonicalMatchReadRecord[]>;
 }
 
 export type MatchListResult =
@@ -126,7 +128,19 @@ export type MatchCardResult =
   /** Denial, stale authorization, and absence intentionally have the same result. */
   | { status: 'not-found' };
 
-const selectableFields: readonly MatchReadField[] = ['result', 'completeness', 'map', 'composition', 'matchDate', 'matchFormat', 'teamDisplayNames', 'score', 'concession', 'historicalPlayerNickname', 'currentMadNickname', 'organizationRole', 'playerStatistics', 'memberProfile'];
+export type MatchProfilePeriod = 'all' | 'current-month' | 'current-year' | 'custom';
+export type MatchProfileStatistics = Omit<ReturnType<typeof aggregateMatchStatistics>, 'rating'> & { rating: { status: 'unknown' } | { status: 'confirmed'; value: number; coverage: 'complete' | 'incomplete' } };
+export type MatchProfileProjection = {
+  nickname?: string | null;
+  role?: string | null;
+  avatar?: string | null;
+  history?: readonly { date?: NonNullable<MatchReadProjection['matchDate']>; result?: MatchOutcome | null; map?: NonNullable<MatchReadProjection['map']> }[];
+  membershipHistory?: 'unknown' | readonly { from: NonNullable<MatchReadProjection['matchDate']>; to: NonNullable<MatchReadProjection['matchDate']> | null }[];
+  statistics?: MatchProfileStatistics;
+};
+export type MatchProfileResult = { status: 'found'; projectionContext: string; fields: MatchProfileProjection } | { status: 'not-found' | 'invalid-period' | 'internal-error' };
+
+const selectableFields: readonly MatchReadField[] = ['result', 'completeness', 'map', 'composition', 'matchDate', 'matchFormat', 'teamDisplayNames', 'score', 'concession', 'historicalPlayerNickname', 'currentMadNickname', 'organizationRole', 'playerStatistics', 'memberProfile', 'profileNickname', 'profileRole', 'profileAvatar', 'membershipHistory', 'matchHistory', 'profileStatistics'];
 const projectionContexts = new Map<string, string>();
 
 /** Random stable-per-process tag for a granted field set; never encodes Access revision or a client grant. */
@@ -149,6 +163,12 @@ function normalizeFields(decision: MatchReadDecision): readonly MatchReadField[]
 
 function sameFields(a: readonly MatchReadField[], b: readonly MatchReadField[]): boolean {
   return a.length === b.length && a.every((field, index) => field === b[index]);
+}
+
+function validCalendarDay(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
 function projectStatistics(value: PlayerMatchStatistics | undefined): NonNullable<NonNullable<MatchReadProjection['participants']>[number]['statistics']> {
@@ -195,8 +215,8 @@ function project(record: CanonicalMatchReadRecord, fields: readonly MatchReadFie
     const date = record.matchDate;
     if (date?.status === 'confirmed') {
       if (date.precision === 'date-time' && Number.isFinite(Date.parse(date.instant))) output.matchDate = { status: 'confirmed', precision: date.precision, instant: new Date(date.instant).toISOString() };
-      else if (date.precision === 'day' && /^\d{4}-\d{2}-\d{2}$/.test(date.day)) output.matchDate = { status: 'confirmed', precision: date.precision, day: date.day };
-      else if (date.precision === 'month' && /^\d{4}-\d{2}$/.test(date.month)) output.matchDate = { status: 'confirmed', precision: date.precision, month: date.month };
+      else if (date.precision === 'day' && validCalendarDay(date.day)) output.matchDate = { status: 'confirmed', precision: 'day', day: date.day };
+      else if (date.precision === 'month' && /^\d{4}-(0[1-9]|1[0-2])$/.test(date.month)) output.matchDate = { status: 'confirmed', precision: 'month', month: date.month };
       else if (date.precision === 'year' && Number.isInteger(date.year) && date.year > 0) output.matchDate = { status: 'confirmed', precision: date.precision, year: date.year };
       else output.matchDate = { status: 'unknown' };
     } else output.matchDate = { status: 'unknown' };
@@ -325,6 +345,105 @@ export class MatchReadApplication {
     const current = await this.authorize(() => this.access.authorizeCard(context, matchId));
     if (!current || current.accessRevision !== initial.accessRevision || !sameFields(current.fields, initial.fields) || record === null) return { status: 'not-found' };
     return { status: 'found', projectionContext: projectionContext(context, initial.accessRevision, initial.fields), revision: record.revision, fields: project(record, initial.fields, profileReferences) };
+  }
+
+  /** Profile views resolve only opaque references and repeat Access checks for every contributing match. */
+  async profile(context: MatchReadContext, reference: OpaqueProfileReference, input: { period: MatchProfilePeriod; from?: string; to?: string; now?: string }): Promise<MatchProfileResult> {
+    if (!['all', 'current-month', 'current-year', 'custom'].includes(input.period)) return { status: 'invalid-period' };
+    if (input.period === 'custom' && (!input.from || !input.to)) return { status: 'invalid-period' };
+    let personId: string | null;
+    let records: readonly CanonicalMatchReadRecord[];
+    try { personId = await this.matches.resolveProfileReference(reference); } catch { return { status: 'not-found' }; }
+    if (!personId) return { status: 'not-found' };
+    try { records = await this.matches.recordsForPerson(personId); } catch { return { status: 'internal-error' }; }
+    let bounds: { from: string; to: string } | null = null;
+    if (input.period === 'current-month' || input.period === 'current-year') bounds = kyivCalendarBounds(input.now ?? new Date().toISOString(), input.period);
+    if (input.period === 'custom') bounds = kyivCalendarRangeBounds(input.from!, input.to!);
+    if (input.period !== 'all' && !bounds) return { status: 'invalid-period' };
+    const personRecords = records.filter(record => record.participants.some(row => row.personId === personId && row.identityStatus === 'confirmed' && row.membershipAtMatch === 'confirmed'));
+    const inPeriod = personRecords.filter(record => {
+      if (!bounds) return true;
+      const date = record.matchDate;
+      if (date?.status !== 'confirmed') return false;
+      if (date.precision === 'date-time') {
+        const instant = Date.parse(date.instant);
+        return Number.isFinite(instant) && instant >= Date.parse(bounds.from) && instant < Date.parse(bounds.to);
+      }
+      // A coarse date belongs only when its entire possible calendar interval is inside the selected period.
+      let coarse: { from: string; to: string } | null = null;
+      if (date.precision === 'day') {
+        const next = new Date(`${date.day}T00:00:00Z`); next.setUTCDate(next.getUTCDate() + 1);
+        coarse = kyivCalendarRangeBounds(date.day, next.toISOString().slice(0, 10));
+      } else if (date.precision === 'month') {
+        const [year, month] = date.month.split('-').map(Number);
+        const next = month === 12 ? `${year! + 1}-01-01` : `${year}-${String(month! + 1).padStart(2, '0')}-01`;
+        coarse = kyivCalendarRangeBounds(`${date.month}-01`, next);
+      } else if (date.precision === 'year') coarse = kyivCalendarRangeBounds(`${date.year}-01-01`, `${date.year + 1}-01-01`);
+      return !!coarse && Date.parse(coarse.from) >= Date.parse(bounds.from) && Date.parse(coarse.to) <= Date.parse(bounds.to);
+    });
+    const authorized: { record: CanonicalMatchReadRecord; decision: { accessRevision: string; fields: readonly MatchReadField[] } }[] = [];
+    for (const record of inPeriod) {
+      const decision = await this.authorize(() => this.access.authorizeCard(context, record.matchId));
+      if (!decision || !decision.fields.includes('memberProfile')) continue;
+      authorized.push({ record, decision });
+    }
+    if (!authorized.length) return { status: 'not-found' };
+    const baseline = authorized[0]!.decision;
+    if (authorized.some(row => row.decision.accessRevision !== baseline.accessRevision || !sameFields(row.decision.fields, baseline.fields))) return { status: 'not-found' };
+    const projection: MatchProfileProjection = {};
+    const participants = authorized.flatMap(row => row.record.participants).filter(row => row.personId === personId);
+    if (baseline.fields.includes('profileNickname')) {
+      const current = participants.find(row => row.currentMadNickname?.status === 'confirmed')?.currentMadNickname;
+      projection.nickname = current?.status === 'confirmed' ? current.value.trim().slice(0, 80) || null : null;
+    }
+    if (baseline.fields.includes('profileRole')) {
+      const role = participants.find(row => row.organizationRole?.status === 'confirmed')?.organizationRole;
+      projection.role = role?.status === 'confirmed' ? role.value.trim().slice(0, 80) || null : null;
+    }
+    if (baseline.fields.includes('profileAvatar')) projection.avatar = null;
+    if (baseline.fields.includes('matchHistory') && ['matchDate', 'result', 'map'].some(field => baseline.fields.includes(field as MatchReadField))) projection.history = authorized.map(({ record }) => ({
+      ...(baseline.fields.includes('matchDate') ? { date: project(record, ['matchDate']).matchDate ?? { status: 'unknown' as const } } : {}),
+      ...(baseline.fields.includes('result') ? { result: record.outcome === 'conflicted' ? null : record.outcome } : {}),
+      ...(baseline.fields.includes('map') ? { map: project(record, ['map']).map ?? { status: 'unknown' as const } } : {}),
+    }));
+    if (baseline.fields.includes('membershipHistory')) {
+      const periods = participants.flatMap(row => row.membershipPeriods ?? []);
+      const seen = new Set<string>();
+      const safeDate = (date: MatchDateFact): NonNullable<MatchReadProjection['matchDate']> => {
+        if (date.status !== 'confirmed') return { status: 'unknown' };
+        if (date.precision === 'date-time' && Number.isFinite(Date.parse(date.instant))) return { status: 'confirmed', precision: 'date-time', instant: new Date(date.instant).toISOString() };
+        if (date.precision === 'day' && validCalendarDay(date.day)) return { status: 'confirmed', precision: 'day', day: date.day };
+        if (date.precision === 'month' && /^\d{4}-(0[1-9]|1[0-2])$/.test(date.month)) return { status: 'confirmed', precision: 'month', month: date.month };
+        if (date.precision === 'year' && Number.isInteger(date.year) && date.year > 0) return { status: 'confirmed', precision: 'year', year: date.year };
+        return { status: 'unknown' };
+      };
+      const safePeriods = periods.map(period => ({ from: safeDate(period.startsAt), to: period.endsAt ? safeDate(period.endsAt) : null })).filter(period => {
+        const key = JSON.stringify(period); if (seen.has(key)) return false; seen.add(key); return true;
+      });
+      projection.membershipHistory = safePeriods.length > 0 ? safePeriods : 'unknown';
+    }
+    if (baseline.fields.includes('profileStatistics')) {
+      const rows: StatisticMatchInput[] = authorized.map(({ record }) => {
+        const participant = record.participants.find(row => row.personId === personId)!;
+        const madTeams = new Map<string, Set<string>>();
+        for (const row of record.participants) if (row.personId && row.identityStatus === 'confirmed' && row.teamAssignment === 'confirmed' && row.membershipAtMatch === 'confirmed' && row.teamId) {
+          const members = madTeams.get(row.teamId) ?? new Set<string>(); members.add(row.personId); madTeams.set(row.teamId, members);
+        }
+        const eligible = record.statistics === 'eligible' && record.concession?.status !== 'confirmed'
+          && record.format.status === 'confirmed' && record.format.value === 'CS2'
+          && record.teams.status === 'confirmed' && record.teams.value.length === 2 && record.teams.value.every(team => team.rosterSize === 5)
+          && [...madTeams.values()].some(members => members.size >= 2);
+        return { canonicalMatchId: record.matchId, revision: record.revision, outcome: record.outcome, eligible, completeness: record.completeness, statistics: participant.statistics ?? {} };
+      });
+      const aggregate = aggregateMatchStatistics(rows);
+      const rating = aggregate.rating.status === 'confirmed'
+        ? { status: 'confirmed' as const, value: aggregate.rating.value, coverage: aggregate.rating.coverage }
+        : { status: 'unknown' as const };
+      projection.statistics = { ...aggregate, rating };
+    }
+    const current = await Promise.all(authorized.map(({ record }) => this.authorize(() => this.access.authorizeCard(context, record.matchId))));
+    if (current.some(decision => !decision || decision.accessRevision !== baseline.accessRevision || !sameFields(decision.fields, baseline.fields))) return { status: 'not-found' };
+    return { status: 'found', projectionContext: projectionContext(context, baseline.accessRevision, baseline.fields), fields: projection };
   }
 
   private async authorize(check: () => Promise<MatchReadDecision>): Promise<{ accessRevision: string; fields: readonly MatchReadField[] } | null> {

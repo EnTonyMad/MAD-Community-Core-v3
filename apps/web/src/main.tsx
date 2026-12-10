@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import type { MatchCardResponseDto, MatchListItemDto, MatchListResponseDto, MatchProjectionDto, MatchResultDto } from "../../../packages/contracts/src/index.js";
+import type { MatchCardResponseDto, MatchListItemDto, MatchListResponseDto, MatchProfileResponseDto, MatchProjectionDto, MatchResultDto } from "../../../packages/contracts/src/index.js";
 import { InfoCell, InfoGrid } from "./info-cell";
-import { MatchComposition, MatchParticipantTable } from "./roster-profile";
+import { MatchComposition, MatchParticipantTable, MatchProfileDisplay } from "./roster-profile";
 import { formatMatchDate } from "./match-date";
 import "./style.css";
 
@@ -13,6 +13,8 @@ type MatchListItem = MatchListItemDto;
 type MatchCard = MatchCardResponseDto;
 type ListStatus = "loading" | "ready" | "empty" | "error" | "restricted" | "stale";
 type DetailLoad = { status: "loading" | "error" | "ready"; value?: MatchCard };
+type ProfileLoad = { status: "loading" | "error" | "ready"; value?: MatchProfileResponseDto };
+type ProfileSelection = { cardRef: string; profileRef: string; participantIndex: number; period: "all" | "current-month" | "current-year" | "custom"; from: string; to: string };
 const isOpaqueProjectionContext = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 
 function isMetricRatio(value: unknown): boolean {
@@ -99,10 +101,27 @@ function isListItem(value: unknown): value is MatchListItem {
   return isProjection(value) && !!item && typeof item.cardRef === "string" && item.cardRef.length > 0 && item.cardRef.length <= 512 && typeof item.revision === "string" && item.revision.length > 0;
 }
 
+function isProfileResponse(value: unknown): value is MatchProfileResponseDto {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const profile = value as Record<string, unknown>;
+  const allowed = ["projectionContext", "nickname", "role", "avatar", "history", "membershipHistory", "statistics"];
+  if (Object.keys(profile).some(key => !allowed.includes(key)) || !isOpaqueProjectionContext(profile.projectionContext)) return false;
+  for (const key of ["nickname", "role", "avatar"]) if (profile[key] !== undefined && profile[key] !== null && typeof profile[key] !== "string") return false;
+  if (profile.history !== undefined && (!Array.isArray(profile.history) || profile.history.some(row => !row || typeof row !== "object" || Object.keys(row).some(key => !["date", "result", "map"].includes(key))))) return false;
+  if (profile.membershipHistory !== undefined && profile.membershipHistory !== "unknown" && !Array.isArray(profile.membershipHistory)) return false;
+  if (profile.statistics !== undefined) {
+    const stats = profile.statistics as Record<string, unknown>;
+    if (!stats || typeof stats !== "object" || Object.keys(stats).some(key => !["matches", "wins", "draws", "losses", "kills", "deaths", "assists", "plusMinus", "kd", "adr", "headshotPercent", "winPercent", "kast", "rating", "accuracy", "completeness"].includes(key))) return false;
+    if (!["matches", "wins", "draws", "losses"].every(key => Number.isSafeInteger(stats[key]) && Number(stats[key]) >= 0)) return false;
+    if (!["kd", "adr", "headshotPercent", "winPercent", "kast", "accuracy"].every(key => isMetricRatio(stats[key]))) return false;
+  }
+  return true;
+}
+
 const copy = {
-  ru: { home: "Главная", roster: "Ростер", cs2: "CS2", achievements: "Достижения", history: "Хроника", calendar: "Календарь", assembly: "MAD Assembly", eyebrow: "CS2 / МАТЧИ", title: "Архив матчей", subtitle: "Архив матчей сообщества", mock: "Синтетическая демонстрация", all: "Список матчей", loading: "Загружаем матчи…", empty: "Матчей пока нет", emptyBody: "Доступные матчи появятся здесь.", error: "Не удалось загрузить матчи", retry: "Повторить", restricted: "Список недоступен", restrictedBody: "Не удалось подтвердить доступ к списку матчей.", stale: "Страница списка устарела. Обновите список.", staleNetwork: "Показаны ранее загруженные данные; они могут быть устаревшими.", next: "Следующая страница", refresh: "Обновить список", result: "Исход", completeness: "Полнота данных", complete: "Полные данные", partial: "Неполные данные", noData: "Нет данных", win: "Победа", draw: "Ничья", loss: "Поражение", match: "Матч", map: "Карта", date: "Дата", format: "Формат", teams: "Команды", score: "Счёт", concession: "Капитуляция", participant: "Игрок", currentNickname: "Текущий ник MAD", role: "Роль", actions: "Действия", openProfile: "Открыть профиль", incompleteCoverage: "неполные", composition: "Состав", side: "Сторона", participants: "участников", details: "Доступные сведения", show: "Открыть сведения", hide: "Свернуть сведения", noFields: "Нет доступных полей для показа.", group: "Комьюнити", line: "MAD Line", pageCount: (n: number) => `На странице: ${n}` },
-  uk: { home: "Головна", roster: "Ростер", cs2: "CS2", achievements: "Досягнення", history: "Хроніка", calendar: "Календар", assembly: "MAD Assembly", eyebrow: "CS2 / МАТЧІ", title: "Архів матчів", subtitle: "Архів матчів спільноти", mock: "Синтетична демонстрація", all: "Список матчів", loading: "Завантажуємо матчі…", empty: "Матчів поки немає", emptyBody: "Доступні матчі з’являться тут.", error: "Не вдалося завантажити матчі", retry: "Повторити", restricted: "Список недоступний", restrictedBody: "Не вдалося підтвердити доступ до списку матчів.", stale: "Сторінка списку застаріла. Оновіть список.", staleNetwork: "Показано раніше завантажені дані; вони можуть бути застарілими.", next: "Наступна сторінка", refresh: "Оновити список", result: "Результат", completeness: "Повнота даних", complete: "Повні дані", partial: "Неповні дані", noData: "Немає даних", win: "Перемога", draw: "Нічия", loss: "Поразка", match: "Матч", map: "Мапа", date: "Дата", format: "Формат", teams: "Команди", score: "Рахунок", concession: "Капітуляція", participant: "Гравець", currentNickname: "Поточний нік MAD", role: "Роль", actions: "Дії", openProfile: "Відкрити профіль", incompleteCoverage: "неповні", composition: "Склад", side: "Сторона", participants: "учасників", details: "Доступні відомості", show: "Відкрити відомості", hide: "Згорнути відомості", noFields: "Немає доступних полів для показу.", group: "Спільнота", line: "MAD Line", pageCount: (n: number) => `На сторінці: ${n}` },
-  en: { home: "Home", roster: "Roster", cs2: "CS2", achievements: "Achievements", history: "Chronicle", calendar: "Calendar", assembly: "MAD Assembly", eyebrow: "CS2 / MATCHES", title: "Match archive", subtitle: "Community match archive", mock: "Synthetic demo", all: "Match list", loading: "Loading matches…", empty: "No matches yet", emptyBody: "Available matches will appear here.", error: "Could not load matches", retry: "Try again", restricted: "List unavailable", restrictedBody: "Could not confirm access to the match list.", stale: "The list page is stale. Refresh the list.", staleNetwork: "Previously loaded data is shown and may be out of date.", next: "Next page", refresh: "Refresh list", result: "Outcome", completeness: "Data completeness", complete: "Complete data", partial: "Incomplete data", noData: "No data", win: "Win", draw: "Draw", loss: "Loss", match: "Match", map: "Map", date: "Date", format: "Format", teams: "Teams", score: "Score", concession: "Concession", participant: "Player", currentNickname: "Current MAD nickname", role: "Role", actions: "Actions", openProfile: "Open profile", incompleteCoverage: "incomplete", composition: "Composition", side: "Side", participants: "participants", details: "Available information", show: "Open information", hide: "Hide information", noFields: "No fields are available to display.", group: "Community", line: "MAD Line", pageCount: (n: number) => `On this page: ${n}` },
+  ru: { home: "Главная", roster: "Ростер", cs2: "CS2", achievements: "Достижения", history: "Хроника", calendar: "Календарь", assembly: "MAD Assembly", eyebrow: "CS2 / МАТЧИ", title: "Архив матчей", subtitle: "Архив матчей сообщества", mock: "Синтетическая демонстрация", all: "Список матчей", loading: "Загружаем матчи…", empty: "Матчей пока нет", emptyBody: "Доступные матчи появятся здесь.", error: "Не удалось загрузить данные", profileError: "Не удалось загрузить профиль", retry: "Повторить", restricted: "Список недоступен", restrictedBody: "Не удалось подтвердить доступ к списку матчей.", stale: "Страница списка устарела. Обновите список.", staleNetwork: "Показаны ранее загруженные данные; они могут быть устаревшими.", next: "Следующая страница", refresh: "Обновить список", result: "Исход", completeness: "Полнота данных", complete: "Полные данные", partial: "Неполные данные", noData: "Нет данных", win: "Победа", draw: "Ничья", loss: "Поражение", match: "Матч", map: "Карта", date: "Дата", format: "Формат", teams: "Команды", score: "Счёт", concession: "Капитуляция", participant: "Игрок", currentNickname: "Текущий ник MAD", role: "Роль", actions: "Действия", openProfile: "Открыть профиль", incompleteCoverage: "неполные", composition: "Состав", side: "Сторона", participants: "участников", details: "Доступные сведения", show: "Открыть сведения", hide: "Свернуть сведения", noFields: "Нет доступных полей для показа.", profilePeriod: "Период", periodAll: "Всё время", periodMonth: "Текущий месяц · Europe/Kyiv", periodYear: "Текущий год · Europe/Kyiv", periodCustom: "Выбрать даты", from: "С даты", to: "По дату (не включая)", back: "Вернуться к матчу", retryProfile: "Повторить загрузку профиля", historyLabel: "История матчей", membershipHistory: "Периоды членства", present: "по настоящее время", matches: "Матчи", wins: "Победы", draws: "Ничьи", losses: "Поражения", kills: "Убийства", deaths: "Смерти", assists: "Помощь", kd: "K/D", adr: "ADR", hs: "HS%", winRate: "WIN%", kast: "KAST", rating: "Rating", accuracy: "S.ACC", group: "Комьюнити", line: "MAD Line", pageCount: (n: number) => `На странице: ${n}` },
+  uk: { home: "Головна", roster: "Ростер", cs2: "CS2", achievements: "Досягнення", history: "Хроніка", calendar: "Календар", assembly: "MAD Assembly", eyebrow: "CS2 / МАТЧІ", title: "Архів матчів", subtitle: "Архів матчів спільноти", mock: "Синтетична демонстрація", all: "Список матчів", loading: "Завантажуємо матчі…", empty: "Матчів поки немає", emptyBody: "Доступні матчі з’являться тут.", error: "Не вдалося завантажити дані", profileError: "Не вдалося завантажити профіль", retry: "Повторити", restricted: "Список недоступний", restrictedBody: "Не вдалося підтвердити доступ до списку матчів.", stale: "Сторінка списку застаріла. Оновіть список.", staleNetwork: "Показано раніше завантажені дані; вони можуть бути застарілими.", next: "Наступна сторінка", refresh: "Оновити список", result: "Результат", completeness: "Повнота даних", complete: "Повні дані", partial: "Неповні дані", noData: "Немає даних", win: "Перемога", draw: "Нічия", loss: "Поразка", match: "Матч", map: "Мапа", date: "Дата", format: "Формат", teams: "Команди", score: "Рахунок", concession: "Капітуляція", participant: "Гравець", currentNickname: "Поточний нік MAD", role: "Роль", actions: "Дії", openProfile: "Відкрити профіль", incompleteCoverage: "неповні", composition: "Склад", side: "Сторона", participants: "учасників", details: "Доступні відомості", show: "Відкрити відомості", hide: "Згорнути відомості", noFields: "Немає доступних полів для показу.", profilePeriod: "Період", periodAll: "Увесь час", periodMonth: "Поточний місяць · Europe/Kyiv", periodYear: "Поточний рік · Europe/Kyiv", periodCustom: "Обрати дати", from: "Від дати", to: "До дати (не включно)", back: "Повернутися до матчу", retryProfile: "Повторити завантаження профілю", historyLabel: "Історія матчів", membershipHistory: "Періоди членства", present: "до сьогодні", matches: "Матчі", wins: "Перемоги", draws: "Нічиї", losses: "Поразки", kills: "Убивства", deaths: "Смерті", assists: "Асисти", kd: "K/D", adr: "ADR", hs: "HS%", winRate: "WIN%", kast: "KAST", rating: "Rating", accuracy: "S.ACC", group: "Спільнота", line: "MAD Line", pageCount: (n: number) => `На сторінці: ${n}` },
+  en: { home: "Home", roster: "Roster", cs2: "CS2", achievements: "Achievements", history: "Chronicle", calendar: "Calendar", assembly: "MAD Assembly", eyebrow: "CS2 / MATCHES", title: "Match archive", subtitle: "Community match archive", mock: "Synthetic demo", all: "Match list", loading: "Loading matches…", empty: "No matches yet", emptyBody: "Available matches will appear here.", error: "Could not load data", profileError: "Could not load profile", retry: "Try again", restricted: "List unavailable", restrictedBody: "Could not confirm access to the match list.", stale: "The list page is stale. Refresh the list.", staleNetwork: "Previously loaded data is shown and may be out of date.", next: "Next page", refresh: "Refresh list", result: "Outcome", completeness: "Data completeness", complete: "Complete data", partial: "Incomplete data", noData: "No data", win: "Win", draw: "Draw", loss: "Loss", match: "Match", map: "Map", date: "Date", format: "Format", teams: "Teams", score: "Score", concession: "Concession", participant: "Player", currentNickname: "Current MAD nickname", role: "Role", actions: "Actions", openProfile: "Open profile", incompleteCoverage: "incomplete", composition: "Composition", side: "Side", participants: "participants", details: "Available information", show: "Open information", hide: "Hide information", noFields: "No fields are available to display.", profilePeriod: "Period", periodAll: "All time", periodMonth: "Current month · Europe/Kyiv", periodYear: "Current year · Europe/Kyiv", periodCustom: "Choose dates", from: "From date", to: "To date (exclusive)", back: "Back to match", retryProfile: "Retry profile read", historyLabel: "Match history", membershipHistory: "Membership periods", present: "current", matches: "Matches", wins: "Wins", draws: "Draws", losses: "Losses", kills: "Kills", deaths: "Deaths", assists: "Assists", kd: "K/D", adr: "ADR", hs: "HS%", winRate: "WIN%", kast: "KAST", rating: "Rating", accuracy: "S.ACC", group: "Community", line: "MAD Line", pageCount: (n: number) => `On this page: ${n}` },
 };
 type TextKey = Exclude<keyof typeof copy.ru, "pageCount">;
 
@@ -119,6 +138,8 @@ function App() {
   const [pageLoading, setPageLoading] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [details, setDetails] = useState<Record<string, DetailLoad>>({});
+  const [profileSelection, setProfileSelection] = useState<ProfileSelection | null>(null);
+  const [profileLoad, setProfileLoad] = useState<ProfileLoad | null>(null);
   const [listMessage, setListMessage] = useState<"stale-cursor" | "network" | null>(null);
   const t = useMemo(() => copy[locale], [locale]);
   const mobileNavToggleRef = useRef<HTMLButtonElement>(null);
@@ -127,6 +148,8 @@ function App() {
   const listSequence = useRef(0);
   const listAbort = useRef<AbortController | null>(null);
   const detailAborts = useRef(new Map<string, AbortController>());
+  const profileAbort = useRef<AbortController | null>(null);
+  const profileSequence = useRef(0);
   const projectionContext = useRef<string | null>(null);
   useEffect(() => { document.documentElement.lang = locale; }, [locale]);
 
@@ -136,8 +159,9 @@ function App() {
     listAbort.current?.abort();
     for (const controller of detailAborts.current.values()) controller.abort();
     detailAborts.current.clear();
+    profileSequence.current += 1; profileAbort.current?.abort(); profileAbort.current = null;
     projectionContext.current = null;
-    setItems([]); setDetails({}); setExpanded(null); setNextCursor(null); setPageLoading(false); setListMessage(null); setStatus(nextStatus);
+    setItems([]); setDetails({}); setExpanded(null); setProfileSelection(null); setProfileLoad(null); setNextCursor(null); setPageLoading(false); setListMessage(null); setStatus(nextStatus);
   };
 
   const restartForChangedProjection = () => {
@@ -146,8 +170,9 @@ function App() {
     listAbort.current?.abort();
     for (const controller of detailAborts.current.values()) controller.abort();
     detailAborts.current.clear();
+    profileSequence.current += 1; profileAbort.current?.abort(); profileAbort.current = null;
     projectionContext.current = null;
-    setItems([]); setDetails({}); setExpanded(null); setNextCursor(null); setPageLoading(false); setListMessage(null); setStatus("loading");
+    setItems([]); setDetails({}); setExpanded(null); setProfileSelection(null); setProfileLoad(null); setNextCursor(null); setPageLoading(false); setListMessage(null); setStatus("loading");
     void loadList(null);
   };
 
@@ -160,7 +185,7 @@ function App() {
     if (cursor === null) {
       setStatus("loading"); setListMessage(null); setNextCursor(null);
       for (const detailController of detailAborts.current.values()) detailController.abort();
-      detailAborts.current.clear(); setDetails({}); setExpanded(null);
+      detailAborts.current.clear(); profileSequence.current += 1; profileAbort.current?.abort(); setProfileSelection(null); setProfileLoad(null); setDetails({}); setExpanded(null);
     } else setPageLoading(true);
     try {
       const query = new URLSearchParams({ limit: "2" });
@@ -218,11 +243,48 @@ function App() {
   const toggleCard = (item: MatchListItem) => {
     if (expanded === item.cardRef) {
       detailAborts.current.get(item.cardRef)?.abort(); detailAborts.current.delete(item.cardRef);
+      if (profileSelection?.cardRef === item.cardRef) { profileSequence.current += 1; profileAbort.current?.abort(); setProfileSelection(null); setProfileLoad(null); }
       setDetails(previous => { const next = { ...previous }; delete next[item.cardRef]; return next; });
       setExpanded(null); return;
     }
+    profileSequence.current += 1; profileAbort.current?.abort(); setProfileSelection(null); setProfileLoad(null);
     setExpanded(item.cardRef);
     void loadCard(item);
+  };
+  const loadProfile = async (item: MatchListItem, next: Omit<ProfileSelection, "cardRef">) => {
+    const selection: ProfileSelection = { cardRef: item.cardRef, ...next };
+    setProfileSelection(selection);
+    profileAbort.current?.abort();
+    const controller = new AbortController(); profileAbort.current = controller;
+    const sequence = ++profileSequence.current; const epoch = accessEpoch.current;
+    setProfileLoad({ status: "loading" });
+    if (selection.period === "custom" && (!selection.from || !selection.to)) { setProfileLoad({ status: "error" }); return; }
+    try {
+      const query = new URLSearchParams({ period: selection.period });
+      if (selection.period === "custom") { query.set("from", selection.from); query.set("to", selection.to); }
+      const response = await fetch(`/api/matches/profiles/${encodeURIComponent(selection.profileRef)}?${query}`, { method: "GET", credentials: "same-origin", cache: "no-store", headers: { accept: "application/json" }, signal: controller.signal });
+      const isCurrent = () => epoch === accessEpoch.current && sequence === profileSequence.current && profileAbort.current === controller && !controller.signal.aborted;
+      if (!isCurrent()) return;
+      const body = await response.json().catch(() => ({} as Record<string, unknown>)) as Record<string, unknown>;
+      if (!isCurrent()) return;
+      if (response.status === 404 || response.status === 403) { discardProtectedData("restricted"); return; }
+      if (!response.ok || !isProfileResponse(body)) throw new Error("invalid-profile-response");
+      if (projectionContext.current !== body.projectionContext) { restartForChangedProjection(); return; }
+      if (!isCurrent()) return;
+      setProfileLoad({ status: "ready", value: body });
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") return;
+      if (epoch !== accessEpoch.current || sequence !== profileSequence.current || profileAbort.current !== controller || controller.signal.aborted) return;
+      setProfileLoad({ status: "error" });
+    }
+  };
+  const returnFromProfile = () => {
+    if (!profileSelection) return;
+    const index = profileSelection.participantIndex; profileSequence.current += 1; profileAbort.current?.abort(); profileAbort.current = null;
+    setProfileSelection(null); setProfileLoad(null);
+    const cardRef = profileSelection.cardRef;
+    requestAnimationFrame(() => Array.from(document.querySelectorAll<HTMLButtonElement>("[data-profile-trigger]"))
+      .find(button => button.dataset.profileTriggerCard === cardRef && button.dataset.profileTrigger === String(index))?.focus());
   };
   useEffect(() => { void loadList(null); }, []);
   useEffect(() => {
@@ -234,10 +296,21 @@ function App() {
 
   const text = (key: TextKey) => t[key];
   const outcomeText = (outcome: Outcome) => outcome === "unknown" ? t.noData : outcome === "win" ? t.win : outcome === "draw" ? t.draw : t.loss;
-  const renderProjection = (projection: Projection | undefined) => projection && <>
+  const renderProjection = (projection: Projection | undefined, item: MatchListItem) => projection && <>
     {projection.composition?.status === "confirmed" && <MatchComposition sides={projection.composition.sides} labels={{ composition: text("composition"), side: text("side"), participants: text("participants"), noData: text("noData") }} />}
     {projection.composition?.status === "unknown" && <InfoGrid columns={1} className="composition-info-grid"><InfoCell label={text("composition")} value="—" unknown unknownLabel={text("noData")} /></InfoGrid>}
-    {projection.participants && <MatchParticipantTable participants={projection.participants} labels={{ participant: text("participant"), side: text("side"), currentNickname: text("currentNickname"), role: text("role"), noData: text("noData"), actions: text("actions"), openProfile: text("openProfile"), incomplete: text("incompleteCoverage") }} />}
+    {projection.participants && <MatchParticipantTable participants={projection.participants} triggerCardRef={item.cardRef} labels={{ participant: text("participant"), side: text("side"), currentNickname: text("currentNickname"), role: text("role"), noData: text("noData"), actions: text("actions"), openProfile: text("openProfile"), incomplete: text("incompleteCoverage") }} onOpenProfile={(profileRef, participantIndex) => void loadProfile(item, { profileRef, participantIndex, period: "all", from: "", to: "" })} />}
+    {profileSelection?.cardRef === item.cardRef && <section className="profile-statistics matches-panel" aria-labelledby="match-member-profile" aria-busy={profileLoad?.status === "loading"}>
+      <div className="panel-head"><div><h3 id="match-member-profile">{profileLoad?.value?.nickname ?? text("participant")}</h3>{profileLoad?.value?.role && <span className="panel-note">{profileLoad.value.role}</span>}</div><button className="button quiet" type="button" onClick={returnFromProfile}>{text("back")}</button></div>
+      <div className="match-main profile-period-controls"><label htmlFor="profile-period">{text("profilePeriod")}</label><select id="profile-period" value={profileSelection.period} onChange={event => void loadProfile(item, { profileRef: profileSelection.profileRef, participantIndex: profileSelection.participantIndex, period: event.target.value as ProfileSelection["period"], from: profileSelection.from, to: profileSelection.to })}>
+        <option value="all">{text("periodAll")}</option><option value="current-month">{text("periodMonth")}</option><option value="current-year">{text("periodYear")}</option><option value="custom">{text("periodCustom")}</option>
+      </select>
+      {profileSelection.period === "custom" && <><label htmlFor="profile-from">{text("from")}</label><input id="profile-from" type="date" value={profileSelection.from} onChange={event => void loadProfile(item, { profileRef: profileSelection.profileRef, participantIndex: profileSelection.participantIndex, period: profileSelection.period, from: event.target.value, to: profileSelection.to })} /><label htmlFor="profile-to">{text("to")}</label><input id="profile-to" type="date" value={profileSelection.to} onChange={event => void loadProfile(item, { profileRef: profileSelection.profileRef, participantIndex: profileSelection.participantIndex, period: profileSelection.period, from: profileSelection.from, to: event.target.value })} /></>}
+      </div>
+      {profileLoad?.status === "loading" && <p role="status">{text("loading")}</p>}
+      {profileLoad?.status === "error" && <div className="state-inline" role="alert"><span>{text("profileError")}</span><button className="button quiet" type="button" onClick={() => void loadProfile(item, profileSelection)}>{text("retryProfile")}</button></div>}
+      {profileLoad?.status === "ready" && <MatchProfileDisplay profile={profileLoad.value!} locale={locale} labels={{ noData: text("noData"), incomplete: text("incompleteCoverage"), matches: text("matches"), wins: text("wins"), draws: text("draws"), losses: text("losses"), kills: text("kills"), deaths: text("deaths"), assists: text("assists"), kd: text("kd"), adr: text("adr"), hs: text("hs"), winRate: text("winRate"), kast: text("kast"), rating: text("rating"), accuracy: text("accuracy"), history: text("historyLabel"), membershipHistory: text("membershipHistory"), present: text("present"), win: text("win"), draw: text("draw"), loss: text("loss") }} />}
+    </section>}
   </>;
   const matchSummary = (item: MatchListItem) => {
     const cells: React.ReactNode[] = [];
@@ -258,7 +331,7 @@ function App() {
     if (item.map?.status === "confirmed") cells.push(<InfoCell key="map" label={text("map")} value={item.map.name} unknownLabel={text("noData")} />);
     if (item.map?.status === "unknown") cells.push(<InfoCell key="map" label={text("map")} value="—" unknown unknownLabel={text("noData")} />);
     if (item.result !== undefined) cells.push(<InfoCell key="result" label={text("result")} value={outcomeText(item.result)} unknown={item.result === "unknown"} unknownLabel={text("noData")} status={item.result === "win" ? "positive" : "neutral"} />);
-    if (item.concession === "confirmed") cells.push(<InfoCell key="concession" label={text("result")} value={text("concession")} unknownLabel={text("noData")} status="partial" />);
+    if (item.concession === "confirmed") cells.push(<InfoCell key="concession" label={text("concession")} value={text("concession")} unknownLabel={text("noData")} status="partial" />);
     if (item.completeness !== undefined) cells.push(<InfoCell key="completeness" label={text("completeness")} value={item.completeness === "complete" ? text("complete") : text("partial")} status={item.completeness === "complete" ? "positive" : "partial"} compact unknownLabel={text("noData")} />);
     return cells;
   };
@@ -287,7 +360,7 @@ function App() {
                   <span role={detail.status === "loading" ? "status" : "alert"}>{text(detail.status === "loading" ? "loading" : "error")}</span>
                   <button className="button quiet" onClick={() => void loadCard(item)}>{text("retry")}</button>
                 </div>}
-                {detail?.status === "ready" && renderProjection(detail.value)}
+                {detail?.status === "ready" && renderProjection(detail.value, item)}
               </div>}
             </article>;
           })}{status === "stale" && <button className="button" onClick={() => void loadList(null)}>{text("refresh")}</button>}{nextCursor && <button className="button" disabled={pageLoading} onClick={() => void loadList(nextCursor)}>{pageLoading ? text("loading") : text("next")}</button>}</div>}

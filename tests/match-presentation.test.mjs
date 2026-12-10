@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { formatMatchDate } from '../apps/web/src/match-date.ts';
-import { kyivCalendarBounds } from '../modules/matches/src/domain.ts';
+import { kyivCalendarBounds, kyivCalendarRangeBounds } from '../modules/matches/src/domain.ts';
 
 test('match date rendering preserves supplied precision and formats instants in Europe/Kyiv seasonal time', () => {
   assert.match(formatMatchDate({ status: 'confirmed', precision: 'date-time', instant: '2026-01-15T10:30:00Z' }, 'en'), /15 Jan 2026, 12:30:00/);
@@ -19,4 +19,12 @@ test('Kyiv calendar periods are half-open local-midnight ranges across DST bound
   assert.deepEqual(kyivCalendarBounds('2026-06-01T00:00:00Z', 'current-year'), {
     from: '2025-12-31T22:00:00.000Z', to: '2026-12-31T22:00:00.000Z',
   });
+});
+
+test('custom Kyiv profile range validates dates and has a 23-hour spring-forward day', () => {
+  assert.deepEqual(kyivCalendarRangeBounds('2026-03-29', '2026-03-30'), {
+    from: '2026-03-28T22:00:00.000Z', to: '2026-03-29T21:00:00.000Z',
+  });
+  assert.equal(kyivCalendarRangeBounds('2026-02-30', '2026-03-01'), null);
+  assert.equal(kyivCalendarRangeBounds('2026-05-01', '2026-05-01'), null);
 });

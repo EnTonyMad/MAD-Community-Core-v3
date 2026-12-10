@@ -15,7 +15,10 @@ const createRecord = (matchId, revision, outcome, { mapName = 'Synthetic Map A',
   concession: concession ? { status: 'confirmed', teamId: 'team-private-opponents' } : { status: 'unknown' },
   teams: { status: 'confirmed', value: [{ teamId: 'team-private-mad', rosterSize: 5, displayName: { status: 'confirmed', value: 'Synthetic MAD', evidenceRef: 'evidence-private-team-name' } }, { teamId: 'team-private-opponents', rosterSize: 5, displayName: { status: 'confirmed', value: 'Synthetic Opponents', evidenceRef: 'evidence-private-team-name' } }], evidenceRef: 'evidence-private-teams' },
   participants: [
-    { personId: 'person-private-a', identityStatus: 'confirmed', teamId: 'team-private-mad', teamAssignment: 'confirmed', membershipAtMatch: 'confirmed', matchNickname: { status: 'confirmed', value: 'HistoricalNickA', evidenceRef: 'evidence-private-nick' }, currentMadNickname: { status: 'confirmed', value: 'CurrentNickA', evidenceRef: 'evidence-private-current-nick' }, organizationRole: { status: 'confirmed', value: 'Member', evidenceRef: 'evidence-private-role' }, statistics: { kills: 10, deaths: 5, assists: 4, damage: 1000, roundsPlayed: 20, headshotKills: 4, kast: { numerator: 15, denominator: 20, method: 'synthetic-kast-v1' }, rating: { value: 1.2, method: 'synthetic-rating-v1' }, accuracy: { numerator: 30, denominator: 50, method: 'synthetic-sacc-v1' } } },
+    { personId: 'person-private-a', identityStatus: 'confirmed', teamId: 'team-private-mad', teamAssignment: 'confirmed', membershipAtMatch: 'confirmed', membershipPeriods: [
+      { startsAt: { status: 'confirmed', precision: 'day', day: '2022-01-01', evidenceRef: 'membership-proof-private-a' }, endsAt: { status: 'confirmed', precision: 'day', day: '2023-03-15', evidenceRef: 'membership-proof-private-a' } },
+      { startsAt: { status: 'confirmed', precision: 'day', day: '2025-06-10', evidenceRef: 'membership-proof-private-b' }, endsAt: null },
+    ], matchNickname: { status: 'confirmed', value: 'HistoricalNickA', evidenceRef: 'evidence-private-nick' }, currentMadNickname: { status: 'confirmed', value: 'CurrentNickA', evidenceRef: 'evidence-private-current-nick' }, organizationRole: { status: 'confirmed', value: 'Member', evidenceRef: 'evidence-private-role' }, statistics: { kills: 10, deaths: 5, assists: 4, damage: 1000, roundsPlayed: 20, headshotKills: 4, kast: { numerator: 15, denominator: 20, method: 'synthetic-kast-v1' }, rating: { value: 1.2, method: 'synthetic-rating-v1' }, accuracy: { numerator: 30, denominator: 50, method: 'synthetic-sacc-v1' } } },
     { personId: 'person-private-b', identityStatus: 'confirmed', teamId: 'team-private-mad', teamAssignment: 'confirmed', membershipAtMatch: 'confirmed', matchNickname: { status: 'confirmed', value: 'HistoricalNickB', evidenceRef: 'evidence-private-nick' }, currentMadNickname: { status: 'confirmed', value: 'CurrentNickB', evidenceRef: 'evidence-private-current-nick' }, organizationRole: { status: 'confirmed', value: 'Member', evidenceRef: 'evidence-private-role' }, statistics: { kills: 6, deaths: 3, assists: 2, damage: 500, roundsPlayed: 20, headshotKills: 3 } },
     { personId: 'person-private-external', identityStatus: 'confirmed', teamId: 'team-private-opponents', teamAssignment: 'confirmed', membershipAtMatch: 'not_member', matchNickname: { status: 'confirmed', value: 'ExternalNick', evidenceRef: 'evidence-private-nick' }, currentMadNickname: { status: 'unknown' }, organizationRole: { status: 'unknown' }, statistics: { kills: 4, deaths: 8, assists: 1, damage: 350, roundsPlayed: 20, headshotKills: 2 } },
     ...Array.from({ length: 3 }, (_, index) => ({ personId: `person-private-mad-${index}`, identityStatus: 'confirmed', teamId: 'team-private-mad', teamAssignment: 'confirmed', membershipAtMatch: 'confirmed', matchNickname: { status: 'confirmed', value: `SyntheticMAD${index + 3}`, evidenceRef: 'evidence-private-nick' }, currentMadNickname: { status: 'confirmed', value: `MAD-${index + 3}`, evidenceRef: 'evidence-private-current-nick' }, organizationRole: { status: 'confirmed', value: 'Member', evidenceRef: 'evidence-private-role' }, statistics: { kills: index * 2, deaths: index, assists: index, damage: index * 120, roundsPlayed: 20, headshotKills: index } })),
@@ -27,20 +30,20 @@ const createRecord = (matchId, revision, outcome, { mapName = 'Synthetic Map A',
 
 export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests' } = {}) {
   const accessState = {
-    principal: 'member', active: true, revision: 'access-r1', fields: scenario === 'archive' ? ['result', 'completeness', 'map', 'composition', 'matchDate', 'matchFormat', 'teamDisplayNames', 'score', 'concession', 'historicalPlayerNickname', 'currentMadNickname', 'organizationRole', 'playerStatistics', 'memberProfile'] : ['result', 'completeness', 'map', 'composition'],
+    principal: 'member', active: true, revision: 'access-r1', fields: scenario === 'archive' ? ['result', 'completeness', 'map', 'composition', 'matchDate', 'matchFormat', 'teamDisplayNames', 'score', 'concession', 'historicalPlayerNickname', 'currentMadNickname', 'organizationRole', 'playerStatistics', 'memberProfile', 'profileNickname', 'profileRole', 'membershipHistory', 'matchHistory', 'profileStatistics'] : ['result', 'completeness', 'map', 'composition'],
     revokeAfter: null,
   };
   let records = scenario === 'archive'
     ? [
         createRecord('canonical-match-private-a', 'match-r1', 'win', { mapName: 'Synthetic Map A', completeness: 'complete' }),
-        createRecord('canonical-match-private-b', 'match-r2', 'loss', { mapName: 'Synthetic Map B' }),
-        createRecord('canonical-match-private-c', 'match-r3', 'draw', { mapName: null, completeness: 'complete' }),
-        createRecord('canonical-match-private-d', 'match-r4', 'unknown', { mapName: 'Synthetic Map C', scoreValues: null, concession: true }),
-        createRecord('canonical-match-private-e', 'match-r5', 'win', { mapName: null }),
+        createRecord('canonical-match-private-b', 'match-r2', 'loss', { mapName: 'Synthetic Map B', dateFact: { status: 'confirmed', precision: 'day', day: '2026-12-02', evidenceRef: 'evidence-private-date' } }),
+        createRecord('canonical-match-private-c', 'match-r3', 'draw', { mapName: null, completeness: 'complete', dateFact: { status: 'confirmed', precision: 'month', month: '2026-12', evidenceRef: 'evidence-private-date' } }),
+        createRecord('canonical-match-private-d', 'match-r4', 'unknown', { mapName: 'Synthetic Map C', scoreValues: null, concession: true, dateFact: { status: 'unknown' } }),
+        createRecord('canonical-match-private-e', 'match-r5', 'win', { mapName: null, dateFact: { status: 'confirmed', precision: 'year', year: 2026, evidenceRef: 'evidence-private-date' } }),
       ]
     : [createRecord('canonical-match-private-a', 'match-r1', 'win'), createRecord('canonical-match-private-b', 'match-r2', 'unknown')];
   let viewRevision = 'synthetic-view-r1';
-  const failNext = { list: false, card: false };
+  const failNext = { list: false, card: false, profile: false };
   const repository = new InMemoryMatchReadRepository(records, viewRevision);
   const repositoryPort = {
     async list(input) {
@@ -55,9 +58,16 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests' } 
       if (accessState.revokeAfter === 'card') revoke();
       return result;
     },
+    async recordsForPerson(personId) {
+      if (failNext.profile) { failNext.profile = false; throw new Error('synthetic profile repository unavailable'); }
+      const result = await repository.recordsForPerson(personId);
+      if (accessState.revokeAfter === 'profile') revoke();
+      return result;
+    },
     referenceFor: matchId => repository.referenceFor(matchId),
     resolveReference: reference => repository.resolveReference(reference),
     profileReferenceFor: personId => repository.profileReferenceFor(personId),
+    resolveProfileReference: reference => repository.resolveProfileReference(reference),
   };
   const revoke = () => {
     accessState.active = false;

@@ -15,6 +15,8 @@ test('match read contract documents its unversioned wire path and versioned sche
   assert.equal(paths['/api/matches'].get.parameters[1].schema.maxLength, 512);
   assert.deepEqual(Object.keys(paths['/api/matches'].get.responses).sort(), ['200', '400', '403', '405', '409', '500']);
   assert.deepEqual(Object.keys(paths['/api/matches/{matchRef}'].get.responses).sort(), ['200', '404', '405', '500']);
+  assert.deepEqual(Object.keys(paths['/api/matches/profiles/{profileRef}'].get.responses).sort(), ['200', '400', '404', '405', '500']);
+  assert.deepEqual(paths['/api/matches/profiles/{profileRef}'].get.parameters.map(parameter => parameter.name), ['profileRef', 'period', 'from', 'to']);
   assert.equal(paths['/api/matches/{matchRef}'].get.responses['404'].$ref, '#/components/responses/NotFound');
   assert.match(components.responses.NotFound.description, /absent, hidden, or access was denied or revoked/i);
 });
@@ -45,7 +47,7 @@ test('only approved optional projection fields and explicit unknown states are i
 });
 
 test('successful match responses and error responses declare no-store headers', () => {
-  for (const response of [paths['/api/matches'].get.responses['200'], paths['/api/matches/{matchRef}'].get.responses['200']]) {
+  for (const response of [paths['/api/matches'].get.responses['200'], paths['/api/matches/{matchRef}'].get.responses['200'], paths['/api/matches/profiles/{profileRef}'].get.responses['200']]) {
     assert.deepEqual(Object.keys(response.headers).sort(), ['Cache-Control', 'Expires', 'Pragma', 'Vary']);
     assert.equal(response.headers['Cache-Control'].$ref, '#/components/headers/CacheControlNoStore');
   }

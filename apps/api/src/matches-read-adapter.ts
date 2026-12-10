@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
-import type { MatchReadApplication, MatchReadContext, MatchListCursor, MatchReadProjection, OpaqueMatchReference } from '../../../modules/matches/src/application.ts';
-import type { MatchCardResponseDto, MatchListItemDto, MatchListResponseDto, MatchProjectionDto, MatchReadErrorDto } from '../../../packages/contracts/src/index.ts';
+import type { MatchReadApplication, MatchReadContext, MatchListCursor, MatchReadProjection, MatchProfileProjection, OpaqueMatchReference, OpaqueProfileReference } from '../../../modules/matches/src/application.ts';
+import type { MatchCardResponseDto, MatchListItemDto, MatchListResponseDto, MatchProfileResponseDto, MatchProjectionDto, MatchReadErrorDto } from '../../../packages/contracts/src/index.ts';
 
 /** Supplied only by a trusted server composition boundary; this adapter reads no client identity headers. */
 export type TrustedMatchPrincipalResolver = (request: Request) => Promise<MatchReadContext | null>;
@@ -73,6 +73,33 @@ function projectHttpFields(fields: MatchReadProjection): MatchProjectionDto {
   return output;
 }
 
+function projectHttpProfile(fields: MatchProfileProjection): MatchProfileResponseDto {
+  const output: MatchProfileResponseDto = { projectionContext: '' };
+  if (fields.nickname !== undefined) output.nickname = fields.nickname;
+  if (fields.role !== undefined) output.role = fields.role;
+  if (fields.avatar !== undefined) output.avatar = fields.avatar;
+  if (fields.history) output.history = fields.history.map(row => ({
+    ...(row.date ? { date: row.date.status === 'unknown' ? { status: 'unknown' as const } : row.date.precision === 'date-time' ? { status: 'confirmed' as const, precision: 'date-time' as const, instant: row.date.instant } : row.date.precision === 'day' ? { status: 'confirmed' as const, precision: 'day' as const, day: row.date.day } : row.date.precision === 'month' ? { status: 'confirmed' as const, precision: 'month' as const, month: row.date.month } : { status: 'confirmed' as const, precision: 'year' as const, year: row.date.year } } : {}),
+    ...(row.result !== undefined ? { result: row.result === 'conflicted' ? null : row.result } : {}),
+    ...(row.map ? { map: row.map.status === 'unknown' ? { status: 'unknown' as const } : { status: 'confirmed' as const, name: row.map.name } } : {}),
+  }));
+  if (fields.membershipHistory) output.membershipHistory = fields.membershipHistory === 'unknown' ? 'unknown' : fields.membershipHistory.map(period => ({
+    from: period.from.status === 'unknown' ? { status: 'unknown' } : period.from.precision === 'date-time' ? { status: 'confirmed', precision: 'date-time', instant: period.from.instant } : period.from.precision === 'day' ? { status: 'confirmed', precision: 'day', day: period.from.day } : period.from.precision === 'month' ? { status: 'confirmed', precision: 'month', month: period.from.month } : { status: 'confirmed', precision: 'year', year: period.from.year },
+    to: period.to === null ? null : period.to.status === 'unknown' ? { status: 'unknown' } : period.to.precision === 'date-time' ? { status: 'confirmed', precision: 'date-time', instant: period.to.instant } : period.to.precision === 'day' ? { status: 'confirmed', precision: 'day', day: period.to.day } : period.to.precision === 'month' ? { status: 'confirmed', precision: 'month', month: period.to.month } : { status: 'confirmed', precision: 'year', year: period.to.year },
+  }));
+  if (fields.statistics) {
+    const stats = fields.statistics;
+    const ratio = (value: typeof stats.kd) => value;
+    output.statistics = {
+      matches: stats.matches, wins: stats.wins, draws: stats.draws, losses: stats.losses,
+      kills: stats.kills, deaths: stats.deaths, assists: stats.assists, plusMinus: stats.plusMinus,
+      kd: ratio(stats.kd), adr: ratio(stats.adr), headshotPercent: ratio(stats.headshotPercent), winPercent: ratio(stats.winPercent), kast: ratio(stats.kast),
+      rating: stats.rating, accuracy: ratio(stats.accuracy), completeness: stats.completeness,
+    };
+  }
+  return output;
+}
+
 function errorResponse(error: MatchReadErrorDto['error'], status: number, extraHeaders: Record<string, string> = {}): Response {
   return json({ error } satisfies MatchReadErrorDto, status, extraHeaders);
 }
@@ -118,6 +145,35 @@ export function createMatchReadHttpAdapter(
     return errorResponse('internal_error', 500);
   });
 
+  router.get('/matches/profiles/:profileRef', async context => {
+    const url = new URL(context.req.url);
+    const allowed = new Set(['period', 'from', 'to']);
+    for (const key of url.searchParams.keys()) if (!allowed.has(key)) return errorResponse('invalid_query', 400);
+    const periodValues = url.searchParams.getAll('period');
+    const fromValues = url.searchParams.getAll('from');
+    const toValues = url.searchParams.getAll('to');
+    if (periodValues.length > 1 || fromValues.length > 1 || toValues.length > 1) return errorResponse('invalid_query', 400);
+    const period = periodValues[0] ?? 'all';
+    if (!['all', 'current-month', 'current-year', 'custom'].includes(period)) return errorResponse('invalid_query', 400);
+    const from = fromValues[0]; const to = toValues[0];
+    if ((from !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(from)) || (to !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(to))) return errorResponse('invalid_query', 400);
+    if (period !== 'custom' && (from !== undefined || to !== undefined)) return errorResponse('invalid_query', 400);
+    const reference = context.req.param('profileRef');
+    if (!reference || reference.length > 128) return errorResponse('not_found', 404);
+    let principal: MatchReadContext | null;
+    try { principal = await resolveTrustedPrincipal(context.req.raw); } catch { principal = null; }
+    if (!principal) return errorResponse('not_found', 404);
+    const result = await reads.profile(principal, reference as OpaqueProfileReference, { period: period as 'all' | 'current-month' | 'current-year' | 'custom', ...(from ? { from } : {}), ...(to ? { to } : {}) });
+    if (result.status !== 'found') {
+      if (result.status === 'not-found') return errorResponse('not_found', 404);
+      if (result.status === 'invalid-period') return errorResponse('invalid_query', 400);
+      return errorResponse('internal_error', 500);
+    }
+    const body = projectHttpProfile(result.fields);
+    body.projectionContext = result.projectionContext;
+    return json(body, 200);
+  });
+
   router.get('/matches/:matchRef', async context => {
     const reference = context.req.param('matchRef');
     if (!reference || reference.length > 512) return errorResponse('not_found', 404);
@@ -131,6 +187,7 @@ export function createMatchReadHttpAdapter(
   });
 
   router.all('/matches', () => errorResponse('method_not_allowed', 405, { allow: 'GET' }));
+  router.all('/matches/profiles/:profileRef', () => errorResponse('method_not_allowed', 405, { allow: 'GET' }));
   router.all('/matches/:matchRef', () => errorResponse('method_not_allowed', 405, { allow: 'GET' }));
   return router;
 }
