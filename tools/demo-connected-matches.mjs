@@ -31,7 +31,7 @@ async function readRequest(request, port) {
   });
 }
 
-export async function startConnectedMatchesDemo({ port = 4173, fixture = createSyntheticMatchesHttpHarness() } = {}) {
+export async function startConnectedMatchesDemo({ port = 4173, fixture = createSyntheticMatchesHttpHarness({ scenario: 'archive' }) } = {}) {
   const server = http.createServer(async (incoming, outgoing) => {
     try {
       const url = new URL(incoming.url ?? '/', 'http://127.0.0.1');

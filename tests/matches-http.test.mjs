@@ -222,3 +222,35 @@ test('backend list failure returns a retryable no-store error distinct from rest
     assertNoStore(response);
   } finally { await fixture.close(); }
 });
+
+test('loopback archive demo exposes multiple cursor pages and varied synthetic outcomes through the match HTTP contract', async () => {
+  const fixture = createSyntheticMatchesHttpHarness({ scenario: 'archive' });
+  const baseUrl = await fixture.start();
+  try {
+    const pages = [];
+    let cursor = null;
+    do {
+      const query = new URLSearchParams({ limit: '2' });
+      if (cursor) query.set('cursor', cursor);
+      const response = await requestHttp(baseUrl, `/api/matches?${query}`);
+      assert.equal(response.status, 200);
+      assertNoStore(response);
+      pages.push(response.body);
+      cursor = response.body.nextCursor;
+    } while (cursor !== null);
+
+    assert.deepEqual(pages.map(page => page.items.length), [2, 2, 1]);
+    const items = pages.flatMap(page => page.items);
+    assert.equal(new Set(items.map(item => item.cardRef)).size, 5);
+    assert.deepEqual(items.map(item => item.result), ['win', 'loss', 'draw', 'unknown', 'win']);
+    assert.deepEqual(items.map(item => item.completeness), ['complete', 'incomplete', 'complete', 'incomplete', 'incomplete']);
+    assert.deepEqual(items[2].map, { status: 'unknown' });
+    assert.deepEqual(items[4].map, { status: 'unknown' });
+    const card = await requestHttp(baseUrl, `/api/matches/${encodeURIComponent(items[0].cardRef)}`);
+    assert.equal(card.status, 200);
+    assertNoStore(card);
+    assert.deepEqual(card.body.map, { status: 'confirmed', name: 'Synthetic Map A' });
+    assert.deepEqual(card.body.composition, { status: 'confirmed', sides: [{ participantCount: 5 }, { participantCount: 5 }] });
+    assert.equal(JSON.stringify(items).includes('canonical-match-private'), false);
+  } finally { await fixture.close(); }
+});

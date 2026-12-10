@@ -103,7 +103,7 @@ function App() {
       detailAborts.current.clear(); setDetails({}); setExpanded(null);
     } else setPageLoading(true);
     try {
-      const query = new URLSearchParams({ limit: "1" });
+      const query = new URLSearchParams({ limit: "2" });
       if (cursor !== null) query.set("cursor", cursor);
       const response = await fetch(`/api/matches?${query}`, { method: "GET", credentials: "same-origin", cache: "no-store", headers: { accept: "application/json" }, signal: controller.signal });
       const isCurrent = () => epoch === accessEpoch.current && sequence === listSequence.current && listAbort.current === controller && !controller.signal.aborted;

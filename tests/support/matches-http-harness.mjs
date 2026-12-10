@@ -4,12 +4,12 @@ import { MatchReadApplication } from '../../modules/matches/src/application.ts';
 import { InMemoryMatchReadRepository } from '../../modules/matches/src/testing/in-memory-match-read-repository.ts';
 import { createMatchReadHttpAdapter } from '../../apps/api/src/matches-read-adapter.ts';
 
-const createRecord = (matchId, revision, outcome) => ({
+const createRecord = (matchId, revision, outcome, { mapName = 'Synthetic Map A', completeness = 'incomplete' } = {}) => ({
   matchId, revision,
   playedAt: { status: 'confirmed', value: { instant: '2026-05-10T18:30:00Z', precision: 'minute' }, evidenceRef: 'evidence-private-date' },
   format: { status: 'confirmed', value: 'CS2', evidenceRef: 'evidence-private-format' },
-  map: { status: 'confirmed', value: 'Synthetic Map A', evidenceRef: 'evidence-private-map' },
-  outcome, completeness: 'incomplete', statistics: 'unknown',
+  map: mapName === null ? { status: 'unknown' } : { status: 'confirmed', value: mapName, evidenceRef: 'evidence-private-map' },
+  outcome, completeness, statistics: 'unknown',
   teams: { status: 'confirmed', value: [{ teamId: 'team-private-mad', rosterSize: 5 }, { teamId: 'team-private-opponents', rosterSize: 5 }], evidenceRef: 'evidence-private-teams' },
   participants: [
     { personId: 'person-private-a', identityStatus: 'confirmed', teamId: 'team-private-mad', teamAssignment: 'confirmed', membershipAtMatch: 'confirmed' },
@@ -19,12 +19,20 @@ const createRecord = (matchId, revision, outcome) => ({
   diagnostic: 'private-diagnostic',
 });
 
-export function createSyntheticMatchesHttpHarness() {
+export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests' } = {}) {
   const accessState = {
     principal: 'member', active: true, revision: 'access-r1', fields: ['result', 'completeness', 'map', 'composition'],
     revokeAfter: null,
   };
-  let records = [createRecord('canonical-match-private-a', 'match-r1', 'win'), createRecord('canonical-match-private-b', 'match-r2', 'unknown')];
+  let records = scenario === 'archive'
+    ? [
+        createRecord('canonical-match-private-a', 'match-r1', 'win', { mapName: 'Synthetic Map A', completeness: 'complete' }),
+        createRecord('canonical-match-private-b', 'match-r2', 'loss', { mapName: 'Synthetic Map B' }),
+        createRecord('canonical-match-private-c', 'match-r3', 'draw', { mapName: null, completeness: 'complete' }),
+        createRecord('canonical-match-private-d', 'match-r4', 'unknown', { mapName: 'Synthetic Map C' }),
+        createRecord('canonical-match-private-e', 'match-r5', 'win', { mapName: null }),
+      ]
+    : [createRecord('canonical-match-private-a', 'match-r1', 'win'), createRecord('canonical-match-private-b', 'match-r2', 'unknown')];
   let viewRevision = 'synthetic-view-r1';
   const failNext = { list: false, card: false };
   const repository = new InMemoryMatchReadRepository(records, viewRevision);
