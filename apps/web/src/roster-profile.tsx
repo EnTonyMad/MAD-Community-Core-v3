@@ -10,7 +10,12 @@ export function MatchComposition({ sides, labels }: { sides: readonly Compositio
   </InfoGrid>;
 }
 
-export type PreviewMember = { displayName: string; role: string };
+export type PreviewMember = {
+  displayName: string;
+  role: string;
+  statisticsByPeriod?: Record<string, { matches: number; wdl: string; kda: string; adr: string; hs: string; winRate: string }>;
+  history?: readonly { period: string; result: string; map: string }[];
+};
 
 export function MatchParticipantTable({ participants, labels, onOpenProfile }: {
   participants: readonly MatchParticipantDto[];
@@ -64,17 +69,20 @@ export function ParticipantRoster({ members, onSelect }: { members: readonly Pre
   </div>;
 }
 
-export function ParticipantProfile({ member, onBack, headingRef }: { member: PreviewMember; onBack: () => void; headingRef: RefObject<HTMLHeadingElement | null> }) {
+export function ParticipantProfile({ member, onBack, headingRef, period, onPeriodChange }: { member: PreviewMember; onBack: () => void; headingRef: RefObject<HTMLHeadingElement | null>; period: string; onPeriodChange: (period: string) => void }) {
   const noData = "Нет данных";
+  const stats = member.statisticsByPeriod?.[period];
+  const history = member.history?.filter(row => period === "all" || row.period === period) ?? [];
   return <section className="matches-panel" aria-labelledby="synthetic-member-profile">
     <div className="panel-head"><div><h2 ref={headingRef} id="synthetic-member-profile" tabIndex={-1}>{member.displayName}</h2><span className="panel-note">{member.role}</span></div></div>
-    <div className="match-main"><p>Синтетическая карточка. Профильные данные не подключены.</p></div>
+    <div className="match-main"><label htmlFor="synthetic-profile-period">Период статистики</label><select id="synthetic-profile-period" value={period} onChange={event => onPeriodChange(event.target.value)}><option value="all">Всё время</option><option value="current-month">Текущий месяц · Europe/Kyiv</option><option value="current-year">Текущий год · Europe/Kyiv</option></select></div>
     <InfoGrid columns={4} className="preview-info-grid">
-      <InfoCell label="K / D / A" value="—" unknown unknownLabel={noData} numeric />
-      <InfoCell label="ADR" value="—" unknown unknownLabel={noData} numeric />
-      <InfoCell label="HS%" value="—" unknown unknownLabel={noData} numeric />
-      <InfoCell label="WIN%" value="—" unknown unknownLabel={noData} numeric />
+      <InfoCell label="Matches · W/D/L" value={stats ? `${stats.matches} · ${stats.wdl}` : "—"} unknown={!stats} unknownLabel={noData} numeric />
+      <InfoCell label="K / D / A" value={stats?.kda ?? "—"} unknown={!stats} unknownLabel={noData} numeric />
+      <InfoCell label="ADR" value={stats?.adr ?? "—"} unknown={!stats || stats.adr === "—"} unknownLabel={noData} numeric />
+      <InfoCell label="HS% · WIN%" value={stats ? `${stats.hs} · ${stats.winRate}` : "—"} unknown={!stats} unknownLabel={noData} numeric />
     </InfoGrid>
+    <section className="match-main" aria-label="Синтетическая история матчей"><h3>История · синтетическая витрина</h3>{history.length ? <ul>{history.map((row, index) => <li key={index}>{row.result} · {row.map}</li>)}</ul> : <p>— · {noData}</p>}</section>
     <div className="match-main"><button className="button quiet" type="button" onClick={onBack}>Вернуться к ростеру</button></div>
   </section>;
 }

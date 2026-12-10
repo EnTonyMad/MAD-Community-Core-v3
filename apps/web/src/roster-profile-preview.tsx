@@ -4,12 +4,17 @@ import { ParticipantProfile, ParticipantRoster, type PreviewMember } from "./ros
 import "./style.css";
 
 const members: readonly PreviewMember[] = [
-  { displayName: "Синтетический участник A", role: "Пример записи ростера" },
-  { displayName: "Синтетический участник B", role: "Пример записи ростера" },
+  { displayName: "Синтетический участник A", role: "Пример записи ростера", statisticsByPeriod: {
+    all: { matches: 12, wdl: "7 / 2 / 3", kda: "84 / 61 / 30", adr: "76.4", hs: "42.9%", winRate: "58.3%" },
+    "current-month": { matches: 2, wdl: "1 / 1 / 0", kda: "13 / 9 / 7", adr: "71.2", hs: "38.5%", winRate: "50.0%" },
+    "current-year": { matches: 10, wdl: "6 / 1 / 3", kda: "71 / 52 / 23", adr: "77.4", hs: "43.7%", winRate: "60.0%" },
+  }, history: [{ period: "current-month", result: "Победа · синтетика", map: "Synthetic Map A" }, { period: "current-month", result: "Ничья · синтетика", map: "—" }, { period: "current-year", result: "Поражение · синтетика", map: "Synthetic Map B" }] },
+  { displayName: "Синтетический участник B", role: "Пример записи ростера", statisticsByPeriod: { all: { matches: 0, wdl: "0 / 0 / 0", kda: "0 / 0 / 0", adr: "—", hs: "—", winRate: "—" }, "current-month": { matches: 0, wdl: "0 / 0 / 0", kda: "0 / 0 / 0", adr: "—", hs: "—", winRate: "—" }, "current-year": { matches: 0, wdl: "0 / 0 / 0", kda: "0 / 0 / 0", adr: "—", hs: "—", winRate: "—" } }, history: [] },
 ];
 
 function Preview() {
   const [selected, setSelected] = useState<number | null>(null);
+  const [period, setPeriod] = useState("all");
   const profileHeading = useRef<HTMLHeadingElement | null>(null);
   const pendingFocusIndex = useRef<number | null>(null);
   const returnToRoster = () => {
@@ -38,7 +43,7 @@ function Preview() {
       <ParticipantRoster members={members} onSelect={openProfile} />
     </section>}
     {selected !== null && <section className="info-preview__section">
-      <ParticipantProfile member={members[selected]!} onBack={returnToRoster} headingRef={profileHeading} />
+      <ParticipantProfile member={members[selected]!} onBack={returnToRoster} headingRef={profileHeading} period={period} onPeriodChange={setPeriod} />
     </section>}
   </main>;
 }
