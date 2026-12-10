@@ -1,0 +1,175 @@
+{
+  "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+  "candidate_order": [
+    "D1",
+    "TURSO",
+    "NEON"
+  ],
+  "current_admitted_candidates": 0,
+  "current_provider_series": 0,
+  "full_protocol_and_acceptance_criteria_unchanged": true,
+  "local_runtimes_eligible": false,
+  "plan_version": "MAD-02.1.3-B-INFRA-CLOUD-SCREEN-v1",
+  "potential_provider_profile_slots": [
+    {
+      "adapter": "workers-d1",
+      "order": 1,
+      "provider": "D1",
+      "repetition": 1,
+      "scale": "L",
+      "scenario": "load_l"
+    },
+    {
+      "adapter": "workers-d1",
+      "order": 2,
+      "provider": "D1",
+      "repetition": 1,
+      "scale": "L",
+      "scenario": "accelerated_day_replay"
+    },
+    {
+      "adapter": "workers-d1",
+      "order": 3,
+      "provider": "D1",
+      "repetition": 1,
+      "scale": "L",
+      "scenario": "peak_concurrency"
+    },
+    {
+      "adapter": "workers-d1",
+      "order": 4,
+      "provider": "D1",
+      "repetition": 1,
+      "scale": "L",
+      "scenario": "dedupe_conflict"
+    },
+    {
+      "adapter": "workers-d1",
+      "order": 5,
+      "provider": "D1",
+      "repetition": 1,
+      "scale": "L",
+      "scenario": "recompute"
+    },
+    {
+      "adapter": "workers-d1",
+      "order": 6,
+      "provider": "D1",
+      "repetition": 1,
+      "scale": "L",
+      "scenario": "recovery"
+    },
+    {
+      "adapter": "workers-turso",
+      "order": 7,
+      "provider": "TURSO",
+      "repetition": 1,
+      "scale": "L",
+      "scenario": "load_l"
+    },
+    {
+      "adapter": "workers-turso",
+      "order": 8,
+      "provider": "TURSO",
+      "repetition": 1,
+      "scale": "L",
+      "scenario": "accelerated_day_replay"
+    },
+    {
+      "adapter": "workers-turso",
+      "order": 9,
+      "provider": "TURSO",
+      "repetition": 1,
+      "scale": "L",
+      "scenario": "peak_concurrency"
+    },
+    {
+      "adapter": "workers-turso",
+      "order": 10,
+      "provider": "TURSO",
+      "repetition": 1,
+      "scale": "L",
+      "scenario": "dedupe_conflict"
+    },
+    {
+      "adapter": "workers-turso",
+      "order": 11,
+      "provider": "TURSO",
+      "repetition": 1,
+      "scale": "L",
+      "scenario": "recompute"
+    },
+    {
+      "adapter": "workers-turso",
+      "order": 12,
+      "provider": "TURSO",
+      "repetition": 1,
+      "scale": "L",
+      "scenario": "recovery"
+    },
+    {
+      "adapter": "workers-neon",
+      "order": 13,
+      "provider": "NEON",
+      "repetition": 1,
+      "scale": "L",
+      "scenario": "load_l"
+    },
+    {
+      "adapter": "workers-neon",
+      "order": 14,
+      "provider": "NEON",
+      "repetition": 1,
+      "scale": "L",
+      "scenario": "accelerated_day_replay"
+    },
+    {
+      "adapter": "workers-neon",
+      "order": 15,
+      "provider": "NEON",
+      "repetition": 1,
+      "scale": "L",
+      "scenario": "peak_concurrency"
+    },
+    {
+      "adapter": "workers-neon",
+      "order": 16,
+      "provider": "NEON",
+      "repetition": 1,
+      "scale": "L",
+      "scenario": "dedupe_conflict"
+    },
+    {
+      "adapter": "workers-neon",
+      "order": 17,
+      "provider": "NEON",
+      "repetition": 1,
+      "scale": "L",
+      "scenario": "recompute"
+    },
+    {
+      "adapter": "workers-neon",
+      "order": 18,
+      "provider": "NEON",
+      "repetition": 1,
+      "scale": "L",
+      "scenario": "recovery"
+    }
+  ],
+  "potential_series_counts": [
+    6,
+    12,
+    18
+  ],
+  "profile_names_in_order": [
+    "load_l",
+    "accelerated_day_replay",
+    "peak_concurrency",
+    "dedupe_conflict",
+    "recompute",
+    "recovery"
+  ],
+  "profiles_per_admitted_candidate": 6,
+  "purpose": "potential provider preselection schedule; admission requires independently verified Phase A",
+  "seed": 21011
+}
