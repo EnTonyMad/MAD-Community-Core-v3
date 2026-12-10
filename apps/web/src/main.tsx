@@ -4,6 +4,7 @@ import type { MatchCardResponseDto, MatchListItemDto, MatchListResponseDto, Matc
 import { InfoCell, InfoGrid } from "./info-cell";
 import { MatchComposition, MatchParticipantTable, MatchProfileDisplay } from "./roster-profile";
 import { formatMatchDate } from "./match-date";
+import { RosterView } from "./roster-view";
 import "./style.css";
 
 type Locale = "ru" | "uk" | "en";
@@ -133,6 +134,7 @@ function Icon({ name }: { name: string }) {
 
 function App() {
   const [locale, setLocale] = useState<Locale>("ru");
+  const [section, setSection] = useState<"matches" | "roster">(() => window.location.hash === "#roster" ? "roster" : "matches");
   const [status, setStatus] = useState<ListStatus>("loading");
   const [items, setItems] = useState<MatchListItem[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -153,6 +155,11 @@ function App() {
   const profileSequence = useRef(0);
   const projectionContext = useRef<string | null>(null);
   useEffect(() => { document.documentElement.lang = locale; }, [locale]);
+  useEffect(() => {
+    const syncSection = () => setSection(window.location.hash === "#roster" ? "roster" : "matches");
+    window.addEventListener("hashchange", syncSection);
+    return () => window.removeEventListener("hashchange", syncSection);
+  }, []);
 
   const discardProtectedData = (nextStatus: ListStatus = "restricted") => {
     accessEpoch.current += 1;
@@ -299,7 +306,10 @@ function App() {
     requestAnimationFrame(() => Array.from(document.querySelectorAll<HTMLButtonElement>("[data-profile-trigger]"))
       .find(button => button.dataset.profileTriggerCard === cardRef && button.dataset.profileTrigger === String(index))?.focus());
   };
-  useEffect(() => { void loadList(null); }, []);
+  useEffect(() => {
+    if (section === "matches") void loadList(null);
+    else discardProtectedData("loading");
+  }, [section]);
   useEffect(() => {
     if (!mobileNavOpen) return;
     const closeOnEscape = (event: KeyboardEvent) => { if (event.key === "Escape") { setMobileNavOpen(false); mobileNavToggleRef.current?.focus(); } };
@@ -349,10 +359,12 @@ function App() {
     return cells;
   };
 
+  const sectionLabel = text(section === "roster" ? "roster" : "cs2");
   return <div className="app-shell">
-    <header className={`topbar ${mobileNavOpen ? "mobile-nav-open" : ""}`}><a className="brand" href="#matches" aria-label="M.A.D. — Democracy and Humiliation"><img className="brand-logo" src="/assets/mad-original-logo.png" alt="" /></a><button ref={mobileNavToggleRef} type="button" className="mobile-nav-toggle button" aria-expanded={mobileNavOpen} aria-controls="main-nav-list" aria-label={`${locale === "en" ? "Current section" : locale === "uk" ? "Поточний розділ" : "Текущий раздел"}: ${text("cs2")}. ${locale === "en" ? "Open sections" : locale === "uk" ? "Відкрити розділи" : "Открыть разделы"}`} onClick={() => setMobileNavOpen(open => !open)}><span>{text("cs2")}</span><span className="mobile-menu-label">{locale === "en" ? "Sections" : locale === "uk" ? "Розділи" : "Разделы"}</span></button><nav id="main-nav-list" className="main-nav" aria-label={locale === "en" ? "Main navigation" : locale === "uk" ? "Основна навігація" : "Основная навигация"}>{([ ["home", "home"], ["roster", "roster"], ["cs2", "cs2"], ["achievements", "trophy"], ["history", "history"], ["calendar", "calendar"], ["assembly", "assembly"]] as const).map(([key, icon]) => <a key={key} className={`nav-button ${key === "cs2" ? "is-selected" : ""}`} href="#matches" aria-current={key === "cs2" ? "page" : undefined} onClick={() => setMobileNavOpen(false)}><Icon name={icon} /><span>{text(key)}</span></a>)}</nav><div className="locale-switch" aria-label="Language">{(["ru", "uk", "en"] as Locale[]).map(lang => <button className={`locale-button ${locale === lang ? "is-selected" : ""}`} key={lang} onClick={() => setLocale(lang)} aria-pressed={locale === lang}>{lang.toUpperCase()}</button>)}</div></header>
+    <header className={`topbar ${mobileNavOpen ? "mobile-nav-open" : ""}`}><a className="brand" href="#matches" aria-label="M.A.D. — Democracy and Humiliation"><img className="brand-logo" src="/assets/mad-original-logo.png" alt="" /></a><button ref={mobileNavToggleRef} type="button" className="mobile-nav-toggle button" aria-expanded={mobileNavOpen} aria-controls="main-nav-list" aria-label={`${locale === "en" ? "Current section" : locale === "uk" ? "Поточний розділ" : "Текущий раздел"}: ${sectionLabel}. ${locale === "en" ? "Open sections" : locale === "uk" ? "Відкрити розділи" : "Разделы"}`} onClick={() => setMobileNavOpen(open => !open)}><span>{sectionLabel}</span><span className="mobile-menu-label">{locale === "en" ? "Sections" : locale === "uk" ? "Розділи" : "Разделы"}</span></button><nav id="main-nav-list" className="main-nav" aria-label={locale === "en" ? "Main navigation" : locale === "uk" ? "Основна навігація" : "Основная навигация"}>{([ ["home", "home"], ["roster", "roster"], ["cs2", "cs2"], ["achievements", "trophy"], ["history", "history"], ["calendar", "calendar"], ["assembly", "assembly"]] as const).map(([key, icon]) => { const selected = key === "roster" ? section === "roster" : key === "cs2" && section === "matches"; return <a key={key} className={`nav-button ${selected ? "is-selected" : ""}`} href={key === "roster" ? "#roster" : "#matches"} aria-current={selected ? "page" : undefined} onClick={() => setMobileNavOpen(false)}><Icon name={icon} /><span>{text(key)}</span></a>; })}</nav><div className="locale-switch" aria-label="Language">{(["ru", "uk", "en"] as Locale[]).map(lang => <button className={`locale-button ${locale === lang ? "is-selected" : ""}`} key={lang} onClick={() => setLocale(lang)} aria-pressed={locale === lang}>{lang.toUpperCase()}</button>)}</div></header>
     <div className="workspace">
-      <main className="content" id="matches">
+      <main className="content" id={section}>
+        {section === "roster" ? <RosterView locale={locale} /> : <>
         <div className="cs2-section"><div className="cs2-pill"><Icon name="cs2" />{text("cs2")}</div><nav className="section-tabs" aria-label={locale === "en" ? "CS2 sections" : locale === "uk" ? "Розділи CS2" : "Разделы CS2"}><a href="#matches" className="section-tab is-selected" aria-current="page">{locale === "en" ? "Matches" : locale === "uk" ? "Матчі" : "Матчи"}</a></nav></div>
         <div className="page-heading"><div><h1>{text("title")}</h1></div><div className="heading-meta"><span className="demo-badge"><span className="demo-dot" />{text("mock")}</span><span className="match-count">{t.pageCount(items.length)}</span></div></div>
         <section className="matches-panel" aria-labelledby="list-heading"><div className="panel-head"><div><h2 id="list-heading">{text("all")}</h2><span className="panel-note">{text("line")}</span></div><span className="panel-counter">{String(items.length).padStart(2, "0")}</span></div>
@@ -379,6 +391,7 @@ function App() {
           })}{status === "stale" && <button className="button" onClick={() => void loadList(null)}>{text("refresh")}</button>}{nextCursor && <button className="button" disabled={pageLoading} onClick={() => void loadList(nextCursor)}>{pageLoading ? text("loading") : text("next")}</button>}</div>}
         </section>
         <footer className="footer"><span>MAD Community Core · API</span><span>{text("mock")}</span></footer>
+        </>}
       </main>
     </div>
   </div>;

@@ -296,6 +296,92 @@ test('loopback archive demo exposes multiple cursor pages and varied synthetic o
   } finally { await fixture.close(); }
 });
 
+test('synthetic roster is independent of match history, keeps no-match active members and hides former members', async () => {
+  const fixture = createSyntheticMatchesHttpHarness({ scenario: 'archive' });
+  const baseUrl = await fixture.start();
+  try {
+    const response = await requestHttp(baseUrl, '/api/roster', { headers: { 'x-role': 'Guest', 'x-principal-id': 'spoofed' } });
+    assert.equal(response.status, 200);
+    assertNoStore(response);
+    assertMatchesOpenApiResponse('/api/roster', 'GET', response.status, response.body);
+    assert.match(response.body.projectionContext, /^[0-9a-f-]{36}$/);
+    assert.equal(response.body.items.length, 2);
+    assert.deepEqual(response.body.items.map(row => row.nickname), ['CurrentNickA', 'NoMatchMember']);
+    assert.ok(response.body.items.every(row => typeof row.profileRef === 'string'));
+    assert.equal(response.raw.includes('person-private'), false);
+    assert.equal(response.raw.includes('FormerMember'), false);
+    assert.equal(response.raw.includes('Steam'), false);
+
+    const noMatchRef = response.body.items[1].profileRef;
+    const noMatch = await requestHttp(baseUrl, `/api/roster/profiles/${encodeURIComponent(noMatchRef)}?period=all`);
+    assert.equal(noMatch.status, 200, 'active member profile is valid without match or Steam history');
+    assertNoStore(noMatch);
+    assertMatchesOpenApiResponse('/api/roster/profiles/{profileRef}', 'GET', noMatch.status, noMatch.body);
+    assert.equal(noMatch.body.nickname, 'NoMatchMember');
+    assert.equal(Object.hasOwn(noMatch.body, 'statistics'), false, 'no match history must not become synthetic zero stats');
+    assert.equal(noMatch.raw.includes('person-private'), false);
+    assert.equal(noMatch.raw.includes('evidence'), false);
+
+    const matchedProfile = await requestHttp(baseUrl, `/api/roster/profiles/${encodeURIComponent(response.body.items[0].profileRef)}?period=all`);
+    assert.equal(matchedProfile.status, 200);
+    assertNoStore(matchedProfile);
+    assertMatchesOpenApiResponse('/api/roster/profiles/{profileRef}', 'GET', matchedProfile.status, matchedProfile.body);
+    assert.equal(matchedProfile.body.nickname, 'CurrentNickA');
+    assert.ok(matchedProfile.body.statistics.matches > 0, 'existing match profile aggregator supplies confirmed data');
+    assert.equal(matchedProfile.raw.includes('person-private'), false);
+    assert.equal(matchedProfile.raw.includes('access-r'), false);
+
+    fixture.setGrant({ active: true, revision: 'access-roster-minimal', fields: ['memberProfile'] });
+    const minimized = await requestHttp(baseUrl, '/api/roster');
+    assert.equal(minimized.status, 200);
+    assert.ok(minimized.body.items.every(row => !Object.hasOwn(row, 'nickname') && !Object.hasOwn(row, 'role')), 'ungranted roster fields are omitted');
+    const minimizedProfile = await requestHttp(baseUrl, `/api/roster/profiles/${encodeURIComponent(minimized.body.items[1].profileRef)}?period=all`);
+    assert.equal(minimizedProfile.status, 200);
+    assert.deepEqual(Object.keys(minimizedProfile.body).sort(), ['projectionContext']);
+
+    const formerRef = await fixture.rosterProfileReference('person-private-former');
+    const former = await requestHttp(baseUrl, `/api/roster/profiles/${encodeURIComponent(formerRef)}?period=all`);
+    const absent = await requestHttp(baseUrl, '/api/roster/profiles/not-a-roster-profile?period=all');
+    assert.equal(former.status, 404);
+    assert.deepEqual(former.body, { error: 'not_found' });
+    assert.deepEqual(absent.body, former.body, 'former and absent roster profiles are indistinguishable');
+    assertNoStore(former);
+    assertNoStore(absent);
+    assertMatchesOpenApiResponse('/api/roster/profiles/{profileRef}', 'GET', former.status, former.body);
+  } finally { await fixture.close(); }
+});
+
+test('roster/profile reads fail closed on direct denial and grant revocation during the read', async () => {
+  const fixture = createSyntheticMatchesHttpHarness({ scenario: 'archive' });
+  const baseUrl = await fixture.start();
+  try {
+    const list = await requestHttp(baseUrl, '/api/roster');
+    const profileRef = list.body.items[0].profileRef;
+    fixture.setPrincipal('guest');
+    const deniedList = await requestHttp(baseUrl, '/api/roster');
+    const deniedProfile = await requestHttp(baseUrl, `/api/roster/profiles/${encodeURIComponent(profileRef)}?period=all`);
+    assert.equal(deniedList.status, 403); assert.deepEqual(deniedList.body, { error: 'restricted' }); assertNoStore(deniedList);
+    assert.equal(deniedProfile.status, 404); assert.deepEqual(deniedProfile.body, { error: 'not_found' }); assertNoStore(deniedProfile);
+    assertMatchesOpenApiResponse('/api/roster', 'GET', deniedList.status, deniedList.body);
+    assertMatchesOpenApiResponse('/api/roster/profiles/{profileRef}', 'GET', deniedProfile.status, deniedProfile.body);
+
+    fixture.setPrincipal('member');
+    fixture.setGrant({ active: true, revision: 'access-r3', fields: ['memberProfile', 'currentMadNickname', 'profileNickname', 'profileRole', 'profileStatistics', 'matchHistory'] });
+    fixture.revokeAfterRead('roster');
+    const revokedList = await requestHttp(baseUrl, '/api/roster');
+    assert.equal(revokedList.status, 403); assert.deepEqual(revokedList.body, { error: 'restricted' }); assertNoStore(revokedList);
+    assertMatchesOpenApiResponse('/api/roster', 'GET', revokedList.status, revokedList.body);
+
+    fixture.setGrant({ active: true, revision: 'access-r5', fields: ['memberProfile', 'currentMadNickname', 'profileNickname', 'profileRole', 'profileStatistics', 'matchHistory'] });
+    fixture.revokeAfterRead('roster-profile');
+    const revokedProfile = await requestHttp(baseUrl, `/api/roster/profiles/${encodeURIComponent(profileRef)}?period=all`);
+    assert.equal(revokedProfile.status, 404); assert.deepEqual(revokedProfile.body, { error: 'not_found' }); assertNoStore(revokedProfile);
+    assertMatchesOpenApiResponse('/api/roster/profiles/{profileRef}', 'GET', revokedProfile.status, revokedProfile.body);
+    const missingProfile = await requestHttp(baseUrl, '/api/roster/profiles/not-a-reference?period=all');
+    assert.deepEqual(missingProfile.body, revokedProfile.body, 'hidden and missing roster profiles are equivalent');
+  } finally { await fixture.close(); }
+});
+
 test('opaque member profile reads reauthorize contributing matches and aggregate only granted synthetic fields', async () => {
   const fixture = createSyntheticMatchesHttpHarness({ scenario: 'archive' });
   const baseUrl = await fixture.start();

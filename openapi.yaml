@@ -173,6 +173,77 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /api/roster:
+    get:
+      operationId: listActiveRoster
+      summary: Read the authorized active member roster
+      security: []
+      x-mad-access-boundary: Principal and field grants come only from trusted server composition; caller identity headers are ignored.
+      description: >-
+        Community membership is read independently of match participation and external accounts.
+        Only confirmed active members appear. Each optional profile field is independently
+        projected from current server-side grants. Opaque profile references are navigation only.
+        Responses are never cached.
+      responses:
+        '200':
+          description: Active roster with only granted display fields.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+            Pragma: { $ref: '#/components/headers/PragmaNoCache' }
+            Expires: { $ref: '#/components/headers/ExpiresNoCache' }
+            Vary: { $ref: '#/components/headers/VaryIdentity' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RosterListResponse' }
+        '403': { $ref: '#/components/responses/Restricted' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /api/roster/profiles/{profileRef}:
+    get:
+      operationId: getActiveRosterMemberProfile
+      summary: Read an authorized active roster member profile
+      security: []
+      x-mad-access-boundary: Opaque references do not grant access; current membership and profile grants are rechecked after reads.
+      description: >-
+        An active member profile does not require a Steam account or match history. When authorized
+        match history exists, profile statistics and history are supplied by the existing match
+        profile application and its per-field Access checks. Former, hidden, revoked, and absent
+        roster profiles have the same 404 response. Responses are never cached.
+      parameters:
+        - name: profileRef
+          in: path
+          required: true
+          description: Opaque profile reference returned only by an authorized roster projection.
+          schema: { type: string, minLength: 1, maxLength: 128 }
+        - name: period
+          in: query
+          required: false
+          schema: { type: string, enum: [all, current-month, current-year, custom], default: all }
+        - name: from
+          in: query
+          required: false
+          description: Inclusive Europe/Kyiv date for custom aggregation.
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          required: false
+          description: Exclusive Europe/Kyiv date for custom aggregation.
+          schema: { type: string, format: date }
+      responses:
+        '200':
+          description: Granted roster profile fields and any permitted match aggregate fields.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+            Pragma: { $ref: '#/components/headers/PragmaNoCache' }
+            Expires: { $ref: '#/components/headers/ExpiresNoCache' }
+            Vary: { $ref: '#/components/headers/VaryIdentity' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MatchProfileResponse' }
+        '400': { $ref: '#/components/responses/InvalidListRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '500': { $ref: '#/components/responses/InternalError' }
 components:
   headers:
     CacheControlNoStore:
@@ -442,6 +513,22 @@ components:
           items: { $ref: '#/components/schemas/MatchProfileHistoryItem' }
         membershipHistory: { $ref: '#/components/schemas/MatchMembershipHistory' }
         statistics: { $ref: '#/components/schemas/MatchProfileStatistics' }
+    RosterMember:
+      type: object
+      additionalProperties: false
+      properties:
+        profileRef: { type: string, minLength: 1, maxLength: 128, description: Opaque navigation reference; not an internal identity or grant. }
+        nickname: { type: [string, 'null'], maxLength: 80 }
+        role: { type: [string, 'null'], maxLength: 80 }
+    RosterListResponse:
+      type: object
+      additionalProperties: false
+      required: [projectionContext, items]
+      properties:
+        projectionContext: { type: string, format: uuid, description: Opaque equality token; never an Access revision. }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/RosterMember' }
     MatchProjectionFields:
       type: object
       properties:

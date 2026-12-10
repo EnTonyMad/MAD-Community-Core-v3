@@ -16,3 +16,4 @@ export type {
   MatchResultDto,
   MatchSideCompositionDto,
 } from "./matches-http.js";
+export type { RosterMemberDto, RosterListResponseDto, RosterProfileResponseDto, RosterReadErrorDto } from "./roster-http.js";

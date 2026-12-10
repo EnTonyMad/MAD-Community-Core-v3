@@ -1,5 +1,6 @@
 import type { RefObject } from "react";
 import type { MatchParticipantDto, MatchProfileResponseDto } from "../../../packages/contracts/src/matches-http.js";
+import type { RosterMemberDto } from "../../../packages/contracts/src/roster-http.js";
 import { InfoCell, InfoGrid } from "./info-cell";
 import { formatMatchDate } from "./match-date";
 
@@ -93,6 +94,18 @@ export function ParticipantRoster({ members, onSelect }: { members: readonly Pre
       <div className="match-main"><div><strong className="match-title">{member.displayName}</strong><p className="panel-note">{member.role}</p></div>
         <button className="button quiet" type="button" data-member-trigger={index} onClick={() => onSelect(index)}>Открыть профиль</button>
       </div>
+    </article>)}
+  </div>;
+}
+
+export function ActiveMemberRoster({ members, labels, onSelect }: { members: readonly RosterMemberDto[]; labels: { roster: string; unknown: string; role: string; open: string }; onSelect: (member: RosterMemberDto, index: number) => void }) {
+  return <div className="match-list" aria-label={labels.roster}>
+    {members.map((member, index) => <article className="match-card" key={member.profileRef ?? `member-${index}`}>
+      <div className="match-main">
+        <strong className="match-title">{member.nickname ?? "—"}{member.nickname === null || member.nickname === undefined ? <span className="sr-only"> {labels.unknown}</span> : null}</strong>
+        {member.role && <p className="panel-note">{member.role}</p>}
+      </div>
+      {member.profileRef && <button className="button quiet" type="button" data-roster-profile-trigger={index} onClick={() => onSelect(member, index)}>{labels.open}</button>}
     </article>)}
   </div>;
 }

@@ -3,6 +3,8 @@ import { Hono } from 'hono';
 import { MatchReadApplication } from '../../modules/matches/src/application.ts';
 import { InMemoryMatchReadRepository } from '../../modules/matches/src/testing/in-memory-match-read-repository.ts';
 import { createMatchReadHttpAdapter } from '../../apps/api/src/matches-read-adapter.ts';
+import { RosterReadApplication } from '../../modules/community/src/roster-application.ts';
+import { createRosterReadHttpAdapter } from '../../apps/api/src/roster-read-adapter.ts';
 
 const createRecord = (matchId, revision, outcome, { mapName = 'Synthetic Map A', completeness = 'incomplete', dateFact = { status: 'confirmed', precision: 'date-time', instant: '2026-12-01T18:30:00Z', evidenceRef: 'evidence-private-date' }, scoreValues = [13, 9], concession = false } = {}) => ({
   matchId, revision,
@@ -69,6 +71,26 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests' } 
     profileReferenceFor: personId => repository.profileReferenceFor(personId),
     resolveProfileReference: reference => repository.resolveProfileReference(reference),
   };
+  let rosterRevision = 'synthetic-roster-r1';
+  const rosterMembers = [
+    { personId: 'person-private-a', revision: 'member-r1', identityStatus: 'confirmed', membershipStatus: 'active', nickname: { status: 'confirmed', value: 'CurrentNickA' }, role: { status: 'confirmed', value: 'Member' } },
+    { personId: 'person-private-no-match', revision: 'member-r1', identityStatus: 'confirmed', membershipStatus: 'active', nickname: { status: 'confirmed', value: 'NoMatchMember' }, role: { status: 'unknown' } },
+    { personId: 'person-private-former', revision: 'member-r1', identityStatus: 'confirmed', membershipStatus: 'former', nickname: { status: 'confirmed', value: 'FormerMember' }, role: { status: 'unknown' } },
+  ];
+  const rosterDirectory = {
+    async listMembers() {
+      const snapshot = { revision: rosterRevision, items: rosterMembers.map(member => ({ ...member })) };
+      if (accessState.revokeAfter === 'roster') revoke();
+      return snapshot;
+    },
+    async getMember(personId) {
+      const member = rosterMembers.find(row => row.personId === personId) ?? null;
+      if (accessState.revokeAfter === 'roster-profile') revoke();
+      return member ? { ...member } : null;
+    },
+    profileReferenceFor: personId => repository.profileReferenceFor(personId),
+    resolveProfileReference: reference => repository.resolveProfileReference(reference),
+  };
   const revoke = () => {
     accessState.active = false;
     accessState.revision = `access-r${Number(accessState.revision.slice('access-r'.length)) + 1}`;
@@ -87,8 +109,22 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests' } 
         ? { allowed: true, accessRevision: accessState.revision, fields: [...accessState.fields] }
         : { allowed: false, accessRevision: accessState.revision };
     },
+    async authorizeRoster(context) {
+      const allowed = accessState.active && context.principalId === 'test-member';
+      return allowed ? { allowed: true, accessRevision: accessState.revision, fields: [...accessState.fields] } : { allowed: false, accessRevision: accessState.revision };
+    },
+    async authorizeProfile(context) {
+      const allowed = accessState.active && context.principalId === 'test-member';
+      return allowed ? { allowed: true, accessRevision: accessState.revision, fields: [...accessState.fields] } : { allowed: false, accessRevision: accessState.revision };
+    },
   };
   const reads = new MatchReadApplication(accessPort, repositoryPort);
+  const rosterReads = new RosterReadApplication(accessPort, rosterDirectory, {
+    async profile(context, reference, range) {
+      const result = await reads.profile(context, reference, range);
+      return result.status === 'found' ? { status: 'found', fields: result.fields } : { status: result.status };
+    },
+  });
 
   // Test principal is fixed by composition state; it never reads headers, query params, or bodies.
   const testPrincipalResolver = async () => accessState.principal === 'member'
@@ -98,6 +134,7 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests' } 
       : null;
   const worker = new Hono();
   worker.route('/api', createMatchReadHttpAdapter(reads, testPrincipalResolver));
+  worker.route('/api', createRosterReadHttpAdapter(rosterReads, testPrincipalResolver));
 
   const server = http.createServer(async (incoming, outgoing) => {
     try {
@@ -131,6 +168,8 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests' } 
   return {
     accessState,
     repository,
+    rosterDirectory,
+    async rosterProfileReference(personId) { return rosterDirectory.profileReferenceFor(personId); },
     async fetch(request) { return worker.fetch(request); },
     get records() { return records; },
     async start() {
