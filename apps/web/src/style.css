@@ -196,6 +196,7 @@ h2 { margin: 0; font-size: 16px; line-height: 1.3; font-weight: 600; }
   .preview-info-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .preview-info-grid .info-cell { min-height: 48px; }
   .profile-stats-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .profile-stats-grid .info-cell__value--numeric { font-size: 12px; white-space: normal; overflow-wrap: anywhere; }
   .info-preview { padding: 20px 11px 32px; }
   .info-preview__header { margin-bottom: 20px; }
   .details-button { justify-self: start; }

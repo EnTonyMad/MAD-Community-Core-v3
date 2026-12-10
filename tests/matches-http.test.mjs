@@ -307,17 +307,22 @@ test('opaque member profile reads reauthorize contributing matches and aggregate
     assertMatchesOpenApiResponse('/api/matches/profiles/{profileRef}', 'GET', profile.status, profile.body);
     assertNoStore(profile);
     assert.equal(profile.body.nickname, 'CurrentNickA');
-    assert.equal(profile.body.history.length, 5);
+    assert.equal(profile.body.history.length, 4);
     assert.equal(profile.body.membershipHistory.length, 2);
     assert.deepEqual(profile.body.membershipHistory[0], { from: { status: 'confirmed', precision: 'day', day: '2022-01-01' }, to: { status: 'confirmed', precision: 'day', day: '2023-03-15' } });
     assert.deepEqual([profile.body.statistics.matches, profile.body.statistics.wins, profile.body.statistics.draws, profile.body.statistics.losses], [4, 2, 1, 1]);
     assert.deepEqual(profile.body.statistics.winPercent, { status: 'confirmed', numerator: 2, denominator: 4, coverage: 'incomplete' });
+    assert.equal(profile.body.statistics.plusMinus, 20);
+    assert.equal(profile.body.statistics.plusMinusCoverage, 'incomplete');
     assert.equal(profile.raw.includes('person-private-a'), false);
     for (const secret of ['evidence-private', 'membership-proof-private', 'team-private', 'source-private', 'sha256:', 'method', 'diagnostic']) assert.equal(profile.raw.includes(secret), false);
 
     const custom = await requestHttp(baseUrl, `/api/matches/profiles/${encodeURIComponent(profileRef)}?period=custom&from=2026-12-01&to=2027-01-01`);
     assert.equal(custom.status, 200);
     assert.equal(custom.body.history.length, 3);
+    assert.equal(custom.body.statistics.matches, 3);
+    assert.equal(custom.body.statistics.plusMinus, 15);
+    assert.equal(custom.body.statistics.plusMinusCoverage, 'incomplete');
     assertMatchesOpenApiResponse('/api/matches/profiles/{profileRef}', 'GET', custom.status, custom.body);
 
     const currentMonth = await requestHttp(baseUrl, `/api/matches/profiles/${encodeURIComponent(profileRef)}?period=current-month`);
@@ -358,5 +363,45 @@ test('opaque member profile reads reauthorize contributing matches and aggregate
     assert.equal(invalid.status, 400); assert.deepEqual(invalid.body, { error: 'invalid_query' }); assertNoStore(invalid);
     const ignoredRange = await requestHttp(baseUrl, `/api/matches/profiles/${encodeURIComponent(profileRef)}?period=all&from=2026-12-01`);
     assert.equal(ignoredRange.status, 400); assert.deepEqual(ignoredRange.body, { error: 'invalid_query' }); assertNoStore(ignoredRange);
+  } finally { await fixture.close(); }
+});
+
+test('profile HTTP reads the accepted canonical correction once and keeps it after changed-revision redelivery', async () => {
+  const fixture = createSyntheticMatchesHttpHarness({ scenario: 'archive' });
+  const baseUrl = await fixture.start();
+  try {
+    const list = await requestHttp(baseUrl, '/api/matches?limit=2');
+    const profileRef = list.body.items[0].participants[0].profileRef;
+    const path = `/api/matches/profiles/${encodeURIComponent(profileRef)}?period=all`;
+    const original = await requestHttp(baseUrl, path);
+    assert.equal(original.status, 200);
+    assert.equal(original.body.statistics.kills, 40);
+    assert.equal(original.body.statistics.deaths, 20);
+    assert.equal(original.body.statistics.plusMinus, 20);
+
+    assert.equal(fixture.acceptSyntheticCorrection({
+      matchId: 'canonical-match-private-a', expectedRevision: 'match-r1', revision: 'match-correction-r2',
+      personId: 'person-private-a', statistics: { kills: 12, deaths: 4, assists: 4, damage: 1000, roundsPlayed: 20, headshotKills: 4 },
+    }), true);
+    const corrected = await requestHttp(baseUrl, path);
+    assert.equal(corrected.status, 200);
+    assert.equal(corrected.body.statistics.kills, 42);
+    assert.equal(corrected.body.statistics.deaths, 19);
+    assert.equal(corrected.body.statistics.plusMinus, 23);
+
+    assert.equal(fixture.redeliverSyntheticCanonicalRevision({ matchId: 'canonical-match-private-a', expectedRevision: 'match-correction-r2', revision: 'match-correction-redelivery-r3' }), true);
+    const replayed = await requestHttp(baseUrl, path);
+    assert.equal(replayed.status, 200);
+    assert.equal(replayed.body.statistics.matches, corrected.body.statistics.matches);
+    assert.equal(replayed.body.statistics.kills, corrected.body.statistics.kills);
+    assert.equal(replayed.body.statistics.deaths, corrected.body.statistics.deaths);
+    assert.equal(replayed.body.statistics.plusMinus, corrected.body.statistics.plusMinus);
+    assert.equal(fixture.acceptSyntheticCorrection({
+      matchId: 'canonical-match-private-a', expectedRevision: 'match-r1', revision: 'stale-old-revision',
+      personId: 'person-private-a', statistics: { kills: 1, deaths: 1, assists: 0 },
+    }), false);
+    const preserved = await requestHttp(baseUrl, path);
+    assert.deepEqual(preserved.body.statistics, replayed.body.statistics);
+    for (const response of [original, corrected, replayed, preserved]) assertNoStore(response);
   } finally { await fixture.close(); }
 });

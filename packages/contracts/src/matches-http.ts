@@ -82,6 +82,7 @@ export type MatchProfilePeriodDto = "all" | "current-month" | "current-year" | "
 export type MatchProfileStatisticsDto = {
   matches: number; wins: number; draws: number; losses: number;
   kills: number | null; deaths: number | null; assists: number | null; plusMinus: number | null;
+  plusMinusCoverage: "complete" | "incomplete" | "unknown";
   kd: MetricRatioDto; adr: MetricRatioDto; headshotPercent: MetricRatioDto; winPercent: MetricRatioDto; kast: MetricRatioDto;
   rating: { status: "confirmed"; value: number; coverage: "complete" | "incomplete" } | { status: "unknown" };
   accuracy: MetricRatioDto; completeness: MatchCompletenessDto;

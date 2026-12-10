@@ -92,7 +92,7 @@ function projectHttpProfile(fields: MatchProfileProjection): MatchProfileRespons
     const ratio = (value: typeof stats.kd) => value;
     output.statistics = {
       matches: stats.matches, wins: stats.wins, draws: stats.draws, losses: stats.losses,
-      kills: stats.kills, deaths: stats.deaths, assists: stats.assists, plusMinus: stats.plusMinus,
+      kills: stats.kills, deaths: stats.deaths, assists: stats.assists, plusMinus: stats.plusMinus, plusMinusCoverage: stats.plusMinusCoverage,
       kd: ratio(stats.kd), adr: ratio(stats.adr), headshotPercent: ratio(stats.headshotPercent), winPercent: ratio(stats.winPercent), kast: ratio(stats.kast),
       rating: stats.rating, accuracy: ratio(stats.accuracy), completeness: stats.completeness,
     };

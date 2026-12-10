@@ -390,7 +390,7 @@ components:
     MatchProfileStatistics:
       type: object
       additionalProperties: false
-      required: [matches, wins, draws, losses, kills, deaths, assists, plusMinus, kd, adr, headshotPercent, winPercent, kast, rating, accuracy, completeness]
+      required: [matches, wins, draws, losses, kills, deaths, assists, plusMinus, plusMinusCoverage, kd, adr, headshotPercent, winPercent, kast, rating, accuracy, completeness]
       properties:
         matches: { type: integer, minimum: 0 }
         wins: { type: integer, minimum: 0 }
@@ -400,6 +400,7 @@ components:
         deaths: { type: [integer, 'null'], minimum: 0 }
         assists: { type: [integer, 'null'], minimum: 0 }
         plusMinus: { type: [integer, 'null'] }
+        plusMinusCoverage: { type: string, enum: [complete, incomplete, unknown] }
         kd: { $ref: '#/components/schemas/MetricRatio' }
         adr: { $ref: '#/components/schemas/MetricRatio' }
         headshotPercent: { $ref: '#/components/schemas/MetricRatio' }

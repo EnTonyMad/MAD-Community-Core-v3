@@ -90,6 +90,7 @@ export type MatchStatistics = {
   deaths: number | null;
   assists: number | null;
   plusMinus: number | null;
+  plusMinusCoverage: 'complete' | 'incomplete' | 'unknown';
   kd: MetricMeasure;
   adr: MetricMeasure;
   headshotPercent: MetricMeasure;
@@ -106,13 +107,31 @@ const ratio = (numerator: number, denominator: number, incomplete: boolean): Met
     : { status: 'unknown' };
 
 /**
- * Deterministic aggregation over canonical match facts. Replayed rows are deduplicated by canonical ID;
- * callers replace a canonical revision before calling this function after an accepted correction.
+ * Deterministic aggregation over a canonical snapshot. Replayed equivalent rows are deduplicated by
+ * canonical ID. If two different contributions for one ID are present, neither is selected: the
+ * repository must supply the accepted current revision, never ask this function to order revisions.
  */
 export function aggregateMatchStatistics(input: readonly StatisticMatchInput[]): MatchStatistics {
-  const byMatch = new Map<string, StatisticMatchInput>();
-  for (const item of input) if (!byMatch.has(item.canonicalMatchId)) byMatch.set(item.canonicalMatchId, item);
-  const eligible = [...byMatch.values()].filter(item => item.eligible);
+  const byMatch = new Map<string, StatisticMatchInput[]>();
+  for (const item of input) {
+    const rows = byMatch.get(item.canonicalMatchId) ?? [];
+    rows.push(item);
+    byMatch.set(item.canonicalMatchId, rows);
+  }
+  const current = [...byMatch.values()].flatMap(rows => {
+    const fingerprint = (item: StatisticMatchInput) => {
+      const stats = item.statistics;
+      return JSON.stringify([item.outcome, item.eligible, item.completeness,
+        stats.kills ?? null, stats.deaths ?? null, stats.assists ?? null, stats.damage ?? null,
+        stats.roundsPlayed ?? null, stats.headshotKills ?? null,
+        stats.kast ? [stats.kast.numerator, stats.kast.denominator, stats.kast.method] : null,
+        stats.rating ? [stats.rating.value, stats.rating.method] : null,
+        stats.accuracy ? [stats.accuracy.numerator, stats.accuracy.denominator, stats.accuracy.method] : null]);
+    };
+    const contribution = fingerprint(rows[0]!);
+    return rows.every(item => fingerprint(item) === contribution) ? [rows[0]!] : [];
+  });
+  const eligible = current.filter(item => item.eligible);
   const knownOutcomes = eligible.filter(item => ['win', 'draw', 'loss'].includes(item.outcome));
   const wins = knownOutcomes.filter(item => item.outcome === 'win').length;
   const draws = knownOutcomes.filter(item => item.outcome === 'draw').length;
@@ -124,6 +143,13 @@ export function aggregateMatchStatistics(input: readonly StatisticMatchInput[]):
   const kills = sumKnown('kills');
   const deaths = sumKnown('deaths');
   const assists = sumKnown('assists');
+  const pairedCounts = eligible.filter(item => Number.isSafeInteger(item.statistics.kills) && item.statistics.kills! >= 0
+    && Number.isSafeInteger(item.statistics.deaths) && item.statistics.deaths! >= 0);
+  const plusMinus = pairedCounts.length > 0
+    ? pairedCounts.reduce((sum, item) => sum + item.statistics.kills! - item.statistics.deaths!, 0)
+    : null;
+  const plusMinusCoverage = plusMinus === null ? 'unknown' as const
+    : pairedCounts.length === eligible.length && eligible.every(item => item.completeness === 'complete') ? 'complete' as const : 'incomplete' as const;
   const pairs = (numeratorKey: 'kills' | 'headshotKills' | 'damage', denominatorKey: 'deaths' | 'kills' | 'roundsPlayed') => {
     const rows = eligible.filter(item => Number.isFinite(item.statistics[numeratorKey]) && item.statistics[numeratorKey]! >= 0
       && Number.isFinite(item.statistics[denominatorKey]) && item.statistics[denominatorKey]! >= 0);
@@ -156,7 +182,7 @@ export function aggregateMatchStatistics(input: readonly StatisticMatchInput[]):
   return {
     matches: eligible.length, wins, draws, losses,
     kills: kills.value, deaths: deaths.value, assists: assists.value,
-    plusMinus: kills.value !== null && deaths.value !== null ? kills.value - deaths.value : null,
+    plusMinus, plusMinusCoverage,
     kd: kills.value === null || deaths.value === null ? { status: 'unknown' } : ratio(kd.numerator, kd.denominator, kd.incomplete),
     adr: ratio(adr.numerator, adr.denominator, adr.incomplete),
     headshotPercent: ratio(hs.numerator, hs.denominator, hs.incomplete),

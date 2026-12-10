@@ -47,6 +47,52 @@ test('list returns only explicit projection fields and card preserves unknown an
   assert.equal(repository.calls.getById, 1);
 });
 
+test('profile periods require date containment in exactly one confirmed membership interval', async () => {
+  const bounds = [{
+    startsAt: { status: 'confirmed', precision: 'date-time', instant: '2026-12-01T21:00:00Z', evidenceRef: 'membership-start' },
+    endsAt: { status: 'confirmed', precision: 'date-time', instant: '2026-12-03T22:00:00Z', evidenceRef: 'membership-end' },
+  }];
+  const make = (matchId, matchDate, periods = bounds) => {
+    const value = record(matchId, 'canonical-current', 'win');
+    value.statistics = 'eligible';
+    value.matchDate = matchDate;
+    value.participants = value.participants.map((participant, index) => ({
+      ...participant,
+      membershipPeriods: index === 0 ? periods : undefined,
+      statistics: { kills: 10, deaths: 5, assists: 2, damage: 1000, roundsPlayed: 20, headshotKills: 4 },
+    }));
+    return value;
+  };
+  const day = (value) => ({ status: 'confirmed', precision: 'day', day: value, evidenceRef: 'match-day' });
+  const timestamp = (value) => ({ status: 'confirmed', precision: 'date-time', instant: value, evidenceRef: 'match-time' });
+  const uncertainPeriod = [{ startsAt: day('2026-12-02'), endsAt: null }];
+  const repository = new InMemoryMatchReadRepository([
+    make('match-at-member-start', timestamp('2026-12-01T21:00:00Z')),
+    make('match-before-member-start', timestamp('2026-12-01T20:59:59.999Z')),
+    make('match-before-exclusive-member-end', timestamp('2026-12-03T21:59:59.999Z')),
+    make('match-at-exclusive-member-end', timestamp('2026-12-03T22:00:00Z')),
+    make('match-coarse-day-contained', day('2026-12-02')),
+    make('match-day-uncertain-membership-start', day('2026-12-02'), uncertainPeriod),
+    make('match-unknown-date', { status: 'unknown' }),
+    make('match-gap', timestamp('2026-12-04T00:00:00Z')),
+  ]);
+  const fields = ['memberProfile', 'profileStatistics'];
+  const access = {
+    async authorizeList() { return { allowed: true, accessRevision: 'access-current', fields }; },
+    async authorizeCard() { return { allowed: true, accessRevision: 'access-current', fields }; },
+  };
+  const app = new MatchReadApplication(access, repository);
+  const profileRef = await repository.profileReferenceFor('private-person-a');
+  const profile = await app.profile(allowedContext, profileRef, { period: 'custom', from: '2026-12-01', to: '2026-12-04' });
+  assert.equal(profile.status, 'found');
+  if (profile.status !== 'found') return;
+  assert.equal(profile.fields.statistics.matches, 3);
+  assert.equal(profile.fields.statistics.wins, 3);
+  const all = await app.profile(allowedContext, profileRef, { period: 'all' });
+  assert.equal(all.status, 'found');
+  if (all.status === 'found') assert.equal(all.fields.statistics.matches, 3);
+});
+
 test('correct continuation uses opaque cursor and deterministic order in the same view', async () => {
   const repository = new InMemoryMatchReadRepository([
     record('match-private-b', 'match-r2', 'loss'),

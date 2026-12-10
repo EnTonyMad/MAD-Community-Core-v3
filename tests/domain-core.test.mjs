@@ -34,6 +34,7 @@ test('match statistics deduplicate canonical IDs and sum raw fractions before pr
   assert.equal(result.kills, 16);
   assert.equal(result.deaths, 8);
   assert.equal(result.plusMinus, 8);
+  assert.equal(result.plusMinusCoverage, 'incomplete');
   assert.deepEqual(result.kd, { status: 'confirmed', numerator: 16, denominator: 8, coverage: 'incomplete' });
   assert.deepEqual(result.adr, { status: 'confirmed', numerator: 1500, denominator: 20, coverage: 'incomplete' });
   assert.deepEqual(result.headshotPercent, { status: 'confirmed', numerator: 7, denominator: 16, coverage: 'incomplete' });
@@ -41,6 +42,34 @@ test('match statistics deduplicate canonical IDs and sum raw fractions before pr
   assert.deepEqual(result.kast, { status: 'confirmed', numerator: 15, denominator: 20, coverage: 'incomplete' });
   assert.deepEqual(result.accuracy, { status: 'confirmed', numerator: 70, denominator: 100, coverage: 'incomplete' });
   assert.deepEqual(result.rating, { status: 'unknown' });
+});
+
+test('plus/minus pairs kills and deaths from the same match; canonical revision conflicts fail closed', () => {
+  const base = { eligible: true, completeness: 'complete', outcome: 'win', statistics: { assists: 0 } };
+  const partial = aggregateMatchStatistics([
+    { ...base, canonicalMatchId: 'match-kills-only', revision: 'opaque-a', statistics: { kills: 10 } },
+    { ...base, canonicalMatchId: 'match-deaths-only', revision: 'opaque-b', statistics: { deaths: 5 } },
+  ]);
+  assert.equal(partial.kills, 10);
+  assert.equal(partial.deaths, 5);
+  assert.equal(partial.plusMinus, null);
+  assert.equal(partial.plusMinusCoverage, 'unknown');
+
+  const pairedZero = aggregateMatchStatistics([
+    { ...base, canonicalMatchId: 'match-zero', revision: 'canonical-r2', statistics: { kills: 0, deaths: 0 } },
+    { ...base, canonicalMatchId: 'match-zero', revision: 'different-opaque-revision', statistics: { kills: 0, deaths: 0 } },
+  ]);
+  assert.equal(pairedZero.matches, 1);
+  assert.equal(pairedZero.plusMinus, 0);
+  assert.equal(pairedZero.plusMinusCoverage, 'complete');
+
+  const conflictingDeliveries = aggregateMatchStatistics([
+    { ...base, canonicalMatchId: 'corrected-match', revision: 'r9', statistics: { kills: 17, deaths: 4 } },
+    { ...base, canonicalMatchId: 'corrected-match', revision: 'r10', statistics: { kills: 10, deaths: 5 } },
+  ]);
+  assert.equal(conflictingDeliveries.matches, 0);
+  assert.equal(conflictingDeliveries.kills, null);
+  assert.equal(conflictingDeliveries.plusMinusCoverage, 'unknown');
 });
 
 test('unknown outcomes stay out of WIN% while zero denominators stay unknown and confirmed zero remains zero', () => {

@@ -171,6 +171,71 @@ function validCalendarDay(value: string): boolean {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
+type DateWindow = { from: number; to: number; point: boolean };
+
+/** Conservative UTC interval for each stored date precision; coarse dates use Kyiv calendar days. */
+function dateWindow(value: MatchDateFact | undefined): DateWindow | null {
+  if (!value || value.status !== 'confirmed') return null;
+  if (value.precision === 'date-time') {
+    const parts = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?Z$/.exec(value.instant);
+    if (!parts || !validCalendarDay(parts[1]!) || Number(parts[2]) > 23 || Number(parts[3]) > 59 || Number(parts[4]) > 59) return null;
+    const from = Date.parse(value.instant);
+    return Number.isFinite(from) ? { from, to: from, point: true } : null;
+  }
+  let fromDay: string;
+  let toDay: string;
+  if (value.precision === 'day') {
+    if (!validCalendarDay(value.day)) return null;
+    fromDay = value.day;
+    const next = new Date(`${value.day}T00:00:00Z`);
+    next.setUTCDate(next.getUTCDate() + 1);
+    toDay = next.toISOString().slice(0, 10);
+  } else if (value.precision === 'month') {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(value.month)) return null;
+    const [year, month] = value.month.split('-').map(Number);
+    fromDay = `${value.month}-01`;
+    toDay = month === 12 ? `${year! + 1}-01-01` : `${year}-${String(month! + 1).padStart(2, '0')}-01`;
+  } else {
+    if (!Number.isInteger(value.year) || value.year < 1 || value.year >= 9999) return null;
+    fromDay = `${value.year}-01-01`;
+    toDay = `${value.year + 1}-01-01`;
+  }
+  const bounds = kyivCalendarRangeBounds(fromDay, toDay);
+  return bounds ? { from: Date.parse(bounds.from), to: Date.parse(bounds.to), point: false } : null;
+}
+
+/** Match dates count only when their whole known interval is inside one confirmed membership period. */
+function hasConfirmedMembershipForDate(
+  matchDate: MatchDateFact | undefined,
+  periods: readonly MatchMembershipPeriodFact[] | undefined,
+): boolean {
+  const match = dateWindow(matchDate);
+  if (!match || !periods?.length) return false;
+  const containing = periods.filter(period => {
+    const start = dateWindow(period.startsAt);
+    if (!start) return false;
+    // A coarse start could have occurred anywhere in that interval: use its exclusive upper bound.
+    const earliestCertainStart = start.point ? start.from : start.to;
+    const end = period.endsAt === null ? null : dateWindow(period.endsAt);
+    if (period.endsAt !== null && !end) return false;
+    // A coarse end could have occurred at its first instant: use its lower bound as exclusive end.
+    const latestCertainEnd = end === null ? Number.POSITIVE_INFINITY : end.from;
+    return match.point
+      ? match.from >= earliestCertainStart && match.from < latestCertainEnd
+      : match.from >= earliestCertainStart && match.to <= latestCertainEnd;
+  });
+  return containing.length === 1;
+}
+
+function dateWithinRange(value: MatchDateFact | undefined, bounds: { from: string; to: string } | null): boolean {
+  if (!bounds) return true;
+  const window = dateWindow(value);
+  if (!window) return false;
+  const from = Date.parse(bounds.from);
+  const to = Date.parse(bounds.to);
+  return window.point ? window.from >= from && window.from < to : window.from >= from && window.to <= to;
+}
+
 function projectStatistics(value: PlayerMatchStatistics | undefined): NonNullable<NonNullable<MatchReadProjection['participants']>[number]['statistics']> {
   const count = (key: 'kills' | 'deaths' | 'assists' | 'damage' | 'roundsPlayed' | 'headshotKills') => {
     const number = value?.[key];
@@ -360,27 +425,11 @@ export class MatchReadApplication {
     if (input.period === 'current-month' || input.period === 'current-year') bounds = kyivCalendarBounds(input.now ?? new Date().toISOString(), input.period);
     if (input.period === 'custom') bounds = kyivCalendarRangeBounds(input.from!, input.to!);
     if (input.period !== 'all' && !bounds) return { status: 'invalid-period' };
-    const personRecords = records.filter(record => record.participants.some(row => row.personId === personId && row.identityStatus === 'confirmed' && row.membershipAtMatch === 'confirmed'));
-    const inPeriod = personRecords.filter(record => {
-      if (!bounds) return true;
-      const date = record.matchDate;
-      if (date?.status !== 'confirmed') return false;
-      if (date.precision === 'date-time') {
-        const instant = Date.parse(date.instant);
-        return Number.isFinite(instant) && instant >= Date.parse(bounds.from) && instant < Date.parse(bounds.to);
-      }
-      // A coarse date belongs only when its entire possible calendar interval is inside the selected period.
-      let coarse: { from: string; to: string } | null = null;
-      if (date.precision === 'day') {
-        const next = new Date(`${date.day}T00:00:00Z`); next.setUTCDate(next.getUTCDate() + 1);
-        coarse = kyivCalendarRangeBounds(date.day, next.toISOString().slice(0, 10));
-      } else if (date.precision === 'month') {
-        const [year, month] = date.month.split('-').map(Number);
-        const next = month === 12 ? `${year! + 1}-01-01` : `${year}-${String(month! + 1).padStart(2, '0')}-01`;
-        coarse = kyivCalendarRangeBounds(`${date.month}-01`, next);
-      } else if (date.precision === 'year') coarse = kyivCalendarRangeBounds(`${date.year}-01-01`, `${date.year + 1}-01-01`);
-      return !!coarse && Date.parse(coarse.from) >= Date.parse(bounds.from) && Date.parse(coarse.to) <= Date.parse(bounds.to);
-    });
+    const personRecords = records.filter(record => record.participants.some(row => row.personId === personId
+      && row.identityStatus === 'confirmed' && row.membershipAtMatch === 'confirmed'
+      && hasConfirmedMembershipForDate(record.matchDate, row.membershipPeriods)));
+    // Exclude every match whose date precision does not prove full containment in the selected range.
+    const inPeriod = personRecords.filter(record => dateWithinRange(record.matchDate, bounds));
     const authorized: { record: CanonicalMatchReadRecord; decision: { accessRevision: string; fields: readonly MatchReadField[] } }[] = [];
     for (const record of inPeriod) {
       const decision = await this.authorize(() => this.access.authorizeCard(context, record.matchId));

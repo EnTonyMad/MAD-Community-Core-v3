@@ -61,7 +61,7 @@ export function MatchParticipantTable({ participants, labels, onOpenProfile, tri
   </div>;
 }
 
-export function MatchProfileDisplay({ profile, locale, labels }: { profile: MatchProfileResponseDto; locale: "ru" | "uk" | "en"; labels: { noData: string; incomplete: string; matches: string; wins: string; draws: string; losses: string; kills: string; deaths: string; assists: string; kd: string; adr: string; hs: string; winRate: string; kast: string; rating: string; accuracy: string; history: string; membershipHistory: string; present: string; win: string; draw: string; loss: string } }) {
+export function MatchProfileDisplay({ profile, locale, labels }: { profile: MatchProfileResponseDto; locale: "ru" | "uk" | "en"; labels: { noData: string; incomplete: string; matches: string; wins: string; draws: string; losses: string; kills: string; deaths: string; assists: string; plusMinus: string; kd: string; adr: string; hs: string; winRate: string; kast: string; rating: string; accuracy: string; history: string; membershipHistory: string; present: string; win: string; draw: string; loss: string } }) {
   const stats = profile.statistics;
   const fraction = (value: NonNullable<NonNullable<MatchProfileResponseDto["statistics"]>["kd"]>, scale: number, digits: number) => value.status === "confirmed" && value.denominator > 0
     ? `${((value.numerator / value.denominator) * scale).toFixed(digits)}${scale === 100 ? "%" : ""}${value.coverage === "incomplete" ? ` · ${labels.incomplete}` : ""}` : "—";
@@ -69,6 +69,7 @@ export function MatchProfileDisplay({ profile, locale, labels }: { profile: Matc
   const cells = stats ? [
     { label: `${labels.matches} · W/D/L`, value: `${stats.matches} · ${stats.wins}/${stats.draws}/${stats.losses}` },
     { label: labels.kills, value: count(stats.kills) }, { label: labels.deaths, value: count(stats.deaths) }, { label: labels.assists, value: count(stats.assists) },
+    { label: labels.plusMinus, value: stats.plusMinus === null ? "—" : `${count(stats.plusMinus)}${stats.plusMinusCoverage === "incomplete" ? ` · ${labels.incomplete}` : ""}`, unknown: stats.plusMinusCoverage === "unknown" },
     { label: labels.kd, value: fraction(stats.kd, 1, 2), unknown: stats.kd.status === "unknown" },
     { label: labels.adr, value: fraction(stats.adr, 1, 1), unknown: stats.adr.status === "unknown" },
     { label: labels.hs, value: fraction(stats.headshotPercent, 100, 1), unknown: stats.headshotPercent.status === "unknown" },
@@ -78,7 +79,7 @@ export function MatchProfileDisplay({ profile, locale, labels }: { profile: Matc
     { label: labels.accuracy, value: fraction(stats.accuracy, 100, 1), unknown: stats.accuracy.status === "unknown" },
   ] : [];
   return <section className="profile-statistics" aria-label={labels.history}>
-    {stats && <InfoGrid columns={4} className="profile-stats-grid">{cells.map(cell => <InfoCell key={cell.label} label={cell.label} value={cell.value} unknown={cell.unknown ?? cell.value === "—"} unknownLabel={labels.noData} numeric />)}</InfoGrid>}
+    {stats && <><InfoGrid columns={4} className="profile-stats-grid">{cells.map(cell => <InfoCell key={cell.label} label={cell.label} value={cell.value} unknown={cell.unknown ?? cell.value === "—"} unknownLabel={labels.noData} numeric />)}</InfoGrid>{stats.completeness === "incomplete" && <p className="panel-note">{labels.incomplete}</p>}</>}
     <h3>{labels.history}</h3>
     {profile.history?.length ? <ul>{profile.history.map((row, index) => <li key={index}>{row.date ? formatMatchDate(row.date, locale) : "—"} · {row.result === "win" ? labels.win : row.result === "draw" ? labels.draw : row.result === "loss" ? labels.loss : "—"} · {row.map?.status === "confirmed" ? row.map.name : "—"}</li>)}</ul> : <p>— · {labels.noData}</p>}
     <h3>{labels.membershipHistory}</h3>

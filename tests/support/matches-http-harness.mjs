@@ -157,6 +157,25 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests' } 
       records = records.map((record, index) => ({ ...record, revision: `match-r${Number(viewRevision.slice('synthetic-view-r'.length)) + index}` }));
       repository.replaceSnapshot(records, viewRevision);
     },
+    acceptSyntheticCorrection({ matchId, expectedRevision, revision, personId, statistics }) {
+      const current = records.find(record => record.matchId === matchId);
+      if (!current || current.revision !== expectedRevision) return false;
+      records = records.map(record => record.matchId !== matchId ? record : ({
+        ...record, revision,
+        participants: record.participants.map(participant => participant.personId === personId ? { ...participant, statistics } : participant),
+      }));
+      viewRevision = `synthetic-view-r${Number(viewRevision.slice('synthetic-view-r'.length)) + 1}`;
+      repository.replaceSnapshot(records, viewRevision);
+      return true;
+    },
+    redeliverSyntheticCanonicalRevision({ matchId, expectedRevision, revision }) {
+      const current = records.find(record => record.matchId === matchId);
+      if (!current || current.revision !== expectedRevision) return false;
+      records = records.map(record => record.matchId === matchId ? { ...record, revision } : record);
+      viewRevision = `synthetic-view-r${Number(viewRevision.slice('synthetic-view-r'.length)) + 1}`;
+      repository.replaceSnapshot(records, viewRevision);
+      return true;
+    },
   };
 }
 
