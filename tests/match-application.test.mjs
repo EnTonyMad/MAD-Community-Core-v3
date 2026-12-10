@@ -76,7 +76,7 @@ test('profile periods require date containment in exactly one confirmed membersh
     make('match-unknown-date', { status: 'unknown' }),
     make('match-gap', timestamp('2026-12-04T00:00:00Z')),
   ]);
-  const fields = ['memberProfile', 'profileStatistics'];
+  const fields = ['memberProfile', 'profileStatistics', 'profileNickname', 'matchHistory', 'matchDate', 'result', 'map'];
   const access = {
     async authorizeList() { return { allowed: true, accessRevision: 'access-current', fields }; },
     async authorizeCard() { return { allowed: true, accessRevision: 'access-current', fields }; },
@@ -91,6 +91,13 @@ test('profile periods require date containment in exactly one confirmed membersh
   const all = await app.profile(allowedContext, profileRef, { period: 'all' });
   assert.equal(all.status, 'found');
   if (all.status === 'found') assert.equal(all.fields.statistics.matches, 3);
+  const empty = await app.profile(allowedContext, profileRef, { period: 'custom', from: '2030-01-01', to: '2030-02-01' });
+  assert.equal(empty.status, 'found');
+  if (empty.status === 'found') {
+    assert.deepEqual(empty.fields.history, []);
+    assert.equal(Object.hasOwn(empty.fields, 'statistics'), false);
+    assert.equal(empty.fields.nickname, null);
+  }
 });
 
 test('correct continuation uses opaque cursor and deterministic order in the same view', async () => {

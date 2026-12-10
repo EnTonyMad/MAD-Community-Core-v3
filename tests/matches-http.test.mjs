@@ -325,6 +325,14 @@ test('opaque member profile reads reauthorize contributing matches and aggregate
     assert.equal(custom.body.statistics.plusMinusCoverage, 'incomplete');
     assertMatchesOpenApiResponse('/api/matches/profiles/{profileRef}', 'GET', custom.status, custom.body);
 
+    const emptyPeriod = await requestHttp(baseUrl, `/api/matches/profiles/${encodeURIComponent(profileRef)}?period=custom&from=2030-01-01&to=2030-02-01`);
+    assert.equal(emptyPeriod.status, 200);
+    assert.deepEqual(emptyPeriod.body.history, []);
+    assert.equal(Object.hasOwn(emptyPeriod.body, 'statistics'), false);
+    assert.equal(emptyPeriod.body.nickname, 'CurrentNickA');
+    assertNoStore(emptyPeriod);
+    assertMatchesOpenApiResponse('/api/matches/profiles/{profileRef}', 'GET', emptyPeriod.status, emptyPeriod.body);
+
     const currentMonth = await requestHttp(baseUrl, `/api/matches/profiles/${encodeURIComponent(profileRef)}?period=current-month`);
     assert.equal(currentMonth.status, 200);
     assert.equal(currentMonth.body.history.length, 3);
