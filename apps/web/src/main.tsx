@@ -204,7 +204,13 @@ function App() {
                 {item.completeness !== undefined && <InfoCell label={text("completeness")} value={item.completeness === "complete" ? text("complete") : text("partial")} status={item.completeness === "complete" ? "positive" : "partial"} compact unknownLabel={text("noData")} />}
               </InfoGrid>}</div>
               <button className="button quiet details-button" onClick={() => toggleCard(item)} aria-expanded={expandedItem} aria-controls={`details-${index}`}><Icon name="roster" /><span>{expandedItem ? text("hide") : text("show")}</span></button>
-              {expandedItem && <div className="lineup" id={`details-${index}`} aria-busy={detail?.status === "loading"}>{detail?.status === "loading" && <p role="status">{text("loading")}</p>}{detail?.status === "error" && <div className="state-inline" role="alert"><span>{text("error")}</span><button className="button quiet" onClick={() => void loadCard(item)}>{text("retry")}</button></div>}{detail?.status === "ready" && renderProjection(detail.value)}</div>}
+              {expandedItem && <div className="lineup" id={`details-${index}`} aria-busy={detail?.status === "loading"}>
+                {(detail?.status === "loading" || detail?.status === "error") && <div className="state-inline">
+                  <span role={detail.status === "loading" ? "status" : "alert"}>{text(detail.status === "loading" ? "loading" : "error")}</span>
+                  <button className="button quiet" onClick={() => void loadCard(item)}>{text("retry")}</button>
+                </div>}
+                {detail?.status === "ready" && renderProjection(detail.value)}
+              </div>}
             </article>;
           })}{status === "stale" && <button className="button" onClick={() => void loadList(null)}>{text("refresh")}</button>}{nextCursor && <button className="button" disabled={pageLoading} onClick={() => void loadList(nextCursor)}>{pageLoading ? text("loading") : text("next")}</button>}</div>}
         </section>
