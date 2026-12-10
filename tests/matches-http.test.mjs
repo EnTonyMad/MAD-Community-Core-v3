@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createSyntheticMatchesHttpHarness, requestHttp } from './support/matches-http-harness.mjs';
 import { assertMatchesOpenApiResponse } from './support/openapi-response-assert.mjs';
+import { RosterReadApplication } from '../modules/community/src/roster-application.ts';
 
 const assertNoStore = response => {
   assert.match(response.headers['cache-control'], /private/);
@@ -380,6 +381,66 @@ test('roster/profile reads fail closed on direct denial and grant revocation dur
     const missingProfile = await requestHttp(baseUrl, '/api/roster/profiles/not-a-reference?period=all');
     assert.deepEqual(missingProfile.body, revokedProfile.body, 'hidden and missing roster profiles are equivalent');
   } finally { await fixture.close(); }
+});
+
+test('roster list performs its final Access check after the last directory read completes', async () => {
+  const events = [];
+  let allowed = true;
+  let directoryReads = 0;
+  const member = { personId: 'synthetic-person', revision: 'member-r1', identityStatus: 'confirmed', membershipStatus: 'active', nickname: { status: 'confirmed', value: 'SyntheticMember' }, role: { status: 'unknown' } };
+  const fields = ['memberProfile', 'currentMadNickname'];
+  const app = new RosterReadApplication({
+    async authorizeRoster() {
+      events.push(`authorize:${allowed}`);
+      return allowed ? { allowed: true, accessRevision: 'access-r1', fields } : { allowed: false, accessRevision: 'access-r2' };
+    },
+    async authorizeProfile() { return { allowed: false, accessRevision: 'access-r1' }; },
+  }, {
+    async listMembers() {
+      directoryReads += 1;
+      events.push(`directory:${directoryReads}`);
+      if (directoryReads === 2) allowed = false;
+      return { revision: 'roster-r1', items: [member] };
+    },
+    async getMember() { return member; },
+    async profileReferenceFor() { events.push('profile-reference'); return 'opaque-synthetic-profile'; },
+    async resolveProfileReference() { return null; },
+  }, { async profile() { return { status: 'not-found' }; } });
+
+  const result = await app.list({ principalId: 'synthetic-member', sessionId: 'synthetic-session' });
+  assert.deepEqual(result, { status: 'restricted' });
+  assert.deepEqual(events, ['authorize:true', 'directory:1', 'profile-reference', 'authorize:true', 'directory:2', 'authorize:false']);
+});
+
+test('roster profile performs final Access check after the last membership read completes', async () => {
+  const events = [];
+  let allowed = true;
+  let memberReads = 0;
+  const fields = ['memberProfile', 'profileNickname'];
+  const app = new RosterReadApplication({
+    async authorizeRoster() { return { allowed: false, accessRevision: 'access-r1' }; },
+    async authorizeProfile() {
+      events.push(`authorize:${allowed}`);
+      return allowed ? { allowed: true, accessRevision: 'access-r1', fields } : { allowed: false, accessRevision: 'access-r2' };
+    },
+  }, {
+    async listMembers() { return { revision: 'roster-r1', items: [] }; },
+    async getMember() {
+      memberReads += 1;
+      events.push(`member-read:${memberReads}`);
+      const member = { personId: 'synthetic-person', revision: 'member-r1', identityStatus: 'confirmed', membershipStatus: 'active', nickname: { status: 'confirmed', value: 'SyntheticMember' }, role: { status: 'unknown' } };
+      if (memberReads === 2) allowed = false;
+      return member;
+    },
+    async profileReferenceFor() { return 'opaque-synthetic-profile'; },
+    async resolveProfileReference() { events.push('resolve-reference'); return 'synthetic-person'; },
+  }, {
+    async profile() { events.push('aggregate-read'); return { status: 'found', fields: { nickname: 'SyntheticMember' } }; },
+  });
+
+  const result = await app.profile({ principalId: 'synthetic-member', sessionId: 'synthetic-session' }, 'opaque-synthetic-profile', { period: 'all' });
+  assert.deepEqual(result, { status: 'not-found' });
+  assert.deepEqual(events, ['resolve-reference', 'authorize:true', 'member-read:1', 'aggregate-read', 'member-read:2', 'authorize:false']);
 });
 
 test('opaque member profile reads reauthorize contributing matches and aggregate only granted synthetic fields', async () => {

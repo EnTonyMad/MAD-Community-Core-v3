@@ -95,8 +95,12 @@ export class RosterReadApplication {
         : undefined));
       const current = await this.access.authorizeRoster(context);
       const latest = await this.directory.listMembers();
+      const finalDecision = await this.access.authorizeRoster(context);
       const currentFields = fieldsOf(current);
-      if (!currentFields || current.accessRevision !== decision.accessRevision || !sameFields(fields, currentFields) || latest.revision !== snapshot.revision) return { status: 'restricted' };
+      const finalFields = fieldsOf(finalDecision);
+      if (!currentFields || current.accessRevision !== decision.accessRevision || !sameFields(fields, currentFields)
+        || !finalFields || finalDecision.accessRevision !== decision.accessRevision || !sameFields(fields, finalFields)
+        || latest.revision !== snapshot.revision) return { status: 'restricted' };
       return { status: 'ok', value: {
         projectionContext: crypto.randomUUID(),
         items: snapshot.items.flatMap((member, index) => member.membershipStatus === 'active' && member.identityStatus === 'confirmed'
@@ -135,10 +139,8 @@ export class RosterReadApplication {
         if (fields.includes('profileStatistics') && value.statistics !== undefined) projection.statistics = value.statistics;
       }
 
-      const [current, latestMember] = await Promise.all([
-        this.access.authorizeProfile(context, personId),
-        this.directory.getMember(personId),
-      ]);
+      const latestMember = await this.directory.getMember(personId);
+      const current = await this.access.authorizeProfile(context, personId);
       const currentFields = fieldsOf(current);
       if (!currentFields?.includes('memberProfile') || current.accessRevision !== initial.accessRevision || !sameFields(fields, currentFields)
         || !latestMember || latestMember.membershipStatus !== 'active' || latestMember.identityStatus !== 'confirmed' || latestMember.revision !== member.revision) return { status: 'not-found' };
