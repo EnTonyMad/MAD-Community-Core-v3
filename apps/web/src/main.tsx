@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { MatchCardResponseDto, MatchListItemDto, MatchListResponseDto, MatchProjectionDto, MatchResultDto } from "../../../packages/contracts/src/index.js";
 import { InfoCell, InfoGrid } from "./info-cell";
+import { MatchComposition } from "./roster-profile";
 import "./style.css";
 
 type Locale = "ru" | "uk" | "en";
@@ -175,7 +176,7 @@ function App() {
   const text = (key: TextKey) => t[key];
   const outcomeText = (outcome: Outcome) => outcome === "unknown" ? t.noData : outcome === "win" ? t.win : outcome === "draw" ? t.draw : t.loss;
   const renderProjection = (projection: Projection | undefined) => {
-    if (projection?.composition?.status === "confirmed") return <InfoGrid columns={projection.composition.sides.length} className="composition-info-grid">{projection.composition.sides.map((side, index) => <InfoCell key={index} label={`${text("composition")} · ${text("side")} ${index + 1}`} value={<>{side.participantCount} {text("participants")}</>} numeric unknownLabel={text("noData")} />)}</InfoGrid>;
+    if (projection?.composition?.status === "confirmed") return <MatchComposition sides={projection.composition.sides} labels={{ composition: text("composition"), side: text("side"), participants: text("participants"), noData: text("noData") }} />;
     if (projection?.composition?.status === "unknown") return <InfoGrid columns={1} className="composition-info-grid"><InfoCell label={text("composition")} value="—" unknown unknownLabel={text("noData")} /></InfoGrid>;
     return null;
   };

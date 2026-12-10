@@ -5,5 +5,5 @@ const webRoot = fileURLToPath(new URL(".", import.meta.url));
 export default defineConfig({
   root: "apps/web",
   plugins: [react()],
-  build: { rollupOptions: { input: { matches: `${webRoot}/index.html`, infoCells: `${webRoot}/info-cells-preview.html` } } },
+  build: { rollupOptions: { input: { matches: `${webRoot}/index.html`, infoCells: `${webRoot}/info-cells-preview.html`, rosterProfile: `${webRoot}/roster-profile-preview.html` } } },
 });
