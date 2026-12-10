@@ -827,10 +827,11 @@ class WorkersHttpAdapter:
         if not self.restore_resource_id or self.restore_resource_id == self.primary_resource_id:
             raise RuntimeError("recovery requires a distinct isolated restore resource")
         cursor = ""
+        restore_batch_size = 30 if self.provider == "NEON" else 10
         while True:
             page = self.call("export_page", {"after_id": cursor, "limit": 30}, target="primary")
-            if page:
-                self.call("restore_records", {"records": page}, target="restore")
+            for offset in range(0, len(page), restore_batch_size):
+                self.call("restore_records", {"records": page[offset:offset + restore_batch_size]}, target="restore")
             if len(page) < 30:
                 break
             cursor = page[-1]["id"]

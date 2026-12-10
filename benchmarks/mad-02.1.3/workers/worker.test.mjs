@@ -216,10 +216,12 @@ test("screen recovery refuses a missing or aliased restore resource before provi
 
 test("screen recovery restore_records reaches only the separately bound restore D1 resource", async () => {
   const touched = { primary: 0, restore: 0 };
+  const sql = { primary: [], restore: [] };
   const binding = (name) => ({
     prepare(text) { return { bind(...args) { return { text, args }; } }; },
     async batch(statements) {
       touched[name] += statements.length;
+      sql[name].push(...statements.map(statement => statement.text));
       return statements.map(() => ({ success: true, results: [], meta: { rows_read: 0, rows_written: 1 } }));
     },
   });
@@ -238,7 +240,9 @@ test("screen recovery restore_records reaches only the separately bound restore 
         body: { id: "synthetic-record-001", _collection: "synthetic" } }] } }) }), env);
   assert.equal(response.status, 200);
   assert.equal((await response.json()).resource_id, "restore-id");
-  assert.deepEqual(touched, { primary: 0, restore: 1 });
+  assert.deepEqual(touched, { primary: 0, restore: 3 });
+  assert.ok(sql.restore.some(text => text.includes("mad213_record_counts")),
+    "restored canonical rows must also restore the aggregate counter in the same batch");
 });
 
 test("screen route reaches the injected Turso libSQL transport and reports unavailable row telemetry", async () => {
@@ -287,4 +291,67 @@ test("screen route reaches the injected Neon HTTP transport and reports unavaila
   assert.equal(result.usage.rows_read, null);
   assert.equal(result.usage.rows_written, null);
   assert.equal(calls.length, 1);
+});
+
+test("Turso D2 delivery uses one atomic write batch for insert, duplicate, and quarantine", async () => {
+  let stored;
+  const batches = [];
+  const repo = await createRepository("TURSO", { TURSO_DATABASE_URL: "libsql://synthetic.invalid",
+    TURSO_AUTH_TOKEN: "synthetic-token" }, { createLibsqlClient() { return {
+      async execute() { throw new Error("deliver must use its atomic batch"); },
+      async batch(statements, mode) {
+        batches.push({ statements, mode });
+        const args = statements[0].args;
+        const [, id, encoded] = args;
+        const inserted = stored === undefined;
+        if (inserted) stored = encoded;
+        const conflict = stored !== encoded;
+        return [
+          { rows: inserted ? [{ record_id: id }] : [], rowsAffected: inserted ? 1 : 0 },
+          { rows: [], rowsAffected: 0 },
+          { rows: conflict ? [{ conflict_id: id }] : [], rowsAffected: conflict ? 1 : 0 },
+          { rows: [{ body: stored }], rowsAffected: 0 },
+        ];
+      }, close() {},
+    }; } });
+  const first = { id: "evt-1", _collection: "events", payload: "alpha" };
+  const changed = { ...first, payload: "changed" };
+  assert.equal((await repo.deliver("series-1", "events/evt-1", first)).status, "inserted");
+  assert.equal((await repo.deliver("series-1", "events/evt-1", first)).status, "duplicate");
+  assert.equal((await repo.deliver("series-1", "events/evt-1", changed)).status, "conflict");
+  assert.equal(batches.length, 3);
+  assert.ok(batches.every(batch => batch.mode === "write" && batch.statements.length === 4));
+  assert.match(batches[0].statements[2].sql, /body<>\?/);
+});
+
+test("Neon D2 delivery uses one SQL transaction for insert, duplicate, and quarantine", async () => {
+  let stored;
+  const transactions = [];
+  const repo = await createRepository("NEON", { NEON_DATABASE_URL: "postgres://synthetic.invalid/db" }, {
+    neon() { return {
+      async query() { throw new Error("deliver must use its transaction"); },
+      async transaction(build) {
+        const statements = build({ query: (text, args) => ({ text, args }) });
+        transactions.push(statements);
+        const first = statements[0].args;
+        const inserted = stored === undefined;
+        if (inserted) stored = first[2];
+        const conflict = stored !== first[2];
+        return [
+          [{ inserted }],
+          conflict ? [{ conflict_id: first[1] }] : [],
+          [{ body: stored }],
+        ];
+      },
+    }; },
+  });
+  const first = { id: "evt-2", _collection: "events", payload: "alpha" };
+  const changed = { ...first, payload: "changed" };
+  assert.equal((await repo.deliver("series-2", "events/evt-2", first)).status, "inserted");
+  assert.equal((await repo.deliver("series-2", "events/evt-2", first)).status, "duplicate");
+  assert.equal((await repo.deliver("series-2", "events/evt-2", changed)).status, "conflict");
+  assert.equal(transactions.length, 3);
+  assert.ok(transactions.every(statements => statements.length === 3));
+  assert.match(transactions[0][0].text, /WITH inserted AS/);
+  assert.match(transactions[0][1].text, /body<>\$6/);
 });

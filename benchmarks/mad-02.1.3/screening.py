@@ -838,6 +838,8 @@ def day_replay_commands():
 
 
 def d2_delivery(adapter, key, body):
+    if isinstance(adapter, h.WorkersHttpAdapter):
+        return adapter.call("deliver", {"key": key, "value": body})
     existing = adapter.get(key)
     if existing is None:
         adapter.put(key, body)

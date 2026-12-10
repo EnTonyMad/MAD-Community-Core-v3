@@ -20,11 +20,13 @@ function normalizeD1(result) {
 }
 
 function normalizeLibsql(result) {
+  // The libSQL ResultSet contract exposes rowsAffected, not rowsRead or billed reads.
   return { rows: result?.rows ?? [], rowsRead: null,
     rowsWritten: Number.isFinite(result?.rowsAffected) ? result.rowsAffected : null };
 }
 
 function normalizeNeon(rows) {
+  // Neon/Postgres query rows and rowCount are result cardinality, not physical rows scanned/read.
   return { rows: Array.isArray(rows) ? rows : [], rowsRead: null, rowsWritten: null };
 }
 
@@ -142,6 +144,46 @@ class SqlRepository {
       { text: "INSERT INTO mad213_record_counts(series_id,record_count) VALUES (?,changes()) ON CONFLICT(series_id) DO UPDATE SET record_count=mad213_record_counts.record_count+changes()", args: [seriesId] },
       { text: "UPDATE mad213_records SET body=? WHERE series_id=? AND record_id=?", args: [JSON.stringify(body), seriesId, recordId] },
     ]);
+  }
+
+  async deliver(seriesId, recordId, body) {
+    // The provider batch is atomic for D1 batch(), libSQL write batch(), and
+    // Neon transaction(). Competing deliveries serialize on the unique key.
+    const encoded = JSON.stringify(body);
+    let statements;
+    if (this.provider === "NEON") {
+      const p = placeholders(this.provider, 6);
+      statements = [
+        { text: `WITH inserted AS (INSERT INTO mad213_records(series_id,record_id,body) VALUES (${p[0]},${p[1]},${p[2]}) ON CONFLICT (series_id,record_id) DO NOTHING RETURNING 1), counted AS (INSERT INTO mad213_record_counts(series_id,record_count) SELECT ${p[3]},count(*) FROM inserted WHERE true ON CONFLICT (series_id) DO UPDATE SET record_count=mad213_record_counts.record_count+EXCLUDED.record_count RETURNING 1) SELECT EXISTS(SELECT 1 FROM inserted) AS inserted`,
+          args: [seriesId, recordId, encoded, seriesId] },
+        { text: `INSERT INTO mad213_conflicts(series_id,conflict_id,body) SELECT ${p[0]},${p[1]},${p[2]} WHERE EXISTS (SELECT 1 FROM mad213_records WHERE series_id=${p[3]} AND record_id=${p[4]} AND body<>${p[5]}) ON CONFLICT (series_id,conflict_id) DO UPDATE SET body=EXCLUDED.body RETURNING conflict_id`,
+          args: [seriesId, recordId, JSON.stringify({ ...body, outcome: "quarantined" }), seriesId, recordId, encoded] },
+        { text: `SELECT body FROM mad213_records WHERE series_id=${p[0]} AND record_id=${p[1]}`,
+          args: [seriesId, recordId] },
+      ];
+    } else {
+      statements = [
+        { text: "INSERT INTO mad213_records(series_id,record_id,body) VALUES (?,?,?) ON CONFLICT(series_id,record_id) DO NOTHING RETURNING record_id",
+          args: [seriesId, recordId, encoded] },
+        { text: "INSERT INTO mad213_record_counts(series_id,record_count) VALUES (?,changes()) ON CONFLICT(series_id) DO UPDATE SET record_count=mad213_record_counts.record_count+changes()",
+          args: [seriesId] },
+        { text: "INSERT INTO mad213_conflicts(series_id,conflict_id,body) SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM mad213_records WHERE series_id=? AND record_id=? AND body<>?) ON CONFLICT(series_id,conflict_id) DO UPDATE SET body=excluded.body RETURNING conflict_id",
+          args: [seriesId, recordId, JSON.stringify({ ...body, outcome: "quarantined" }), seriesId, recordId, encoded] },
+        { text: "SELECT body FROM mad213_records WHERE series_id=? AND record_id=?",
+          args: [seriesId, recordId] },
+      ];
+    }
+    const results = await this.executor.batch(statements);
+    const inserted = this.provider === "NEON"
+      ? results[0].rows[0]?.inserted === true || results[0].rows[0]?.inserted === "t"
+      : results[0].rows.length === 1;
+    const currentBody = results.at(-1).rows[0]?.body;
+    const status = inserted ? "inserted" : currentBody === encoded ? "duplicate" : "conflict";
+    const counters = results.map(r => r);
+    return { status, statements: statements.length,
+      rows: results.flatMap(r => r.rows),
+      rows_read: counters.some(r => r.rowsRead === null) ? null : counters.reduce((n, r) => n + r.rowsRead, 0),
+      rows_written: counters.some(r => r.rowsWritten === null) ? null : counters.reduce((n, r) => n + r.rowsWritten, 0) };
   }
 
   async get(seriesId, recordId) {

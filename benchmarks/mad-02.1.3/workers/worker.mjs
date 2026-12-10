@@ -75,6 +75,10 @@ async function invoke(repo, operation, payload, seriesId, input) {
       result = take(await repo.put(seriesId, payload.key, payload.value)); break;
     case "record_conflict":
       result = take(await repo.setMeta("mad213_conflicts", "conflict_id", seriesId, payload.key, payload.value)); break;
+    case "deliver": {
+      const r = await repo.deliver(seriesId, payload.key, payload.value);
+      take(r); result = r.status; break;
+    }
     case "set_authority":
       result = take(await repo.setMeta("mad213_authority", "role", seriesId, payload.role, payload.grants)); break;
     case "get_authority": {
@@ -93,9 +97,10 @@ async function invoke(repo, operation, payload, seriesId, input) {
       const r = await repo.metaRows(seriesId); take(r); result = r.rows; break;
     }
     case "restore_records": {
-      if (!Array.isArray(payload.records) || payload.records.length > MAX_STATEMENTS_PER_INVOCATION) throw new Error("invalid restore batch");
-      const statements = payload.records.map(item => repo.insert("mad213_records", "record_id", seriesId, item.id, item.body));
-      result = take(await repo.batch(statements)); break;
+      const maxRows = repo.provider === "NEON" ? MAX_STATEMENTS_PER_INVOCATION : Math.floor(MAX_STATEMENTS_PER_INVOCATION / 3);
+      if (!Array.isArray(payload.records) || payload.records.length > maxRows) throw new Error("invalid restore batch");
+      // Restore uses the same insert-if-absent/count transaction as fixture load.
+      result = take(await repo.load(seriesId, payload.records)); break;
     }
     case "restore_metadata": {
       if (!Array.isArray(payload.conflicts) || !Array.isArray(payload.authority)
