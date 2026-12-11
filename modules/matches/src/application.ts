@@ -127,6 +127,11 @@ export interface MatchReadRepositoryPort {
 }
 
 export type MatchArchiveSummary = {
+  period: MatchProfilePeriod;
+  from?: string;
+  to?: string;
+  /** Visible eligible records whose date is unknown/ambiguous for this selection. */
+  dateUncertainMatches: number;
   eligibleMatches: number;
   knownOutcomeMatches: number;
   unknownOutcomeMatches: number;
@@ -137,7 +142,7 @@ export type MatchArchiveSummary = {
 };
 export type MatchArchiveSummaryResult =
   | { status: 'ok'; value: MatchArchiveSummary }
-  | { status: 'restricted' | 'internal-error' };
+  | { status: 'restricted' | 'internal-error' | 'invalid-period' };
 
 export type MatchListResult =
   | { status: 'ok'; projectionContext: string; items: readonly { cardRef: OpaqueMatchReference; revision: string; fields: MatchReadProjection }[]; nextCursor: MatchListCursor | null }
@@ -259,6 +264,27 @@ function dateWithinRange(value: MatchDateFact | undefined, bounds: { from: strin
   return window.point ? window.from >= from && window.from < to : window.from >= from && window.to <= to;
 }
 
+function dateMayOverlapRange(value: MatchDateFact | undefined, bounds: { from: string; to: string }): boolean {
+  const window = dateWindow(value);
+  if (!window) return true;
+  const from = Date.parse(bounds.from);
+  const to = Date.parse(bounds.to);
+  return window.point ? window.from >= from && window.from < to : window.from < to && window.to > from;
+}
+
+function periodBounds(input: { period: MatchProfilePeriod; from?: string; to?: string; now?: string }): { from: string; to: string } | null | 'invalid' {
+  if (!['all', 'current-month', 'current-year', 'custom'].includes(input.period)) return 'invalid';
+  if (input.period === 'all') return input.from === undefined && input.to === undefined ? null : 'invalid';
+  if (input.period === 'current-month' || input.period === 'current-year') {
+    return input.from === undefined && input.to === undefined
+      ? kyivCalendarBounds(input.now ?? new Date().toISOString(), input.period)
+      : 'invalid';
+  }
+  if (!input.from || !input.to) return 'invalid';
+  const bounds = kyivCalendarRangeBounds(input.from, input.to);
+  return bounds ?? 'invalid';
+}
+
 function projectStatistics(value: PlayerMatchStatistics | undefined): NonNullable<NonNullable<MatchReadProjection['participants']>[number]['statistics']> {
   const count = (key: 'kills' | 'deaths' | 'assists' | 'damage' | 'roundsPlayed' | 'headshotKills') => {
     const number = value?.[key];
@@ -371,7 +397,9 @@ export class MatchReadApplication {
   }
 
   /** Counts unique, current, eligible MAD matches from the repository snapshot, never profile rows. */
-  async archiveSummary(context: MatchReadContext): Promise<MatchArchiveSummaryResult> {
+  async archiveSummary(context: MatchReadContext, input: { period: MatchProfilePeriod; from?: string; to?: string; now?: string } = { period: 'all' }): Promise<MatchArchiveSummaryResult> {
+    const bounds = periodBounds(input);
+    if (bounds === 'invalid') return { status: 'invalid-period' };
     const required = ['result', 'completeness', 'playerStatistics'] as const;
     const listDecision = await this.authorize(() => this.access.authorizeList(context));
     if (!listDecision || required.some(field => !listDecision.fields.includes(field))) return { status: 'restricted' };
@@ -425,12 +453,19 @@ export class MatchReadApplication {
       });
       // This is the canonical structural assessment emitted by import; gaming-statistic
       // eligibility remains separately governed by `statistics` and its existing rules.
-      const eligible = viewable.filter(record => record.statisticalScope === 'eligible');
+      const inScope = viewable.filter(record => record.statisticalScope === 'eligible');
+      const dateUncertainMatches = inScope.filter(record => input.period === 'all'
+        ? dateWindow(record.matchDate) === null
+        : !dateWithinRange(record.matchDate, bounds) && dateMayOverlapRange(record.matchDate, bounds!)).length;
+      const eligible = input.period === 'all' ? inScope : inScope.filter(record => dateWithinRange(record.matchDate, bounds));
       const knownOutcomeMatches = eligible.filter(record => ['win', 'draw', 'loss'].includes(record.outcome)).length;
       const wins = eligible.filter(record => record.outcome === 'win').length;
       const draws = eligible.filter(record => record.outcome === 'draw').length;
       const losses = eligible.filter(record => record.outcome === 'loss').length;
       return { status: 'ok', value: {
+        period: input.period,
+        ...(input.period === 'custom' ? { from: input.from, to: input.to } : {}),
+        dateUncertainMatches,
         eligibleMatches: eligible.length,
         knownOutcomeMatches,
         unknownOutcomeMatches: eligible.length - knownOutcomeMatches,
@@ -515,16 +550,14 @@ export class MatchReadApplication {
   /** Profile views resolve only opaque references and repeat Access checks for every contributing match. */
   async profile(context: MatchReadContext, reference: OpaqueProfileReference, input: { period: MatchProfilePeriod; from?: string; to?: string; now?: string }): Promise<MatchProfileResult> {
     if (!['all', 'current-month', 'current-year', 'custom'].includes(input.period)) return { status: 'invalid-period' };
-    if (input.period === 'custom' && (!input.from || !input.to)) return { status: 'invalid-period' };
+    if (periodBounds(input) === 'invalid') return { status: 'invalid-period' };
     let personId: string | null;
     let records: readonly CanonicalMatchReadRecord[];
     try { personId = await this.matches.resolveProfileReference(reference); } catch { return { status: 'not-found' }; }
     if (!personId) return { status: 'not-found' };
     try { records = await this.matches.recordsForPerson(personId); } catch { return { status: 'internal-error' }; }
-    let bounds: { from: string; to: string } | null = null;
-    if (input.period === 'current-month' || input.period === 'current-year') bounds = kyivCalendarBounds(input.now ?? new Date().toISOString(), input.period);
-    if (input.period === 'custom') bounds = kyivCalendarRangeBounds(input.from!, input.to!);
-    if (input.period !== 'all' && !bounds) return { status: 'invalid-period' };
+    const bounds = periodBounds(input);
+    if (bounds === 'invalid') return { status: 'invalid-period' };
     // Resolve profile-level Access independently from the selected period, but only through
     // server-authorized member matches. The opaque reference alone never grants profile existence.
     const candidates = records.filter(record => record.participants.some(row => row.personId === personId

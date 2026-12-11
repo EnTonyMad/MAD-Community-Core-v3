@@ -99,6 +99,11 @@ export type MatchProfileResponseDto = MatchProfileProjectionDto & { projectionCo
 
 /** Counts only unique, current, eligible archive records visible to the trusted principal. */
 export type MatchArchiveSummaryDto = {
+  period: MatchProfilePeriodDto;
+  from?: string;
+  to?: string;
+  /** Accessible eligible records with unknown/ambiguous dates; never a hidden-record count. */
+  dateUncertainMatches: number;
   eligibleMatches: number;
   knownOutcomeMatches: number;
   unknownOutcomeMatches: number;

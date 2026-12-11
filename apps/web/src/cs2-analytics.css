@@ -6,6 +6,9 @@
 .archive-summary { margin: 0 0 14px; }
 .archive-summary__body { min-width: 0; padding: 12px; }
 .archive-summary__grid { --info-columns: 2; }
+.archive-summary__period { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+.archive-summary__period label { color: var(--muted); font-size: 12px; }
+.archive-summary__period select, .archive-summary__period input { min-height: 34px; max-width: 100%; padding: 5px 8px; border: 1px solid #45484e; border-radius: var(--control-radius); color: #e2e2e3; background: #191b1f; font: inherit; }
 .archive-summary__note { margin: 10px 0 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
 .archive-summary__body > .button { margin-top: 10px; }
 .analytics-intro { margin: 0 0 16px; color: var(--muted); }
@@ -32,6 +35,8 @@
   .analytics-topline { align-items: flex-start; margin-bottom: 16px; }
   .analytics-topline-right { align-items: flex-end; flex-direction: column; gap: 8px; }
   .analytics-form { grid-template-columns: minmax(0, 1fr); }
+  .archive-summary__period { align-items: stretch; flex-direction: column; }
+  .archive-summary__period select, .archive-summary__period input { width: 100%; }
   .analytics-period-dates { grid-column: auto; grid-template-columns: minmax(0, 1fr); }
   .analytics-actions { grid-column: auto; }
   .analytics-player-heads { gap: 6px; }

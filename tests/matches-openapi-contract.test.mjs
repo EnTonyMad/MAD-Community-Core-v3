@@ -23,10 +23,13 @@ test('match read contract documents its unversioned wire path and versioned sche
 
 test('archive summary contract separates eligible scope from unknown outcomes and keeps unsupported metrics unknown', () => {
   const operation = paths['/api/matches/summary'].get;
+  assert.deepEqual(operation.parameters.map(parameter => parameter.name), ['period', 'from', 'to']);
   assert.deepEqual(Object.keys(operation.responses).sort(), ['200', '400', '403', '405', '500']);
   const body = components.schemas.MatchArchiveSummary;
-  assert.deepEqual(body.required, ['eligibleMatches', 'knownOutcomeMatches', 'unknownOutcomeMatches', 'confirmedOutcomes', 'winPercent', 'metrics', 'coverage']);
+  assert.deepEqual(body.required, ['period', 'dateUncertainMatches', 'eligibleMatches', 'knownOutcomeMatches', 'unknownOutcomeMatches', 'confirmedOutcomes', 'winPercent', 'metrics', 'coverage']);
   assert.equal(body.additionalProperties, false);
+  assert.deepEqual(body.properties.period.enum, ['all', 'current-month', 'current-year', 'custom']);
+  assert.equal(body.properties.dateUncertainMatches.type, 'integer');
   assert.equal(body.properties.coverage.const, 'unknown');
   assert.deepEqual(Object.keys(body.properties.confirmedOutcomes.properties).sort(), ['draws', 'losses', 'wins']);
   assert.equal(body.properties.winPercent.type.includes('null'), true);

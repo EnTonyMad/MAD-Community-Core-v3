@@ -99,8 +99,36 @@ paths:
         contribute. Confirmed W/D/L and eligible records with unknown or unconfirmed outcomes are
         separate. WIN% is 100*W/(W+D+L), null for a zero denominator. This is an available-archive
         slice, not official MAD totals or a completeness claim. Hidden-match counts and coverage
-        counts are never returned. K/D, ADR, HS%, and Rating remain unknown until aggregate sample
-        composition and Rating rules are approved. Responses are never cached.
+        counts are never returned. Supports all history, the current Europe/Kyiv month/year, and
+        custom half-open date ranges using the same date-precision containment rules as profiles.
+        A date-uncertain count includes only individually visible eligible records whose date is
+        unknown or whose coarse precision intersects the requested range but cannot be wholly
+        placed inside it; these records do not contribute to a limited-period total. K/D, ADR, HS%,
+        and Rating remain unknown until an authorized cross-player aggregate sample and Rating rules
+        are approved. Responses are never cached.
+      parameters:
+        - name: period
+          in: query
+          required: false
+          description: all by default; calendar periods use Europe/Kyiv and custom dates are half-open [from,to).
+          schema:
+            type: string
+            enum: [all, current-month, current-year, custom]
+            default: all
+        - name: from
+          in: query
+          required: false
+          description: Required with custom period; inclusive Kyiv calendar date.
+          schema:
+            type: string
+            format: date
+        - name: to
+          in: query
+          required: false
+          description: Required with custom period; exclusive Kyiv calendar date.
+          schema:
+            type: string
+            format: date
       responses:
         '200':
           description: Counts for the currently available canonical snapshot; archive coverage remains unknown.
@@ -628,8 +656,22 @@ components:
     MatchArchiveSummary:
       type: object
       additionalProperties: false
-      required: [eligibleMatches, knownOutcomeMatches, unknownOutcomeMatches, confirmedOutcomes, winPercent, metrics, coverage]
+      required: [period, dateUncertainMatches, eligibleMatches, knownOutcomeMatches, unknownOutcomeMatches, confirmedOutcomes, winPercent, metrics, coverage]
       properties:
+        period:
+          type: string
+          enum: [all, current-month, current-year, custom]
+        from:
+          type: string
+          format: date
+        to:
+          type: string
+          format: date
+          description: Exclusive end date for a custom Kyiv calendar range.
+        dateUncertainMatches:
+          type: integer
+          minimum: 0
+          description: Individually visible eligible records with unknown or range-ambiguous dates; excluded from limited-period totals.
         eligibleMatches:
           type: integer
           minimum: 0

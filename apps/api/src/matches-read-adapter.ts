@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import type { MatchReadApplication, MatchReadContext, MatchListCursor, MatchReadProjection, MatchProfileProjection, OpaqueMatchReference, OpaqueProfileReference } from '../../../modules/matches/src/application.ts';
+import type { MatchReadApplication, MatchReadContext, MatchListCursor, MatchReadProjection, MatchProfileProjection, MatchProfilePeriod, OpaqueMatchReference, OpaqueProfileReference } from '../../../modules/matches/src/application.ts';
 import type { MatchArchiveSummaryDto, MatchCardResponseDto, MatchListItemDto, MatchListResponseDto, MatchProfileResponseDto, MatchProjectionDto, MatchReadErrorDto } from '../../../packages/contracts/src/index.ts';
 
 /** Supplied only by a trusted server composition boundary; this adapter reads no client identity headers. */
@@ -116,6 +116,23 @@ function parseListQuery(url: URL): { limit: number; cursor: MatchListCursor | nu
   return { limit, cursor: cursors.length === 1 ? cursors[0]! as MatchListCursor : null };
 }
 
+type PeriodQuery = { period: MatchProfilePeriod; from?: string; to?: string };
+function parsePeriodQuery(url: URL): PeriodQuery | null {
+  const allowed = new Set(['period', 'from', 'to']);
+  for (const key of url.searchParams.keys()) if (!allowed.has(key)) return null;
+  const periods = url.searchParams.getAll('period');
+  const froms = url.searchParams.getAll('from');
+  const tos = url.searchParams.getAll('to');
+  if (periods.length > 1 || froms.length > 1 || tos.length > 1) return null;
+  const period = periods[0] ?? 'all';
+  const from = froms[0]; const to = tos[0];
+  if (!['all', 'current-month', 'current-year', 'custom'].includes(period)
+    || (from !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(from))
+    || (to !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(to))
+    || (period === 'custom' ? from === undefined || to === undefined : from !== undefined || to !== undefined)) return null;
+  return { period: period as MatchProfilePeriod, ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }) };
+}
+
 /** Preliminary adapter only. Production auth must be supplied by an approved trusted composition. */
 export function createMatchReadHttpAdapter(
   reads: MatchReadApplication,
@@ -146,11 +163,14 @@ export function createMatchReadHttpAdapter(
   });
 
   router.get('/matches/summary', async context => {
-    if ([...new URL(context.req.url).searchParams.keys()].length > 0) return errorResponse('invalid_query', 400);
+    const url = new URL(context.req.url);
+    const range = parsePeriodQuery(url);
+    if (!range) return errorResponse('invalid_query', 400);
     let principal: MatchReadContext | null;
     try { principal = await resolveTrustedPrincipal(context.req.raw); } catch { principal = null; }
     if (!principal) return errorResponse('restricted', 403);
-    const result = await reads.archiveSummary(principal);
+    const result = await reads.archiveSummary(principal, range);
+    if (result.status === 'invalid-period') return errorResponse('invalid_query', 400);
     if (result.status !== 'ok') return errorResponse(result.status === 'restricted' ? 'restricted' : 'internal_error', result.status === 'restricted' ? 403 : 500);
     const body: MatchArchiveSummaryDto = result.value;
     return json(body, 200);
@@ -158,23 +178,14 @@ export function createMatchReadHttpAdapter(
 
   router.get('/matches/profiles/:profileRef', async context => {
     const url = new URL(context.req.url);
-    const allowed = new Set(['period', 'from', 'to']);
-    for (const key of url.searchParams.keys()) if (!allowed.has(key)) return errorResponse('invalid_query', 400);
-    const periodValues = url.searchParams.getAll('period');
-    const fromValues = url.searchParams.getAll('from');
-    const toValues = url.searchParams.getAll('to');
-    if (periodValues.length > 1 || fromValues.length > 1 || toValues.length > 1) return errorResponse('invalid_query', 400);
-    const period = periodValues[0] ?? 'all';
-    if (!['all', 'current-month', 'current-year', 'custom'].includes(period)) return errorResponse('invalid_query', 400);
-    const from = fromValues[0]; const to = toValues[0];
-    if ((from !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(from)) || (to !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(to))) return errorResponse('invalid_query', 400);
-    if (period !== 'custom' && (from !== undefined || to !== undefined)) return errorResponse('invalid_query', 400);
+    const range = parsePeriodQuery(url);
+    if (!range) return errorResponse('invalid_query', 400);
     const reference = context.req.param('profileRef');
     if (!reference || reference.length > 128) return errorResponse('not_found', 404);
     let principal: MatchReadContext | null;
     try { principal = await resolveTrustedPrincipal(context.req.raw); } catch { principal = null; }
     if (!principal) return errorResponse('not_found', 404);
-    const result = await reads.profile(principal, reference as OpaqueProfileReference, { period: period as 'all' | 'current-month' | 'current-year' | 'custom', ...(from ? { from } : {}), ...(to ? { to } : {}) });
+    const result = await reads.profile(principal, reference as OpaqueProfileReference, range);
     if (result.status !== 'found') {
       if (result.status === 'not-found') return errorResponse('not_found', 404);
       if (result.status === 'invalid-period') return errorResponse('invalid_query', 400);
