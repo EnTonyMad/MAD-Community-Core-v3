@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { SqlitePersistenceTestAdapter } from './support/persistence/sqlite-reference-adapter.mjs';
 import { UnifiedImportScenario, contributionsForCanonical } from './support/persistence/unified-import-scenario.mjs';
 import { unifiedInput, UNIFIED_EXPECTED } from './support/persistence/unified-import-fixtures.mjs';
@@ -26,6 +26,53 @@ function scratch(t) {
   const directory = mkdtempSync(join(tmpdir(), 'mad-persistence-contract-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   return { directory, database: join(directory, 'synthetic.sqlite') };
+}
+
+function startWorker(source, args = []) {
+  const child = spawn(process.execPath, ['--input-type=module', '-e', source, ...args], { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+  const exited = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })));
+  return {
+    child,
+    get stdout() { return stdout; },
+    get stderr() { return stderr; },
+    exited,
+    waitFor(text) {
+      if (stdout.includes(text)) return Promise.resolve();
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`worker did not emit ${text}; stderr=${stderr}`)), 5000);
+        const onData = chunk => {
+          if (!stdout.includes(text)) return;
+          clearTimeout(timer);
+          child.stdout.off('data', onData);
+          resolve();
+        };
+        child.stdout.on('data', onData);
+        child.once('exit', result => {
+          clearTimeout(timer);
+          child.stdout.off('data', onData);
+          reject(new Error(`worker exited before ${text}: ${JSON.stringify(result)} ${stderr}`));
+        });
+      });
+    },
+  };
+}
+
+function outputJson(worker) {
+  const line = worker.stdout.trim().split('\n').findLast(value => value.startsWith('{') || value.startsWith('['));
+  assert.ok(line, `worker returned no JSON: ${worker.stdout}; stderr=${worker.stderr}`);
+  return JSON.parse(line);
+}
+
+function killWorkersAfterTest(t, ...workers) {
+  t.after(() => {
+    for (const worker of workers) {
+      if (worker.child.exitCode === null && worker.child.signalCode === null) worker.child.kill('SIGKILL');
+    }
+  });
 }
 
 async function deliver(adapter, options = {}) {
@@ -134,4 +181,152 @@ test('SQLite test backup captures a consistent synthetic receipt, canonical and 
   assert.equal((await restored.scenario.snapshot()).canonical.get('match-stable-opaque-unified').revision, 'match-r1', 'restored point is isolated from later source writes');
   restored.adapter.close();
   adapter.close();
+});
+
+test('failed BEGIN on a competing SQLite connection releases the adapter queue for retry', async t => {
+  const { database } = scratch(t);
+  const schema = new SqlitePersistenceTestAdapter(database, { busyTimeoutMs: 100 });
+  schema.close();
+  const lockerScript = `
+    import { DatabaseSync } from 'node:sqlite';
+    const db = new DatabaseSync(process.argv[1]);
+    db.exec('BEGIN IMMEDIATE');
+    console.log('LOCKED');
+    setTimeout(() => { db.exec('ROLLBACK'); db.close(); }, 500);
+  `;
+  const locker = startWorker(lockerScript, [database]);
+  killWorkersAfterTest(t, locker);
+  await locker.waitFor('LOCKED');
+  const clientScript = `
+    import { SqlitePersistenceTestAdapter } from './tests/support/persistence/sqlite-reference-adapter.mjs';
+    const adapter = new SqlitePersistenceTestAdapter(process.argv[1], { busyTimeoutMs: 100 });
+    try { await adapter.run(async () => 'unreachable'); } catch (error) {
+      if (!/locked|busy/i.test(error.message)) throw error;
+      console.log('BEGIN_FAILED');
+    }
+    await new Promise(resolve => setTimeout(resolve, 700));
+    const result = await adapter.run(async tx => tx.canonicalRevision('absent-match'));
+    console.log(JSON.stringify({ status: 'retried', result }));
+    adapter.close();
+  `;
+  const client = startWorker(clientScript, [database]);
+  killWorkersAfterTest(t, client);
+  await client.waitFor('BEGIN_FAILED');
+  assert.deepEqual(await Promise.all([locker.exited, client.exited]), [{ code: 0, signal: null }, { code: 0, signal: null }]);
+  assert.deepEqual(outputJson(client), { status: 'retried', result: null }, 'a later operation is not stuck behind the failed BEGIN');
+});
+
+test('two independent processes racing the same expected correction revision have one winner', async t => {
+  const { database } = scratch(t);
+  const seed = openScenario(database);
+  await seed.scenario.ingest(unifiedInput());
+  await deliver(seed.adapter);
+  seed.adapter.close();
+
+  const workerScript = `
+    import { randomUUID } from 'node:crypto';
+    import { SqlitePersistenceTestAdapter } from './tests/support/persistence/sqlite-reference-adapter.mjs';
+    import { UnifiedImportScenario } from './tests/support/persistence/unified-import-scenario.mjs';
+    import { unifiedInput } from './tests/support/persistence/unified-import-fixtures.mjs';
+    const [database, version, revision, kills] = process.argv.slice(1);
+    const adapter = new SqlitePersistenceTestAdapter(database);
+    const scenario = new UnifiedImportScenario({ allocateId: randomUUID, importTransactions: adapter, statisticsTransactions: adapter, autoProjectStatistics: false });
+    process.on('message', async message => {
+      if (message !== 'go') return;
+      const result = await scenario.ingest(unifiedInput({ version, digest: 'sha256:' + version, revision, expectedRevision: 'match-r1', kills: Number(kills), associationEvidence: 'evidence:confirmed-correction' }));
+      console.log(JSON.stringify({ status: result.status, reason: result.reason ?? null }));
+      adapter.close();
+      process.disconnect();
+    });
+    console.log('READY');
+  `;
+  const left = startWorker(workerScript, [database, 'upstream-r2-a', 'match-r2-a', '22']);
+  const right = startWorker(workerScript, [database, 'upstream-r2-b', 'match-r2-b', '23']);
+  killWorkersAfterTest(t, left, right);
+  await Promise.all([left.waitFor('READY'), right.waitFor('READY')]);
+  left.child.send('go');
+  right.child.send('go');
+  assert.deepEqual(await Promise.all([left.exited, right.exited]), [{ code: 0, signal: null }, { code: 0, signal: null }]);
+  const results = [outputJson(left), outputJson(right)];
+  assert.deepEqual(results.map(row => row.status).sort(), ['accepted', 'quarantined']);
+  assert.equal(results.find(row => row.status === 'quarantined').reason, 'revision-conflict');
+
+  const check = openScenario(database);
+  const snapshot = await check.adapter.snapshot();
+  const current = snapshot.canonical.get('match-stable-opaque-unified');
+  assert.ok(['match-r2-a', 'match-r2-b'].includes(current.revision));
+  assert.equal(snapshot.canonical.size, 1);
+  assert.equal(check.adapter.outboxState().filter(row => row.state === 'pending').length, 1, 'only the winning revision creates a projection task');
+  check.adapter.close();
+});
+
+test('independent outbox workers deliver a pending revision once under concurrent claims', async t => {
+  const { database } = scratch(t);
+  const seed = openScenario(database);
+  await seed.scenario.ingest(unifiedInput());
+  seed.adapter.close();
+
+  const workerScript = `
+    import { SqlitePersistenceTestAdapter } from './tests/support/persistence/sqlite-reference-adapter.mjs';
+    import { contributionsForCanonical } from './tests/support/persistence/unified-import-scenario.mjs';
+    const adapter = new SqlitePersistenceTestAdapter(process.argv[1]);
+    process.on('message', async message => {
+      if (message !== 'go') return;
+      const results = await adapter.drainOutbox('synthetic-statistics-projector-v1', async (matchId, row) => {
+        console.log('PROJECTING');
+        await new Promise(resolve => setTimeout(resolve, 300));
+        return contributionsForCanonical(matchId, row);
+      });
+      console.log(JSON.stringify(results.map(item => item.outcome)));
+      adapter.close();
+      process.disconnect();
+    });
+    console.log('READY');
+  `;
+  const first = startWorker(workerScript, [database]);
+  const second = startWorker(workerScript, [database]);
+  killWorkersAfterTest(t, first, second);
+  await Promise.all([first.waitFor('READY'), second.waitFor('READY')]);
+  first.child.send('go');
+  await first.waitFor('PROJECTING');
+  second.child.send('go');
+  assert.deepEqual(await Promise.all([first.exited, second.exited]), [{ code: 0, signal: null }, { code: 0, signal: null }]);
+  const outcomes = [outputJson(first), outputJson(second)].flat();
+  assert.equal(outcomes.filter(value => value === 'delivered').length, 1);
+  assert.ok(outcomes.every(value => value === 'delivered' || value === 'already-delivered'));
+
+  const check = openScenario(database);
+  assert.deepEqual(check.adapter.outboxState().map(row => row.state), ['delivered']);
+  assert.equal(check.adapter.allContributions('match-stable-opaque-unified').length, 10);
+  check.adapter.close();
+});
+
+test('killed projector process rolls back staged writes and restart redelivers the durable task', async t => {
+  const { database } = scratch(t);
+  const seed = openScenario(database);
+  await seed.scenario.ingest(unifiedInput());
+  seed.adapter.close();
+
+  const crashScript = `
+    import { SqlitePersistenceTestAdapter } from './tests/support/persistence/sqlite-reference-adapter.mjs';
+    import { contributionsForCanonical } from './tests/support/persistence/unified-import-scenario.mjs';
+    const adapter = new SqlitePersistenceTestAdapter(process.argv[1]);
+    adapter.holdBeforeCommitOnce(async () => {
+      console.log('WRITES_STAGED');
+      return new Promise(() => {});
+    });
+    await adapter.drainOutbox('synthetic-statistics-projector-v1', contributionsForCanonical);
+  `;
+  const crashing = startWorker(crashScript, [database]);
+  await crashing.waitFor('WRITES_STAGED');
+  crashing.child.kill('SIGKILL');
+  assert.deepEqual(await crashing.exited, { code: null, signal: 'SIGKILL' }, `worker stderr: ${crashing.stderr}`);
+
+  const restarted = openScenario(database);
+  assert.deepEqual(restarted.adapter.outboxState().map(row => row.state), ['pending'], 'process death left the committed queue item available');
+  assert.equal(restarted.adapter.allContributions('match-stable-opaque-unified').length, 0, 'staged contribution replacement did not survive process death before commit');
+  assert.deepEqual((await deliver(restarted.adapter)).map(item => item.outcome), ['delivered']);
+  assert.equal(restarted.adapter.allContributions('match-stable-opaque-unified').length, 10);
+  assert.deepEqual(restarted.adapter.outboxState().map(row => row.state), ['delivered']);
+  restarted.adapter.close();
 });
