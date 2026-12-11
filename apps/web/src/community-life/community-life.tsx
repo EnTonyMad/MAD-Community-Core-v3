@@ -176,14 +176,14 @@ export function CommunityLifePreview({ locale = "ru" }: { locale?: Locale }) {
  * The Home shell should fetch through its approved API adapter, then pass the projected
  * read result here; this component deliberately does not invent an HTTP route.
  */
-export function CommunityLifeHomeWidgets({ locale = "ru", feed }: { locale?: Locale; feed: CommunityLifeHomeFeed }) {
+export function CommunityLifeHomeWidgets({ locale = "ru", feed, area = "all" }: { locale?: Locale; feed: CommunityLifeHomeFeed; area?: "all" | "home" | "chronicle" | "calendar" | "assembly" | "lobby" }) {
   const chronicleEntriesFromFeed: ChronicleEntry[] = (feed.chronicle.items ?? []).map(item => ({ id: item.key, day: item.date, kind: "event", title: item.event, description: item.description }));
   const calendarEventsFromFeed: CalendarEvent[] = (feed.calendar.items ?? []).map(item => ({ id: item.key, date: item.date, title: item.title, description: item.description, time: item.time }));
   const assemblyThreadsFromFeed: AssemblyThread[] = (feed.assembly.items ?? []).map(item => ({ id: item.key, title: item.title, summary: item.summary, comments: [...item.discussion] }));
   return <div className="community-life-preview__grid">
-    <ChronicleWidget locale={locale} entries={chronicleEntriesFromFeed} loadState={feed.chronicle.status} />
-    <CalendarWidget locale={locale} events={calendarEventsFromFeed} loadState={feed.calendar.status} />
-    <AssemblyWidget locale={locale} threads={assemblyThreadsFromFeed} loadState={feed.assembly.status} />
-    <LobbyWidget locale={locale} mode="application" status={feed.lobby.status} />
+    {(area === "all" || area === "home" || area === "chronicle") && <ChronicleWidget locale={locale} entries={chronicleEntriesFromFeed} loadState={feed.chronicle.status} />}
+    {(area === "all" || area === "home" || area === "calendar") && <CalendarWidget locale={locale} events={calendarEventsFromFeed} loadState={feed.calendar.status} />}
+    {(area === "all" || area === "home" || area === "assembly") && <AssemblyWidget locale={locale} threads={assemblyThreadsFromFeed} loadState={feed.assembly.status} />}
+    {(area === "all" || area === "lobby") && <LobbyWidget locale={locale} mode="application" status={feed.lobby.status} />}
   </div>;
 }

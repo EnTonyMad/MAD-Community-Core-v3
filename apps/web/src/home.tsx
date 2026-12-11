@@ -8,9 +8,9 @@ type Locale = "ru" | "uk" | "en";
 type State = "loading" | "ready" | "empty" | "error" | "restricted";
 type Copy = { [key: string]: string };
 const words: Record<Locale, Copy> = {
-  ru: { title: "MAD Community", intro: "Главная сообщества", activity: "Активность сообщества", matches: "Последние матчи", events: "Ближайшие события", faces: "Лица MAD", record: "Рекорд недели", day: "В этот день", word: "Слово руководства", story: "Моя история", lobby: "Lobby", radio: "MAD Radio", unavailable: "Источник пока недоступен", unknown: "Нет данных", loading: "Загрузка…", empty: "Пока нет данных", error: "Не удалось загрузить", restricted: "Доступ ограничен", retry: "Повторить", map: "Карта", result: "Исход", date: "Дата", teams: "Команды", win: "Победа", draw: "Ничья", loss: "Поражение", openMatches: "Все матчи", openRoster: "Открыть ростер", radioInfo: "Радио не подключено в этой сборке", synthetic: "Синтетическая демонстрация" },
-  uk: { title: "MAD Community", intro: "Головна спільноти", activity: "Активність спільноти", matches: "Останні матчі", events: "Найближчі події", faces: "Обличчя MAD", record: "Рекорд тижня", day: "Цього дня", word: "Слово керівництва", story: "Моя історія", lobby: "Lobby", radio: "MAD Radio", unavailable: "Джерело поки недоступне", unknown: "Немає даних", loading: "Завантаження…", empty: "Поки немає даних", error: "Не вдалося завантажити", restricted: "Доступ обмежено", retry: "Повторити", map: "Мапа", result: "Результат", date: "Дата", teams: "Команди", win: "Перемога", draw: "Нічия", loss: "Поразка", openMatches: "Усі матчі", openRoster: "Відкрити ростер", radioInfo: "Радіо не підключено в цій збірці", synthetic: "Синтетична демонстрація" },
-  en: { title: "MAD Community", intro: "Community home", activity: "Community activity", matches: "Latest matches", events: "Upcoming events", faces: "MAD Faces", record: "Record of the week", day: "On this day", word: "Leadership note", story: "My story", lobby: "Lobby", radio: "MAD Radio", unavailable: "Source is not available yet", unknown: "No data", loading: "Loading…", empty: "No data yet", error: "Could not load", restricted: "Access restricted", retry: "Try again", map: "Map", result: "Outcome", date: "Date", teams: "Teams", win: "Win", draw: "Draw", loss: "Loss", openMatches: "All matches", openRoster: "Open roster", radioInfo: "Radio is not connected in this build", synthetic: "Synthetic demo" },
+  ru: { title: "MAD Community", intro: "Главная сообщества", activity: "Активность сообщества", analytics: "Статистика CS2", activityAnalytics: "Сравнение доступной статистики участников CS2.", matches: "Последние матчи", events: "Ближайшие события", faces: "Лица MAD", record: "Рекорд недели", day: "В этот день", word: "Слово руководства", story: "Моя история", lobby: "Lobby", radio: "MAD Radio", unavailable: "Источник пока недоступен", unknown: "Нет данных", loading: "Загрузка…", empty: "Пока нет данных", error: "Не удалось загрузить", restricted: "Доступ ограничен", retry: "Повторить", map: "Карта", result: "Исход", date: "Дата", teams: "Команды", win: "Победа", draw: "Ничья", loss: "Поражение", openMatches: "Все матчи", openRoster: "Открыть ростер", radioInfo: "Радио не подключено в этой сборке", synthetic: "Синтетическая демонстрация" },
+  uk: { title: "MAD Community", intro: "Головна спільноти", activity: "Активність спільноти", analytics: "Статистика CS2", activityAnalytics: "Порівняння доступної статистики учасників CS2.", matches: "Останні матчі", events: "Найближчі події", faces: "Обличчя MAD", record: "Рекорд тижня", day: "Цього дня", word: "Слово керівництва", story: "Моя історія", lobby: "Lobby", radio: "MAD Radio", unavailable: "Джерело поки недоступне", unknown: "Немає даних", loading: "Завантаження…", empty: "Поки немає даних", error: "Не вдалося завантажити", restricted: "Доступ обмежено", retry: "Повторити", map: "Мапа", result: "Результат", date: "Дата", teams: "Команди", win: "Перемога", draw: "Нічия", loss: "Поразка", openMatches: "Усі матчі", openRoster: "Відкрити ростер", radioInfo: "Радіо не підключено в цій збірці", synthetic: "Синтетична демонстрація" },
+  en: { title: "MAD Community", intro: "Community home", activity: "Community activity", analytics: "CS2 statistics", activityAnalytics: "Compare available CS2 member statistics.", matches: "Latest matches", events: "Upcoming events", faces: "MAD Faces", record: "Record of the week", day: "On this day", word: "Leadership note", story: "My story", lobby: "Lobby", radio: "MAD Radio", unavailable: "Source is not available yet", unknown: "No data", loading: "Loading…", empty: "No data yet", error: "Could not load", restricted: "Access restricted", retry: "Try again", map: "Map", result: "Outcome", date: "Date", teams: "Teams", win: "Win", draw: "Draw", loss: "Loss", openMatches: "All matches", openRoster: "Open roster", radioInfo: "Radio is not connected in this build", synthetic: "Synthetic demo" },
 };
 type Read<T> = { state: State; value: T };
 const emptyMatches: Read<MatchListItemDto[]> = { state: "loading", value: [] };
@@ -49,7 +49,7 @@ function formatPeriod(value: MatchDateDto | undefined, locale: Locale): string |
   return new Intl.DateTimeFormat(locale === "uk" ? "uk-UA" : locale === "ru" ? "ru-RU" : "en-GB", { year: "numeric", month: value.precision === "month" ? "long" : "short", ...(value.precision === "month" ? {} : { day: "numeric" }), timeZone: "UTC" }).format(date);
 }
 
-export function HomeView({ locale, lobbyContent }: { locale: Locale; lobbyContent?: React.ReactNode }) {
+export function HomeView({ locale, lobbyContent, communityLifeContent }: { locale: Locale; lobbyContent?: React.ReactNode; communityLifeContent?: React.ReactNode }) {
   const t = words[locale];
   const [matches, setMatches] = useState(emptyMatches);
   const [roster, setRoster] = useState(emptyRoster);
@@ -81,7 +81,7 @@ export function HomeView({ locale, lobbyContent }: { locale: Locale; lobbyConten
     <header className="home-heading"><div><p className="eyebrow">MAD COMMUNITY</p><h1>{t.title}</h1><p className="subtitle">{t.intro}</p></div><span className="demo-badge"><span className="demo-dot" />{t.synthetic}</span></header>
     <div className="home-grid">
       <div className="home-column">
-        <HomePanel title={t.activity!}><p className="home-muted">{t.unavailable}</p></HomePanel>
+        <HomePanel title={t.activity!} action={<a className="home-text-link" href="#analytics">{t.analytics}</a>}><p className="home-muted">{t.activityAnalytics}</p></HomePanel>
         <HomePanel title={t.faces!} action={<a className="home-text-link" href="#roster">{t.openRoster}</a>}>
           {roster.state === "ready" ? <ul className="home-faces">{roster.value.slice(0, 8).map((person, index) => <li key={person.profileRef ?? index}>{person.nickname || <span aria-label={t.unknown}>—</span>}{person.role && <small>{person.role}</small>}</li>)}</ul> : <StateText state={roster.state} t={t} />}
           {(roster.state === "error" || roster.state === "restricted") && <button className="button quiet" onClick={() => setRetry(value => value + 1)}>{t.retry}</button>}
@@ -117,6 +117,7 @@ export function HomeView({ locale, lobbyContent }: { locale: Locale; lobbyConten
         <HomePanel title={t.radio!}><RadioPlaceholder t={t} /></HomePanel>
       </div>
     </div>
+    {communityLifeContent}
     <footer className="footer"><span>MAD Community Core</span><span>{t.synthetic}</span></footer>
   </div>;
 }

@@ -1,13 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { MatchCardResponseDto, MatchListItemDto, MatchListResponseDto, MatchProfileResponseDto, MatchProjectionDto, MatchResultDto } from "../../../packages/contracts/src/index.js";
+import type { CommunityLifeHomeResponseDto } from "../../../packages/contracts/src/community-life-http.js";
 import { InfoCell, InfoGrid } from "./info-cell";
 import { MatchComposition, MatchParticipantTable, MatchProfileDisplay } from "./roster-profile";
 import { formatMatchDate } from "./match-date";
 import { RosterView } from "./roster-view";
 import { HomeView, RadioControl } from "./home";
 import { Cs2AnalyticsView } from "./cs2-analytics-view";
-import { AssemblyWidget, CalendarWidget, ChronicleWidget, LobbyWidget } from "./community-life/community-life";
+import { CommunityLifeHomeWidgets, type CommunityLifeHomeFeed } from "./community-life/community-life";
 import { PRIMARY_NAVIGATION, isCs2Section, sectionFromHash } from "./navigation";
 import type { AppSection } from "./navigation";
 import "./style.css";
@@ -149,6 +150,89 @@ function CommunityLifeRoute({ title, locale, children }: { title: string; locale
     <div className="page-heading"><div><p className="eyebrow">MAD COMMUNITY</p><h1 id="community-life-heading">{title}</h1></div><span className="demo-badge"><span className="demo-dot" />{synthetic}</span></div>
     {children}
   </section>;
+}
+
+const loadingCommunityLifeFeed = (): CommunityLifeHomeFeed => ({
+  chronicle: { status: "loading" }, calendar: { status: "loading" },
+  assembly: { status: "loading" }, lobby: { status: "loading" },
+});
+const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+const hasExactKeys = (value: Record<string, unknown>, keys: readonly string[]) => Object.keys(value).length === keys.length && keys.every(key => key in value);
+function isLocalizedText(value: unknown): boolean {
+  return isRecord(value) && hasExactKeys(value, ["ru", "uk", "en"]) && ["ru", "uk", "en"].every(key => typeof value[key] === "string" && (value[key] as string).length <= 240);
+}
+function isCommunityLifeArea<T>(value: unknown, validateItem: (item: unknown) => boolean): boolean {
+  if (!isRecord(value) || !["ready", "empty", "restricted", "error"].includes(String(value.status))) return false;
+  if (value.status === "ready" || value.status === "empty") {
+    return Array.isArray(value.items) && value.items.every(validateItem)
+      && (value.status !== "ready" || value.items.length > 0)
+      && (value.status !== "empty" || value.items.length === 0)
+      && hasExactKeys(value, ["status", "items"]);
+  }
+  return !("items" in value) && hasExactKeys(value, ["status"]);
+}
+function isCommunityLifeFeed(value: unknown): value is CommunityLifeHomeResponseDto {
+  if (!isRecord(value) || !hasExactKeys(value, ["chronicle", "calendar", "assembly", "lobby"])) return false;
+  const chronicle = (item: unknown) => isRecord(item) && hasExactKeys(item, ["key", "date", "event", "description"])
+    && typeof item.key === "string" && /^synthetic-[a-z0-9-]{1,80}$/.test(item.key)
+    && typeof item.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(item.date)
+    && isLocalizedText(item.event) && isLocalizedText(item.description);
+  const calendar = (item: unknown) => isRecord(item) && hasExactKeys(item, ["key", "date", "title", "description", "time"])
+    && typeof item.key === "string" && /^synthetic-[a-z0-9-]{1,80}$/.test(item.key)
+    && typeof item.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(item.date)
+    && isLocalizedText(item.title) && isLocalizedText(item.description) && isRecord(item.time)
+    && (item.time.status === "unknown" ? hasExactKeys(item.time, ["status"]) : item.time.status === "confirmed" && hasExactKeys(item.time, ["status", "value"]) && typeof item.time.value === "string" && item.time.value.length <= 40);
+  const assembly = (item: unknown) => isRecord(item) && hasExactKeys(item, ["key", "title", "summary", "discussion"])
+    && typeof item.key === "string" && /^synthetic-[a-z0-9-]{1,80}$/.test(item.key)
+    && isLocalizedText(item.title) && isLocalizedText(item.summary) && Array.isArray(item.discussion) && item.discussion.every(isLocalizedText);
+  return isCommunityLifeArea(value.chronicle, chronicle) && isCommunityLifeArea(value.calendar, calendar)
+    && isCommunityLifeArea(value.assembly, assembly) && isRecord(value.lobby)
+    && hasExactKeys(value.lobby, ["status"]) && ["unavailable", "restricted", "error"].includes(String(value.lobby.status));
+}
+function useCommunityLifeFeed() {
+  const [feed, setFeed] = useState<CommunityLifeHomeFeed>(loadingCommunityLifeFeed);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    setFeed(loadingCommunityLifeFeed());
+    void (async () => {
+      try {
+        const response = await fetch("/api/community-life/home", { method: "GET", credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" }, signal: controller.signal });
+        if (!response.ok) {
+          if (controller.signal.aborted) return;
+          const state = response.status === 403 ? "restricted" : "error";
+          setFeed({ chronicle: { status: state }, calendar: { status: state }, assembly: { status: state }, lobby: { status: state } });
+          return;
+        }
+        const body: unknown = await response.json();
+        if (controller.signal.aborted) return;
+        if (!isCommunityLifeFeed(body)) {
+          setFeed({ chronicle: { status: "error" }, calendar: { status: "error" }, assembly: { status: "error" }, lobby: { status: "error" } });
+          return;
+        }
+        setFeed({ chronicle: body.chronicle, calendar: body.calendar, assembly: body.assembly, lobby: body.lobby });
+      } catch {
+        if (!controller.signal.aborted) setFeed({ chronicle: { status: "error" }, calendar: { status: "error" }, assembly: { status: "error" }, lobby: { status: "error" } });
+      }
+    })();
+    return () => controller.abort();
+  }, [attempt]);
+  return { feed, retry: () => setAttempt(value => value + 1) };
+}
+function CommunityLifeRetry({ feed, locale, onRetry }: { feed: CommunityLifeHomeFeed; locale: Locale; onRetry: () => void }) {
+  const needsRetry = [feed.chronicle.status, feed.calendar.status, feed.assembly.status, feed.lobby.status].some(status => status === "error" || status === "restricted");
+  if (!needsRetry) return null;
+  return <button className="button quiet" type="button" onClick={onRetry}>{locale === "en" ? "Retry Community Life" : locale === "uk" ? "Повторити завантаження" : "Повторить загрузку"}</button>;
+}
+function HomeConnectedView({ locale }: { locale: Locale }) {
+  const { feed, retry } = useCommunityLifeFeed();
+  return <HomeView locale={locale}
+    lobbyContent={<CommunityLifeHomeWidgets locale={locale} feed={feed} area="lobby" />}
+    communityLifeContent={<><CommunityLifeHomeWidgets locale={locale} feed={feed} area="home" /><CommunityLifeRetry feed={feed} locale={locale} onRetry={retry} /></>} />;
+}
+function CommunityLifeFeedView({ locale, area }: { locale: Locale; area: "chronicle" | "calendar" | "assembly" }) {
+  const { feed, retry } = useCommunityLifeFeed();
+  return <><CommunityLifeHomeWidgets locale={locale} feed={feed} area={area} /><CommunityLifeRetry feed={feed} locale={locale} onRetry={retry} /></>;
 }
 
 function App() {
@@ -383,7 +467,7 @@ function App() {
     <header className={`topbar ${mobileNavOpen ? "mobile-nav-open" : ""}`}><a className="brand" href="#home" aria-label="M.A.D. — Democracy and Humiliation"><img className="brand-logo" src="/assets/mad-original-logo.png" alt="" /></a><button ref={mobileNavToggleRef} type="button" className="mobile-nav-toggle button" aria-expanded={mobileNavOpen} aria-controls="main-nav-list" aria-label={`${locale === "en" ? "Current section" : locale === "uk" ? "Поточний розділ" : "Текущий раздел"}: ${sectionLabel}. ${locale === "en" ? "Open sections" : locale === "uk" ? "Відкрити розділи" : "Разделы"}`} onClick={() => setMobileNavOpen(open => !open)}><span>{sectionLabel}</span><span className="mobile-menu-label">{locale === "en" ? "Sections" : locale === "uk" ? "Розділи" : "Разделы"}</span></button><nav id="main-nav-list" className="main-nav" aria-label={locale === "en" ? "Main navigation" : locale === "uk" ? "Основна навігація" : "Основная навігація"}>{PRIMARY_NAVIGATION.map(([key, icon]) => { const selected = key === section || key === "cs2" && isCs2Section(section); return <a key={key} className={`nav-button ${selected ? "is-selected" : ""}`} href={`#${key === "cs2" ? "matches" : key}`} aria-current={selected ? "page" : undefined} onClick={() => setMobileNavOpen(false)}><Icon name={icon} /><span>{text(key)}</span></a>; })}</nav><div className="locale-switch" aria-label="Language">{(["ru", "uk", "en"] as Locale[]).map(lang => <button className={`locale-button ${locale === lang ? "is-selected" : ""}`} key={lang} onClick={() => setLocale(lang)} aria-pressed={locale === lang}>{lang.toUpperCase()}</button>)}</div><RadioControl locale={locale} /></header>
     <div className="workspace">
       <main className="content" id={section}>
-        {section === "home" ? <HomeView locale={locale} lobbyContent={<LobbyWidget locale={locale} />} /> : section === "roster" ? <RosterView locale={locale} /> : section === "analytics" ? <><div className="cs2-section"><div className="cs2-pill"><Icon name="cs2" />{text("cs2")}</div><nav className="section-tabs" aria-label={locale === "en" ? "CS2 sections" : locale === "uk" ? "Розділи CS2" : "Разделы CS2"}><a href="#matches" className="section-tab">{locale === "en" ? "Matches" : locale === "uk" ? "Матчі" : "Матчи"}</a><a href="#analytics" className="section-tab is-selected" aria-current="page">{text("analytics")}</a></nav></div><Cs2AnalyticsView locale={locale} embedded /></> : section === "history" ? <CommunityLifeRoute title={text("history")} locale={locale}><ChronicleWidget locale={locale} /></CommunityLifeRoute> : section === "calendar" ? <CommunityLifeRoute title={text("calendar")} locale={locale}><CalendarWidget locale={locale} /></CommunityLifeRoute> : section === "assembly" ? <CommunityLifeRoute title={text("assembly")} locale={locale}><AssemblyWidget locale={locale} /></CommunityLifeRoute> : section !== "matches" ? <UnavailableSection locale={locale} section={section} /> : <>
+        {section === "home" ? <HomeConnectedView locale={locale} /> : section === "roster" ? <RosterView locale={locale} /> : section === "analytics" ? <><div className="cs2-section"><div className="cs2-pill"><Icon name="cs2" />{text("cs2")}</div><nav className="section-tabs" aria-label={locale === "en" ? "CS2 sections" : locale === "uk" ? "Розділи CS2" : "Разделы CS2"}><a href="#matches" className="section-tab">{locale === "en" ? "Matches" : locale === "uk" ? "Матчі" : "Матчи"}</a><a href="#analytics" className="section-tab is-selected" aria-current="page">{text("analytics")}</a></nav></div><Cs2AnalyticsView locale={locale} embedded /></> : section === "history" ? <CommunityLifeRoute title={text("history")} locale={locale}><CommunityLifeFeedView locale={locale} area="chronicle" /></CommunityLifeRoute> : section === "calendar" ? <CommunityLifeRoute title={text("calendar")} locale={locale}><CommunityLifeFeedView locale={locale} area="calendar" /></CommunityLifeRoute> : section === "assembly" ? <CommunityLifeRoute title={text("assembly")} locale={locale}><CommunityLifeFeedView locale={locale} area="assembly" /></CommunityLifeRoute> : section !== "matches" ? <UnavailableSection locale={locale} section={section} /> : <>
         <div className="cs2-section"><div className="cs2-pill"><Icon name="cs2" />{text("cs2")}</div><nav className="section-tabs" aria-label={locale === "en" ? "CS2 sections" : locale === "uk" ? "Розділи CS2" : "Разделы CS2"}><a href="#matches" className="section-tab is-selected" aria-current="page">{locale === "en" ? "Matches" : locale === "uk" ? "Матчі" : "Матчи"}</a><a href="#analytics" className="section-tab">{text("analytics")}</a></nav></div>
         <div className="page-heading"><div><h1>{text("title")}</h1></div><div className="heading-meta"><span className="demo-badge"><span className="demo-dot" />{text("mock")}</span><span className="match-count">{t.pageCount(items.length)}</span></div></div>
         <section className="matches-panel" aria-labelledby="list-heading"><div className="panel-head"><div><h2 id="list-heading">{text("all")}</h2><span className="panel-note">{text("line")}</span></div><span className="panel-counter">{String(items.length).padStart(2, "0")}</span></div>

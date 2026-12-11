@@ -5,6 +5,9 @@ import { InMemoryMatchReadRepository } from '../../modules/matches/src/testing/i
 import { createMatchReadHttpAdapter } from '../../apps/api/src/matches-read-adapter.ts';
 import { RosterReadApplication } from '../../modules/community/src/roster-application.ts';
 import { createRosterReadHttpAdapter } from '../../apps/api/src/roster-read-adapter.ts';
+import { createCommunityLifeReadHttpAdapter } from '../../apps/api/src/community-life-read-adapter.ts';
+import { composeCommunityLifeReadApplication } from '../../modules/community/src/community-life-application.ts';
+import { createSyntheticCommunityLifeContent } from '../../modules/community/src/community-life-synthetic-content.ts';
 
 const createRecord = (matchId, revision, outcome, { mapName = 'Synthetic Map A', completeness = 'incomplete', dateFact = { status: 'confirmed', precision: 'date-time', instant: '2026-12-01T18:30:00Z', evidenceRef: 'evidence-private-date' }, scoreValues = [13, 9], concession = false } = {}) => ({
   matchId, revision,
@@ -130,6 +133,21 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
       return result.status === 'found' ? { status: 'found', fields: result.fields } : { status: result.status };
     },
   });
+  const communityLifeFields = {
+    chronicle: ['date', 'event', 'description'],
+    calendar: ['date', 'title', 'description', 'time'],
+    assembly: ['title', 'summary', 'discussion'],
+  };
+  const communityLifeReads = composeCommunityLifeReadApplication({
+    access: {
+      async authorize(context, area) {
+        return accessState.active && context.principalId === 'test-member'
+          ? { allowed: true, accessRevision: accessState.revision, fields: communityLifeFields[area] ?? [] }
+          : { allowed: false, accessRevision: accessState.revision };
+      },
+    },
+    content: createSyntheticCommunityLifeContent(),
+  });
 
   // Test principal is fixed by composition state; it never reads headers, query params, or bodies.
   const testPrincipalResolver = async () => accessState.principal === 'member'
@@ -140,6 +158,7 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
   const worker = new Hono();
   worker.route('/api', createMatchReadHttpAdapter(reads, testPrincipalResolver));
   worker.route('/api', createRosterReadHttpAdapter(rosterReads, testPrincipalResolver));
+  worker.route('/api', createCommunityLifeReadHttpAdapter(communityLifeReads, testPrincipalResolver));
 
   const server = http.createServer(async (incoming, outgoing) => {
     try {
