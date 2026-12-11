@@ -26,7 +26,7 @@ type FeedArea<T> = { status: FeedStatus; items?: readonly T[] };
 export type CommunityLifeHomeFeed = {
   chronicle: FeedArea<{ key: string; date: string; event: Record<Locale, string>; description: Record<Locale, string> }>;
   calendar: FeedArea<{ key: string; date: string; title: Record<Locale, string>; description: Record<Locale, string>; time: { status: "confirmed"; value: string } | { status: "unknown" } }>;
-  assembly: FeedArea<{ key: string; title: Record<Locale, string>; summary: Record<Locale, string>; discussion: Record<Locale, string>[] }>;
+  assembly: FeedArea<{ key: string; title: Record<Locale, string>; summary: Record<Locale, string>; discussion: readonly Record<Locale, string>[] }>;
   lobby: { status: "loading" | "unavailable" | "restricted" | "error" };
 };
 function feedMessage(status: FeedStatus, t: ChronicleCopy): string | null {
@@ -56,10 +56,11 @@ export function ChronicleWidget({ locale = "ru", entries: sourceEntries = chroni
   const [year, setYear] = useState<"all" | number>("all");
   const [selected, setSelected] = useState<ChronicleEntry | null>(null);
   const entries = filterChronicle(sourceEntries, year);
+  const years = [...new Set(sourceEntries.map(entry => Number(entry.day.slice(0, 4))).filter(Number.isFinite))].sort((a, b) => b - a);
   return <Widget title={title(locale, "chronicle")} t={t}>
     <label className="community-life__filter">{t.filter}
       <select value={year} onChange={event => { setYear(event.target.value === "all" ? "all" : Number(event.target.value)); setSelected(null); }}>
-        <option value="all">{t.allYears}</option><option value="2026">2026</option><option value="2025">2025</option>
+        <option value="all">{t.allYears}</option>{years.map(value => <option value={value} key={value}>{value}</option>)}
       </select>
     </label>
     {selected ? <section className="community-life__detail" aria-live="polite" aria-labelledby="chronicle-detail-heading">
@@ -178,7 +179,7 @@ export function CommunityLifePreview({ locale = "ru" }: { locale?: Locale }) {
 export function CommunityLifeHomeWidgets({ locale = "ru", feed }: { locale?: Locale; feed: CommunityLifeHomeFeed }) {
   const chronicleEntriesFromFeed: ChronicleEntry[] = (feed.chronicle.items ?? []).map(item => ({ id: item.key, day: item.date, kind: "event", title: item.event, description: item.description }));
   const calendarEventsFromFeed: CalendarEvent[] = (feed.calendar.items ?? []).map(item => ({ id: item.key, date: item.date, title: item.title, description: item.description, time: item.time }));
-  const assemblyThreadsFromFeed: AssemblyThread[] = (feed.assembly.items ?? []).map(item => ({ id: item.key, title: item.title, summary: item.summary, comments: item.discussion }));
+  const assemblyThreadsFromFeed: AssemblyThread[] = (feed.assembly.items ?? []).map(item => ({ id: item.key, title: item.title, summary: item.summary, comments: [...item.discussion] }));
   return <div className="community-life-preview__grid">
     <ChronicleWidget locale={locale} entries={chronicleEntriesFromFeed} loadState={feed.chronicle.status} />
     <CalendarWidget locale={locale} events={calendarEventsFromFeed} loadState={feed.calendar.status} />
