@@ -7,7 +7,7 @@ const record = (matchId, revision = 'match-r3', outcome = 'unknown') => ({
   matchId, revision,
   playedAt: { status: 'unknown' }, format: { status: 'confirmed', value: 'CS2', evidenceRef: 'private-format-evidence' },
   map: { status: 'confirmed', value: 'Synthetic Map A', evidenceRef: 'private-map-evidence' },
-  outcome, completeness: 'incomplete', statistics: 'unknown',
+  outcome, completeness: 'incomplete', statisticalScope: 'eligible', statistics: 'unknown',
   teams: { status: 'confirmed', value: [{ teamId: 'private-mad-team', rosterSize: 5 }, { teamId: 'private-opponent-team', rosterSize: 5 }], evidenceRef: 'private-team-evidence' },
   participants: [
     { personId: 'private-person-a', identityStatus: 'confirmed', teamId: 'private-mad-team', teamAssignment: 'confirmed', membershipAtMatch: 'confirmed' },

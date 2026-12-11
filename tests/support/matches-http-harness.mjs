@@ -17,7 +17,9 @@ const createRecord = (matchId, revision, outcome, { mapName = 'Synthetic Map A',
   matchDate: dateFact,
   format: { status: 'confirmed', value: 'CS2', evidenceRef: 'evidence-private-format' },
   map: mapName === null ? { status: 'unknown' } : { status: 'confirmed', value: mapName, evidenceRef: 'evidence-private-map' },
-  outcome, completeness, statistics: concession ? 'excluded' : 'eligible',
+  outcome, completeness,
+  statisticalScope: concession ? 'excluded' : 'eligible',
+  statistics: concession ? 'excluded' : outcome === 'unknown' ? 'unknown' : 'eligible',
   score: scoreValues === null ? { status: 'unknown' } : { status: 'confirmed', sides: [{ teamId: 'team-private-mad', score: scoreValues[0] }, { teamId: 'team-private-opponents', score: scoreValues[1] }], evidenceRef: 'evidence-private-score' },
   concession: concession ? { status: 'confirmed', teamId: 'team-private-opponents' } : { status: 'unknown' },
   teams: { status: 'confirmed', value: [{ teamId: 'team-private-mad', rosterSize: 5, displayName: { status: 'confirmed', value: 'Synthetic MAD', evidenceRef: 'evidence-private-team-name' } }, { teamId: 'team-private-opponents', rosterSize: 5, displayName: { status: 'confirmed', value: 'Synthetic Opponents', evidenceRef: 'evidence-private-team-name' } }], evidenceRef: 'evidence-private-teams' },
@@ -51,6 +53,7 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
         createRecord('canonical-match-private-c', 'match-r3', 'draw', { mapName: null, completeness: 'complete', dateFact: { status: 'confirmed', precision: 'month', month: '2026-12', evidenceRef: 'evidence-private-date' } }),
         createRecord('canonical-match-private-d', 'match-r4', 'unknown', { mapName: 'Synthetic Map C', scoreValues: null, concession: true, dateFact: { status: 'unknown' } }),
         createRecord('canonical-match-private-e', 'match-r5', 'win', { mapName: null, dateFact: { status: 'confirmed', precision: 'year', year: 2026, evidenceRef: 'evidence-private-date' } }),
+        createRecord('canonical-match-private-f', 'match-r6', 'unknown', { mapName: 'Synthetic Map D', completeness: 'complete' }),
       ]
     : [createRecord('canonical-match-private-a', 'match-r1', 'win'), createRecord('canonical-match-private-b', 'match-r2', 'unknown')];
   let viewRevision = 'synthetic-view-r1';
@@ -58,6 +61,7 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
   const communityLifeContext = { principalId: 'test-member', sessionId: 'test-session-member' };
   const communityLifeFreshness = new CommunityLifeFreshnessFence();
   const repository = matchRepository ?? new InMemoryMatchReadRepository(records, viewRevision);
+  const matchReadMetrics = { listChecks: 0, cardChecks: 0, snapshotReads: 0, snapshotRecords: 0, snapshotBytes: 0 };
   const repositoryPort = {
     async list(input) {
       if (failNext.list) { failNext.list = false; throw new Error('synthetic repository unavailable'); }
@@ -84,6 +88,9 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
     readCanonicalSnapshot: () => {
       if (typeof repository.readCanonicalSnapshot !== 'function') throw new Error('Canonical repository snapshot is unavailable');
       return Promise.resolve(repository.readCanonicalSnapshot()).then(snapshot => {
+        matchReadMetrics.snapshotReads++;
+        matchReadMetrics.snapshotRecords += snapshot.items.length;
+        matchReadMetrics.snapshotBytes += new TextEncoder().encode(JSON.stringify(snapshot)).byteLength;
         if (accessState.revokeAfter === 'summary') revoke();
         return snapshot;
       });
@@ -119,12 +126,14 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
   };
   const accessPort = {
     async authorizeList(context) {
+      matchReadMetrics.listChecks++;
       const allowed = accessState.active && context.principalId === 'test-member';
       return allowed
         ? { allowed: true, accessRevision: accessState.revision, fields: [...accessState.fields] }
         : { allowed: false, accessRevision: accessState.revision };
     },
     async authorizeCard(context, matchId) {
+      matchReadMetrics.cardChecks++;
       const allowed = accessState.active && context.principalId === 'test-member' && !accessState.hiddenMatchIds.has(matchId);
       return allowed
         ? { allowed: true, accessRevision: accessState.revision, fields: [...accessState.fields] }
@@ -244,6 +253,7 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
       if (!syntheticIdentityAdmin) throw new Error('Synthetic identity-admin scenario is not enabled');
       return syntheticIdentityAdmin.readAudit();
     },
+    readMatchReadMetrics() { return { ...matchReadMetrics }; },
     setGrant({ active = accessState.active, fields = accessState.fields, revision = accessState.revision } = {}) {
       const changed = active !== accessState.active || revision !== accessState.revision || fields.length !== accessState.fields.length || fields.some((field, index) => field !== accessState.fields[index]);
       accessState.active = active;

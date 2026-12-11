@@ -12,6 +12,8 @@ export type MatchMembershipPeriodFact = { startsAt: MatchDateFact; endsAt: Match
 export type CanonicalMatchReadRecord = {
   matchId: string;
   revision: string;
+  /** Canonical importer classification of MAD/CS2/concession scope, independent of outcome. */
+  statisticalScope: 'eligible' | 'excluded' | 'unknown' | 'conflicted';
   playedAt: { status: 'confirmed'; value: { instant: string; precision: string }; evidenceRef: string } | { status: 'unknown' } | { status: 'conflicted' };
   matchDate?: MatchDateFact;
   format: { status: 'confirmed'; value: string; evidenceRef: string } | { status: 'unknown' } | { status: 'conflicted' };
@@ -126,7 +128,11 @@ export interface MatchReadRepositoryPort {
 
 export type MatchArchiveSummary = {
   eligibleMatches: number;
+  knownOutcomeMatches: number;
+  unknownOutcomeMatches: number;
   confirmedOutcomes: { wins: number; draws: number; losses: number };
+  winPercent: number | null;
+  metrics: { kd: 'unknown'; adr: 'unknown'; headshotPercent: 'unknown'; rating: 'unknown' };
   coverage: 'unknown';
 };
 export type MatchArchiveSummaryResult =
@@ -180,31 +186,6 @@ function normalizeFields(decision: MatchReadDecision): readonly MatchReadField[]
 
 function sameFields(a: readonly MatchReadField[], b: readonly MatchReadField[]): boolean {
   return a.length === b.length && a.every((field, index) => field === b[index]);
-}
-
-function isEligibleMadArchiveRecord(record: CanonicalMatchReadRecord): boolean {
-  if (record.statistics !== 'eligible' || record.completeness !== 'complete'
-    || !['win', 'draw', 'loss'].includes(record.outcome)
-    || record.concession?.status === 'confirmed'
-    || record.format.status !== 'confirmed' || record.format.value !== 'CS2'
-    || record.teams.status !== 'confirmed' || record.teams.value.length !== 2
-    || record.teams.value.some(team => team.rosterSize !== 5)) return false;
-
-  const peopleByTeam = new Map<string, Set<string>>();
-  const teamsByPerson = new Map<string, Set<string>>();
-  for (const participant of record.participants) {
-    if (participant.identityStatus === 'conflicted' || participant.teamAssignment === 'conflicted' || participant.membershipAtMatch === 'conflicted') return false;
-    if (participant.personId === null || participant.identityStatus !== 'confirmed'
-      || participant.teamAssignment !== 'confirmed' || participant.membershipAtMatch !== 'confirmed' || !participant.teamId) continue;
-    const people = peopleByTeam.get(participant.teamId) ?? new Set<string>();
-    people.add(participant.personId);
-    peopleByTeam.set(participant.teamId, people);
-    const teams = teamsByPerson.get(participant.personId) ?? new Set<string>();
-    teams.add(participant.teamId);
-    teamsByPerson.set(participant.personId, teams);
-  }
-  if ([...teamsByPerson.values()].some(teams => teams.size !== 1)) return false;
-  return [...peopleByTeam.values()].some(people => people.size >= 2);
 }
 
 function validCalendarDay(value: string): boolean {
@@ -442,14 +423,23 @@ export class MatchReadApplication {
         const fields = initialCardAccess[index]?.fields;
         return fields !== null && fields !== undefined && requiredCardFields.every(field => fields.includes(field));
       });
-      const eligible = viewable.filter(isEligibleMadArchiveRecord);
+      // This is the canonical structural assessment emitted by import; gaming-statistic
+      // eligibility remains separately governed by `statistics` and its existing rules.
+      const eligible = viewable.filter(record => record.statisticalScope === 'eligible');
+      const knownOutcomeMatches = eligible.filter(record => ['win', 'draw', 'loss'].includes(record.outcome)).length;
+      const wins = eligible.filter(record => record.outcome === 'win').length;
+      const draws = eligible.filter(record => record.outcome === 'draw').length;
+      const losses = eligible.filter(record => record.outcome === 'loss').length;
       return { status: 'ok', value: {
         eligibleMatches: eligible.length,
+        knownOutcomeMatches,
+        unknownOutcomeMatches: eligible.length - knownOutcomeMatches,
         confirmedOutcomes: {
-          wins: eligible.filter(record => record.outcome === 'win').length,
-          draws: eligible.filter(record => record.outcome === 'draw').length,
-          losses: eligible.filter(record => record.outcome === 'loss').length,
+          wins, draws, losses,
         },
+        winPercent: knownOutcomeMatches > 0 ? 100 * wins / knownOutcomeMatches : null,
+        // A global player-stat denominator/roster selection is not defined by the profile contract.
+        metrics: { kd: 'unknown', adr: 'unknown', headshotPercent: 'unknown', rating: 'unknown' },
         coverage: 'unknown',
       } };
     } catch {
@@ -588,14 +578,7 @@ export class MatchReadApplication {
     if (baseline.fields.includes('profileStatistics') && authorized.length > 0) {
       const rows: StatisticMatchInput[] = authorized.map(({ record }) => {
         const participant = record.participants.find(row => row.personId === personId)!;
-        const madTeams = new Map<string, Set<string>>();
-        for (const row of record.participants) if (row.personId && row.identityStatus === 'confirmed' && row.teamAssignment === 'confirmed' && row.membershipAtMatch === 'confirmed' && row.teamId) {
-          const members = madTeams.get(row.teamId) ?? new Set<string>(); members.add(row.personId); madTeams.set(row.teamId, members);
-        }
-        const eligible = record.statistics === 'eligible' && record.concession?.status !== 'confirmed'
-          && record.format.status === 'confirmed' && record.format.value === 'CS2'
-          && record.teams.status === 'confirmed' && record.teams.value.length === 2 && record.teams.value.every(team => team.rosterSize === 5)
-          && [...madTeams.values()].some(members => members.size >= 2);
+        const eligible = record.statistics === 'eligible';
         return { canonicalMatchId: record.matchId, revision: record.revision, outcome: record.outcome, eligible, completeness: record.completeness, statistics: participant.statistics ?? {} };
       });
       const aggregate = aggregateMatchStatistics(rows);

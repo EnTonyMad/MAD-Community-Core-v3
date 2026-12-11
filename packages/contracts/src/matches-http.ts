@@ -100,7 +100,11 @@ export type MatchProfileResponseDto = MatchProfileProjectionDto & { projectionCo
 /** Counts only unique, current, eligible archive records visible to the trusted principal. */
 export type MatchArchiveSummaryDto = {
   eligibleMatches: number;
+  knownOutcomeMatches: number;
+  unknownOutcomeMatches: number;
   confirmedOutcomes: { wins: number; draws: number; losses: number };
+  winPercent: number | null;
+  metrics: { kd: 'unknown'; adr: 'unknown'; headshotPercent: 'unknown'; rating: 'unknown' };
   /** The current repository snapshot is not a claim that archive ingestion is complete. */
   coverage: "unknown";
 };

@@ -93,12 +93,14 @@ paths:
       security: []
       x-mad-access-boundary: Trusted server-side principal composition is required; the response rechecks list and per-match Access and declares archive coverage unknown.
       description: >-
-        Counts each current canonical match record at most once. Only records classified eligible
-        by the existing CS2 5x5, MAD membership, and concession rules, and individually visible to
-        the trusted principal, contribute. Outcomes are copied from confirmed canonical outcomes;
-        unknown and conflicted outcomes do not become zero-valued observations. No profile rows,
-        player metrics, hidden matches, completeness claim, or percentages are returned. Responses
-        are never cached.
+        Counts each current canonical match record at most once. Eligibility comes from the
+        canonical import assessment; this use case does not repeat CS2 5x5, MAD membership, or
+        concession classification. Only records individually visible to the trusted principal
+        contribute. Confirmed W/D/L and eligible records with unknown or unconfirmed outcomes are
+        separate. WIN% is 100*W/(W+D+L), null for a zero denominator. This is an available-archive
+        slice, not official MAD totals or a completeness claim. Hidden-match counts and coverage
+        counts are never returned. K/D, ADR, HS%, and Rating remain unknown until aggregate sample
+        composition and Rating rules are approved. Responses are never cached.
       responses:
         '200':
           description: Counts for the currently available canonical snapshot; archive coverage remains unknown.
@@ -626,12 +628,20 @@ components:
     MatchArchiveSummary:
       type: object
       additionalProperties: false
-      required: [eligibleMatches, confirmedOutcomes, coverage]
+      required: [eligibleMatches, knownOutcomeMatches, unknownOutcomeMatches, confirmedOutcomes, winPercent, metrics, coverage]
       properties:
         eligibleMatches:
           type: integer
           minimum: 0
-          description: Unique currently visible canonical matches classified eligible.
+          description: Unique currently visible canonical matches classified eligible by the canonical import assessment.
+        knownOutcomeMatches:
+          type: integer
+          minimum: 0
+          description: Eligible matches with a confirmed win, draw, or loss.
+        unknownOutcomeMatches:
+          type: integer
+          minimum: 0
+          description: Eligible matches with unknown or unconfirmed outcomes.
         confirmedOutcomes:
           type: object
           additionalProperties: false
@@ -646,6 +656,20 @@ components:
             losses:
               type: integer
               minimum: 0
+        winPercent:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 100
+          description: 100 times wins divided by knownOutcomeMatches; null when the denominator is zero.
+        metrics:
+          type: object
+          additionalProperties: false
+          required: [kd, adr, headshotPercent, rating]
+          properties:
+            kd: { type: string, const: unknown }
+            adr: { type: string, const: unknown }
+            headshotPercent: { type: string, const: unknown }
+            rating: { type: string, const: unknown }
         coverage:
           type: string
           const: unknown

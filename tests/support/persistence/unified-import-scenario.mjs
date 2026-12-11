@@ -176,7 +176,7 @@ export class UnifiedImportScenario {
         matchDate: playedAt,
         format: { status: 'confirmed', value: 'CS2', evidenceRef: 'evidence:format' },
         map: observation.map.status === 'confirmed' ? { status: 'confirmed', value: observation.map.value, evidenceRef: observation.map.evidenceRef } : { status: observation.map.status },
-        outcome, completeness: 'complete', statistics: projectionCurrent ? assessment.statistics : 'unknown',
+        outcome, completeness: 'complete', statisticalScope: assessment.statisticalScope, statistics: projectionCurrent ? assessment.statistics : 'unknown',
         teams: { status: 'confirmed', value: [{ teamId: 'mad', rosterSize: 5, displayName: { status: 'confirmed', value: 'MAD', evidenceRef: 'evidence:team-mad' } }, { teamId: 'opponent', rosterSize: 5, displayName: { status: 'confirmed', value: 'Opponent', evidenceRef: 'evidence:team-opponent' } }], evidenceRef: 'evidence:teams' },
         score: { status: 'unknown' }, participants: participantsForRead, sourceAssociations: row.sourceAssociations,
       });

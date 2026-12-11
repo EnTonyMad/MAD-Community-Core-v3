@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createSyntheticMatchesHttpHarness, requestHttp } from './support/matches-http-harness.mjs';
 import { createUnifiedImportHttpFixture } from './support/persistence/unified-import-http-fixture.mjs';
+import { syntheticMatch } from './support/persistence/match-read-repository-fixtures.mjs';
+import { InMemoryMatchReadRepository } from '../modules/matches/src/testing/in-memory-match-read-repository.ts';
 import { assertMatchesOpenApiResponse } from './support/openapi-response-assert.mjs';
 import { RosterReadApplication } from '../modules/community/src/roster-application.ts';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -111,7 +113,7 @@ test('archive summary uses unique current canonical snapshot, existing Access, a
     assert.equal(summary.status, 200);
     assertNoStore(summary);
     assertMatchesOpenApiResponse('/api/matches/summary', 'GET', summary.status, summary.body);
-    assert.deepEqual(summary.body, { eligibleMatches: 2, confirmedOutcomes: { wins: 1, draws: 1, losses: 0 }, coverage: 'unknown' });
+    assert.deepEqual(summary.body, { eligibleMatches: 5, knownOutcomeMatches: 4, unknownOutcomeMatches: 1, confirmedOutcomes: { wins: 2, draws: 1, losses: 1 }, winPercent: 50, metrics: { kd: 'unknown', adr: 'unknown', headshotPercent: 'unknown', rating: 'unknown' }, coverage: 'unknown' });
     for (const secret of ['canonical-match-private', 'person-private', 'team-private', 'evidence-private', 'source-private', 'diagnostic', 'revision']) {
       assert.equal(summary.raw.includes(secret), false, `summary leaked ${secret}`);
     }
@@ -120,7 +122,7 @@ test('archive summary uses unique current canonical snapshot, existing Access, a
     fixture.setMatchVisible('canonical-match-private-a', false);
     const visibleOnly = await requestHttp(baseUrl, '/api/matches/summary');
     assert.equal(visibleOnly.status, 200);
-    assert.deepEqual(visibleOnly.body, { eligibleMatches: 1, confirmedOutcomes: { wins: 0, draws: 1, losses: 0 }, coverage: 'unknown' });
+    assert.deepEqual(visibleOnly.body, { eligibleMatches: 4, knownOutcomeMatches: 3, unknownOutcomeMatches: 1, confirmedOutcomes: { wins: 1, draws: 1, losses: 1 }, winPercent: 100 / 3, metrics: { kd: 'unknown', adr: 'unknown', headshotPercent: 'unknown', rating: 'unknown' }, coverage: 'unknown' });
 
     fixture.setGrant({ fields: ['result', 'completeness'] });
     const missingStatisticsGrant = await requestHttp(baseUrl, '/api/matches/summary');
@@ -147,6 +149,31 @@ test('archive summary rechecks access after reading the canonical snapshot and f
     assert.equal(response.status, 403);
     assert.deepEqual(response.body, { error: 'restricted' });
     assertNoStore(response);
+  } finally { await fixture.close(); }
+});
+
+test('archive summary measurement stays linear and reports private read volume only to local test diagnostics', async t => {
+  const count = 128;
+  const records = Array.from({ length: count }, (_, index) => ({
+    ...syntheticMatch(`match-scale-${String(index).padStart(4, '0')}`, `revision-${index}`, `2026-01-${String(index % 28 + 1).padStart(2, '0')}`),
+    outcome: ['win', 'draw', 'loss', 'unknown'][index % 4],
+    statisticalScope: 'eligible',
+    statistics: index % 4 === 3 ? 'unknown' : 'eligible',
+  }));
+  const repository = new InMemoryMatchReadRepository(records, 'scale-view-r1');
+  const fixture = createSyntheticMatchesHttpHarness({ scenario: 'archive', matchRepository: repository });
+  const baseUrl = await fixture.start();
+  try {
+    const response = await requestHttp(baseUrl, '/api/matches/summary');
+    assert.equal(response.status, 200);
+    assert.equal(response.body.eligibleMatches, count);
+    const metrics = fixture.readMatchReadMetrics();
+    assert.equal(metrics.snapshotReads, 2);
+    assert.equal(metrics.snapshotRecords, count * 2);
+    assert.equal(metrics.cardChecks, count * 2);
+    assert.equal(metrics.listChecks, 2);
+    assert.ok(metrics.snapshotBytes > count * 1000);
+    t.diagnostic(`synthetic records=${count}; canonical snapshot reads=${metrics.snapshotReads}; decoded snapshot rows=${metrics.snapshotRecords}; serialized internal read bytes=${metrics.snapshotBytes}; list Access checks=${metrics.listChecks}; per-match Access checks=${metrics.cardChecks}`);
   } finally { await fixture.close(); }
 });
 
@@ -181,13 +208,13 @@ test('archive summary is identical after synthetic SQLite restart and follows re
       const freshPath = join(folder, `${importCase}.sqlite`);
       const firstFixture = await createUnifiedImportHttpFixture({ importCase, sqlitePath: freshPath });
       const beforeRestart = await readSummary(firstFixture);
-      assert.deepEqual(beforeRestart.summary, { eligibleMatches: 1, confirmedOutcomes: { wins: 1, draws: 0, losses: 0 }, coverage: 'unknown' }, importCase);
+      assert.deepEqual(beforeRestart.summary, { eligibleMatches: 1, knownOutcomeMatches: 1, unknownOutcomeMatches: 0, confirmedOutcomes: { wins: 1, draws: 0, losses: 0 }, winPercent: 100, metrics: { kd: 'unknown', adr: 'unknown', headshotPercent: 'unknown', rating: 'unknown' }, coverage: 'unknown' }, importCase);
       const reopenedFixture = await createUnifiedImportHttpFixture({ importCase, sqlitePath: freshPath });
       assert.deepEqual(await readSummary(reopenedFixture), beforeRestart, `${importCase} summary survives reopen`);
     }
     const unknownFixture = await createUnifiedImportHttpFixture({ importCase: 'unknown', sqlitePath });
     const unknown = await readSummary(unknownFixture);
-    assert.deepEqual(unknown.summary, { eligibleMatches: 0, confirmedOutcomes: { wins: 0, draws: 0, losses: 0 }, coverage: 'unknown' });
+    assert.deepEqual(unknown.summary, { eligibleMatches: 1, knownOutcomeMatches: 0, unknownOutcomeMatches: 1, confirmedOutcomes: { wins: 0, draws: 0, losses: 0 }, winPercent: null, metrics: { kd: 'unknown', adr: 'unknown', headshotPercent: 'unknown', rating: 'unknown' }, coverage: 'unknown' });
     assert.equal(unknown.archive[0]?.result, 'unknown');
     assert.equal(unknown.profile.statistics.matches, 0);
     assert.deepEqual(unknown.profile.statistics.winPercent, { status: 'unknown' });
@@ -399,11 +426,11 @@ test('loopback archive demo exposes multiple cursor pages and varied synthetic o
       cursor = response.body.nextCursor;
     } while (cursor !== null);
 
-    assert.deepEqual(pages.map(page => page.items.length), [2, 2, 1]);
+    assert.deepEqual(pages.map(page => page.items.length), [2, 2, 2]);
     const items = pages.flatMap(page => page.items);
-    assert.equal(new Set(items.map(item => item.cardRef)).size, 5);
-    assert.deepEqual(items.map(item => item.result), ['win', 'loss', 'draw', 'unknown', 'win']);
-    assert.deepEqual(items.map(item => item.completeness), ['complete', 'incomplete', 'complete', 'incomplete', 'incomplete']);
+    assert.equal(new Set(items.map(item => item.cardRef)).size, 6);
+    assert.deepEqual(items.map(item => item.result), ['win', 'loss', 'draw', 'unknown', 'win', 'unknown']);
+    assert.deepEqual(items.map(item => item.completeness), ['complete', 'incomplete', 'complete', 'incomplete', 'incomplete', 'complete']);
     assert.deepEqual(items[0].matchDate, { status: 'confirmed', precision: 'date-time', instant: '2026-12-01T18:30:00.000Z' });
     assert.equal(items[0].matchFormat, 'CS2');
     assert.deepEqual(items[0].score, { status: 'confirmed', sides: [{ score: 13 }, { score: 9 }], madSide: 0 });
@@ -626,7 +653,7 @@ test('opaque member profile reads reauthorize contributing matches and aggregate
     assertMatchesOpenApiResponse('/api/matches/profiles/{profileRef}', 'GET', profile.status, profile.body);
     assertNoStore(profile);
     assert.equal(profile.body.nickname, 'CurrentNickA');
-    assert.equal(profile.body.history.length, 4);
+    assert.equal(profile.body.history.length, 5);
     assert.equal(profile.body.membershipHistory.length, 2);
     assert.deepEqual(profile.body.membershipHistory[0], { from: { status: 'confirmed', precision: 'day', day: '2022-01-01' }, to: { status: 'confirmed', precision: 'day', day: '2023-03-15' } });
     assert.deepEqual([profile.body.statistics.matches, profile.body.statistics.wins, profile.body.statistics.draws, profile.body.statistics.losses], [4, 2, 1, 1]);
@@ -638,7 +665,7 @@ test('opaque member profile reads reauthorize contributing matches and aggregate
 
     const custom = await requestHttp(baseUrl, `/api/matches/profiles/${encodeURIComponent(profileRef)}?period=custom&from=2026-12-01&to=2027-01-01`);
     assert.equal(custom.status, 200);
-    assert.equal(custom.body.history.length, 3);
+    assert.equal(custom.body.history.length, 4);
     assert.equal(custom.body.statistics.matches, 3);
     assert.equal(custom.body.statistics.plusMinus, 15);
     assert.equal(custom.body.statistics.plusMinusCoverage, 'incomplete');
@@ -654,11 +681,11 @@ test('opaque member profile reads reauthorize contributing matches and aggregate
 
     const currentMonth = await requestHttp(baseUrl, `/api/matches/profiles/${encodeURIComponent(profileRef)}?period=current-month`);
     assert.equal(currentMonth.status, 200);
-    assert.equal(currentMonth.body.history.length, 3);
+    assert.equal(currentMonth.body.history.length, 4);
     assert.equal(currentMonth.body.statistics.matches, 3);
     const currentYear = await requestHttp(baseUrl, `/api/matches/profiles/${encodeURIComponent(profileRef)}?period=current-year`);
     assert.equal(currentYear.status, 200);
-    assert.equal(currentYear.body.history.length, 4);
+    assert.equal(currentYear.body.history.length, 5);
     assert.equal(currentYear.body.statistics.matches, 4);
 
     fixture.failNextRead('profile');

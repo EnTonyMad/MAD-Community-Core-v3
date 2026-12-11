@@ -305,6 +305,8 @@ export type TeamStructure = readonly { teamId: string; rosterSize: number }[];
 export type VerifiedOutcome = 'win' | 'draw' | 'loss' | 'unknown' | 'conflicted';
 export type MatchAssessment = {
   madMatch: 'confirmed' | 'not_confirmed';
+  /** Structural MAD/CS2/concession classification; independent of outcome and completeness. */
+  statisticalScope: 'eligible' | 'excluded' | 'unknown' | 'conflicted';
   outcome: VerifiedOutcome;
   completeness: 'complete' | 'incomplete';
   statistics: 'eligible' | 'excluded' | 'partial' | 'unknown' | 'conflicted';
@@ -397,6 +399,13 @@ export function assessMatch(input: {
   if (formatState === 'unknown' || teamState === 'unknown') reasons.push('format-or-team-structure-unknown');
   if (formatState === 'conflicted' || teamState === 'conflicted') reasons.push('format-or-team-structure-conflicted');
 
+  const statisticalScope: MatchAssessment['statisticalScope'] = input.concession
+    ? 'excluded'
+    : formatState === 'conflicted' || teamState === 'conflicted' ? 'conflicted'
+      : madMatch !== 'confirmed' || formatState === 'excluded' || teamState === 'excluded' ? 'excluded'
+        : formatState === 'unknown' || teamState === 'unknown' ? 'unknown'
+          : 'eligible';
+
   let statistics: MatchAssessment['statistics'];
   if (input.concession) statistics = 'excluded';
   else if (formatState === 'conflicted' || teamState === 'conflicted' || input.outcome === 'conflicted') statistics = 'conflicted';
@@ -404,7 +413,7 @@ export function assessMatch(input: {
   else if (formatState === 'unknown' || teamState === 'unknown') statistics = 'unknown';
   else if (input.outcome === 'unknown') statistics = 'unknown';
   else statistics = input.completeness === 'complete' ? 'eligible' : 'partial';
-  return { madMatch, outcome: input.outcome, completeness: input.completeness, statistics, reasons };
+  return { madMatch, statisticalScope, outcome: input.outcome, completeness: input.completeness, statistics, reasons };
 }
 
 export type MatchLinkEvidence =

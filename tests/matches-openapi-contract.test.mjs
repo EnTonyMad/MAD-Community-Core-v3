@@ -21,15 +21,18 @@ test('match read contract documents its unversioned wire path and versioned sche
   assert.match(components.responses.NotFound.description, /absent, hidden, or access was denied or revoked/i);
 });
 
-test('archive summary is a minimal no-store count contract with explicitly unknown coverage', () => {
+test('archive summary contract separates eligible scope from unknown outcomes and keeps unsupported metrics unknown', () => {
   const operation = paths['/api/matches/summary'].get;
   assert.deepEqual(Object.keys(operation.responses).sort(), ['200', '400', '403', '405', '500']);
   const body = components.schemas.MatchArchiveSummary;
-  assert.deepEqual(body.required, ['eligibleMatches', 'confirmedOutcomes', 'coverage']);
+  assert.deepEqual(body.required, ['eligibleMatches', 'knownOutcomeMatches', 'unknownOutcomeMatches', 'confirmedOutcomes', 'winPercent', 'metrics', 'coverage']);
   assert.equal(body.additionalProperties, false);
   assert.equal(body.properties.coverage.const, 'unknown');
   assert.deepEqual(Object.keys(body.properties.confirmedOutcomes.properties).sort(), ['draws', 'losses', 'wins']);
-  for (const unsupported of ['personId', 'profileRef', 'percentage', 'kills', 'accessRevision', 'matchId']) {
+  assert.equal(body.properties.winPercent.type.includes('null'), true);
+  assert.deepEqual(body.properties.metrics.required, ['kd', 'adr', 'headshotPercent', 'rating']);
+  for (const metric of Object.values(body.properties.metrics.properties)) assert.equal(metric.const, 'unknown');
+  for (const unsupported of ['personId', 'profileRef', 'kills', 'accessRevision', 'matchId', 'hiddenMatches', 'coverageCount']) {
     assert.equal(JSON.stringify(body).includes(unsupported), false);
   }
   assert.equal(operation.responses['200'].headers['Cache-Control'].$ref, '#/components/headers/CacheControlNoStore');

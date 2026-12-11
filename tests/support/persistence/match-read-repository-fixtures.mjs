@@ -30,6 +30,7 @@ export function syntheticMatch(matchId, revision, day, personIds = [SYNTHETIC_PE
     map: { status: 'confirmed', value: `Synthetic Map ${numeric}`, evidenceRef: `evidence-map-${numeric}` },
     outcome: numeric % 2 === 0 ? 'loss' : 'win',
     completeness: 'complete',
+    statisticalScope: 'eligible',
     statistics: 'eligible',
     teams: {
       status: 'confirmed',
