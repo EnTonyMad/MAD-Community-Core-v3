@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { MatchProfileResponseDto, MatchProfileStatisticsDto, MetricRatioDto } from '../../../packages/contracts/src/matches-http.js';
 import type { RosterListResponseDto, RosterMemberDto } from '../../../packages/contracts/src/roster-http.js';
-import { InfoCell, InfoGrid } from './info-cell';
+import { AnalyticsMetricGrid } from './analytics-primitives';
+import './cs2-analytics.css';
 
 type Locale = 'ru' | 'uk' | 'en';
 type Period = 'all' | 'current-month' | 'current-year' | 'custom';
@@ -78,8 +79,9 @@ function pairedRatio(a: MetricRatioDto | undefined, b: MetricRatioDto | undefine
   return [ratioValue(a, percent, digits, locale, text.noData, text.incomplete), ratioValue(b, percent, digits, locale, text.noData, text.incomplete)];
 }
 
-export function Cs2AnalyticsView() {
-  const [locale, setLocale] = useState<Locale>('ru');
+export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false }: { locale?: Locale; embedded?: boolean }) {
+  const [standaloneLocale, setStandaloneLocale] = useState<Locale>(requestedLocale ?? 'ru');
+  const locale = embedded ? (requestedLocale ?? 'ru') : standaloneLocale;
   const text = copy[locale];
   const [listState, setListState] = useState<State>('loading');
   const [members, setMembers] = useState<readonly RosterMemberDto[]>([]);
@@ -194,8 +196,8 @@ export function Cs2AnalyticsView() {
   const firstMember = selected(firstRef); const secondMember = selected(secondRef);
   const historyForBothEmpty = !!profiles && Array.isArray(profiles[0].history) && Array.isArray(profiles[1].history) && profiles[0].history.length === 0 && profiles[1].history.length === 0;
 
-  return <main className="analytics-shell">
-    <div className="analytics-topline"><div><p className="eyebrow">{text.eyebrow}</p><h1>{text.title}</h1></div><div className="analytics-topline-right"><span className="demo-badge"><span className="demo-dot" />{text.mock}</span><div className="locale-switch" aria-label="Language">{(['ru', 'uk', 'en'] as const).map(lang => <button key={lang} className={`locale-button${locale === lang ? ' is-selected' : ''}`} aria-pressed={locale === lang} onClick={() => setLocale(lang)}>{lang.toUpperCase()}</button>)}</div></div></div>
+  return <section className={`analytics-shell${embedded ? ' analytics-shell--embedded' : ''}`}>
+    <div className="analytics-topline"><div><p className="eyebrow">{text.eyebrow}</p><h1>{text.title}</h1></div><div className="analytics-topline-right"><span className="demo-badge"><span className="demo-dot" />{text.mock}</span>{!embedded && <div className="locale-switch" aria-label="Language">{(['ru', 'uk', 'en'] as const).map(lang => <button key={lang} className={`locale-button${locale === lang ? ' is-selected' : ''}`} aria-pressed={locale === lang} onClick={() => setStandaloneLocale(lang)}>{lang.toUpperCase()}</button>)}</div>}</div></div>
     <div className="content"><p className="analytics-intro">{text.intro}</p>
       <section className="matches-panel" aria-labelledby="analytics-heading"><div className="panel-head"><div><h2 id="analytics-heading">{text.compare}</h2><span className="panel-note">{listState === 'loading' ? text.loading : `${members.length}`}</span></div><button className="button quiet" type="button" onClick={() => void loadRoster()} disabled={listState === 'loading'}>{text.refresh}</button></div>
         <form className="analytics-form" onSubmit={event => { event.preventDefault(); void compare(); }}>
@@ -215,13 +217,10 @@ export function Cs2AnalyticsView() {
       {compareState === 'ready' && profiles && <section className="matches-panel analytics-results" aria-labelledby="analytics-results-heading" aria-live="polite">
         <div className="panel-head"><h2 id="analytics-results-heading">{text.compare}</h2><span className="panel-note">{period === 'custom' ? `${from} — ${to}` : period}</span></div>
         <div className="analytics-compare"><div className="analytics-player-heads"><div className="analytics-player-head"><strong>{firstMember?.nickname ?? text.selectA}</strong>{profiles[0].statistics?.completeness === 'incomplete' && <span>{text.incomplete}</span>}</div><div className="analytics-player-head"><strong>{secondMember?.nickname ?? text.selectB}</strong>{profiles[1].statistics?.completeness === 'incomplete' && <span>{text.incomplete}</span>}</div></div>
-          {metricRows.length > 0 ? <InfoGrid columns={2} className="analytics-metric-grid">{metricRows.flatMap(row => [
-            <InfoCell key={`${row.label}-a`} label={`${row.label} · ${firstMember?.nickname ?? text.selectA}`} value={row.a.value} unknown={row.a.unknown} unknownLabel={row.a.unknownLabel ?? text.noData} numeric />,
-            <InfoCell key={`${row.label}-b`} label={`${row.label} · ${secondMember?.nickname ?? text.selectB}`} value={row.b.value} unknown={row.b.unknown} unknownLabel={row.b.unknownLabel ?? text.noData} numeric />,
-          ])}</InfoGrid> : <p role="status" className="analytics-state">{historyForBothEmpty ? text.noMatches : text.noStatistics}</p>}
+          {metricRows.length > 0 ? <AnalyticsMetricGrid rows={metricRows.map(row => ({ label: row.label, leftLabel: firstMember?.nickname ?? text.selectA, left: { ...row.a, unknownLabel: row.a.unknownLabel ?? text.noData }, rightLabel: secondMember?.nickname ?? text.selectB, right: { ...row.b, unknownLabel: row.b.unknownLabel ?? text.noData } }))} /> : <p role="status" className="analytics-state">{historyForBothEmpty ? text.noMatches : text.noStatistics}</p>}
           {metricRows.length > 0 && <p className="analytics-footnote">{text.coverageNote}</p>}
         </div>
       </section>}
     </div>
-  </main>;
+  </section>;
 }

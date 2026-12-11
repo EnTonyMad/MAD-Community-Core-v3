@@ -32,3 +32,5 @@
   .analytics-player-heads { gap: 6px; }
   .analytics-compare { padding: 8px; }
 }
+.analytics-shell--embedded { min-height: 0; padding: 0; background: none; }
+.analytics-shell--embedded .analytics-topline { margin-top: 2px; }

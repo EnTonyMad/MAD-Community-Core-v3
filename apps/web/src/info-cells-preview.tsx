@@ -29,6 +29,16 @@ function Preview() {
         <InfoCell label="Исход" value="—" unknown unknownLabel="Нет данных" />
       </InfoGrid>
     </section>
+    <section className="info-preview__section" aria-labelledby="if02-record-fields">
+      <h2 id="if02-record-fields">IF-02 · поля записи или достижения</h2>
+      <p>Только синтетическая витрина структуры: правило рекорда, порог и расчёт не определены; данные не поступают из API.</p>
+      <InfoGrid columns={2} className="preview-info-grid preview-info-grid--small">
+        <InfoCell label="Название · synthetic" value="Синтетическая запись" unknownLabel="Нет данных" />
+        <InfoCell label="Участник · synthetic" value="Игрок A" unknownLabel="Нет данных" />
+        <InfoCell label="Показатель · synthetic" value="18" numeric unknownLabel="Нет данных" />
+        <InfoCell label="Основание" value="Подтверждено в fixture" status="positive" unknownLabel="Нет данных" />
+      </InfoGrid>
+    </section>
   </main>;
 }
 

@@ -33,12 +33,12 @@ const createRecord = (matchId, revision, outcome, { mapName = 'Synthetic Map A',
   diagnostic: 'private-diagnostic',
 });
 
-export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests' } = {}) {
+export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', matchRepository, rosterMembers: suppliedRosterMembers } = {}) {
   const accessState = {
     principal: 'member', active: true, revision: 'access-r1', fields: scenario === 'archive' ? ['result', 'completeness', 'map', 'composition', 'matchDate', 'matchFormat', 'teamDisplayNames', 'score', 'concession', 'historicalPlayerNickname', 'currentMadNickname', 'organizationRole', 'playerStatistics', 'memberProfile', 'profileNickname', 'profileRole', 'membershipHistory', 'matchHistory', 'profileStatistics'] : ['result', 'completeness', 'map', 'composition'],
     revokeAfter: null,
   };
-  let records = scenario === 'archive'
+  let records = matchRepository ? [] : scenario === 'archive'
     ? [
         createRecord('canonical-match-private-a', 'match-r1', 'win', { mapName: 'Synthetic Map A', completeness: 'complete' }),
         createRecord('canonical-match-private-b', 'match-r2', 'loss', { mapName: 'Synthetic Map B', dateFact: { status: 'confirmed', precision: 'day', day: '2026-12-02', evidenceRef: 'evidence-private-date' } }),
@@ -49,7 +49,7 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests' } 
     : [createRecord('canonical-match-private-a', 'match-r1', 'win'), createRecord('canonical-match-private-b', 'match-r2', 'unknown')];
   let viewRevision = 'synthetic-view-r1';
   const failNext = { list: false, card: false, profile: false };
-  const repository = new InMemoryMatchReadRepository(records, viewRevision);
+  const repository = matchRepository ?? new InMemoryMatchReadRepository(records, viewRevision);
   const repositoryPort = {
     async list(input) {
       if (failNext.list) { failNext.list = false; throw new Error('synthetic repository unavailable'); }
@@ -75,12 +75,13 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests' } 
     resolveProfileReference: reference => repository.resolveProfileReference(reference),
   };
   let rosterRevision = 'synthetic-roster-r1';
-  const rosterMembers = [
+  const defaultRosterMembers = [
     { personId: 'person-private-a', revision: 'member-r1', identityStatus: 'confirmed', membershipStatus: 'active', nickname: { status: 'confirmed', value: 'CurrentNickA' }, role: { status: 'confirmed', value: 'Member' } },
     ...(scenario === 'archive' ? [{ personId: 'person-private-b', revision: 'member-r1', identityStatus: 'confirmed', membershipStatus: 'active', nickname: { status: 'confirmed', value: 'CurrentNickB' }, role: { status: 'confirmed', value: 'Member' } }] : []),
     { personId: 'person-private-no-match', revision: 'member-r1', identityStatus: 'confirmed', membershipStatus: 'active', nickname: { status: 'confirmed', value: 'NoMatchMember' }, role: { status: 'unknown' } },
     { personId: 'person-private-former', revision: 'member-r1', identityStatus: 'confirmed', membershipStatus: 'former', nickname: { status: 'confirmed', value: 'FormerMember' }, role: { status: 'unknown' } },
   ];
+  const rosterMembers = suppliedRosterMembers ?? defaultRosterMembers;
   const rosterDirectory = {
     async listMembers() {
       const snapshot = { revision: rosterRevision, items: rosterMembers.map(member => ({ ...member })) };
