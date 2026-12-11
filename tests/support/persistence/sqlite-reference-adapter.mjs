@@ -69,6 +69,13 @@ export class SqlitePersistenceTestAdapter {
   failBeforeCommitOnce() { this.failBeforeCommit = true; }
   failAfterCommitOnce() { this.failAfterCommit = true; }
 
+  /** Match-statistics test seam: import commit has already established this revision. */
+  setCanonicalRevision(matchId, revision) {
+    if (this.db.prepare('SELECT revision FROM canonical_matches WHERE match_id = ?').get(matchId)?.revision !== revision) {
+      throw new Error('statistics projection revision is not the current canonical revision');
+    }
+  }
+
   async run(work) {
     let unlock;
     const prior = this.tail;
