@@ -23,8 +23,8 @@ jobs:
       - run: npm run typecheck
       - run: npm run check
       - run: npm run build:web
-      - run: npm run test:unit
-      - run: npm run test:integration
+      - name: All discovered test suites
+        run: npm test
       - name: Check immutable migrations
         env:
           MAD_MIGRATION_BASE_SHA: ${{ github.event.pull_request.base.sha }}

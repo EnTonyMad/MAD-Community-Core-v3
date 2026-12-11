@@ -1,0 +1,22 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { isCs2Section, PRIMARY_NAVIGATION, sectionFromHash } from '../apps/web/src/navigation.ts';
+
+test('the shared shell keeps seven primary sections and nests analytics under CS2', () => {
+  assert.equal(PRIMARY_NAVIGATION.length, 7);
+  assert.deepEqual(PRIMARY_NAVIGATION.map(([key]) => key), ['home', 'roster', 'cs2', 'achievements', 'history', 'calendar', 'assembly']);
+  assert.equal(sectionFromHash('#analytics'), 'analytics');
+  assert.equal(sectionFromHash('#matches'), 'matches');
+  assert.equal(isCs2Section(sectionFromHash('#analytics')), true);
+  assert.equal(isCs2Section(sectionFromHash('#matches')), true);
+  assert.equal(isCs2Section(sectionFromHash('#roster')), false);
+});
+
+test('hash history resolves all primary navigation destinations and defaults safely to Home', () => {
+  for (const [key] of PRIMARY_NAVIGATION) {
+    const target = key === 'cs2' ? '#matches' : `#${key}`;
+    assert.ok(sectionFromHash(target), `${target} resolves`);
+  }
+  assert.equal(sectionFromHash(''), 'home');
+  assert.equal(sectionFromHash('#unknown'), 'home');
+});

@@ -119,6 +119,12 @@ export class UnifiedImportScenario {
       this.statisticsTransactions.setCanonicalRevision(matchId, row.revision);
       const contributionResult = await this.statisticsRepository.replaceForCanonicalRevision({ matchId, expectedCanonicalRevision: row.revision, contributions: statistics });
       if (contributionResult.status === 'revision-conflict' || contributionResult.status === 'invalid-contributions') throw new Error(`Contribution replacement did not match canonical row: ${contributionResult.status}`);
+      const currentContributionsByPerson = new Map();
+      for (const contribution of statistics) {
+        const current = (await this.statisticsRepository.forPerson(contribution.personId))
+          .find(candidate => candidate.canonicalMatchId === matchId && candidate.revision === row.revision);
+        if (current) currentContributionsByPerson.set(contribution.personId, current);
+      }
 
       const participantsForRead = observation.participants.map(person => ({
         personId: person.personId,
@@ -128,7 +134,7 @@ export class UnifiedImportScenario {
         membershipAtMatch: person.membershipAtMatch ?? 'unknown',
         ...(person.membershipAtMatch === 'confirmed' ? { membershipPeriods: [{ startsAt: { status: 'confirmed', precision: 'year', year: 2020, evidenceRef: person.membershipEvidenceRef ?? 'evidence:membership' }, endsAt: null }] } : {}),
         matchNickname: person.nicknameEvidence ? { status: 'confirmed', value: person.nicknameEvidence, evidenceRef: `evidence:nickname-${person.personId ?? 'unknown'}` } : { status: 'unknown' },
-        statistics: person.statistics ?? {},
+        statistics: currentContributionsByPerson.get(person.personId)?.statistics ?? {},
       }));
       const playedAt = observation.playedAt.status === 'confirmed' && observation.playedAt.value.precision === 'instant'
         ? { status: 'confirmed', precision: 'date-time', instant: observation.playedAt.value.value, evidenceRef: observation.playedAt.evidenceRef }
