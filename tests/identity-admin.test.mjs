@@ -16,7 +16,7 @@ function fixture({ actor = { personRef: 'p1', identityStatus: 'confirmed', membe
     async apply(operation, _target, _id, expectedRoster, expectedAccess, auditRecord) {
       if (roster !== expectedRoster || access !== expectedAccess) return { committed: false };
       if (operation === 'memberAdmit' && targetRole !== 'Candidate') return { committed: false };
-      targetRole = operation === 'memberAdmit' ? 'Member' : 'Candidate'; roster = 'r2'; records.push({ ...auditRecord, afterRosterRevision: roster, afterAccessRevision: access });
+      targetRole = operation === 'memberAdmit' ? 'Member' : 'Candidate'; roster = 'r2'; access = 'a2'; records.push({ ...auditRecord, afterRosterRevision: roster, afterAccessRevision: access });
       return { committed: true, rosterRevision: roster, accessRevision: access };
     },
   };
@@ -38,7 +38,7 @@ test('deny by default and only explicit matrix grants', () => {
 test('server composed principal ignores client role and commits with confirmation, governance evidence, audit', async () => {
   const f = fixture();
   const actual = await f.svc.run('server-principal', { ...f.command, organizationalRole: 'MAD DAD' });
-  assert.deepEqual(actual, { status: 'committed', result: { operation: 'memberAdmit', rosterRevision: 'r2', accessRevision: 'a1' } });
+  assert.deepEqual(actual, { status: 'committed', result: { operation: 'memberAdmit', rosterRevision: 'r2', accessRevision: 'a2' } });
   assert.equal(f.targetRole, 'Member');
   assert.equal(f.records.length, 1);
   assert.equal(f.records[0].actorRef, 'p1');
