@@ -1,37 +1,83 @@
-import { decide } from './policy.mjs';
+import { identityAdminCommandDigest } from './owner.mjs';
 
-const protectedOperations = new Set(['memberAdmit', 'memberRemove', 'candidateAppoint', 'candidateRemove', 'guestRemove', 'siteAdminAppoint', 'siteAdminRemove']);
+const SUPPORTED = new Set(['memberAdmit', 'memberRemove', 'candidateAppoint', 'siteAdminAppoint']);
 
-export function syntheticComposition({ repository, confirmations, governance, audit }) {
-  if (!repository || !confirmations || !governance) throw new Error('all ports are required');
+/** Application use case. Principal context is supplied separately by trusted server composition. */
+export function createIdentityAdminService({ access, owner }) {
+  if (!access?.authorizeAdminCommand || !owner?.revisions || !owner?.resolveTarget || !owner?.commitAdminCommand) {
+    throw new Error('identity-admin Access and owner commit ports are required');
+  }
+
   return Object.freeze({
-    // Actor identity is resolved only by this server-side composition, never from the command payload.
-    run: async (principalKey, command) => {
-      const actor = await repository.resolveSyntheticPrincipal(principalKey);
-      const permission = decide(actor, command?.operation);
-      if (!permission.allowed) return { status: 'denied', code: permission.code };
-      if (!protectedOperations.has(command.operation) || !command.targetRef || !command.commandId || !command.expectedRosterRevision || !command.expectedAccessRevision) return { status: 'denied', code: 'DENY_INVALID_COMMAND' };
-      const [rosterRevision, accessRevision, target] = await Promise.all([
-        repository.rosterRevision(), repository.accessRevision(), repository.resolveTarget(command.targetRef),
-      ]);
-      if (rosterRevision !== command.expectedRosterRevision || accessRevision !== command.expectedAccessRevision) return { status: 'conflict', code: 'REVISION_CHANGED' };
-      if (!target || target.identityStatus !== 'confirmed' || target.personRef === actor.personRef) return { status: 'denied', code: 'DENY_TARGET' };
-      const decision = await governance.check(command.operation, target, command.governanceEvidenceRef);
-      if (!decision.allowed) return { status: 'denied', code: 'DENY_GOVERNANCE_EVIDENCE' };
-      const confirmation = await confirmations.consume({ actorRef: actor.personRef, operation: command.operation, targetRef: target.personRef, commandId: command.commandId, evidenceRef: command.confirmationEvidenceRef });
-      if (!confirmation) return { status: 'denied', code: 'DENY_CONFIRMATION' };
+    async execute(serverPrincipal, command) {
+      if (!command || typeof command.operation !== 'string' || !SUPPORTED.has(command.operation)) return { status: 'denied', code: 'DENY_UNKNOWN_OPERATION' };
+      if (typeof command.commandId !== 'string' || !command.commandId
+        || typeof command.targetRef !== 'string' || !command.targetRef
+        || typeof command.expectedCommunityRevision !== 'string' || typeof command.expectedAccessRevision !== 'string'
+        || typeof command.expectedTargetRevision !== 'string' || typeof command.confirmationRef !== 'string') {
+        return { status: 'denied', code: 'DENY_INVALID_COMMAND' };
+      }
 
-      // Re-resolve principal and revisions after async governance/step-up checks.
-      const currentActor = await repository.resolveSyntheticPrincipal(principalKey);
-      if (!decide(currentActor, command.operation).allowed) return { status: 'denied', code: 'DENY_REVOKED' };
-      if (await repository.rosterRevision() !== rosterRevision || await repository.accessRevision() !== accessRevision) return { status: 'conflict', code: 'REVISION_CHANGED' };
-      const currentTarget = await repository.resolveTarget(command.targetRef);
-      if (!currentTarget || currentTarget.personRef !== target.personRef || currentTarget.identityStatus !== 'confirmed') return { status: 'conflict', code: 'TARGET_CHANGED' };
-      const auditRecord = Object.freeze({ actorRef: actor.personRef, action: command.operation, targetRef: target.personRef, commandId: command.commandId, beforeRosterRevision: rosterRevision, governanceEvidenceRef: decision.evidenceRef, confirmationRef: confirmation.evidenceRef });
-      // The repository port groups these local synthetic effects. Its in-memory implementation is not durable or a proof of DB atomicity.
-      const result = await repository.apply(command.operation, currentTarget, command.commandId, rosterRevision, accessRevision, auditRecord);
-      if (!result.committed) return { status: 'conflict', code: 'STATE_CHANGED' };
-      return { status: 'committed', result: { operation: command.operation, rosterRevision: result.rosterRevision, accessRevision: result.accessRevision } };
+      let authorization;
+      try { authorization = await access.authorizeAdminCommand(serverPrincipal, command.operation); }
+      catch { return { status: 'denied', code: 'DENY_ACCESS_UNAVAILABLE' }; }
+      if (!authorization?.allowed || !authorization.actorRef) return { status: 'denied', code: authorization?.code ?? 'DENY_ROLE' };
+
+      const digest = identityAdminCommandDigest(command);
+      const replay = owner.lookupCommand(command.commandId, authorization.actorRef, digest);
+      if (replay) return replay;
+
+      let revision, target;
+      try {
+        [revision, target] = await Promise.all([owner.revisions(), owner.resolveTarget(command.targetRef)]);
+      } catch { return { status: 'denied', code: 'DENY_OWNER_UNAVAILABLE' }; }
+      if (revision.communityRevision !== command.expectedCommunityRevision || revision.accessRevision !== command.expectedAccessRevision) {
+        return { status: 'conflict', code: 'REVISION_CHANGED' };
+      }
+      if (!target || target.identityStatus !== 'confirmed' || target.personId === authorization.actorRef) return { status: 'denied', code: 'DENY_TARGET' };
+      if (target.revision !== command.expectedTargetRevision) return { status: 'conflict', code: 'TARGET_REVISION_CHANGED' };
+
+      const evidenceInput = {
+        actorRef: authorization.actorRef,
+        operation: command.operation,
+        targetRef: target.personId,
+        communityRevision: revision.communityRevision,
+        accessRevision: revision.accessRevision,
+        evidenceRef: command.decisionEvidenceRef,
+      };
+      let evidence, confirmation;
+      try {
+        [evidence, confirmation] = await Promise.all([
+          owner.verifyDecisionEvidence(evidenceInput),
+          owner.verifyStepUp({ ...evidenceInput, confirmationRef: command.confirmationRef }),
+        ]);
+      } catch { return { status: 'denied', code: 'DENY_EVIDENCE_UNAVAILABLE' }; }
+      if (!evidence?.valid) return { status: 'denied', code: 'DENY_DECISION_EVIDENCE' };
+      if (!confirmation?.valid) return { status: 'denied', code: 'DENY_CONFIRMATION' };
+
+      // Rights and the shared owner revisions are re-read after every asynchronous check.
+      let currentAuthorization, currentRevision, currentTarget;
+      try {
+        [currentAuthorization, currentRevision, currentTarget] = await Promise.all([
+          access.authorizeAdminCommand(serverPrincipal, command.operation), owner.revisions(), owner.resolveTarget(command.targetRef),
+        ]);
+      } catch { return { status: 'denied', code: 'DENY_REVALIDATION_UNAVAILABLE' }; }
+      if (!currentAuthorization?.allowed || currentAuthorization.actorRef !== authorization.actorRef) return { status: 'denied', code: 'DENY_REVOKED' };
+      if (currentRevision.communityRevision !== revision.communityRevision || currentRevision.accessRevision !== revision.accessRevision) return { status: 'conflict', code: 'REVISION_CHANGED' };
+      if (!currentTarget || currentTarget.personId !== target.personId || currentTarget.revision !== target.revision || currentTarget.identityStatus !== 'confirmed') return { status: 'conflict', code: 'TARGET_CHANGED' };
+
+      return owner.commitAdminCommand({
+        operation: command.operation,
+        commandId: command.commandId,
+        digest,
+        actorRef: authorization.actorRef,
+        targetRef: command.targetRef,
+        expectedCommunityRevision: revision.communityRevision,
+        expectedAccessRevision: revision.accessRevision,
+        expectedTargetRevision: target.revision,
+        decisionEvidenceRef: command.decisionEvidenceRef ?? null,
+        confirmationRef: command.confirmationRef,
+      });
     },
   });
 }
