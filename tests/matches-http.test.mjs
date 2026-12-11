@@ -99,6 +99,43 @@ test('localhost list and opaque card link return only the authorized projection 
   } finally { await fixture.close(); }
 });
 
+test('synthetic Access → roster → audit composition commits internally and changes the ordinary protected roster read', async () => {
+  const fixture = createSyntheticMatchesHttpHarness({ scenario: 'identity-admin' });
+  const baseUrl = await fixture.start();
+  try {
+    const before = await requestHttp(baseUrl, '/api/roster');
+    assert.equal(before.status, 200);
+    assert.equal(before.body.items.some(item => item.nickname === 'Synthetic Admission Target'), false);
+    assertNoStore(before);
+
+    const committed = await fixture.runSyntheticRosterAdmission();
+    assert.equal(committed.status, 'committed');
+    assert.equal(committed.result.operation, 'memberAdmit');
+    const after = await requestHttp(baseUrl, '/api/roster', {
+      headers: { 'x-role': 'Guest', 'x-principal-id': 'forged', authorization: 'Bearer forged' },
+    });
+    assert.equal(after.status, 200, 'the server-owned synthetic principal is independent of client privilege hints');
+    assertNoStore(after);
+    const admitted = after.body.items.find(item => item.nickname === 'Synthetic Admission Target');
+    assert.deepEqual(admitted && Object.keys(admitted).sort(), ['nickname', 'profileRef', 'role']);
+    assert.equal(admitted.role, 'Member');
+    for (const forbidden of ['person:synthetic', 'principal:synthetic', 'synthetic-audit', 'evidence', 'accessRevision', 'communityRevision']) {
+      assert.equal(after.raw.includes(forbidden), false, `roster response leaked ${forbidden}`);
+    }
+
+    const audit = fixture.readSyntheticAudit();
+    assert.equal(audit.length, 1);
+    assert.equal(audit[0].action, 'memberAdmit');
+    assert.equal(audit[0].actorRef, 'person:synthetic-president');
+    assert.equal(audit[0].targetRef, 'person:synthetic-admit-target');
+    assert.equal(audit[0].beforeCommunityRevision, 'community-r1');
+    assert.equal(audit[0].afterCommunityRevision, committed.result.communityRevision);
+    assert.equal(audit[0].beforeAccessRevision, 'access-r1');
+    assert.equal(audit[0].afterAccessRevision, committed.result.accessRevision);
+    assert.equal(after.body.projectionContext.length > 0, true);
+  } finally { await fixture.close(); }
+});
+
 test('map and nameless composition require their own explicit grants in list and card projections', async () => {
   const fixture = createSyntheticMatchesHttpHarness();
   const baseUrl = await fixture.start();

@@ -9,6 +9,7 @@ import { createCommunityLifeReadHttpAdapter } from '../../apps/api/src/community
 import { composeCommunityLifeReadApplication } from '../../modules/community/src/community-life-application.ts';
 import { createSyntheticCommunityLifeContent } from '../../modules/community/src/community-life-synthetic-content.ts';
 import { CommunityLifeFreshnessFence } from '../../modules/community/src/community-life-freshness.ts';
+import { createSyntheticIdentityAdmin } from '../../tools/identity-admin/synthetic.mjs';
 
 const createRecord = (matchId, revision, outcome, { mapName = 'Synthetic Map A', completeness = 'incomplete', dateFact = { status: 'confirmed', precision: 'date-time', instant: '2026-12-01T18:30:00Z', evidenceRef: 'evidence-private-date' }, scoreValues = [13, 9], concession = false } = {}) => ({
   matchId, revision,
@@ -38,6 +39,7 @@ const createRecord = (matchId, revision, outcome, { mapName = 'Synthetic Map A',
 });
 
 export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', matchRepository, rosterMembers: suppliedRosterMembers, communityLifeContent } = {}) {
+  const syntheticIdentityAdmin = scenario === 'identity-admin' ? createSyntheticIdentityAdmin() : null;
   const accessState = {
     principal: 'member', active: true, revision: 'access-r1', fields: scenario === 'archive' ? ['result', 'completeness', 'map', 'composition', 'matchDate', 'matchFormat', 'teamDisplayNames', 'score', 'concession', 'historicalPlayerNickname', 'currentMadNickname', 'organizationRole', 'playerStatistics', 'memberProfile', 'profileNickname', 'profileRole', 'membershipHistory', 'matchHistory', 'profileStatistics'] : ['result', 'completeness', 'map', 'composition'],
     revokeAfter: null,
@@ -131,7 +133,7 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
     },
   };
   const reads = new MatchReadApplication(accessPort, repositoryPort);
-  const rosterReads = new RosterReadApplication(accessPort, rosterDirectory, {
+  const rosterReads = syntheticIdentityAdmin?.rosterReads ?? new RosterReadApplication(accessPort, rosterDirectory, {
     async profile(context, reference, range) {
       const result = await reads.profile(context, reference, range);
       return result.status === 'found' ? { status: 'found', fields: result.fields } : { status: result.status };
@@ -162,7 +164,9 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
   });
 
   // Test principal is fixed by composition state; it never reads headers, query params, or bodies.
-  const testPrincipalResolver = async () => accessState.principal === 'member'
+  const testPrincipalResolver = async () => syntheticIdentityAdmin
+    ? syntheticIdentityAdmin.asServerPrincipal('president').context
+    : accessState.principal === 'member'
     ? { principalId: 'test-member', sessionId: 'test-session-member' }
     : accessState.principal === 'guest'
       ? { principalId: 'test-guest', sessionId: 'test-session-guest' }
@@ -220,6 +224,15 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
       if (server.listening) await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     },
     setPrincipal(principal) { accessState.principal = principal; },
+    async runSyntheticRosterAdmission() {
+      if (!syntheticIdentityAdmin) throw new Error('Synthetic identity-admin scenario is not enabled');
+      const command = await syntheticIdentityAdmin.prepare('president', 'memberAdmit', 'target:admit');
+      return syntheticIdentityAdmin.asServerPrincipal('president').execute(command.command);
+    },
+    readSyntheticAudit() {
+      if (!syntheticIdentityAdmin) throw new Error('Synthetic identity-admin scenario is not enabled');
+      return syntheticIdentityAdmin.readAudit();
+    },
     setGrant({ active = accessState.active, fields = accessState.fields, revision = accessState.revision } = {}) {
       const changed = active !== accessState.active || revision !== accessState.revision || fields.length !== accessState.fields.length || fields.some((field, index) => field !== accessState.fields[index]);
       accessState.active = active;
