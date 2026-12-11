@@ -85,19 +85,25 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('MAD_MATCH_DEMO_PORT must be a valid TCP port');
   const args = process.argv.slice(2);
   const caseIndex = args.indexOf('--import-case');
-  if (args.some((argument, index) => argument.startsWith('--') && !(argument === '--import-case' && index === caseIndex)) || (caseIndex >= 0 && (!args[caseIndex + 1] || args[caseIndex + 1].startsWith('--')))) {
-    throw new Error('Usage: demo-connected-matches.mjs [--import-case replay|correction|conflict|unknown]');
+  const sqliteIndex = args.indexOf('--sqlite');
+  if (args.some((argument, index) => argument.startsWith('--') && !((argument === '--import-case' && index === caseIndex) || (argument === '--sqlite' && index === sqliteIndex)))
+    || (caseIndex >= 0 && (!args[caseIndex + 1] || args[caseIndex + 1].startsWith('--')))
+    || (sqliteIndex >= 0 && (!args[sqliteIndex + 1] || args[sqliteIndex + 1].startsWith('--')))) {
+    throw new Error('Usage: demo-connected-matches.mjs [--import-case replay|correction|conflict|unknown] [--sqlite /local/synthetic-demo.sqlite]');
   }
   const importCase = caseIndex < 0 ? null : args[caseIndex + 1];
+  const sqlitePath = sqliteIndex < 0 ? undefined : path.resolve(args[sqliteIndex + 1]);
+  if (sqlitePath && !importCase) throw new Error('--sqlite requires --import-case');
   if (importCase !== null && !['replay', 'correction', 'conflict', 'unknown'].includes(importCase)) {
     throw new Error('Import case must be replay, correction, conflict, or unknown');
   }
   const demo = importCase
-    ? await startConnectedMatchesDemo({ port, fixtureFactory: createUnifiedImportHttpFixture, fixtureOptions: { importCase } })
+    ? await startConnectedMatchesDemo({ port, fixtureFactory: createUnifiedImportHttpFixture, fixtureOptions: { importCase, sqlitePath } })
     : await startConnectedMatchesDemo({ port });
   console.log(`Synthetic connected matches demo: ${demo.url}`);
   if (importCase) console.log(`Synthetic import executed (${importCase}): ${demo.fixture.importResultTrace.join(' → ')}`);
-  console.log('Loopback only. Uses an in-memory synthetic principal; no database, authentication, or real data.');
+  if (sqlitePath) console.log(`SQLite test-support file: ${sqlitePath} (synthetic only; not a production provider)`);
+  console.log(`Loopback only. Uses a fixed synthetic principal; no production authentication or real data. ${sqlitePath ? 'SQLite is the disposable persistence contract subject.' : 'Default fixture is in-memory.'}`);
   const stop = async () => { await demo.close(); process.exit(0); };
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);

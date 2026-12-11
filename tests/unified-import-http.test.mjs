@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import { startConnectedMatchesDemo } from '../tools/demo-connected-matches.mjs';
 import { createUnifiedImportHttpFixture } from './support/persistence/unified-import-http-fixture.mjs';
+import { SqlitePersistenceTestAdapter } from './support/persistence/sqlite-reference-adapter.mjs';
 
 const cases = [
   { name: 'replay', trace: ['accepted', 'replay'], result: 'win', revision: 'match-r1', kills: 18 },
@@ -68,3 +72,69 @@ for (const expected of cases) {
     }
   });
 }
+
+test('synthetic SQLite HTTP composition survives restart and verified backup/restore with current projection', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'mad39-synthetic-http-'));
+  const sqlitePath = path.join(directory, 'synthetic.sqlite');
+  const backupPath = path.join(directory, 'backup.sqlite');
+  const backupCopyPath = path.join(directory, 'backup-copy.sqlite');
+  let demo;
+  try {
+    demo = await startConnectedMatchesDemo({
+      port: 0,
+      fixtureFactory: createUnifiedImportHttpFixture,
+      fixtureOptions: { importCase: 'correction', sqlitePath },
+    });
+    assert.deepEqual(demo.fixture.importResultTrace, ['accepted', 'accepted']);
+    assert.deepEqual(demo.fixture.outboxTrace.map(row => row.outcome), ['superseded', 'delivered']);
+    let response = await fetch(new URL('/api/matches?limit=10', demo.url));
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('cache-control') ?? '', /no-store/);
+    let list = await response.json();
+    assert.equal(list.items.length, 1);
+    assert.equal(list.items[0].revision, 'match-r2');
+    const matchRef = list.items[0].cardRef;
+    response = await fetch(new URL(`/api/matches/${encodeURIComponent(matchRef)}`, demo.url));
+    const card = await response.json();
+    const profileRef = card.participants.find(row => row.profileRef).profileRef;
+    response = await fetch(new URL(`/api/matches/profiles/${encodeURIComponent(profileRef)}?period=all`, demo.url));
+    const beforeRestart = await response.json();
+    assert.equal(beforeRestart.statistics.kills, 21);
+    assert.equal(JSON.stringify(demo.fixture.persistence.manifest().revisions), JSON.stringify([{ match_id: 'match-stable-opaque-unified', revision: 'match-r2' }]));
+    assert.equal(demo.fixture.persistence.manifest().contributions, 10);
+    const backup = demo.fixture.persistence.backupTo(backupPath);
+    assert.equal(SqlitePersistenceTestAdapter.verifyBackup(backupPath, backup).status, 'verified');
+    assert.equal(demo.fixture.persistence.outboxState().filter(row => row.state === 'delivered').length, 1);
+    await demo.close();
+    demo = undefined;
+
+    // Restore to a separate file, then re-compose and serve the persisted canonical row through HTTP.
+    const { copyFile } = await import('node:fs/promises');
+    await copyFile(backupPath, backupCopyPath);
+    demo = await startConnectedMatchesDemo({
+      port: 0,
+      fixtureFactory: createUnifiedImportHttpFixture,
+      fixtureOptions: { importCase: 'correction', sqlitePath: backupCopyPath },
+    });
+    assert.deepEqual(demo.fixture.importResultTrace, ['restored']);
+    response = await fetch(new URL('/api/matches?limit=10', demo.url));
+    assert.equal(response.status, 200);
+    list = await response.json();
+    assert.equal(list.items.length, 1);
+    assert.equal(list.items[0].revision, 'match-r2');
+    response = await fetch(new URL(`/api/matches/${encodeURIComponent(matchRef)}`, demo.url));
+    assert.equal(response.status, 200);
+    const restoredCard = await response.json();
+    const restoredProfileRef = restoredCard.participants.find(row => row.profileRef).profileRef;
+    response = await fetch(new URL(`/api/matches/profiles/${encodeURIComponent(restoredProfileRef)}?period=all`, demo.url));
+    assert.equal(response.status, 200);
+    const afterRestore = await response.json();
+    assert.equal(afterRestore.statistics.kills, 21);
+    assert.equal(restoredCard.revision, 'match-r2');
+    const protectedJson = JSON.stringify([list, restoredCard, afterRestore]);
+    for (const forbidden of ['person-a', 'canonicalMatchId', 'payloadDigest', 'evidence:', 'sha256:']) assert.equal(protectedJson.includes(forbidden), false);
+  } finally {
+    await demo?.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
