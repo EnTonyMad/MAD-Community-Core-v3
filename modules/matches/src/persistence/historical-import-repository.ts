@@ -9,6 +9,7 @@ import {
   type ReceiptDisposition,
   type SourceReceiptIdentity,
   type SourceRecordIdentity,
+  type StableId,
 } from '../domain.ts';
 
 export type SourceAdmission = {
@@ -17,7 +18,7 @@ export type SourceAdmission = {
   allowed: boolean;
   archiveRights: 'confirmed' | 'unknown' | 'denied';
   purpose: string;
-  retentionClass: 'permitted-match-archive' | 'other-import';
+  retentionClass: 'permitted-match-archive' | 'other-source';
 };
 
 export type NormalizedField<T> =
@@ -67,7 +68,7 @@ export interface HistoricalImportTransactionBoundaryPort {
 }
 
 export interface HistoricalImportRepositoryPort {
-  import(input: ImportCommitInput): Promise<ImportDisposition>;
+  ingest(input: ImportCommitInput): Promise<ImportDisposition>;
 }
 
 function validObservation(input: ImportCommitInput): boolean {
@@ -93,7 +94,7 @@ export class HistoricalImportRepository implements HistoricalImportRepositoryPor
     this.allocateId = allocateId;
   }
 
-  async import(input: ImportCommitInput): Promise<ImportDisposition> {
+  async ingest(input: ImportCommitInput): Promise<ImportDisposition> {
     return this.transactions.run(async transaction => {
       const recordKey = sourceRecordKey(input.identity);
       const receipt = receiptKey(input.identity);
@@ -110,7 +111,7 @@ export class HistoricalImportRepository implements HistoricalImportRepositoryPor
         return { status: 'quarantined', receiptId: assessed.receiptId, processingKey: processKey, reason: 'invalid-structure' };
       }
       const receiptId = this.allocateId();
-      const processKey = processingKey(receiptId as import('../domain.ts').StableId, input.identity.payloadDigest, input.versions);
+      const processKey = processingKey(receiptId as StableId, input.identity.payloadDigest, input.versions);
       if (!input.admission.allowed) {
         return transaction.recordDisposition({ identity: input.identity, receiptId, processingKey: processKey, result: { status: 'rejected', receiptId, processingKey: processKey, reason: 'source-not-admitted' } });
       }

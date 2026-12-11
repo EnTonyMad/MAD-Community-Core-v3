@@ -13,7 +13,7 @@ function setup() {
 
 test('synthetic historical import normalizes provenance and keeps unknown participants unknown', async () => {
   const { boundary, repository } = setup();
-  const result = await repository.import(importInput());
+  const result = await repository.ingest(importInput());
   assert.deepEqual({ status: result.status, receiptId: result.receiptId, processingKey: result.processingKey, canonicalMatchId: result.canonicalMatchId, canonicalRevision: result.canonicalRevision }, EXPECTED_FIRST_IMPORT);
   const saved = await boundary.snapshot();
   assert.equal(saved.receipts.length, 1);
@@ -26,15 +26,15 @@ test('synthetic historical import normalizes provenance and keeps unknown partic
 test('unknown result remains incomplete; invalid, conflict and unreviewed association never become canonical', async () => {
   const { boundary, repository } = setup();
   const unknown = importInput({ identity: { ...importInput().identity, sourceRecordId: 'unknown-result', payloadDigest: 'sha256:unknown' }, observed: { ...importInput().observed, source: { sourceId: 'source-synthetic-a', sourceRecordId: 'unknown-result' }, outcome: { status: 'unknown' } }, association: { status: 'accepted', canonicalMatchId: 'match-unknown', expectedRevision: null, evidenceRef: 'evidence:match' }, canonicalRevision: 'revision-1' });
-  const incomplete = await repository.import(unknown);
+  const incomplete = await repository.ingest(unknown);
   assert.equal(incomplete.status, 'incomplete');
   assert.deepEqual((await boundary.snapshot()).canonical.get('match-unknown').observation.outcome, { status: 'unknown' });
 
-  const unreviewed = await repository.import(importInput({ identity: { ...importInput().identity, sourceRecordId: 'similar-nickname', payloadDigest: 'sha256:nick' }, observed: { ...importInput().observed, source: { sourceId: 'source-synthetic-a', sourceRecordId: 'similar-nickname' }, participants: [{ personId: null, identity: 'unknown', nicknameEvidence: 'SameNick' }] }, association: { status: 'quarantine', reason: 'insufficient-match-evidence' } }));
+  const unreviewed = await repository.ingest(importInput({ identity: { ...importInput().identity, sourceRecordId: 'similar-nickname', payloadDigest: 'sha256:nick' }, observed: { ...importInput().observed, source: { sourceId: 'source-synthetic-a', sourceRecordId: 'similar-nickname' }, participants: [{ personId: null, identity: 'unknown', nicknameEvidence: 'SameNick' }] }, association: { status: 'quarantine', reason: 'insufficient-match-evidence' } }));
   assert.equal(unreviewed.status, 'quarantined');
   assert.equal(unreviewed.reason, 'insufficient-match-evidence');
 
-  const invalid = await repository.import(importInput({ identity: { ...importInput().identity, sourceRecordId: 'invalid', payloadDigest: 'sha256:invalid' }, observed: { ...importInput().observed, source: { sourceId: 'source-synthetic-a', sourceRecordId: 'invalid' }, participants: [{ personId: null, identity: 'confirmed' }] } }));
+  const invalid = await repository.ingest(importInput({ identity: { ...importInput().identity, sourceRecordId: 'invalid', payloadDigest: 'sha256:invalid' }, observed: { ...importInput().observed, source: { sourceId: 'source-synthetic-a', sourceRecordId: 'invalid' }, participants: [{ personId: null, identity: 'confirmed' }] } }));
   assert.equal(invalid.status, 'quarantined');
   assert.equal(invalid.reason, 'invalid-structure');
   const saved = await boundary.snapshot();
@@ -45,17 +45,17 @@ test('unknown result remains incomplete; invalid, conflict and unreviewed associ
 
 test('replay is idempotent; same receipt key with different digest conflicts; source version stays separate', async () => {
   const { boundary, repository } = setup();
-  const first = await repository.import(importInput());
-  const replay = await repository.import(importInput());
+  const first = await repository.ingest(importInput());
+  const replay = await repository.ingest(importInput());
   assert.equal(replay.status, 'replay');
   if (replay.status === 'replay') {
     assert.equal(replay.prior.canonicalRevision, 'match-revision-1');
     assert.equal(replay.processingKey, first.processingKey, 'same material and processing versions preserve the processing key');
   }
-  const conflict = await repository.import(importInput({ identity: { ...importInput().identity, payloadDigest: 'sha256:changed-bytes' }, archiveDigest: 'sha256:changed-bytes' }));
+  const conflict = await repository.ingest(importInput({ identity: { ...importInput().identity, payloadDigest: 'sha256:changed-bytes' }, archiveDigest: 'sha256:changed-bytes' }));
   assert.equal(conflict.status, 'receipt-conflict');
   if (conflict.status === 'receipt-conflict') assert.deepEqual([conflict.acceptedDigest, conflict.incomingDigest], ['sha256:bytes-a', 'sha256:changed-bytes']);
-  const newVersion = await repository.import(importInput({ identity: { ...importInput().identity, sourceRecordVersion: 'upstream-revision-8', payloadDigest: 'sha256:bytes-b' }, archiveDigest: 'sha256:bytes-b', association: { status: 'accepted', canonicalMatchId: 'match-stable-opaque-1', expectedRevision: 'match-revision-1', evidenceRef: 'evidence:reviewed-change' }, canonicalRevision: 'match-revision-2' }));
+  const newVersion = await repository.ingest(importInput({ identity: { ...importInput().identity, sourceRecordVersion: 'upstream-revision-8', payloadDigest: 'sha256:bytes-b' }, archiveDigest: 'sha256:bytes-b', association: { status: 'accepted', canonicalMatchId: 'match-stable-opaque-1', expectedRevision: 'match-revision-1', evidenceRef: 'evidence:reviewed-change' }, canonicalRevision: 'match-revision-2' }));
   assert.equal(newVersion.status, 'incomplete');
   if (newVersion.status === 'incomplete') assert.equal(newVersion.canonicalRevision, 'match-revision-2');
   const saved = await boundary.snapshot();
@@ -63,7 +63,7 @@ test('replay is idempotent; same receipt key with different digest conflicts; so
   assert.equal(saved.canonical.get('match-stable-opaque-1').revision, 'match-revision-2');
   assert.equal(first.canonicalRevision, 'match-revision-1');
 
-  const stale = await repository.import(importInput({ identity: { ...importInput().identity, sourceRecordVersion: 'upstream-revision-9', payloadDigest: 'sha256:bytes-c' }, archiveDigest: 'sha256:bytes-c', association: { status: 'accepted', canonicalMatchId: 'match-stable-opaque-1', expectedRevision: 'match-revision-1', evidenceRef: 'evidence:reviewed-stale' }, canonicalRevision: 'match-revision-3' }));
+  const stale = await repository.ingest(importInput({ identity: { ...importInput().identity, sourceRecordVersion: 'upstream-revision-9', payloadDigest: 'sha256:bytes-c' }, archiveDigest: 'sha256:bytes-c', association: { status: 'accepted', canonicalMatchId: 'match-stable-opaque-1', expectedRevision: 'match-revision-1', evidenceRef: 'evidence:reviewed-stale' }, canonicalRevision: 'match-revision-3' }));
   assert.equal(stale.status, 'quarantined');
   assert.equal(stale.reason, 'revision-conflict');
   assert.equal((await boundary.snapshot()).canonical.get('match-stable-opaque-1').revision, 'match-revision-2');
@@ -71,8 +71,8 @@ test('replay is idempotent; same receipt key with different digest conflicts; so
 
 test('independent source record supporting an existing canonical match requires explicit link evidence', async () => {
   const { boundary, repository } = setup();
-  await repository.import(importInput());
-  const second = await repository.import(importInput({ identity: { sourceId: 'source-synthetic-b', sourceRecordId: 'record-other-99', sourceRecordVersion: 'v1', reliableVersion: true, payloadDigest: 'sha256:bytes-other' }, admission: { sourceId: 'source-synthetic-b', descriptorRevision: 'terms-r1', allowed: true, archiveRights: 'confirmed', purpose: 'historical-mad-match', retentionClass: 'permitted-match-archive' }, observed: { ...importInput().observed, source: { sourceId: 'source-synthetic-b', sourceRecordId: 'record-other-99' } }, association: { status: 'quarantine', reason: 'insufficient-match-evidence' } }));
+  await repository.ingest(importInput());
+  const second = await repository.ingest(importInput({ identity: { sourceId: 'source-synthetic-b', sourceRecordId: 'record-other-99', sourceRecordVersion: 'v1', reliableVersion: true, payloadDigest: 'sha256:bytes-other' }, admission: { sourceId: 'source-synthetic-b', descriptorRevision: 'terms-r1', allowed: true, archiveRights: 'confirmed', purpose: 'historical-mad-match', retentionClass: 'permitted-match-archive' }, observed: { ...importInput().observed, source: { sourceId: 'source-synthetic-b', sourceRecordId: 'record-other-99' } }, association: { status: 'quarantine', reason: 'insufficient-match-evidence' } }));
   assert.equal(second.status, 'quarantined');
   assert.equal((await boundary.snapshot()).receipts.length, 2);
   assert.equal((await boundary.snapshot()).canonical.size, 1);
