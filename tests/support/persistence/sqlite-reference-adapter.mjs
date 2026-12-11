@@ -184,7 +184,7 @@ export class SqlitePersistenceTestAdapter {
         const hasAssociation = associations.some(row => row.sourceId === identity.sourceId && row.sourceRecordId === identity.sourceRecordId);
         const canonicalRevision = values.canonicalRevision;
         const disposition = values.observed.map.status !== 'confirmed' || values.observed.playedAt.status !== 'confirmed'
-          || values.observed.outcome.status === 'conflicted'
+          || values.observed.outcome.status !== 'confirmed'
           || values.observed.participants.some(person => person.identity !== 'confirmed') ? 'incomplete' : 'accepted';
         const result = {
           status: disposition,
