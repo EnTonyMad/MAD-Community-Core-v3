@@ -21,17 +21,47 @@ export function bridgeAccess() {
   };
 }
 
+export function contributionsForCanonical(matchId, row) {
+  const observation = row.observation;
+  const outcome = observation.outcome.status === 'confirmed' ? observation.outcome.value : observation.outcome.status;
+  const participants = observation.participants.map((person, index) => ({
+    personId: person.personId,
+    identityStatus: person.identity,
+    identityEvidenceRef: person.identityEvidenceRef ?? (person.identity === 'confirmed' ? `evidence:identity-${index}` : null),
+    teamId: person.teamId ?? null,
+    teamAssignment: person.teamId ? 'confirmed' : 'unknown',
+    teamEvidenceRef: person.teamEvidenceRef ?? null,
+    membershipAtMatch: person.membershipAtMatch ?? 'unknown',
+    membershipEvidenceRef: person.membershipEvidenceRef ?? null,
+  }));
+  const assessment = assessMatch({
+    format: { status: 'confirmed', value: 'CS2', evidenceRef: 'evidence:format' },
+    teams: { status: 'confirmed', value: [{ teamId: 'mad', rosterSize: 5 }, { teamId: 'opponent', rosterSize: 5 }], evidenceRef: 'evidence:teams' },
+    participants, outcome, completeness: 'complete', concession: false,
+  });
+  return observation.participants.flatMap(person => person.personId ? [{
+    personId: person.personId,
+    canonicalMatchId: matchId,
+    revision: row.revision,
+    outcome,
+    eligible: assessment.statistics === 'partial' || assessment.statistics === 'eligible',
+    completeness: 'complete',
+    statistics: person.statistics ?? {},
+  }] : []);
+}
+
 export class UnifiedImportScenario {
-  constructor({ allocateId, sourceAdmission, readViewRevision = 'bridge-view-1' } = {}) {
+  constructor({ allocateId, sourceAdmission, readViewRevision = 'bridge-view-1', importTransactions, statisticsTransactions, autoProjectStatistics = true } = {}) {
     this.nextId = 0;
     this.allocateId = allocateId ?? (() => `bridge-id-${++this.nextId}`);
-    this.importTransactions = new InMemoryHistoricalImportTransactionBoundary();
+    this.importTransactions = importTransactions ?? new InMemoryHistoricalImportTransactionBoundary();
     this.importRepository = new HistoricalImportRepository(this.importTransactions, this.allocateId);
-    this.statisticsTransactions = new InMemoryMatchStatisticsTransactionBoundary({ canonicalRevisions: new Map() });
+    this.statisticsTransactions = statisticsTransactions ?? new InMemoryMatchStatisticsTransactionBoundary({ canonicalRevisions: new Map() });
     this.statisticsRepository = new MatchStatisticsContributionRepository(this.statisticsTransactions);
     this.readRepository = new InMemoryMatchReadRepository([], readViewRevision);
     this.readViewRevision = readViewRevision;
     this.sourceAdmission = sourceAdmission;
+    this.autoProjectStatistics = autoProjectStatistics;
   }
 
   async ingest(input) {
@@ -82,11 +112,13 @@ export class UnifiedImportScenario {
       admission: input.admission ?? this.sourceAdmission,
     };
     const result = await this.importRepository.ingest(resolved);
-    if (result.status === 'accepted' || result.status === 'incomplete') await this.#refreshDerivedAndReadRows();
+    if (result.status === 'accepted' || result.status === 'incomplete') await this.#refreshDerivedAndReadRows({ projectStatistics: this.autoProjectStatistics });
     return result;
   }
 
-  async #refreshDerivedAndReadRows() {
+  async reloadReadPort() { await this.#refreshDerivedAndReadRows({ projectStatistics: false }); }
+
+  async #refreshDerivedAndReadRows({ projectStatistics }) {
     const snapshot = await this.importTransactions.snapshot();
     const readRecords = [];
     for (const [matchId, row] of snapshot.canonical) {
@@ -107,24 +139,20 @@ export class UnifiedImportScenario {
         teams: { status: 'confirmed', value: [{ teamId: 'mad', rosterSize: 5 }, { teamId: 'opponent', rosterSize: 5 }], evidenceRef: 'evidence:teams' },
         participants, outcome, completeness: 'complete', concession: false,
       });
-      const statistics = observation.participants.flatMap(person => person.personId ? [{
-        personId: person.personId,
-        canonicalMatchId: matchId,
-        revision: row.revision,
-        outcome,
-        eligible: assessment.statistics === 'partial' || assessment.statistics === 'eligible',
-        completeness: 'complete',
-        statistics: person.statistics ?? {},
-      }] : []);
-      this.statisticsTransactions.setCanonicalRevision(matchId, row.revision);
-      const contributionResult = await this.statisticsRepository.replaceForCanonicalRevision({ matchId, expectedCanonicalRevision: row.revision, contributions: statistics });
-      if (contributionResult.status === 'revision-conflict' || contributionResult.status === 'invalid-contributions') throw new Error(`Contribution replacement did not match canonical row: ${contributionResult.status}`);
+      const statistics = contributionsForCanonical(matchId, row);
+      if (projectStatistics) {
+        this.statisticsTransactions.setCanonicalRevision(matchId, row.revision);
+        const contributionResult = await this.statisticsRepository.replaceForCanonicalRevision({ matchId, expectedCanonicalRevision: row.revision, contributions: statistics });
+        if (contributionResult.status === 'revision-conflict' || contributionResult.status === 'invalid-contributions') throw new Error(`Contribution replacement did not match canonical row: ${contributionResult.status}`);
+      }
       const currentContributionsByPerson = new Map();
       for (const contribution of statistics) {
         const current = (await this.statisticsRepository.forPerson(contribution.personId))
           .find(candidate => candidate.canonicalMatchId === matchId && candidate.revision === row.revision);
         if (current) currentContributionsByPerson.set(contribution.personId, current);
       }
+      const projectionCurrent = currentContributionsByPerson.size === statistics.length
+        && [...currentContributionsByPerson.values()].every(item => item.revision === row.revision);
 
       const participantsForRead = observation.participants.map(person => ({
         personId: person.personId,
@@ -148,7 +176,7 @@ export class UnifiedImportScenario {
         matchDate: playedAt,
         format: { status: 'confirmed', value: 'CS2', evidenceRef: 'evidence:format' },
         map: observation.map.status === 'confirmed' ? { status: 'confirmed', value: observation.map.value, evidenceRef: observation.map.evidenceRef } : { status: observation.map.status },
-        outcome, completeness: 'complete', statistics: assessment.statistics,
+        outcome, completeness: 'complete', statistics: projectionCurrent ? assessment.statistics : 'unknown',
         teams: { status: 'confirmed', value: [{ teamId: 'mad', rosterSize: 5, displayName: { status: 'confirmed', value: 'MAD', evidenceRef: 'evidence:team-mad' } }, { teamId: 'opponent', rosterSize: 5, displayName: { status: 'confirmed', value: 'Opponent', evidenceRef: 'evidence:team-opponent' } }], evidenceRef: 'evidence:teams' },
         score: { status: 'unknown' }, participants: participantsForRead, sourceAssociations: row.sourceAssociations,
       });
