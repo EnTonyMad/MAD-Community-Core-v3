@@ -49,7 +49,7 @@ function formatPeriod(value: MatchDateDto | undefined, locale: Locale): string |
   return new Intl.DateTimeFormat(locale === "uk" ? "uk-UA" : locale === "ru" ? "ru-RU" : "en-GB", { year: "numeric", month: value.precision === "month" ? "long" : "short", ...(value.precision === "month" ? {} : { day: "numeric" }), timeZone: "UTC" }).format(date);
 }
 
-export function HomeView({ locale }: { locale: Locale }) {
+export function HomeView({ locale, lobbyContent }: { locale: Locale; lobbyContent?: React.ReactNode }) {
   const t = words[locale];
   const [matches, setMatches] = useState(emptyMatches);
   const [roster, setRoster] = useState(emptyRoster);
@@ -113,7 +113,7 @@ export function HomeView({ locale }: { locale: Locale }) {
       <div className="home-column">
         <HomePanel title={t.word!}><p className="home-muted">{t.unavailable}</p></HomePanel>
         <HomePanel title={t.story!}><p className="home-muted">{t.unavailable}</p></HomePanel>
-        <HomePanel title={t.lobby!}><p className="home-muted">{t.unavailable}</p></HomePanel>
+        {lobbyContent ?? <HomePanel title={t.lobby!}><p className="home-muted">{t.unavailable}</p></HomePanel>}
         <HomePanel title={t.radio!}><RadioPlaceholder t={t} /></HomePanel>
       </div>
     </div>

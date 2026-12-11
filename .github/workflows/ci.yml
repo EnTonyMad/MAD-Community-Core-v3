@@ -27,6 +27,8 @@ jobs:
       - run: npm run test:integration
       - name: Persistence suites (9 tests)
         run: npm run test:persistence
+      - name: Product expansion synthetic suites
+        run: npm run test:product-expansion
       - name: Check immutable migrations
         env:
           MAD_MIGRATION_BASE_SHA: ${{ github.event.pull_request.base.sha }}

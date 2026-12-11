@@ -10,6 +10,7 @@
     "test:unit": "node --test tests/architecture-enforcement.test.mjs tests/domain-core.test.mjs tests/foundation.test.mjs tests/match-application.test.mjs tests/matches-openapi-contract.test.mjs tests/navigation.test.mjs",
     "test:integration": "node --test tests/matches-http.test.mjs",
     "test:persistence": "node --test tests/match-persistence-equivalence.test.mjs tests/match-read-repository-contract.test.mjs",
+    "test:product-expansion": "node --test tests/historical-import-persistence.test.mjs tests/community-life-model.test.mjs tests/identity-admin.test.mjs",
     "lint:openapi": "redocly lint openapi.yaml",
     "dev": "wrangler dev apps/api/src/index.ts",
     "build:web": "vite build --config apps/web/vite.config.ts",
