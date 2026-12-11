@@ -8,6 +8,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { SqlitePersistenceTestAdapter } from './support/persistence/sqlite-reference-adapter.mjs';
 import { UnifiedImportScenario, contributionsForCanonical } from './support/persistence/unified-import-scenario.mjs';
 import { unifiedInput, UNIFIED_EXPECTED } from './support/persistence/unified-import-fixtures.mjs';
+import { assessMatch } from '../modules/matches/src/domain.ts';
 
 const HANDLER = 'synthetic-statistics-projector-v1';
 
@@ -159,6 +160,53 @@ test('durable correction outbox retries idempotently and rejects stale revision 
   assert.equal(adapter.outboxState().length, 2);
   assert.equal((await scenario.ingest(correction)).status, 'replay');
   assert.equal(adapter.manifest().receipts, 3, 'the stale correction has a durable quarantine receipt');
+  adapter.close();
+});
+
+test('SQLite import preserves confirmed MAD membership with unknown outcome and records an ineligible current contribution', async t => {
+  const { database } = scratch(t);
+  const { adapter, scenario } = openScenario(database);
+  const input = unifiedInput({ recordId: 'unknown-outcome-record', version: 'unknown-v1', digest: 'sha256:unknown-outcome', revision: 'unknown-match-r1', outcome: { status: 'unknown' } });
+  input.association = { status: 'accepted', canonicalMatchId: 'match-unknown-outcome', expectedRevision: null, evidenceRef: 'evidence:confirmed-association' };
+
+  const imported = await scenario.ingest(input);
+  assert.equal(imported.status, 'incomplete', 'SQLite boundary matches the existing import transaction boundary');
+  const canonical = (await adapter.snapshot()).canonical.get('match-unknown-outcome');
+  assert.equal(canonical.revision, 'unknown-match-r1');
+  const observation = canonical.observation;
+  const assessment = assessMatch({
+    format: { status: 'confirmed', value: 'CS2', evidenceRef: 'evidence:format' },
+    teams: { status: 'confirmed', value: [{ teamId: 'mad', rosterSize: 5 }, { teamId: 'opponent', rosterSize: 5 }], evidenceRef: 'evidence:teams' },
+    participants: observation.participants.map(person => ({
+      personId: person.personId, identityStatus: person.identity, identityEvidenceRef: person.identityEvidenceRef ?? null,
+      teamId: person.teamId ?? null, teamAssignment: person.teamId ? 'confirmed' : 'unknown', teamEvidenceRef: person.teamEvidenceRef ?? null,
+      membershipAtMatch: person.membershipAtMatch ?? 'unknown', membershipEvidenceRef: person.membershipEvidenceRef ?? null,
+    })),
+    outcome: 'unknown', completeness: 'complete', concession: false,
+  });
+  assert.equal(assessment.madMatch, 'confirmed');
+  assert.equal(assessment.statistics, 'unknown');
+  assert.ok(assessment.reasons.includes('outcome-unknown'));
+
+  await deliver(adapter);
+  const contribution = adapter.allContributions('match-unknown-outcome').find(row => row.personId === 'person-a');
+  assert.equal(contribution.revision, 'unknown-match-r1');
+  assert.equal(contribution.outcome, 'unknown');
+  assert.equal(contribution.eligible, false);
+  assert.equal(contribution.statistics.kills, 18, 'observed player value stays preserved without becoming an eligible aggregate');
+  await scenario.reloadReadPort();
+  const match = await scenario.readMatch('match-unknown-outcome');
+  assert.equal(match.revision, 'unknown-match-r1');
+  assert.equal(match.outcome, 'unknown');
+  assert.equal(match.statistics, 'unknown');
+  assert.equal(match.participants.find(row => row.personId === 'person-a').statistics.kills, 18);
+  const profile = await scenario.readProfile('person-a');
+  assert.equal(profile.status, 'found');
+  if (profile.status === 'found') {
+    assert.equal(profile.fields.history?.[0]?.result, 'unknown');
+    assert.equal(profile.fields.statistics?.matches, 0);
+    assert.equal(profile.fields.statistics?.kills, null);
+  }
   adapter.close();
 });
 
