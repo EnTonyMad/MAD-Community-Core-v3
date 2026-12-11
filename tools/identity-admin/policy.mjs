@@ -1,14 +1,21 @@
-// Synthetic-only authorization rules. No HTTP/client input is an authority.
-export const ROLE_GRANTS = Object.freeze(Object.fromEntries(Object.entries({
+// Narrow command policy. Technical grants do not imply organizational powers.
+const freezeRoles = (entries) => Object.freeze(Object.fromEntries(
+  Object.entries(entries).map(([operation, roles]) => [operation, Object.freeze(roles)]),
+));
+
+export const ORGANIZATIONAL_ROLE_GRANTS = freezeRoles({
   memberAdmit: ['President'],
   memberRemove: ['President'],
   candidateAppoint: ['President', 'Vice-President', 'Main Warden', 'Warden'],
   candidateRemove: ['MAD DAD', 'President', 'Vice-President', 'Main Warden', 'Warden'],
   guestRemove: ['MAD DAD', 'President', 'Vice-President', 'Main Warden', 'Warden'],
-  siteAdminAppoint: ['MAD DAD', 'President', 'Vice-President'],
-  siteAdminRemove: ['MAD DAD', 'President'],
-}).map(([operation, roles]) => [operation, Object.freeze(roles)])));
+});
 
+export const TECHNICAL_ROLE_GRANTS = freezeRoles({
+  siteAdminAppoint: ['MAD DAD', 'President', 'Vice-President'],
+});
+
+export const ROLE_GRANTS = Object.freeze({ ...ORGANIZATIONAL_ROLE_GRANTS, ...TECHNICAL_ROLE_GRANTS });
 const operations = new Set(Object.keys(ROLE_GRANTS));
 
 export function decide(actor, operation) {

@@ -1,16 +1,15 @@
-import { demo } from './identity-admin/synthetic.mjs';
+import { createSyntheticIdentityAdmin } from './identity-admin/synthetic.mjs';
 
-const rev = demo.current();
-const firstStepUp = await demo.issueConfirmation('president', 'memberAdmit', 'target:new-member', 'synthetic-command-1');
-const result = await demo.service.run('president', {
-  operation: 'memberAdmit', targetRef: 'target:new-member', commandId: 'synthetic-command-1',
-  expectedRosterRevision: rev.rosterRevision, expectedAccessRevision: rev.accessRevision,
-  governanceEvidenceRef: 'decision:memberAdmit', confirmationEvidenceRef: firstStepUp,
-  organizationalRole: 'MAD DAD', // ignored: client data never determines authority
-});
-const denied = await demo.service.run('warden', {
-  operation: 'siteAdminAppoint', targetRef: 'target:vice-president', commandId: 'synthetic-command-2',
-  expectedRosterRevision: demo.current().rosterRevision, expectedAccessRevision: demo.current().accessRevision,
-  confirmationEvidenceRef: 'not-issued',
-});
-console.log(JSON.stringify({ committed: result, denied, auditEvents: demo.events.length, state: demo.current() }, null, 2));
+const app = createSyntheticIdentityAdmin();
+const president = app.asServerPrincipal('president');
+const admission = await app.prepare('president', 'memberAdmit', 'target:admit');
+const committed = await president.execute({ ...admission.command, organizationalRole: 'MAD DAD' });
+const roster = await app.rosterReads.list(president.context);
+const deniedCommand = await app.prepare('president', 'siteAdminAppoint', 'target:site-admin');
+const denied = await app.asServerPrincipal('warden').execute(deniedCommand.command);
+console.log(JSON.stringify({
+  committed,
+  admittedVisibleInRoster: roster.status === 'ok' && roster.value.items.some((row) => row.nickname === 'Synthetic Admission Target'),
+  denied,
+  audit: app.readAudit(),
+}, null, 2));
