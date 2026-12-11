@@ -4,21 +4,21 @@ import type { RosterListResponseDto, RosterMemberDto, RosterProfileResponseDto }
 import { MatchProfileDisplay, ActiveMemberRoster } from './roster-profile';
 
 type Locale = 'ru' | 'uk' | 'en';
-type Period = 'all' | 'current-month' | 'current-year';
+type Period = 'all' | 'current-month' | 'current-year' | 'custom';
 type SelectedMember = { member: RosterMemberDto; index: number };
 type Copy = {
   title: string; eyebrow: string; mock: string; list: string; loading: string; empty: string; emptyBody: string;
   error: string; retry: string; restricted: string; unknown: string; role: string; open: string; back: string;
-  period: string; all: string; month: string; year: string; profileUnavailable: string; profileError: string;
+  period: string; all: string; month: string; year: string; custom: string; from: string; to: string; profileUnavailable: string; profileError: string;
   noData: string; incomplete: string; matches: string; wins: string; draws: string; losses: string; kills: string;
   deaths: string; assists: string; plusMinus: string; kd: string; adr: string; hs: string; winRate: string;
   kast: string; rating: string; accuracy: string; history: string; membershipHistory: string; present: string;
   win: string; draw: string; loss: string;
 };
 const copy: Record<Locale, Copy> = {
-  ru: { title: 'Ростер', eyebrow: 'MAD / УЧАСТНИКИ', mock: 'Синтетическая демонстрация', list: 'Активные участники', loading: 'Загружаем ростер…', empty: 'Ростер пуст', emptyBody: 'Подтверждённые активные участники пока не отображаются.', error: 'Не удалось подтвердить ростер', retry: 'Обновить ростер', restricted: 'Ростер недоступен', unknown: 'Нет данных', role: 'Ростер участников', open: 'Открыть профиль', back: 'Вернуться к ростеру', period: 'Период статистики', all: 'Всё время', month: 'Текущий месяц · Europe/Kyiv', year: 'Текущий год · Europe/Kyiv', profileUnavailable: 'Профиль недоступен', profileError: 'Не удалось загрузить профиль', noData: 'Нет данных', incomplete: 'неполные', matches: 'Матчи', wins: 'Победы', draws: 'Ничьи', losses: 'Поражения', kills: 'Убийства', deaths: 'Смерти', assists: 'Помощь', plusMinus: '+/-', kd: 'K/D', adr: 'ADR', hs: 'HS%', winRate: 'WIN%', kast: 'KAST', rating: 'Rating', accuracy: 'S.ACC', history: 'История матчей', membershipHistory: 'Периоды членства', present: 'по настоящее время', win: 'Победа', draw: 'Ничья', loss: 'Поражение' },
-  uk: { title: 'Ростер', eyebrow: 'MAD / УЧАСНИКИ', mock: 'Синтетична демонстрація', list: 'Активні учасники', loading: 'Завантажуємо ростер…', empty: 'Ростер порожній', emptyBody: 'Підтверджені активні учасники поки не відображаються.', error: 'Не вдалося підтвердити ростер', retry: 'Оновити ростер', restricted: 'Ростер недоступний', unknown: 'Немає даних', role: 'Ростер учасників', open: 'Відкрити профіль', back: 'Повернутися до ростеру', period: 'Період статистики', all: 'Увесь час', month: 'Поточний місяць · Europe/Kyiv', year: 'Поточний рік · Europe/Kyiv', profileUnavailable: 'Профіль недоступний', profileError: 'Не вдалося завантажити профіль', noData: 'Немає даних', incomplete: 'неповні', matches: 'Матчі', wins: 'Перемоги', draws: 'Нічиї', losses: 'Поразки', kills: 'Убивства', deaths: 'Смерті', assists: 'Асисти', plusMinus: '+/-', kd: 'K/D', adr: 'ADR', hs: 'HS%', winRate: 'WIN%', kast: 'KAST', rating: 'Rating', accuracy: 'S.ACC', history: 'Історія матчів', membershipHistory: 'Періоди членства', present: 'до сьогодні', win: 'Перемога', draw: 'Нічия', loss: 'Поразка' },
-  en: { title: 'Roster', eyebrow: 'MAD / MEMBERS', mock: 'Synthetic demo', list: 'Active members', loading: 'Loading roster…', empty: 'Roster is empty', emptyBody: 'No confirmed active members are available.', error: 'Could not verify roster', retry: 'Refresh roster', restricted: 'Roster unavailable', unknown: 'No data', role: 'Member roster', open: 'Open profile', back: 'Return to roster', period: 'Statistics period', all: 'All time', month: 'Current month · Europe/Kyiv', year: 'Current year · Europe/Kyiv', profileUnavailable: 'Profile unavailable', profileError: 'Could not load profile', noData: 'No data', incomplete: 'incomplete', matches: 'Matches', wins: 'Wins', draws: 'Draws', losses: 'Losses', kills: 'Kills', deaths: 'Deaths', assists: 'Assists', plusMinus: '+/-', kd: 'K/D', adr: 'ADR', hs: 'HS%', winRate: 'WIN%', kast: 'KAST', rating: 'Rating', accuracy: 'S.ACC', history: 'Match history', membershipHistory: 'Membership periods', present: 'current', win: 'Win', draw: 'Draw', loss: 'Loss' },
+  ru: { title: 'Ростер', eyebrow: 'MAD / УЧАСТНИКИ', mock: 'Синтетическая демонстрация', list: 'Активные участники', loading: 'Загружаем ростер…', empty: 'Ростер пуст', emptyBody: 'Подтверждённые активные участники пока не отображаются.', error: 'Не удалось подтвердить ростер', retry: 'Обновить ростер', restricted: 'Ростер недоступен', unknown: 'Нет данных', role: 'Ростер участников', open: 'Открыть профиль', back: 'Вернуться к ростеру', period: 'Период статистики', all: 'Всё время', month: 'Текущий месяц · Europe/Kyiv', year: 'Текущий год · Europe/Kyiv', custom: 'Выбрать даты', from: 'С даты', to: 'По дату (не включая)', profileUnavailable: 'Профиль недоступен', profileError: 'Не удалось загрузить профиль', noData: 'Нет данных', incomplete: 'неполные', matches: 'Матчи', wins: 'Победы', draws: 'Ничьи', losses: 'Поражения', kills: 'Убийства', deaths: 'Смерти', assists: 'Помощь', plusMinus: '+/-', kd: 'K/D', adr: 'ADR', hs: 'HS%', winRate: 'WIN%', kast: 'KAST', rating: 'Rating', accuracy: 'S.ACC', history: 'История матчей', membershipHistory: 'Периоды членства', present: 'по настоящее время', win: 'Победа', draw: 'Ничья', loss: 'Поражение' },
+  uk: { title: 'Ростер', eyebrow: 'MAD / УЧАСНИКИ', mock: 'Синтетична демонстрація', list: 'Активні учасники', loading: 'Завантажуємо ростер…', empty: 'Ростер порожній', emptyBody: 'Підтверджені активні учасники поки не відображаються.', error: 'Не вдалося підтвердити ростер', retry: 'Оновити ростер', restricted: 'Ростер недоступний', unknown: 'Немає даних', role: 'Ростер учасників', open: 'Відкрити профіль', back: 'Повернутися до ростеру', period: 'Період статистики', all: 'Увесь час', month: 'Поточний місяць · Europe/Kyiv', year: 'Поточний рік · Europe/Kyiv', custom: 'Обрати дати', from: 'Від дати', to: 'До дати (не включно)', profileUnavailable: 'Профіль недоступний', profileError: 'Не вдалося завантажити профіль', noData: 'Немає даних', incomplete: 'неповні', matches: 'Матчі', wins: 'Перемоги', draws: 'Нічиї', losses: 'Поразки', kills: 'Убивства', deaths: 'Смерті', assists: 'Асисти', plusMinus: '+/-', kd: 'K/D', adr: 'ADR', hs: 'HS%', winRate: 'WIN%', kast: 'KAST', rating: 'Rating', accuracy: 'S.ACC', history: 'Історія матчів', membershipHistory: 'Періоди членства', present: 'до сьогодні', win: 'Перемога', draw: 'Нічия', loss: 'Поразка' },
+  en: { title: 'Roster', eyebrow: 'MAD / MEMBERS', mock: 'Synthetic demo', list: 'Active members', loading: 'Loading roster…', empty: 'Roster is empty', emptyBody: 'No confirmed active members are available.', error: 'Could not verify roster', retry: 'Refresh roster', restricted: 'Roster unavailable', unknown: 'No data', role: 'Member roster', open: 'Open profile', back: 'Return to roster', period: 'Statistics period', all: 'All time', month: 'Current month · Europe/Kyiv', year: 'Current year · Europe/Kyiv', custom: 'Choose dates', from: 'From date', to: 'To date (exclusive)', profileUnavailable: 'Profile unavailable', profileError: 'Could not load profile', noData: 'No data', incomplete: 'incomplete', matches: 'Matches', wins: 'Wins', draws: 'Draws', losses: 'Losses', kills: 'Kills', deaths: 'Deaths', assists: 'Assists', plusMinus: '+/-', kd: 'K/D', adr: 'ADR', hs: 'HS%', winRate: 'WIN%', kast: 'KAST', rating: 'Rating', accuracy: 'S.ACC', history: 'Match history', membershipHistory: 'Membership periods', present: 'current', win: 'Win', draw: 'Draw', loss: 'Loss' },
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> { return !!value && typeof value === 'object' && !Array.isArray(value); }
@@ -44,6 +44,8 @@ export function RosterView({ locale }: { locale: Locale }) {
   const [profile, setProfile] = useState<RosterProfileResponseDto | null>(null);
   const [profileState, setProfileState] = useState<'idle' | 'loading' | 'ready' | 'error' | 'restricted'>('idle');
   const [period, setPeriod] = useState<Period>('all');
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
   const listSequence = useRef(0);
   const listAbort = useRef<AbortController | null>(null);
   const profileSequence = useRef(0);
@@ -71,14 +73,17 @@ export function RosterView({ locale }: { locale: Locale }) {
     }
   };
 
-  const loadProfile = async (member: RosterMemberDto, index: number, nextPeriod: Period) => {
+  const loadProfile = async (member: RosterMemberDto, index: number, nextPeriod: Period, nextFrom = from, nextTo = to) => {
     if (!member.profileRef) return;
     const sequence = ++profileSequence.current;
     profileAbort.current?.abort();
     const controller = new AbortController(); profileAbort.current = controller;
-    setSelected({ member, index }); setProfile(null); setProfileState('loading'); setPeriod(nextPeriod);
+    setSelected({ member, index }); setProfile(null); setPeriod(nextPeriod); setFrom(nextFrom); setTo(nextTo);
+    if (nextPeriod === 'custom' && (!nextFrom || !nextTo)) { setProfileState('idle'); return; }
+    setProfileState('loading');
     try {
       const query = new URLSearchParams({ period: nextPeriod });
+      if (nextPeriod === 'custom') { query.set('from', nextFrom); query.set('to', nextTo); }
       const response = await fetch(`/api/roster/profiles/${encodeURIComponent(member.profileRef)}?${query}`, { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal: controller.signal });
       if (sequence !== profileSequence.current || controller.signal.aborted) return;
       const body: unknown = await response.json();
@@ -119,9 +124,9 @@ export function RosterView({ locale }: { locale: Locale }) {
     </section>}
     {selected && <section className="matches-panel roster-member-profile" aria-labelledby="roster-profile-heading" aria-busy={profileState === 'loading'}>
       <div className="panel-head"><div><h2 id="roster-profile-heading">{profile?.nickname ?? selected.member.nickname ?? text.unknown}</h2><span className="panel-note">{profile?.role ?? selected.member.role ?? ''}</span></div><button className="button quiet" type="button" onClick={backToRoster}>{text.back}</button></div>
-      <div className="profile-period-controls"><label htmlFor="roster-period">{text.period}</label><select id="roster-period" value={period} onChange={event => void loadProfile(selected.member, selected.index, event.target.value as Period)}><option value="all">{text.all}</option><option value="current-month">{text.month}</option><option value="current-year">{text.year}</option></select></div>
+      <div className="profile-period-controls"><label htmlFor="roster-period">{text.period}</label><select id="roster-period" value={period} onChange={event => void loadProfile(selected.member, selected.index, event.target.value as Period, from, to)}><option value="all">{text.all}</option><option value="current-month">{text.month}</option><option value="current-year">{text.year}</option><option value="custom">{text.custom}</option></select>{period === 'custom' && <><label htmlFor="roster-from">{text.from}</label><input id="roster-from" type="date" value={from} onChange={event => void loadProfile(selected.member, selected.index, 'custom', event.target.value, to)} /><label htmlFor="roster-to">{text.to}</label><input id="roster-to" type="date" value={to} onChange={event => void loadProfile(selected.member, selected.index, 'custom', from, event.target.value)} /></>}</div>
       {profileState === 'loading' && <p role="status">{text.loading}</p>}
-      {profileState === 'error' && <div className="state-inline" role="alert"><span>{text.profileError}</span><button className="button quiet" onClick={() => void loadProfile(selected.member, selected.index, period)}>{text.retry}</button></div>}
+      {profileState === 'error' && <div className="state-inline" role="alert"><span>{text.profileError}</span><button className="button quiet" onClick={() => void loadProfile(selected.member, selected.index, period, from, to)}>{text.retry}</button></div>}
       {profileState === 'restricted' && <div className="state-inline" role="status"><span>{text.profileUnavailable}</span></div>}
       {profileState === 'ready' && profile && <MatchProfileDisplay profile={profile as MatchProfileResponseDto} locale={locale} labels={{ noData: text.noData, incomplete: text.incomplete, matches: text.matches, wins: text.wins, draws: text.draws, losses: text.losses, kills: text.kills, deaths: text.deaths, assists: text.assists, plusMinus: text.plusMinus, kd: text.kd, adr: text.adr, hs: text.hs, winRate: text.winRate, kast: text.kast, rating: text.rating, accuracy: text.accuracy, history: text.history, membershipHistory: text.membershipHistory, present: text.present, win: text.win, draw: text.draw, loss: text.loss }} />}
     </section>}
