@@ -31,12 +31,26 @@ async function readRequest(request, port) {
   });
 }
 
-export async function startConnectedMatchesDemo({ port = 4173, fixture = createSyntheticMatchesHttpHarness({ scenario: 'archive' }) } = {}) {
+export async function startConnectedMatchesDemo({
+  port = 4173,
+  fixture,
+  fixtureFactory,
+  fixtureOptions = { scenario: 'archive' },
+} = {}) {
+  if (fixture !== undefined && fixtureFactory !== undefined) {
+    throw new TypeError('Pass either fixture or fixtureFactory, not both');
+  }
+  const activeFixture = fixture ?? (fixtureFactory
+    ? await fixtureFactory(fixtureOptions)
+    : createSyntheticMatchesHttpHarness(fixtureOptions));
+  if (!activeFixture || typeof activeFixture.fetch !== 'function' || typeof activeFixture.close !== 'function') {
+    throw new TypeError('The demo fixture must provide fetch(request) and close()');
+  }
   const server = http.createServer(async (incoming, outgoing) => {
     try {
       const url = new URL(incoming.url ?? '/', 'http://127.0.0.1');
       if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
-        await writeWebResponse(await fixture.fetch(await readRequest(incoming, port)), outgoing);
+        await writeWebResponse(await activeFixture.fetch(await readRequest(incoming, port)), outgoing);
         return;
       }
       const requested = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname);
@@ -56,9 +70,9 @@ export async function startConnectedMatchesDemo({ port = 4173, fixture = createS
   const address = server.address();
   return {
     url: `http://127.0.0.1:${address.port}`,
-    fixture,
+    fixture: activeFixture,
     async close() {
-      await fixture.close();
+      await activeFixture.close();
       if (server.listening) await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     },
   };
