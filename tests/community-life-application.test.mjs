@@ -1,0 +1,123 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { composeCommunityLifeReadApplication } from '../modules/community/src/community-life-application.ts';
+import { composeSyntheticCommunityLifeReadApplication } from '../modules/community/src/community-life-synthetic-content.ts';
+
+const txt = (ru, uk, en) => ({ ru, uk, en });
+const syntheticSnapshot = () => ({
+  chronicle: [{ key: 'synthetic-chronicle-1', date: '2026-12-03', event: txt('Событие', 'Подія', 'Event'), description: txt('Описание', 'Опис', 'Description'), extraPrivateField: 'must not be projected' }],
+  calendar: [{ key: 'synthetic-calendar-1', date: '2026-12-12', title: txt('Игра', 'Гра', 'Game'), description: txt('Демо', 'Демо', 'Demo'), time: { status: 'unknown' } }],
+  assembly: [{ key: 'synthetic-assembly-1', title: txt('Тема', 'Тема', 'Topic'), summary: txt('Кратко', 'Коротко', 'Summary'), discussion: [txt('Реплика', 'Відповідь', 'Reply')], voteCount: 999 }],
+  lobby: { status: 'unavailable' },
+});
+const grants = {
+  chronicle: ['date', 'event', 'description'],
+  calendar: ['date', 'title', 'description', 'time'],
+  assembly: ['title', 'summary', 'discussion'],
+};
+function compose({ snapshot = syntheticSnapshot(), grant = grants, onAuthorize, onRead } = {}) {
+  let revision = 'snapshot-1';
+  const app = composeCommunityLifeReadApplication({
+    access: { async authorize(context, area) { return onAuthorize ? onAuthorize(context, area) : { allowed: Boolean(grant[area]), accessRevision: 'access-1', fields: grant[area] ?? [] }; } },
+    content: { async readSnapshot(areas) { onRead?.(areas); return { revision, value: snapshot }; } },
+  });
+  return { app, setRevision(value) { revision = value; } };
+}
+const context = { principalId: 'synthetic-test-principal', sessionId: 'synthetic-test-session' };
+
+test('Community Life composition projects approved synthetic fields and preserves unknown calendar time', async () => {
+  const { app } = compose();
+  const result = await app.home(context);
+  assert.equal(result.cachePolicy, 'private-no-store');
+  assert.equal(result.chronicle.status, 'ready');
+  assert.deepEqual(result.chronicle.items[0], {
+    key: 'synthetic-chronicle-1', date: '2026-12-03', event: txt('Событие', 'Подія', 'Event'), description: txt('Описание', 'Опис', 'Description'),
+  });
+  assert.equal(result.calendar.status, 'ready');
+  assert.deepEqual(result.calendar.items[0].time, { status: 'unknown' });
+  assert.equal(result.assembly.status, 'ready');
+  assert.equal('voteCount' in result.assembly.items[0], false);
+  assert.deepEqual(result.lobby, { status: 'unavailable' });
+});
+
+test('local synthetic composition supplies Chronicle, Calendar and read-only Assembly fixtures', async () => {
+  const app = composeSyntheticCommunityLifeReadApplication({
+    async authorize(_context, area) { return { allowed: true, accessRevision: 'synthetic-grant-v1', fields: grants[area] ?? [] }; },
+  });
+  const result = await app.home(context);
+  assert.equal(result.chronicle.status, 'ready');
+  assert.equal(result.calendar.status, 'ready');
+  assert.equal(result.assembly.status, 'ready');
+  assert.equal(result.lobby.status, 'unavailable');
+  assert.equal(result.chronicle.items.every(item => item.key.startsWith('synthetic-')), true);
+  assert.equal(result.assembly.items.every(item => !('vote' in item) && !('ballot' in item)), true);
+});
+
+test('missing grants stay restricted while independent approved projections remain available', async () => {
+  let requested;
+  const { app } = compose({ grant: { chronicle: grants.chronicle, calendar: [], assembly: grants.assembly }, onRead(areas) { requested = areas; } });
+  const result = await app.home(context);
+  assert.equal(result.chronicle.status, 'ready');
+  assert.equal(result.calendar.status, 'restricted');
+  assert.equal(result.assembly.status, 'ready');
+  assert.equal(result.lobby.status, 'unavailable');
+  assert.deepEqual(requested, ['chronicle', 'assembly']);
+});
+
+test('content port is not called if no area has an explicit approved field grant', async () => {
+  let reads = 0;
+  const { app } = compose({ grant: {}, onRead() { reads += 1; } });
+  const result = await app.home(context);
+  assert.equal(reads, 0);
+  assert.equal(result.chronicle.status, 'restricted');
+  assert.equal(result.calendar.status, 'restricted');
+  assert.equal(result.assembly.status, 'restricted');
+});
+
+test('access revocation after the content read fails closed for the entire projection', async () => {
+  const calls = new Map();
+  const { app } = compose({ onAuthorize(_context, area) {
+    const count = (calls.get(area) ?? 0) + 1; calls.set(area, count);
+    return count === 1
+      ? { allowed: true, accessRevision: 'access-1', fields: grants[area] }
+      : { allowed: false, accessRevision: 'access-2' };
+  } });
+  const result = await app.home(context);
+  assert.equal(result.chronicle.status, 'restricted');
+  assert.equal(result.calendar.status, 'restricted');
+  assert.equal(result.assembly.status, 'restricted');
+  assert.equal(result.cachePolicy, 'private-no-store');
+});
+
+test('changed access revision and changed source snapshot fail closed', async () => {
+  let calls = 0;
+  const revisionApp = compose({ onAuthorize(_context, area) {
+    calls += 1;
+    return { allowed: true, accessRevision: calls <= 3 ? 'access-1' : 'access-2', fields: grants[area] };
+  } }).app;
+  const revisionResult = await revisionApp.home(context);
+  assert.equal(revisionResult.chronicle.status, 'restricted');
+
+  let reads = 0;
+  // A content port that changes its revision between the read and final check.
+  const { CommunityLifeReadApplication } = await import('../modules/community/src/community-life-application.ts');
+  const changing = new CommunityLifeReadApplication(
+    { async authorize(_context, area) { return { allowed: true, accessRevision: 'access-1', fields: grants[area] }; } },
+    { async readSnapshot() { reads += 1; return { revision: reads === 1 ? 'source-1' : 'source-2', value: syntheticSnapshot() }; } },
+  );
+  const sourceResult = await changing.home(context);
+  assert.equal(sourceResult.chronicle.status, 'restricted');
+});
+
+test('repository errors become safe error states without exposing implementation detail', async () => {
+  const { CommunityLifeReadApplication } = await import('../modules/community/src/community-life-application.ts');
+  const app = new CommunityLifeReadApplication(
+    { async authorize(_context, area) { return { allowed: true, accessRevision: 'access-1', fields: grants[area] }; } },
+    { async readSnapshot() { throw new Error('private storage detail'); } },
+  );
+  const result = await app.home(context);
+  assert.equal(result.chronicle.status, 'error');
+  assert.equal(result.calendar.status, 'error');
+  assert.equal(result.assembly.status, 'error');
+  assert.equal(JSON.stringify(result).includes('private storage detail'), false);
+});
