@@ -5,6 +5,7 @@ import { InfoCell, InfoGrid } from "./info-cell";
 import { MatchComposition, MatchParticipantTable, MatchProfileDisplay } from "./roster-profile";
 import { formatMatchDate } from "./match-date";
 import { RosterView } from "./roster-view";
+import { HomeView, RadioControl } from "./home";
 import "./style.css";
 
 type Locale = "ru" | "uk" | "en";
@@ -132,9 +133,15 @@ function Icon({ name }: { name: string }) {
   return <svg aria-hidden="true" className="mad-icon" viewBox="0 0 24 24"><path d={paths[name] ?? paths.matches} /></svg>;
 }
 
+function UnavailableSection({ locale, section }: { locale: Locale; section: "achievements" | "history" | "calendar" | "assembly" }) {
+  const labels = { ru: ["Этот раздел ещё недоступен", "Источник данных не подключён в этой сборке."], uk: ["Цей розділ ще недоступний", "Джерело даних не підключено в цій збірці."], en: ["This section is not available yet", "A data source is not connected in this build."] } as const;
+  const [title, body] = labels[locale];
+  return <section className="matches-panel" aria-labelledby={`unavailable-${section}`}><div className="panel-head"><h1 id={`unavailable-${section}`}>{title}</h1></div><div className="home-panel-body"><p className="home-muted">{body}</p></div></section>;
+}
+
 function App() {
   const [locale, setLocale] = useState<Locale>("ru");
-  const [section, setSection] = useState<"matches" | "roster">(() => window.location.hash === "#roster" ? "roster" : "matches");
+  const [section, setSection] = useState<"home" | "matches" | "roster" | "achievements" | "history" | "calendar" | "assembly">(() => window.location.hash === "#matches" ? "matches" : window.location.hash === "#roster" ? "roster" : window.location.hash === "#achievements" ? "achievements" : window.location.hash === "#history" ? "history" : window.location.hash === "#calendar" ? "calendar" : window.location.hash === "#assembly" ? "assembly" : "home");
   const [status, setStatus] = useState<ListStatus>("loading");
   const [items, setItems] = useState<MatchListItem[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -156,7 +163,7 @@ function App() {
   const projectionContext = useRef<string | null>(null);
   useEffect(() => { document.documentElement.lang = locale; }, [locale]);
   useEffect(() => {
-    const syncSection = () => setSection(window.location.hash === "#roster" ? "roster" : "matches");
+    const syncSection = () => setSection(window.location.hash === "#matches" ? "matches" : window.location.hash === "#roster" ? "roster" : window.location.hash === "#achievements" ? "achievements" : window.location.hash === "#history" ? "history" : window.location.hash === "#calendar" ? "calendar" : window.location.hash === "#assembly" ? "assembly" : "home");
     window.addEventListener("hashchange", syncSection);
     return () => window.removeEventListener("hashchange", syncSection);
   }, []);
@@ -359,12 +366,12 @@ function App() {
     return cells;
   };
 
-  const sectionLabel = text(section === "roster" ? "roster" : "cs2");
+  const sectionLabel = text(section === "matches" ? "cs2" : section);
   return <div className="app-shell">
-    <header className={`topbar ${mobileNavOpen ? "mobile-nav-open" : ""}`}><a className="brand" href="#matches" aria-label="M.A.D. — Democracy and Humiliation"><img className="brand-logo" src="/assets/mad-original-logo.png" alt="" /></a><button ref={mobileNavToggleRef} type="button" className="mobile-nav-toggle button" aria-expanded={mobileNavOpen} aria-controls="main-nav-list" aria-label={`${locale === "en" ? "Current section" : locale === "uk" ? "Поточний розділ" : "Текущий раздел"}: ${sectionLabel}. ${locale === "en" ? "Open sections" : locale === "uk" ? "Відкрити розділи" : "Разделы"}`} onClick={() => setMobileNavOpen(open => !open)}><span>{sectionLabel}</span><span className="mobile-menu-label">{locale === "en" ? "Sections" : locale === "uk" ? "Розділи" : "Разделы"}</span></button><nav id="main-nav-list" className="main-nav" aria-label={locale === "en" ? "Main navigation" : locale === "uk" ? "Основна навігація" : "Основная навигация"}>{([ ["home", "home"], ["roster", "roster"], ["cs2", "cs2"], ["achievements", "trophy"], ["history", "history"], ["calendar", "calendar"], ["assembly", "assembly"]] as const).map(([key, icon]) => { const selected = key === "roster" ? section === "roster" : key === "cs2" && section === "matches"; return <a key={key} className={`nav-button ${selected ? "is-selected" : ""}`} href={key === "roster" ? "#roster" : "#matches"} aria-current={selected ? "page" : undefined} onClick={() => setMobileNavOpen(false)}><Icon name={icon} /><span>{text(key)}</span></a>; })}</nav><div className="locale-switch" aria-label="Language">{(["ru", "uk", "en"] as Locale[]).map(lang => <button className={`locale-button ${locale === lang ? "is-selected" : ""}`} key={lang} onClick={() => setLocale(lang)} aria-pressed={locale === lang}>{lang.toUpperCase()}</button>)}</div></header>
+    <header className={`topbar ${mobileNavOpen ? "mobile-nav-open" : ""}`}><a className="brand" href="#home" aria-label="M.A.D. — Democracy and Humiliation"><img className="brand-logo" src="/assets/mad-original-logo.png" alt="" /></a><button ref={mobileNavToggleRef} type="button" className="mobile-nav-toggle button" aria-expanded={mobileNavOpen} aria-controls="main-nav-list" aria-label={`${locale === "en" ? "Current section" : locale === "uk" ? "Поточний розділ" : "Текущий раздел"}: ${sectionLabel}. ${locale === "en" ? "Open sections" : locale === "uk" ? "Відкрити розділи" : "Разделы"}`} onClick={() => setMobileNavOpen(open => !open)}><span>{sectionLabel}</span><span className="mobile-menu-label">{locale === "en" ? "Sections" : locale === "uk" ? "Розділи" : "Разделы"}</span></button><nav id="main-nav-list" className="main-nav" aria-label={locale === "en" ? "Main navigation" : locale === "uk" ? "Основна навігація" : "Основная навігація"}>{([ ["home", "home"], ["roster", "roster"], ["cs2", "cs2"], ["achievements", "trophy"], ["history", "history"], ["calendar", "calendar"], ["assembly", "assembly"]] as const).map(([key, icon]) => { const selected = key === section || key === "cs2" && section === "matches"; return <a key={key} className={`nav-button ${selected ? "is-selected" : ""}`} href={`#${key === "cs2" ? "matches" : key}`} aria-current={selected ? "page" : undefined} onClick={() => setMobileNavOpen(false)}><Icon name={icon} /><span>{text(key)}</span></a>; })}</nav><div className="locale-switch" aria-label="Language">{(["ru", "uk", "en"] as Locale[]).map(lang => <button className={`locale-button ${locale === lang ? "is-selected" : ""}`} key={lang} onClick={() => setLocale(lang)} aria-pressed={locale === lang}>{lang.toUpperCase()}</button>)}</div><RadioControl locale={locale} /></header>
     <div className="workspace">
       <main className="content" id={section}>
-        {section === "roster" ? <RosterView locale={locale} /> : <>
+        {section === "home" ? <HomeView locale={locale} /> : section === "roster" ? <RosterView locale={locale} /> : section !== "matches" ? <UnavailableSection locale={locale} section={section} /> : <>
         <div className="cs2-section"><div className="cs2-pill"><Icon name="cs2" />{text("cs2")}</div><nav className="section-tabs" aria-label={locale === "en" ? "CS2 sections" : locale === "uk" ? "Розділи CS2" : "Разделы CS2"}><a href="#matches" className="section-tab is-selected" aria-current="page">{locale === "en" ? "Matches" : locale === "uk" ? "Матчі" : "Матчи"}</a></nav></div>
         <div className="page-heading"><div><h1>{text("title")}</h1></div><div className="heading-meta"><span className="demo-badge"><span className="demo-dot" />{text("mock")}</span><span className="match-count">{t.pageCount(items.length)}</span></div></div>
         <section className="matches-panel" aria-labelledby="list-heading"><div className="panel-head"><div><h2 id="list-heading">{text("all")}</h2><span className="panel-note">{text("line")}</span></div><span className="panel-counter">{String(items.length).padStart(2, "0")}</span></div>
