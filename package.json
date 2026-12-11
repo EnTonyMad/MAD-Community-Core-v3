@@ -15,6 +15,7 @@
     "dev": "wrangler dev apps/api/src/index.ts",
     "build:web": "vite build --config apps/web/vite.config.ts",
     "build:mindmap": "node tools/build-markmap.mjs",
+    "preview:local": "npm run build:web && wrangler dev --config wrangler.preview.toml --local --ip 0.0.0.0 --port 3000",
     "demo:matches": "npm run build:web && node tools/demo-connected-matches.mjs"
   },
   "dependencies": {
