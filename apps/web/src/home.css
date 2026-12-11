@@ -4,6 +4,7 @@
 .home-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 6fr) minmax(0, 3fr); gap: var(--gap); align-items: start; }
 .home-column { min-width: 0; display: grid; gap: var(--gap); }
 .home-panel { min-width: 0; }
+.home-column .archive-summary { margin: 0; }
 .home-panel .panel-head { gap: 8px; }
 .home-text-link { color: #efad80; font-size: 12px; white-space: normal; text-align: right; }
 .home-text-link:hover { text-decoration: underline; }

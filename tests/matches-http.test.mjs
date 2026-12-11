@@ -1,8 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createSyntheticMatchesHttpHarness, requestHttp } from './support/matches-http-harness.mjs';
+import { createUnifiedImportHttpFixture } from './support/persistence/unified-import-http-fixture.mjs';
 import { assertMatchesOpenApiResponse } from './support/openapi-response-assert.mjs';
 import { RosterReadApplication } from '../modules/community/src/roster-application.ts';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const assertNoStore = response => {
   assert.match(response.headers['cache-control'], /private/);
@@ -97,6 +101,97 @@ test('localhost list and opaque card link return only the authorized projection 
     assertMatchesOpenApiResponse('/api/matches/{matchRef}', 'GET', rawId.status, rawId.body);
     assertNoStore(rawId);
   } finally { await fixture.close(); }
+});
+
+test('archive summary uses unique current canonical snapshot, existing Access, and confirmed eligible outcomes only', async () => {
+  const fixture = createSyntheticMatchesHttpHarness({ scenario: 'archive' });
+  const baseUrl = await fixture.start();
+  try {
+    const summary = await requestHttp(baseUrl, '/api/matches/summary', { headers: { 'x-role': 'President', 'x-principal-id': 'forged' } });
+    assert.equal(summary.status, 200);
+    assertNoStore(summary);
+    assertMatchesOpenApiResponse('/api/matches/summary', 'GET', summary.status, summary.body);
+    assert.deepEqual(summary.body, { eligibleMatches: 2, confirmedOutcomes: { wins: 1, draws: 1, losses: 0 }, coverage: 'unknown' });
+    for (const secret of ['canonical-match-private', 'person-private', 'team-private', 'evidence-private', 'source-private', 'diagnostic', 'revision']) {
+      assert.equal(summary.raw.includes(secret), false, `summary leaked ${secret}`);
+    }
+
+    // The match-list grant remains valid, but one record is hidden by the per-card Access decision.
+    fixture.setMatchVisible('canonical-match-private-a', false);
+    const visibleOnly = await requestHttp(baseUrl, '/api/matches/summary');
+    assert.equal(visibleOnly.status, 200);
+    assert.deepEqual(visibleOnly.body, { eligibleMatches: 1, confirmedOutcomes: { wins: 0, draws: 1, losses: 0 }, coverage: 'unknown' });
+
+    fixture.setGrant({ fields: ['result', 'completeness'] });
+    const missingStatisticsGrant = await requestHttp(baseUrl, '/api/matches/summary');
+    assert.equal(missingStatisticsGrant.status, 403);
+    assert.deepEqual(missingStatisticsGrant.body, { error: 'restricted' });
+    assertNoStore(missingStatisticsGrant);
+    const query = await requestHttp(baseUrl, '/api/matches/summary?scope=all');
+    assert.equal(query.status, 400);
+    assert.deepEqual(query.body, { error: 'invalid_query' });
+    assertNoStore(query);
+    const mutation = await requestHttp(baseUrl, '/api/matches/summary', { method: 'POST', body: '{}' });
+    assert.equal(mutation.status, 405);
+    assert.deepEqual(mutation.body, { error: 'method_not_allowed' });
+    assertNoStore(mutation);
+  } finally { await fixture.close(); }
+});
+
+test('archive summary rechecks access after reading the canonical snapshot and fails closed on revoke', async () => {
+  const fixture = createSyntheticMatchesHttpHarness({ scenario: 'archive' });
+  const baseUrl = await fixture.start();
+  try {
+    fixture.revokeAfterRead('summary');
+    const response = await requestHttp(baseUrl, '/api/matches/summary');
+    assert.equal(response.status, 403);
+    assert.deepEqual(response.body, { error: 'restricted' });
+    assertNoStore(response);
+  } finally { await fixture.close(); }
+});
+
+test('archive summary is identical after synthetic SQLite restart and follows replay, correction, conflict and unknown imports', async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'mad-archive-summary-'));
+  const sqlitePath = join(folder, 'synthetic.sqlite');
+  const readSummary = async fixture => {
+    const baseUrl = await fixture.start();
+    try {
+      const summary = await requestHttp(baseUrl, '/api/matches/summary');
+      assert.equal(summary.status, 200);
+      assertNoStore(summary);
+      assertMatchesOpenApiResponse('/api/matches/summary', 'GET', summary.status, summary.body);
+      const archive = await requestHttp(baseUrl, '/api/matches?limit=10');
+      assert.equal(archive.status, 200);
+      assertNoStore(archive);
+      const match = archive.body.items[0];
+      const profileRef = match?.participants?.find(participant => participant.profileRef)?.profileRef;
+      assert.equal(typeof profileRef, 'string');
+      const profile = await requestHttp(baseUrl, `/api/matches/profiles/${encodeURIComponent(profileRef)}`);
+      assert.equal(profile.status, 200);
+      assertNoStore(profile);
+      return {
+        summary: summary.body,
+        archive: archive.body.items.map(item => ({ result: item.result, completeness: item.completeness, map: item.map })),
+        profile: { history: profile.body.history, statistics: profile.body.statistics },
+      };
+    } finally { await fixture.close(); }
+  };
+  try {
+    for (const importCase of ['replay', 'correction', 'conflict']) {
+      const freshPath = join(folder, `${importCase}.sqlite`);
+      const firstFixture = await createUnifiedImportHttpFixture({ importCase, sqlitePath: freshPath });
+      const beforeRestart = await readSummary(firstFixture);
+      assert.deepEqual(beforeRestart.summary, { eligibleMatches: 1, confirmedOutcomes: { wins: 1, draws: 0, losses: 0 }, coverage: 'unknown' }, importCase);
+      const reopenedFixture = await createUnifiedImportHttpFixture({ importCase, sqlitePath: freshPath });
+      assert.deepEqual(await readSummary(reopenedFixture), beforeRestart, `${importCase} summary survives reopen`);
+    }
+    const unknownFixture = await createUnifiedImportHttpFixture({ importCase: 'unknown', sqlitePath });
+    const unknown = await readSummary(unknownFixture);
+    assert.deepEqual(unknown.summary, { eligibleMatches: 0, confirmedOutcomes: { wins: 0, draws: 0, losses: 0 }, coverage: 'unknown' });
+    assert.equal(unknown.archive[0]?.result, 'unknown');
+    assert.equal(unknown.profile.statistics.matches, 0);
+    assert.deepEqual(unknown.profile.statistics.winPercent, { status: 'unknown' });
+  } finally { await rm(folder, { recursive: true, force: true }); }
 });
 
 test('synthetic Access → roster → audit composition commits internally and changes the ordinary protected roster read', async () => {

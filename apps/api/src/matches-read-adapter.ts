@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import type { MatchReadApplication, MatchReadContext, MatchListCursor, MatchReadProjection, MatchProfileProjection, OpaqueMatchReference, OpaqueProfileReference } from '../../../modules/matches/src/application.ts';
-import type { MatchCardResponseDto, MatchListItemDto, MatchListResponseDto, MatchProfileResponseDto, MatchProjectionDto, MatchReadErrorDto } from '../../../packages/contracts/src/index.ts';
+import type { MatchArchiveSummaryDto, MatchCardResponseDto, MatchListItemDto, MatchListResponseDto, MatchProfileResponseDto, MatchProjectionDto, MatchReadErrorDto } from '../../../packages/contracts/src/index.ts';
 
 /** Supplied only by a trusted server composition boundary; this adapter reads no client identity headers. */
 export type TrustedMatchPrincipalResolver = (request: Request) => Promise<MatchReadContext | null>;
@@ -145,6 +145,17 @@ export function createMatchReadHttpAdapter(
     return errorResponse('internal_error', 500);
   });
 
+  router.get('/matches/summary', async context => {
+    if ([...new URL(context.req.url).searchParams.keys()].length > 0) return errorResponse('invalid_query', 400);
+    let principal: MatchReadContext | null;
+    try { principal = await resolveTrustedPrincipal(context.req.raw); } catch { principal = null; }
+    if (!principal) return errorResponse('restricted', 403);
+    const result = await reads.archiveSummary(principal);
+    if (result.status !== 'ok') return errorResponse(result.status === 'restricted' ? 'restricted' : 'internal_error', result.status === 'restricted' ? 403 : 500);
+    const body: MatchArchiveSummaryDto = result.value;
+    return json(body, 200);
+  });
+
   router.get('/matches/profiles/:profileRef', async context => {
     const url = new URL(context.req.url);
     const allowed = new Set(['period', 'from', 'to']);
@@ -187,6 +198,7 @@ export function createMatchReadHttpAdapter(
   });
 
   router.all('/matches', () => errorResponse('method_not_allowed', 405, { allow: 'GET' }));
+  router.all('/matches/summary', () => errorResponse('method_not_allowed', 405, { allow: 'GET' }));
   router.all('/matches/profiles/:profileRef', () => errorResponse('method_not_allowed', 405, { allow: 'GET' }));
   router.all('/matches/:matchRef', () => errorResponse('method_not_allowed', 405, { allow: 'GET' }));
   return router;

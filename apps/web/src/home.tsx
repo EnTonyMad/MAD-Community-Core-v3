@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { MatchListItemDto, MatchListResponseDto, RosterListResponseDto } from "../../../packages/contracts/src/index.js";
 import type { MatchDateDto } from "../../../packages/contracts/src/matches-http.js";
 import { InfoCell, InfoGrid } from "./info-cell";
+import { ArchiveSummaryPanel } from "./archive-summary";
 import "./home.css";
 
 type Locale = "ru" | "uk" | "en";
@@ -81,6 +82,7 @@ export function HomeView({ locale, lobbyContent, communityLifeContent }: { local
     <header className="home-heading"><div><p className="eyebrow">MAD COMMUNITY</p><h1>{t.title}</h1><p className="subtitle">{t.intro}</p></div><span className="demo-badge"><span className="demo-dot" />{t.synthetic}</span></header>
     <div className="home-grid">
       <div className="home-column">
+        <ArchiveSummaryPanel locale={locale} />
         <HomePanel title={t.activity!} action={<a className="home-text-link" href="#analytics">{t.analytics}</a>}><p className="home-muted">{t.activityAnalytics}</p></HomePanel>
         <HomePanel title={t.faces!} action={<a className="home-text-link" href="#roster">{t.openRoster}</a>}>
           {roster.state === "ready" ? <ul className="home-faces">{roster.value.slice(0, 8).map((person, index) => <li key={person.profileRef ?? index}>{person.nickname || <span aria-label={t.unknown}>—</span>}{person.role && <small>{person.role}</small>}</li>)}</ul> : <StateText state={roster.state} t={t} />}

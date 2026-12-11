@@ -42,7 +42,7 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
   const syntheticIdentityAdmin = scenario === 'identity-admin' ? createSyntheticIdentityAdmin() : null;
   const accessState = {
     principal: 'member', active: true, revision: 'access-r1', fields: scenario === 'archive' ? ['result', 'completeness', 'map', 'composition', 'matchDate', 'matchFormat', 'teamDisplayNames', 'score', 'concession', 'historicalPlayerNickname', 'currentMadNickname', 'organizationRole', 'playerStatistics', 'memberProfile', 'profileNickname', 'profileRole', 'membershipHistory', 'matchHistory', 'profileStatistics'] : ['result', 'completeness', 'map', 'composition'],
-    revokeAfter: null,
+    revokeAfter: null, hiddenMatchIds: new Set(),
   };
   let records = matchRepository ? [] : scenario === 'archive'
     ? [
@@ -81,6 +81,13 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
     resolveReference: reference => repository.resolveReference(reference),
     profileReferenceFor: personId => repository.profileReferenceFor(personId),
     resolveProfileReference: reference => repository.resolveProfileReference(reference),
+    readCanonicalSnapshot: () => {
+      if (typeof repository.readCanonicalSnapshot !== 'function') throw new Error('Canonical repository snapshot is unavailable');
+      return Promise.resolve(repository.readCanonicalSnapshot()).then(snapshot => {
+        if (accessState.revokeAfter === 'summary') revoke();
+        return snapshot;
+      });
+    },
   };
   let rosterRevision = 'synthetic-roster-r1';
   const defaultRosterMembers = [
@@ -117,8 +124,8 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
         ? { allowed: true, accessRevision: accessState.revision, fields: [...accessState.fields] }
         : { allowed: false, accessRevision: accessState.revision };
     },
-    async authorizeCard(context) {
-      const allowed = accessState.active && context.principalId === 'test-member';
+    async authorizeCard(context, matchId) {
+      const allowed = accessState.active && context.principalId === 'test-member' && !accessState.hiddenMatchIds.has(matchId);
       return allowed
         ? { allowed: true, accessRevision: accessState.revision, fields: [...accessState.fields] }
         : { allowed: false, accessRevision: accessState.revision };
@@ -224,6 +231,10 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
       if (server.listening) await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     },
     setPrincipal(principal) { accessState.principal = principal; },
+    setMatchVisible(matchId, visible) {
+      if (visible) accessState.hiddenMatchIds.delete(matchId);
+      else accessState.hiddenMatchIds.add(matchId);
+    },
     async runSyntheticRosterAdmission() {
       if (!syntheticIdentityAdmin) throw new Error('Synthetic identity-admin scenario is not enabled');
       const command = await syntheticIdentityAdmin.prepare('president', 'memberAdmit', 'target:admit');

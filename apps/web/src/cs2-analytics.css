@@ -3,6 +3,11 @@
 .analytics-topline .locale-switch { display: flex; gap: 5px; }
 .analytics-topline-right { display: flex; align-items: center; gap: 12px; }
 .analytics-shell .content { padding: 0; }
+.archive-summary { margin: 0 0 14px; }
+.archive-summary__body { min-width: 0; padding: 12px; }
+.archive-summary__grid { --info-columns: 2; }
+.archive-summary__note { margin: 10px 0 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.archive-summary__body > .button { margin-top: 10px; }
 .analytics-intro { margin: 0 0 16px; color: var(--muted); }
 .analytics-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 14px; }
 .analytics-control { display: grid; align-content: start; gap: 6px; min-width: 0; }

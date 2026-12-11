@@ -102,6 +102,12 @@ export type RepositoryMatchListPage = {
   viewRevision: string;
 };
 
+/** Private immutable read snapshot for server-side, non-player archive summaries. */
+export type CanonicalMatchReadSnapshot = {
+  viewRevision: string;
+  items: readonly CanonicalMatchReadRecord[];
+};
+
 export interface MatchReadRepositoryPort {
   /** Stable order with opaque match ID tie-break; cursor wire form stays private to the adapter. */
   list(input: { view: MatchListView; limit: number; cursor: MatchListCursor | null }): Promise<
@@ -114,7 +120,18 @@ export interface MatchReadRepositoryPort {
   profileReferenceFor(personId: string): Promise<OpaqueProfileReference>;
   resolveProfileReference(reference: OpaqueProfileReference): Promise<string | null>;
   recordsForPerson(personId: string): Promise<readonly CanonicalMatchReadRecord[]>;
+  /** Optional so repositories without a stable canonical snapshot fail closed for archive summaries. */
+  readCanonicalSnapshot?(): Promise<CanonicalMatchReadSnapshot>;
 }
+
+export type MatchArchiveSummary = {
+  eligibleMatches: number;
+  confirmedOutcomes: { wins: number; draws: number; losses: number };
+  coverage: 'unknown';
+};
+export type MatchArchiveSummaryResult =
+  | { status: 'ok'; value: MatchArchiveSummary }
+  | { status: 'restricted' | 'internal-error' };
 
 export type MatchListResult =
   | { status: 'ok'; projectionContext: string; items: readonly { cardRef: OpaqueMatchReference; revision: string; fields: MatchReadProjection }[]; nextCursor: MatchListCursor | null }
@@ -163,6 +180,31 @@ function normalizeFields(decision: MatchReadDecision): readonly MatchReadField[]
 
 function sameFields(a: readonly MatchReadField[], b: readonly MatchReadField[]): boolean {
   return a.length === b.length && a.every((field, index) => field === b[index]);
+}
+
+function isEligibleMadArchiveRecord(record: CanonicalMatchReadRecord): boolean {
+  if (record.statistics !== 'eligible' || record.completeness !== 'complete'
+    || !['win', 'draw', 'loss'].includes(record.outcome)
+    || record.concession?.status === 'confirmed'
+    || record.format.status !== 'confirmed' || record.format.value !== 'CS2'
+    || record.teams.status !== 'confirmed' || record.teams.value.length !== 2
+    || record.teams.value.some(team => team.rosterSize !== 5)) return false;
+
+  const peopleByTeam = new Map<string, Set<string>>();
+  const teamsByPerson = new Map<string, Set<string>>();
+  for (const participant of record.participants) {
+    if (participant.identityStatus === 'conflicted' || participant.teamAssignment === 'conflicted' || participant.membershipAtMatch === 'conflicted') return false;
+    if (participant.personId === null || participant.identityStatus !== 'confirmed'
+      || participant.teamAssignment !== 'confirmed' || participant.membershipAtMatch !== 'confirmed' || !participant.teamId) continue;
+    const people = peopleByTeam.get(participant.teamId) ?? new Set<string>();
+    people.add(participant.personId);
+    peopleByTeam.set(participant.teamId, people);
+    const teams = teamsByPerson.get(participant.personId) ?? new Set<string>();
+    teams.add(participant.teamId);
+    teamsByPerson.set(participant.personId, teams);
+  }
+  if ([...teamsByPerson.values()].some(teams => teams.size !== 1)) return false;
+  return [...peopleByTeam.values()].some(people => people.size >= 2);
 }
 
 function validCalendarDay(value: string): boolean {
@@ -345,6 +387,74 @@ export class MatchReadApplication {
   constructor(access: MatchReadAccessPort, matches: MatchReadRepositoryPort) {
     this.access = access;
     this.matches = matches;
+  }
+
+  /** Counts unique, current, eligible MAD matches from the repository snapshot, never profile rows. */
+  async archiveSummary(context: MatchReadContext): Promise<MatchArchiveSummaryResult> {
+    const required = ['result', 'completeness', 'playerStatistics'] as const;
+    const listDecision = await this.authorize(() => this.access.authorizeList(context));
+    if (!listDecision || required.some(field => !listDecision.fields.includes(field))) return { status: 'restricted' };
+    if (!this.matches.readCanonicalSnapshot) return { status: 'internal-error' };
+
+    const decisionsFor = async (record: CanonicalMatchReadRecord) => {
+      try {
+        const decision = await this.access.authorizeCard(context, record.matchId);
+        return {
+          accessRevision: decision.accessRevision,
+          fields: normalizeFields(decision),
+        };
+      } catch {
+        return null;
+      }
+    };
+    const sameDecision = (a: { accessRevision: string; fields: readonly MatchReadField[] | null } | null,
+      b: { accessRevision: string; fields: readonly MatchReadField[] | null } | null) => !!a && !!b
+      && a.accessRevision === b.accessRevision
+      && ((a.fields === null && b.fields === null) || (a.fields !== null && b.fields !== null && sameFields(a.fields, b.fields)));
+
+    try {
+      const first = await this.matches.readCanonicalSnapshot();
+      const canonical = new Map<string, CanonicalMatchReadRecord>();
+      for (const record of first.items) {
+        if (!record.matchId || !record.revision) return { status: 'internal-error' };
+        const prior = canonical.get(record.matchId);
+        if (prior && (prior.revision !== record.revision || JSON.stringify(prior) !== JSON.stringify(record))) return { status: 'internal-error' };
+        canonical.set(record.matchId, record);
+      }
+      const records = [...canonical.values()];
+      const initialCardAccess = await Promise.all(records.map(decisionsFor));
+      if (initialCardAccess.some(decision => !decision || decision.accessRevision !== listDecision.accessRevision)) return { status: 'restricted' };
+
+      const second = await this.matches.readCanonicalSnapshot();
+      const sameSnapshot = first.viewRevision.length > 0 && first.viewRevision === second.viewRevision
+        && first.items.length === second.items.length
+        && first.items.every((record, index) => record.matchId === second.items[index]?.matchId && record.revision === second.items[index]?.revision);
+      if (!sameSnapshot) return { status: 'restricted' };
+
+      const currentList = await this.authorize(() => this.access.authorizeList(context));
+      if (!currentList || currentList.accessRevision !== listDecision.accessRevision || !sameFields(currentList.fields, listDecision.fields)) return { status: 'restricted' };
+      const finalCardAccess = await Promise.all(records.map(decisionsFor));
+      if (finalCardAccess.some((decision, index) => !sameDecision(initialCardAccess[index]!, decision)
+        || (decision?.accessRevision !== listDecision.accessRevision))) return { status: 'restricted' };
+
+      const requiredCardFields = ['result', 'completeness', 'playerStatistics'] as const;
+      const viewable = records.filter((record, index) => {
+        const fields = initialCardAccess[index]?.fields;
+        return fields !== null && fields !== undefined && requiredCardFields.every(field => fields.includes(field));
+      });
+      const eligible = viewable.filter(isEligibleMadArchiveRecord);
+      return { status: 'ok', value: {
+        eligibleMatches: eligible.length,
+        confirmedOutcomes: {
+          wins: eligible.filter(record => record.outcome === 'win').length,
+          draws: eligible.filter(record => record.outcome === 'draw').length,
+          losses: eligible.filter(record => record.outcome === 'loss').length,
+        },
+        coverage: 'unknown',
+      } };
+    } catch {
+      return { status: 'internal-error' };
+    }
   }
 
   async list(context: MatchReadContext, input: { limit: number; cursor?: MatchListCursor | null }): Promise<MatchListResult> {

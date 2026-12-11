@@ -21,6 +21,20 @@ test('match read contract documents its unversioned wire path and versioned sche
   assert.match(components.responses.NotFound.description, /absent, hidden, or access was denied or revoked/i);
 });
 
+test('archive summary is a minimal no-store count contract with explicitly unknown coverage', () => {
+  const operation = paths['/api/matches/summary'].get;
+  assert.deepEqual(Object.keys(operation.responses).sort(), ['200', '400', '403', '405', '500']);
+  const body = components.schemas.MatchArchiveSummary;
+  assert.deepEqual(body.required, ['eligibleMatches', 'confirmedOutcomes', 'coverage']);
+  assert.equal(body.additionalProperties, false);
+  assert.equal(body.properties.coverage.const, 'unknown');
+  assert.deepEqual(Object.keys(body.properties.confirmedOutcomes.properties).sort(), ['draws', 'losses', 'wins']);
+  for (const unsupported of ['personId', 'profileRef', 'percentage', 'kills', 'accessRevision', 'matchId']) {
+    assert.equal(JSON.stringify(body).includes(unsupported), false);
+  }
+  assert.equal(operation.responses['200'].headers['Cache-Control'].$ref, '#/components/headers/CacheControlNoStore');
+});
+
 test('only approved optional projection fields and explicit unknown states are in the wire schema', () => {
   const projection = components.schemas.MatchProjectionFields;
   assert.deepEqual(Object.keys(projection.properties).sort(), ['completeness', 'composition', 'concession', 'map', 'matchDate', 'matchFormat', 'participants', 'result', 'score', 'teams']);
@@ -47,7 +61,7 @@ test('only approved optional projection fields and explicit unknown states are i
 });
 
 test('successful match responses and error responses declare no-store headers', () => {
-  for (const response of [paths['/api/matches'].get.responses['200'], paths['/api/matches/{matchRef}'].get.responses['200'], paths['/api/matches/profiles/{profileRef}'].get.responses['200']]) {
+  for (const response of [paths['/api/matches'].get.responses['200'], paths['/api/matches/summary'].get.responses['200'], paths['/api/matches/{matchRef}'].get.responses['200'], paths['/api/matches/profiles/{profileRef}'].get.responses['200']]) {
     assert.deepEqual(Object.keys(response.headers).sort(), ['Cache-Control', 'Expires', 'Pragma', 'Vary']);
     assert.equal(response.headers['Cache-Control'].$ref, '#/components/headers/CacheControlNoStore');
   }

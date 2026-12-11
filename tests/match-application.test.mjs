@@ -121,6 +121,35 @@ test('correct continuation uses opaque cursor and deterministic order in the sam
   assert.notEqual(second.nextCursor, first.nextCursor);
 });
 
+test('archive summary requires a stable repository snapshot and never substitutes a cursor page', async () => {
+  const canonical = new InMemoryMatchReadRepository([record('match-private-a', 'current-r1', 'win')]);
+  let pagedReads = 0;
+  const withoutSnapshot = {
+    async list(input) { pagedReads++; return canonical.list(input); },
+    getById: (...args) => canonical.getById(...args),
+    referenceFor: (...args) => canonical.referenceFor(...args),
+    resolveReference: (...args) => canonical.resolveReference(...args),
+    profileReferenceFor: (...args) => canonical.profileReferenceFor(...args),
+    resolveProfileReference: (...args) => canonical.resolveProfileReference(...args),
+    recordsForPerson: (...args) => canonical.recordsForPerson(...args),
+  };
+  const fields = ['result', 'completeness', 'playerStatistics'];
+  const access = { async authorizeList() { return { allowed: true, accessRevision: 'access-r1', fields }; }, async authorizeCard() { return { allowed: true, accessRevision: 'access-r1', fields }; } };
+  const absent = new MatchReadApplication(access, withoutSnapshot);
+  assert.deepEqual(await absent.archiveSummary(allowedContext), { status: 'internal-error' });
+  assert.equal(pagedReads, 0);
+
+  let snapshots = 0;
+  const readSnapshot = canonical.readCanonicalSnapshot.bind(canonical);
+  canonical.readCanonicalSnapshot = async () => {
+    const snapshot = await readSnapshot();
+    snapshots++;
+    return snapshots === 1 ? snapshot : { ...snapshot, viewRevision: 'changed-view' };
+  };
+  const inconsistent = new MatchReadApplication(access, canonical);
+  assert.deepEqual(await inconsistent.archiveSummary(allowedContext), { status: 'restricted' });
+});
+
 test('malformed, unknown, and stale-revision cursors fail explicitly instead of restarting at page one', async () => {
   const repository = new InMemoryMatchReadRepository([record('match-private-a'), record('match-private-b')]);
   const app = appFor(repository, { allowed: true, revision: 'access-r8' });

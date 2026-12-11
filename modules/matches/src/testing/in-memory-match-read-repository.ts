@@ -82,4 +82,8 @@ export class InMemoryMatchReadRepository implements MatchReadRepositoryPort {
   async recordsForPerson(personId: string): Promise<readonly CanonicalMatchReadRecord[]> {
     return this.records.filter(record => record.participants.some(participant => participant.personId === personId));
   }
+
+  async readCanonicalSnapshot() {
+    return { viewRevision: this.viewRevision, items: structuredClone(this.records) };
+  }
 }

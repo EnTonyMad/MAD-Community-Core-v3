@@ -86,6 +86,43 @@ paths:
           $ref: '#/components/responses/StaleCursor'
         '500':
           $ref: '#/components/responses/InternalError'
+  /api/matches/summary:
+    get:
+      operationId: getMatchArchiveSummary
+      summary: Read minimal aggregate counts from the authorized canonical snapshot
+      security: []
+      x-mad-access-boundary: Trusted server-side principal composition is required; the response rechecks list and per-match Access and declares archive coverage unknown.
+      description: >-
+        Counts each current canonical match record at most once. Only records classified eligible
+        by the existing CS2 5x5, MAD membership, and concession rules, and individually visible to
+        the trusted principal, contribute. Outcomes are copied from confirmed canonical outcomes;
+        unknown and conflicted outcomes do not become zero-valued observations. No profile rows,
+        player metrics, hidden matches, completeness claim, or percentages are returned. Responses
+        are never cached.
+      responses:
+        '200':
+          description: Counts for the currently available canonical snapshot; archive coverage remains unknown.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+            Pragma:
+              $ref: '#/components/headers/PragmaNoCache'
+            Expires:
+              $ref: '#/components/headers/ExpiresNoCache'
+            Vary:
+              $ref: '#/components/headers/VaryIdentity'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MatchArchiveSummary'
+        '400':
+          $ref: '#/components/responses/InvalidQuery'
+        '403':
+          $ref: '#/components/responses/Restricted'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /api/matches/{matchRef}:
     get:
       operationId: getMatchCard
@@ -586,6 +623,33 @@ components:
         nextCursor:
           type: [string, 'null']
           maxLength: 512
+    MatchArchiveSummary:
+      type: object
+      additionalProperties: false
+      required: [eligibleMatches, confirmedOutcomes, coverage]
+      properties:
+        eligibleMatches:
+          type: integer
+          minimum: 0
+          description: Unique currently visible canonical matches classified eligible.
+        confirmedOutcomes:
+          type: object
+          additionalProperties: false
+          required: [wins, draws, losses]
+          properties:
+            wins:
+              type: integer
+              minimum: 0
+            draws:
+              type: integer
+              minimum: 0
+            losses:
+              type: integer
+              minimum: 0
+        coverage:
+          type: string
+          const: unknown
+          description: The snapshot does not prove completeness of the archive.
     MatchCardResponse:
       allOf:
         - $ref: '#/components/schemas/MatchProjectionFields'
@@ -657,6 +721,21 @@ components:
           type: string
           const: internal_error
   responses:
+    InvalidQuery:
+      description: This read endpoint does not accept query parameters.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+        Pragma:
+          $ref: '#/components/headers/PragmaNoCache'
+        Expires:
+          $ref: '#/components/headers/ExpiresNoCache'
+        Vary:
+          $ref: '#/components/headers/VaryIdentity'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/InvalidQueryError'
     InvalidListRequest:
       description: Query is malformed or cursor is syntactically invalid.
       headers:

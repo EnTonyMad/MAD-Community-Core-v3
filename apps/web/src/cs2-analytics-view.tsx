@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { MatchProfileResponseDto, MatchProfileStatisticsDto, MetricRatioDto } from '../../../packages/contracts/src/matches-http.js';
 import type { RosterListResponseDto, RosterMemberDto } from '../../../packages/contracts/src/roster-http.js';
 import { AnalyticsMetricGrid } from './analytics-primitives';
+import { ArchiveSummaryPanel } from './archive-summary';
 import './cs2-analytics.css';
 
 type Locale = 'ru' | 'uk' | 'en';
@@ -198,7 +199,7 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false }: 
 
   return <section className={`analytics-shell${embedded ? ' analytics-shell--embedded' : ''}`}>
     <div className="analytics-topline"><div><p className="eyebrow">{text.eyebrow}</p><h1>{text.title}</h1></div><div className="analytics-topline-right"><span className="demo-badge"><span className="demo-dot" />{text.mock}</span>{!embedded && <div className="locale-switch" aria-label="Language">{(['ru', 'uk', 'en'] as const).map(lang => <button key={lang} className={`locale-button${locale === lang ? ' is-selected' : ''}`} aria-pressed={locale === lang} onClick={() => setStandaloneLocale(lang)}>{lang.toUpperCase()}</button>)}</div>}</div></div>
-    <div className="content"><p className="analytics-intro">{text.intro}</p>
+    <div className="content"><p className="analytics-intro">{text.intro}</p><ArchiveSummaryPanel locale={locale} />
       <section className="matches-panel" aria-labelledby="analytics-heading"><div className="panel-head"><div><h2 id="analytics-heading">{text.compare}</h2><span className="panel-note">{listState === 'loading' ? text.loading : `${members.length}`}</span></div><button className="button quiet" type="button" onClick={() => void loadRoster()} disabled={listState === 'loading'}>{text.refresh}</button></div>
         <form className="analytics-form" onSubmit={event => { event.preventDefault(); void compare(); }}>
           <div className="analytics-control"><label htmlFor="analytics-player-a">{text.selectA}</label><select id="analytics-player-a" value={firstRef} disabled={listState !== 'ready'} onChange={event => { setFirstRef(event.target.value); clearCompare(); }}><option value="">{text.choose}</option>{members.map((member, index) => <option key={member.profileRef} value={member.profileRef}>{member.nickname ?? `${text.selectA} ${index + 1}`}</option>)}</select></div>

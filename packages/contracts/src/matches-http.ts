@@ -97,6 +97,14 @@ export type MatchProfileProjectionDto = {
 };
 export type MatchProfileResponseDto = MatchProfileProjectionDto & { projectionContext: string };
 
+/** Counts only unique, current, eligible archive records visible to the trusted principal. */
+export type MatchArchiveSummaryDto = {
+  eligibleMatches: number;
+  confirmedOutcomes: { wins: number; draws: number; losses: number };
+  /** The current repository snapshot is not a claim that archive ingestion is complete. */
+  coverage: "unknown";
+};
+
 export type MatchReadErrorDto =
   | { error: "invalid_query" }
   | { error: "invalid_cursor" }
