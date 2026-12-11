@@ -1,7 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fetchPublicPreview } from '../apps/api/src/preview-worker.ts';
-import { promoteAfterSmoke } from '../tools/deploy-mad-preview.mjs';
+import {
+  assertBootstrapBindings,
+  assertCurrentPullRequest,
+  assertPreviewBindings,
+  parseVersionUploadOutput,
+  parseVersionView,
+  parseVersionsList,
+  parseWorkerPresence,
+  promoteAfterSmoke,
+  selectStableVersion,
+  shouldBootstrapWorker,
+} from '../tools/deploy-mad-preview.mjs';
 
 function fixtureAssets() {
   const paths = [];
@@ -74,23 +85,111 @@ test('public Preview applies crawler controls and cache denial to every entry po
 test('candidate smoke failure stops before changing the stable deployment', async () => {
   const calls = [];
   await assert.rejects(promoteAfterSmoke({
-    candidateVersion: 'candidate', previousVersion: 'stable',
-    smokeCandidate: async () => { calls.push('candidate-smoke'); throw new Error('synthetic smoke failure'); },
+    candidate: { versionId: 'candidate', buildSha: 'new-build', bootstrap: false },
+    previous: { versionId: 'stable', buildSha: 'old-build', bootstrap: false },
+    smokeCandidate: async identity => { calls.push(`candidate-smoke:${identity.buildSha}`); throw new Error('synthetic smoke failure'); },
+    verifyFreshHead: async () => calls.push('verify-head'),
+    promote: async () => calls.push('promote'),
+    smokeStable: async identity => calls.push(`stable-smoke:${identity.buildSha}`),
+    rollback: async () => calls.push('rollback'),
+  }), /synthetic smoke failure/);
+  assert.deepEqual(calls, ['candidate-smoke:new-build']);
+});
+
+test('candidate smoke failure on initial bootstrap leaves the placeholder stable', async () => {
+  const calls = [];
+  await assert.rejects(promoteAfterSmoke({
+    candidate: { versionId: 'candidate', buildSha: 'new-build', bootstrap: false },
+    previous: { versionId: 'bootstrap-version', buildSha: null, bootstrap: true },
+    smokeCandidate: async () => { calls.push('candidate-version-smoke'); throw new Error('candidate failed'); },
+    verifyFreshHead: async () => calls.push('verify-head'),
+    promote: async () => calls.push('promote-candidate'),
+    smokeStable: async identity => calls.push(`stable:${identity.bootstrap ? 'placeholder' : identity.buildSha}`),
+    rollback: async () => calls.push('rollback'),
+  }), /candidate failed/);
+  assert.deepEqual(calls, ['candidate-version-smoke']);
+  assert.equal(shouldBootstrapWorker(true, true), true);
+  assert.throws(() => shouldBootstrapWorker(true, false), /explicit bootstrap/);
+  assert.equal(shouldBootstrapWorker(false, true), false);
+  assert.throws(() => shouldBootstrapWorker(undefined, true), /existence could not be established/);
+});
+
+test('bootstrap promotes only after candidate smoke and retains a no-binding rollback target', async () => {
+  const calls = [];
+  const candidate = { versionId: 'candidate', buildSha: 'new-build-sha', bootstrap: false };
+  const bootstrap = { versionId: 'placeholder-version', buildSha: null, bootstrap: true };
+  assert.doesNotThrow(() => assertBootstrapBindings({ id: bootstrap.versionId, resources: { bindings: [] } }));
+  await promoteAfterSmoke({
+    candidate,
+    previous: bootstrap,
+    smokeCandidate: async () => calls.push('candidate-version-smoke'),
+    verifyFreshHead: async () => calls.push('verify-head'),
+    promote: async versionId => calls.push(`promote:${versionId}`),
+    smokeStable: async identity => calls.push(`stable:${identity.bootstrap ? 'placeholder' : identity.buildSha}`),
+    rollback: async versionId => calls.push(`rollback:${versionId}`),
+  });
+  assert.deepEqual(calls, ['candidate-version-smoke', 'verify-head', 'promote:candidate', 'stable:new-build-sha']);
+});
+
+test('post-promotion failure rolls back and smokes the recorded prior build SHA', async () => {
+  const calls = [];
+  const candidate = { versionId: 'candidate', buildSha: 'new-build-sha', bootstrap: false };
+  const previous = { versionId: 'stable', buildSha: 'old-build-sha', bootstrap: false };
+  await assert.rejects(promoteAfterSmoke({
+    candidate, previous,
+    smokeCandidate: async identity => calls.push(`candidate-smoke:${identity.buildSha}`),
+    verifyFreshHead: async () => calls.push('verify-head'),
+    promote: async version => calls.push(`promote:${version}`),
+    smokeStable: async identity => { calls.push(`stable-smoke:${identity.buildSha}`); if (identity === candidate) throw new Error('synthetic post-smoke failure'); },
+    rollback: async version => calls.push(`rollback:${version}`),
+  }), /previous version was restored/);
+  assert.deepEqual(calls, ['candidate-smoke:new-build-sha', 'verify-head', 'promote:candidate', 'stable-smoke:new-build-sha', 'rollback:stable', 'stable-smoke:old-build-sha']);
+});
+
+test('a stale PR head after candidate smoke blocks promotion', async () => {
+  const calls = [];
+  await assert.rejects(promoteAfterSmoke({
+    candidate: { versionId: 'candidate', buildSha: 'expected-sha', bootstrap: false },
+    previous: { versionId: 'stable', buildSha: 'prior-sha', bootstrap: false },
+    smokeCandidate: async () => calls.push('candidate-smoke'),
+    verifyFreshHead: async () => { calls.push('verify-current-head'); throw new Error('PR #39 is stale.'); },
     promote: async () => calls.push('promote'),
     smokeStable: async () => calls.push('stable-smoke'),
     rollback: async () => calls.push('rollback'),
-  }), /synthetic smoke failure/);
-  assert.deepEqual(calls, ['candidate-smoke']);
+  }), /PR #39 is stale/);
+  assert.deepEqual(calls, ['candidate-smoke', 'verify-current-head']);
 });
 
-test('post-promotion stable smoke failure restores and verifies the previous version', async () => {
-  const calls = [];
-  await assert.rejects(promoteAfterSmoke({
-    candidateVersion: 'candidate', previousVersion: 'stable',
-    smokeCandidate: async () => calls.push('candidate-smoke'),
-    promote: async version => calls.push(`promote:${version}`),
-    smokeStable: async () => { calls.push('stable-smoke'); if (calls.filter(call => call === 'stable-smoke').length === 1) throw new Error('synthetic post-smoke failure'); },
-    rollback: async version => calls.push(`rollback:${version}`),
-  }), /prior version was restored/);
-  assert.deepEqual(calls, ['candidate-smoke', 'promote:candidate', 'stable-smoke', 'rollback:stable', 'stable-smoke']);
+test('bootstrap and stable deployment parsing fail closed on ambiguous state', () => {
+  assert.equal(parseWorkerPresence(404, { success: false, errors: [{ code: 10007 }] }), true);
+  assert.throws(() => parseWorkerPresence(404, { success: false, errors: [{ code: 7003 }] }), /unrecognized 404/);
+  assert.equal(parseWorkerPresence(200, { success: true, result: { default_environment: {} } }), false);
+  assert.throws(() => parseWorkerPresence(200, { success: false, result: {} }), /existence check failed/);
+  assert.equal(selectStableVersion([]), null);
+  assert.throws(() => selectStableVersion([{ created_on: '2026-01-01', versions: [{ version_id: 'a', percentage: 50 }, { version_id: 'b', percentage: 50 }] }]), /single 100% stable/);
+  assert.equal(selectStableVersion([{ created_on: '2026-01-01', versions: [{ version_id: 'stable-id', percentage: 100 }] }]), 'stable-id');
+  assert.throws(() => assertBootstrapBindings({ resources: { bindings: [{ type: 'assets', name: 'ASSETS' }] } }), /unexpected bindings/);
+});
+
+test('versions list is used as an ID index while versions view supplies bindings', () => {
+  const listed = parseVersionsList(JSON.stringify([{ id: 'candidate-id', metadata: { created_on: '2026-12-11T00:00:00Z' } }]));
+  assert.equal(listed.some(version => version.id === 'candidate-id'), true);
+  assert.equal('resources' in listed[0], false);
+  const viewed = parseVersionView(JSON.stringify({ id: 'candidate-id', resources: { bindings: [{ type: 'assets', name: 'ASSETS' }] } }), 'candidate-id');
+  assert.doesNotThrow(() => assertPreviewBindings(viewed));
+  assert.throws(() => parseVersionsList(JSON.stringify({ items: [{ id: 'candidate-id' }] })), /documented version array/);
+  assert.throws(() => parseVersionView(JSON.stringify({ id: 'candidate-id', metadata: {} }), 'candidate-id'), /requested version and its bindings/);
+  assert.throws(() => assertPreviewBindings({ id: 'candidate-id', resources: { bindings: [] } }), /exactly the ASSETS binding/);
+  assert.deepEqual(parseVersionUploadOutput('{"type":"version-upload","version_id":"candidate-id","preview_url":"https://version-mad-30-preview.example.workers.dev"}\n'), {
+    type: 'version-upload', version_id: 'candidate-id', preview_url: 'https://version-mad-30-preview.example.workers.dev',
+  });
+  assert.throws(() => parseVersionUploadOutput('{"type":"version-upload","version_id":"candidate-id"}\n'), /candidate version ID and preview URL/);
+});
+
+test('exact PR validation rejects a head advanced after checkout', () => {
+  const sha = 'a'.repeat(40);
+  const event = { pull_request: { number: 39, head: { ref: 'feat/mad-03-3-connected-matches', sha, repo: { full_name: 'EnTonyMad/MAD-Community-Core-v3' } }, base: { ref: 'main' } } };
+  const current = { state: 'open', head: { ref: event.pull_request.head.ref, sha, repo: { full_name: 'EnTonyMad/MAD-Community-Core-v3' } } };
+  assert.doesNotThrow(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event, current }));
+  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event, current: { ...current, head: { ...current.head, sha: 'b'.repeat(40) } } }), /stale or changed/);
 });
