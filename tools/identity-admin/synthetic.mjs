@@ -4,10 +4,10 @@ import { decide } from './policy.mjs';
 const actors = new Map([
   ['president', { personRef: 'person:synthetic-president', identityStatus: 'confirmed', membershipStatus: 'active', organizationalRole: 'President' }],
   ['warden', { personRef: 'person:synthetic-warden', identityStatus: 'confirmed', membershipStatus: 'active', organizationalRole: 'Warden' }],
-  ['former-president', { personRef: 'person:synthetic-former-president', identityStatus: 'confirmed', membershipStatus: 'active', organizationalRole: 'President' }],
+  ['former-president', { personRef: 'person:synthetic-former-president', identityStatus: 'confirmed', membershipStatus: 'revoked', organizationalRole: 'President' }],
 ]);
 const targets = new Map([
-  ['target:new-member', { personRef: 'person:synthetic-new-member', identityStatus: 'confirmed', rosterRole: 'Candidate', siteAdministrator: false }],
+  ['target:new-member', { personRef: 'person:synthetic-new-member', identityStatus: 'confirmed', membershipStatus: 'candidate', rosterRole: 'Candidate', siteAdministrator: false }],
   ['target:candidate', { personRef: 'person:synthetic-candidate', identityStatus: 'confirmed', rosterRole: 'Candidate' }],
   ['target:guest', { personRef: 'person:synthetic-guest', identityStatus: 'confirmed', rosterRole: 'Guest', siteAdministrator: false }],
   ['target:vice-president', { personRef: 'person:synthetic-vice-president', identityStatus: 'confirmed', membershipStatus: 'active', organizationalRole: 'Vice-President', siteAdministrator: false }],
@@ -25,8 +25,8 @@ const repository = {
     const stored = [...targets.values()].find((entry) => entry.personRef === target.personRef);
     if (!stored) return { committed: false };
     const transitions = {
-      memberAdmit: ['Candidate', () => { stored.rosterRole = 'Member'; }],
-      memberRemove: ['Member', () => { stored.rosterRole = 'Former Member'; }],
+      memberAdmit: ['Candidate', () => { stored.rosterRole = 'Member'; stored.membershipStatus = 'active'; }],
+      memberRemove: ['Member', () => { stored.rosterRole = 'Former Member'; stored.membershipStatus = 'revoked'; }],
       candidateAppoint: ['Guest', () => { stored.rosterRole = 'Candidate'; }],
       candidateRemove: ['Candidate', () => { stored.rosterRole = 'Former Candidate'; }],
       guestRemove: ['Guest', () => { stored.rosterRole = 'Former Guest'; }],
@@ -37,7 +37,8 @@ const repository = {
     if (!transition || (transition[0] && stored.rosterRole !== transition[0])) return { committed: false };
     if (operation === 'siteAdminAppoint' && (stored.organizationalRole !== 'Vice-President' || stored.membershipStatus !== 'active')) return { committed: false };
     transition[1]();
-    if (operation.startsWith('siteAdmin')) access++; else roster++;
+    if (operation === 'memberAdmit' || operation === 'memberRemove' || operation.startsWith('siteAdmin')) access++;
+    if (!operation.startsWith('siteAdmin')) roster++;
     // Synchronous in-process grouping is only a deterministic fixture, not durable atomicity or tamper resistance.
     events.push(Object.freeze({ ...auditRecord, afterRosterRevision: `r${roster}`, afterAccessRevision: `a${access}` }));
     return { committed: true, rosterRevision: `r${roster}`, accessRevision: `a${access}` };
