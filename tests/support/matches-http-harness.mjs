@@ -8,6 +8,7 @@ import { createRosterReadHttpAdapter } from '../../apps/api/src/roster-read-adap
 import { createCommunityLifeReadHttpAdapter } from '../../apps/api/src/community-life-read-adapter.ts';
 import { composeCommunityLifeReadApplication } from '../../modules/community/src/community-life-application.ts';
 import { createSyntheticCommunityLifeContent } from '../../modules/community/src/community-life-synthetic-content.ts';
+import { CommunityLifeFreshnessFence } from '../../modules/community/src/community-life-freshness.ts';
 
 const createRecord = (matchId, revision, outcome, { mapName = 'Synthetic Map A', completeness = 'incomplete', dateFact = { status: 'confirmed', precision: 'date-time', instant: '2026-12-01T18:30:00Z', evidenceRef: 'evidence-private-date' }, scoreValues = [13, 9], concession = false } = {}) => ({
   matchId, revision,
@@ -36,7 +37,7 @@ const createRecord = (matchId, revision, outcome, { mapName = 'Synthetic Map A',
   diagnostic: 'private-diagnostic',
 });
 
-export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', matchRepository, rosterMembers: suppliedRosterMembers } = {}) {
+export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', matchRepository, rosterMembers: suppliedRosterMembers, communityLifeContent } = {}) {
   const accessState = {
     principal: 'member', active: true, revision: 'access-r1', fields: scenario === 'archive' ? ['result', 'completeness', 'map', 'composition', 'matchDate', 'matchFormat', 'teamDisplayNames', 'score', 'concession', 'historicalPlayerNickname', 'currentMadNickname', 'organizationRole', 'playerStatistics', 'memberProfile', 'profileNickname', 'profileRole', 'membershipHistory', 'matchHistory', 'profileStatistics'] : ['result', 'completeness', 'map', 'composition'],
     revokeAfter: null,
@@ -52,6 +53,8 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
     : [createRecord('canonical-match-private-a', 'match-r1', 'win'), createRecord('canonical-match-private-b', 'match-r2', 'unknown')];
   let viewRevision = 'synthetic-view-r1';
   const failNext = { list: false, card: false, profile: false };
+  const communityLifeContext = { principalId: 'test-member', sessionId: 'test-session-member' };
+  const communityLifeFreshness = new CommunityLifeFreshnessFence();
   const repository = matchRepository ?? new InMemoryMatchReadRepository(records, viewRevision);
   const repositoryPort = {
     async list(input) {
@@ -103,6 +106,7 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
     accessState.active = false;
     accessState.revision = `access-r${Number(accessState.revision.slice('access-r'.length)) + 1}`;
     accessState.revokeAfter = null;
+    communityLifeFreshness.invalidate(communityLifeContext);
   };
   const accessPort = {
     async authorizeList(context) {
@@ -138,6 +142,7 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
     calendar: ['date', 'title', 'description', 'time'],
     assembly: ['title', 'summary', 'discussion'],
   };
+  const communityLifeSource = communityLifeContent ?? createSyntheticCommunityLifeContent();
   const communityLifeReads = composeCommunityLifeReadApplication({
     access: {
       async authorize(context, area) {
@@ -146,7 +151,14 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
           : { allowed: false, accessRevision: accessState.revision };
       },
     },
-    content: createSyntheticCommunityLifeContent(),
+    content: {
+      async readSnapshot(areas) {
+        const source = await communityLifeSource.readSnapshot(areas);
+        if (accessState.revokeAfter === 'community-life') revoke();
+        return source;
+      },
+    },
+    freshness: communityLifeFreshness,
   });
 
   // Test principal is fixed by composition state; it never reads headers, query params, or bodies.
@@ -209,9 +221,11 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
     },
     setPrincipal(principal) { accessState.principal = principal; },
     setGrant({ active = accessState.active, fields = accessState.fields, revision = accessState.revision } = {}) {
+      const changed = active !== accessState.active || revision !== accessState.revision || fields.length !== accessState.fields.length || fields.some((field, index) => field !== accessState.fields[index]);
       accessState.active = active;
       accessState.fields = [...fields];
       accessState.revision = revision;
+      if (changed) communityLifeFreshness.invalidate(communityLifeContext);
     },
     revokeAfterRead(kind) { accessState.revokeAfter = kind; },
     failNextRead(kind) { failNext[kind] = true; },

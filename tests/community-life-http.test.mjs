@@ -53,3 +53,17 @@ test('Community Life returns only restricted states when grants are revoked', as
     assert.equal('items' in body.assembly, false);
   } finally { await harness.close(); }
 });
+
+test('Community Life invalidates a projection when revocation lands during the HTTP content read', async () => {
+  const harness = createSyntheticMatchesHttpHarness();
+  try {
+    harness.revokeAfterRead('community-life');
+    const response = await harness.fetch(new Request('http://127.0.0.1/api/community-life/home'));
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(body.chronicle.status, 'restricted');
+    assert.equal(body.calendar.status, 'restricted');
+    assert.equal(body.assembly.status, 'restricted');
+    assert.equal(JSON.stringify(body).includes('Синтетическое событие MAD'), false);
+  } finally { await harness.close(); }
+});
