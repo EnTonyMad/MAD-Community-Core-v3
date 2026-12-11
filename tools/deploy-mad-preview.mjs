@@ -10,15 +10,95 @@ const expectedRepository = 'EnTonyMad/MAD-Community-Core-v3';
 const expectedBranch = 'feat/mad-03-3-connected-matches';
 const expectedPr = 39;
 
-export async function promoteAfterSmoke({ candidateVersion, previousVersion, smokeCandidate, promote, smokeStable, rollback }) {
-  await smokeCandidate();
-  await promote(candidateVersion);
+export function shouldBootstrapWorker(workerAbsent, bootstrapEnabled) {
+  if (typeof workerAbsent !== 'boolean') throw new Error('Preview Worker existence could not be established.');
+  if (workerAbsent && bootstrapEnabled !== true) throw new Error('Preview Worker is absent; explicit bootstrap is required.');
+  return workerAbsent;
+}
+
+export function assertPreviewBindings(version) {
+  const bindings = version?.resources?.bindings;
+  if (!Array.isArray(bindings) || bindings.length !== 1 || bindings[0]?.type !== 'assets' || bindings[0]?.name !== 'ASSETS') {
+    throw new Error('The Preview version is not isolated to exactly the ASSETS binding; deployment stopped.');
+  }
+}
+
+export function assertBootstrapBindings(version) {
+  const bindings = version?.resources?.bindings;
+  if (!Array.isArray(bindings) || bindings.length !== 0) {
+    throw new Error('The bootstrap placeholder has unexpected bindings; deployment stopped.');
+  }
+}
+
+export function parseVersionsList(output) {
+  let versions;
+  try { versions = JSON.parse(output); } catch { throw new Error('Wrangler versions list did not return valid JSON.'); }
+  if (!Array.isArray(versions) || versions.some(version => typeof version?.id !== 'string')) {
+    throw new Error('Wrangler versions list did not return the documented version array.');
+  }
+  return versions;
+}
+
+export function parseVersionUploadOutput(output) {
+  let records;
+  try { records = output.trim().split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line)); }
+  catch { throw new Error('Wrangler structured upload output was not valid JSON Lines.'); }
+  const uploaded = records.findLast(record => record?.type === 'version-upload');
+  if (!uploaded || typeof uploaded.version_id !== 'string' || typeof uploaded.preview_url !== 'string') {
+    throw new Error('Wrangler did not return a candidate version ID and preview URL.');
+  }
+  return uploaded;
+}
+
+export function parseVersionView(output, expectedId) {
+  let version;
+  try { version = JSON.parse(output); } catch { throw new Error('Wrangler versions view did not return valid JSON.'); }
+  if (version?.id !== expectedId || !Array.isArray(version?.resources?.bindings)) {
+    throw new Error('Wrangler versions view did not return the requested version and its bindings.');
+  }
+  return version;
+}
+
+export function selectStableVersion(deployments) {
+  if (!Array.isArray(deployments)) throw new Error('Preview Worker deployment history is unavailable.');
+  if (deployments.length === 0) return null;
+  if (deployments.some(deployment => !Number.isFinite(Date.parse(deployment?.created_on)) || !Array.isArray(deployment?.versions))) {
+    throw new Error('Preview Worker deployment history has an unsupported shape.');
+  }
+  const latest = [...deployments].sort((a, b) => String(b.created_on).localeCompare(String(a.created_on)))[0];
+  const active = latest?.versions?.filter(version => version.percentage > 0) ?? [];
+  if (active.length !== 1 || active[0]?.percentage !== 100 || typeof active[0]?.version_id !== 'string') {
+    throw new Error('No single 100% stable Preview version exists; deployment stopped.');
+  }
+  return active[0].version_id;
+}
+
+export function parseWorkerPresence(status, body) {
+  if (status === 404) {
+    if (body?.success === false && Array.isArray(body.errors)
+      && body.errors.some(error => [10007, 10090].includes(error.code))) return true;
+    throw new Error('Cloudflare returned an unrecognized 404 for the Preview Worker; deployment stopped.');
+  }
+  if (status !== 200 || body?.success !== true || !body.result || typeof body.result !== 'object') {
+    throw new Error('Cloudflare Worker existence check failed; deployment stopped.');
+  }
+  return false;
+}
+
+export async function promoteAfterSmoke({ candidate, previous, smokeCandidate, verifyFreshHead, promote, smokeStable, rollback }) {
+  await smokeCandidate(candidate);
+  await verifyFreshHead();
   try {
-    await smokeStable();
+    await promote(candidate.versionId);
+    await smokeStable(candidate);
   } catch {
-    await rollback(previousVersion);
-    await smokeStable();
-    throw new Error('Post-promotion smoke failed; the prior version was restored and its smoke check passed.');
+    try {
+      await rollback(previous.versionId);
+      await smokeStable(previous);
+    } catch {
+      throw new Error('Promotion failed and rollback could not be verified; inspect mad-30-preview before retrying.');
+    }
+    throw new Error('Candidate promotion failed; the recorded previous version was restored and its smoke passed.');
   }
 }
 
@@ -42,21 +122,53 @@ function readJsonOutput(output, label) {
   try { return JSON.parse(output); } catch { throw new Error(`${label} did not return valid JSON.`); }
 }
 
-function assertPreviewBindings(version) {
-  const bindings = version?.resources?.bindings;
-  if (!Array.isArray(bindings) || bindings.some(binding => binding?.type !== 'assets' || binding?.name !== 'ASSETS')) {
-    throw new Error('The existing Preview Worker version is not isolated to the ASSETS binding; deployment stopped.');
+export function assertCurrentPullRequest({ expectedSha, checkedOutSha, repository, event, current }) {
+  if (repository !== expectedRepository || checkedOutSha !== expectedSha
+    || event?.pull_request?.number !== expectedPr || event.pull_request.head.ref !== expectedBranch
+    || event.pull_request.head.repo?.full_name !== repository || event.pull_request.base.ref !== 'main'
+    || event.pull_request.head.sha !== expectedSha || current?.state !== 'open'
+    || current.head?.ref !== expectedBranch || current.head?.sha !== expectedSha
+    || current.head?.repo?.full_name !== repository) {
+    throw new Error('PR #39 is stale or changed; the exact approved same-repository SHA is required.');
   }
 }
 
-function selectStableVersion(deployments) {
-  if (!Array.isArray(deployments)) throw new Error('Preview Worker deployment history is unavailable.');
-  const latest = [...deployments].sort((a, b) => String(b.created_on).localeCompare(String(a.created_on)))[0];
-  const active = latest?.versions?.filter(version => version.percentage > 0) ?? [];
-  if (active.length !== 1 || active[0]?.percentage !== 100 || typeof active[0]?.version_id !== 'string') {
-    throw new Error('No single 100% stable Preview version exists; deployment stopped without creating a Worker.');
+async function workerIsAbsent(accountId, token) {
+  const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/workers/services/${encodeURIComponent(workerName)}`;
+  let response;
+  try {
+    response = await fetch(url, { headers: { authorization: `Bearer ${token}`, accept: 'application/json' } });
+  } catch {
+    throw new Error('Could not verify whether the isolated Preview Worker exists; deployment stopped.');
   }
-  return active[0].version_id;
+  let body;
+  try { body = await response.json(); } catch { throw new Error('Cloudflare Worker existence check returned invalid JSON.'); }
+  return parseWorkerPresence(response.status, body);
+}
+
+function versionView(versionId, env) {
+  const output = runWrangler(['versions', 'view', versionId, '--config', 'wrangler.preview.toml', '--name', workerName, '--json'], env);
+  return parseVersionView(output, versionId);
+}
+
+function latestStableVersion(env) {
+  const deployments = readJsonOutput(runWrangler(['deployments', 'list', '--config', 'wrangler.preview.toml', '--name', workerName, '--json'], env), 'Preview deployment history');
+  return selectStableVersion(deployments);
+}
+
+function isBootstrapPlaceholder(response) {
+  return response.status === 503
+    && response.headers.get('x-mad-preview-state') === 'bootstrap-placeholder'
+    && response.body.includes('MAD Preview bootstrap placeholder');
+}
+
+function smokeBootstrap(baseUrl) {
+  const response = request(`${baseUrl}/`, 503);
+  if (!isBootstrapPlaceholder(response)
+    || !/noindex,\s*nofollow,\s*noarchive/i.test(response.headers.get('x-robots-tag') ?? '')
+    || !/no-store/i.test(response.headers.get('cache-control') ?? '')) {
+    throw new Error('The recorded Preview bootstrap version could not be confirmed safely.');
+  }
 }
 
 function stableUrlFromVersionUrl(versionUrl) {
@@ -89,7 +201,7 @@ function request(url, expectedStatus = 200, extraHeaders = []) {
       return result;
     }, []));
     if (code !== expectedStatus) throw new Error(`HTTP smoke expected ${expectedStatus} and received ${code} for ${new URL(url).pathname}.`);
-    return { body, headers };
+    return { body, headers, status: code };
   } catch (error) {
     if (error instanceof Error && error.message.startsWith('HTTP smoke')) throw error;
     throw new Error(`curl smoke failed for ${new URL(url).pathname}.`);
@@ -121,7 +233,9 @@ function runChromium(baseUrl) {
 function smoke(baseUrl, expectedSha = null) {
   const rootResponse = request(`${baseUrl}/`);
   if (!/public preview/i.test(rootResponse.body) || !rootResponse.body.includes('noindex,nofollow,noarchive')) throw new Error('Preview HTML label or robots meta is missing.');
-  if (expectedSha && (!rootResponse.body.includes(expectedSha) || !/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z/.test(rootResponse.body))) throw new Error('Preview HTML does not show the exact build SHA and UTC build date.');
+  const buildSha = /Build SHA\s*<code>([0-9a-f]{40})<\/code>/i.exec(rootResponse.body)?.[1] ?? null;
+  const hasBuildDate = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z/.test(rootResponse.body);
+  if (expectedSha && (buildSha !== expectedSha || !hasBuildDate)) throw new Error('Preview HTML does not show the exact build SHA and UTC build date.');
   if (!/noindex,\s*nofollow,\s*noarchive/i.test(rootResponse.headers.get('x-robots-tag') ?? '')) throw new Error('X-Robots-Tag is missing.');
 
   const robots = request(`${baseUrl}/robots.txt`);
@@ -142,25 +256,18 @@ function smoke(baseUrl, expectedSha = null) {
   request(`${baseUrl}/api/roster`, 404, ['X-Mad-Role: Admin']);
   request(`${baseUrl}/api/matches/profiles/preview-profile-disabled?period=all`, 404, ['X-Mad-Role: Admin']);
   runChromium(baseUrl);
+  return { buildSha };
 }
 
 async function verifyPullRequest(expectedSha, githubToken, event) {
   const repo = requireValue(process.env.GITHUB_REPOSITORY, 'GITHUB_REPOSITORY is unavailable.');
-  if (repo !== expectedRepository || event?.pull_request?.number !== expectedPr
-    || event.pull_request.head.ref !== expectedBranch || event.pull_request.head.repo?.full_name !== repo
-    || event.pull_request.base.ref !== 'main' || event.pull_request.head.sha !== expectedSha) {
-    throw new Error('Deployment is allowed only for same-repository PR #39 on the exact approved branch and SHA.');
-  }
   const checkedOutSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
-  if (checkedOutSha !== expectedSha) throw new Error('Checked out source SHA does not match the PR event head SHA.');
   const response = await fetch(`https://api.github.com/repos/${repo}/pulls/${expectedPr}`, {
     headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${githubToken}`, 'x-github-api-version': '2022-11-28' },
   });
   if (!response.ok) throw new Error('Could not verify the current PR #39 head before deployment.');
   const current = await response.json();
-  if (current.state !== 'open' || current.head?.ref !== expectedBranch || current.head?.sha !== expectedSha || current.head?.repo?.full_name !== repo) {
-    throw new Error('PR #39 advanced or changed while CI was running; stale source SHA will not deploy.');
-  }
+  assertCurrentPullRequest({ expectedSha, checkedOutSha, repository: repo, event, current });
 }
 
 async function main() {
@@ -169,6 +276,7 @@ async function main() {
   if (freeConfirmed !== 'true') throw new Error('Cloudflare Free resource is not confirmed; deployment skipped.');
   const cloudflareToken = requireValue(process.env.CLOUDFLARE_API_TOKEN, 'Deployment environment has no Cloudflare token.');
   const cloudflareAccount = requireValue(process.env.CLOUDFLARE_ACCOUNT_ID, 'Deployment environment has no Cloudflare account binding.');
+  const bootstrapEnabled = process.env.MAD_PREVIEW_BOOTSTRAP === 'true';
   const githubToken = requireValue(process.env.GITHUB_TOKEN, 'Read-only GitHub token is unavailable.');
   const eventPath = requireValue(process.env.GITHUB_EVENT_PATH, 'GitHub event file is unavailable.');
   const event = JSON.parse(readFileSync(eventPath, 'utf8'));
@@ -177,49 +285,58 @@ async function main() {
   delete process.env.CLOUDFLARE_API_TOKEN;
   delete process.env.CLOUDFLARE_ACCOUNT_ID;
   delete process.env.GITHUB_TOKEN;
-  await verifyPullRequest(expectedSha, githubToken, event);
+  const verifyFreshHead = () => verifyPullRequest(expectedSha, githubToken, event);
+  await verifyFreshHead();
 
   const baseEnv = { ...process.env, NO_COLOR: '1', WRANGLER_SEND_METRICS: 'false' };
-  const deployments = readJsonOutput(runWrangler(['deployments', 'list', '--config', 'wrangler.preview.toml', '--name', workerName, '--json'], {
-    ...baseEnv, CLOUDFLARE_API_TOKEN: cloudflareToken, CLOUDFLARE_ACCOUNT_ID: cloudflareAccount,
-  }), 'Preview deployment history');
-  const previousVersion = selectStableVersion(deployments);
-  const listedVersions = readJsonOutput(runWrangler(['versions', 'list', '--config', 'wrangler.preview.toml', '--name', workerName, '--json'], {
-    ...baseEnv, CLOUDFLARE_API_TOKEN: cloudflareToken, CLOUDFLARE_ACCOUNT_ID: cloudflareAccount,
-  }), 'Preview versions');
-  const healthyVersion = listedVersions.find(version => version.id === previousVersion);
-  assertPreviewBindings(healthyVersion);
+  const cloudflareEnv = { ...baseEnv, CLOUDFLARE_API_TOKEN: cloudflareToken, CLOUDFLARE_ACCOUNT_ID: cloudflareAccount };
+  const workerAbsent = await workerIsAbsent(cloudflareAccount, cloudflareToken);
+  const bootstrap = shouldBootstrapWorker(workerAbsent, bootstrapEnabled);
+  let previous;
+  if (bootstrap) {
+    await verifyFreshHead();
+    if (!await workerIsAbsent(cloudflareAccount, cloudflareToken)) throw new Error('Preview Worker appeared during bootstrap; no existing Worker was overwritten.');
+    runWrangler(['deploy', '--config', 'wrangler.preview-bootstrap.toml', '--strict', '--message', 'Safe mad-30-preview bootstrap placeholder'], cloudflareEnv);
+    if (await workerIsAbsent(cloudflareAccount, cloudflareToken)) throw new Error('Wrangler did not create the isolated bootstrap placeholder.');
+    const placeholderVersionId = latestStableVersion(cloudflareEnv);
+    if (!placeholderVersionId) throw new Error('Bootstrap placeholder has no stable version; candidate upload stopped.');
+    assertBootstrapBindings(versionView(placeholderVersionId, cloudflareEnv));
+    previous = { versionId: placeholderVersionId, buildSha: null, bootstrap: true };
+  } else {
+    const previousVersionId = latestStableVersion(cloudflareEnv);
+    if (!previousVersionId) throw new Error('The existing Preview Worker has no healthy stable version; bootstrap is only for a missing Worker.');
+    assertPreviewBindings(versionView(previousVersionId, cloudflareEnv));
+    previous = { versionId: previousVersionId, buildSha: null, bootstrap: false };
+  }
 
   const outputPath = path.join(os.tmpdir(), `mad-preview-version-${process.pid}-${Date.now()}.json`);
   let uploaded;
   try {
-    const uploadEnv = { ...baseEnv, CLOUDFLARE_API_TOKEN: cloudflareToken, CLOUDFLARE_ACCOUNT_ID: cloudflareAccount, WRANGLER_OUTPUT_FILE_PATH: outputPath };
+    const uploadEnv = { ...cloudflareEnv, WRANGLER_OUTPUT_FILE_PATH: outputPath };
     runWrangler(['versions', 'upload', '--config', 'wrangler.preview.toml', '--strict', '--message', `Package G public Preview ${expectedSha}`], uploadEnv);
-    uploaded = readJsonOutput(readFileSync(outputPath, 'utf8'), 'Version upload');
+    uploaded = parseVersionUploadOutput(readFileSync(outputPath, 'utf8'));
   } finally {
     rmSync(outputPath, { force: true });
   }
-  if (uploaded?.type !== 'version-upload' || typeof uploaded.version_id !== 'string' || typeof uploaded.preview_url !== 'string') {
-    throw new Error('Cloudflare did not return a candidate Version URL; stable target remains unchanged.');
-  }
-
-  const candidateVersions = readJsonOutput(runWrangler(['versions', 'list', '--config', 'wrangler.preview.toml', '--name', workerName, '--json'], {
-    ...baseEnv, CLOUDFLARE_API_TOKEN: cloudflareToken, CLOUDFLARE_ACCOUNT_ID: cloudflareAccount,
-  }), 'Uploaded Preview version');
-  assertPreviewBindings(candidateVersions.find(version => version.id === uploaded.version_id));
+  const candidateVersions = parseVersionsList(runWrangler(['versions', 'list', '--config', 'wrangler.preview.toml', '--name', workerName, '--json'], cloudflareEnv));
+  if (!candidateVersions.some(version => version.id === uploaded.version_id)) throw new Error('Uploaded candidate is missing from Wrangler versions list.');
+  assertPreviewBindings(versionView(uploaded.version_id, cloudflareEnv));
   const stableUrl = stableUrlFromVersionUrl(uploaded.preview_url);
-  smoke(stableUrl);
+  if (bootstrap) smokeBootstrap(stableUrl);
+  else {
+    const previousSmoke = smoke(stableUrl);
+    if (!previousSmoke.buildSha) throw new Error('The previous stable Preview does not identify its build SHA; promotion stopped.');
+    previous.buildSha = previousSmoke.buildSha;
+  }
+  const candidate = { versionId: uploaded.version_id, buildSha: expectedSha, bootstrap: false };
   await promoteAfterSmoke({
-    candidateVersion: uploaded.version_id,
-    previousVersion,
-    smokeCandidate: async () => smoke(uploaded.preview_url, expectedSha),
-    promote: async versionId => runWrangler(['versions', 'deploy', `${versionId}@100%`, '--config', 'wrangler.preview.toml', '--name', workerName, '--yes', '--message', `Promote Package G Preview ${expectedSha}`], {
-      ...baseEnv, CLOUDFLARE_API_TOKEN: cloudflareToken, CLOUDFLARE_ACCOUNT_ID: cloudflareAccount,
-    }),
-    smokeStable: async () => smoke(stableUrl, expectedSha),
-    rollback: async versionId => runWrangler(['versions', 'deploy', `${versionId}@100%`, '--config', 'wrangler.preview.toml', '--name', workerName, '--yes', '--message', `Rollback mad-30-preview to prior healthy version ${versionId}`], {
-      ...baseEnv, CLOUDFLARE_API_TOKEN: cloudflareToken, CLOUDFLARE_ACCOUNT_ID: cloudflareAccount,
-    }),
+    candidate,
+    previous,
+    smokeCandidate: async () => smoke(uploaded.preview_url, candidate.buildSha),
+    verifyFreshHead,
+    promote: async versionId => runWrangler(['versions', 'deploy', `${versionId}@100%`, '--config', 'wrangler.preview.toml', '--name', workerName, '--yes', '--message', `Promote Package G Preview ${expectedSha}`], cloudflareEnv),
+    smokeStable: async identity => identity.bootstrap ? smokeBootstrap(stableUrl) : smoke(stableUrl, identity.buildSha),
+    rollback: async versionId => runWrangler(['versions', 'deploy', `${versionId}@100%`, '--config', 'wrangler.preview.toml', '--name', workerName, '--yes', '--message', `Rollback mad-30-preview to previous version ${versionId}`], cloudflareEnv),
   });
   console.log(`Public Preview candidate ${uploaded.version_id} passed candidate and stable curl/Chromium smoke on ${expectedSha}.`);
 }
