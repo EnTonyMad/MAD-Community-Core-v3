@@ -11,13 +11,15 @@ const decode = value => JSON.parse(value);
  * migration baseline, D1 compatibility claim, or durable-service implementation.
  */
 export class SqlitePersistenceTestAdapter {
-  constructor(path) {
+  constructor(path, { busyTimeoutMs = 3000 } = {}) {
     this.path = path;
     this.db = new DatabaseSync(path);
     this.tail = Promise.resolve();
     this.failBeforeCommit = false;
     this.failAfterCommit = false;
-    this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;');
+    this.beforeCommitHook = null;
+    if (!Number.isInteger(busyTimeoutMs) || busyTimeoutMs < 0 || busyTimeoutMs > 60000) throw new TypeError('busyTimeoutMs must be an integer between 0 and 60000');
+    this.db.exec(`PRAGMA foreign_keys = ON; PRAGMA busy_timeout = ${busyTimeoutMs};`);
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS receipts (
         receipt_key TEXT PRIMARY KEY,
@@ -68,6 +70,7 @@ export class SqlitePersistenceTestAdapter {
 
   failBeforeCommitOnce() { this.failBeforeCommit = true; }
   failAfterCommitOnce() { this.failAfterCommit = true; }
+  holdBeforeCommitOnce(hook) { this.beforeCommitHook = hook; }
 
   /** Match-statistics test seam: import commit has already established this revision. */
   setCanonicalRevision(matchId, revision) {
@@ -81,24 +84,34 @@ export class SqlitePersistenceTestAdapter {
     const prior = this.tail;
     this.tail = new Promise(resolve => { unlock = resolve; });
     await prior;
-    this.db.exec('BEGIN IMMEDIATE');
+    let began = false;
     let committed = false;
-    const transaction = this.#transaction();
     try {
+      this.db.exec('BEGIN IMMEDIATE');
+      began = true;
+      const transaction = this.#transaction();
       const result = await work(transaction);
+      if (this.beforeCommitHook) {
+        const hook = this.beforeCommitHook;
+        this.beforeCommitHook = null;
+        await hook();
+      }
       if (this.failBeforeCommit) {
         this.failBeforeCommit = false;
         throw new Error('synthetic interruption before commit');
       }
       this.db.exec('COMMIT');
       committed = true;
+      began = false;
       if (this.failAfterCommit) {
         this.failAfterCommit = false;
         throw new Error('synthetic lost acknowledgement after commit');
       }
       return result;
     } catch (error) {
-      if (!committed) this.db.exec('ROLLBACK');
+      if (began && !committed) {
+        try { this.db.exec('ROLLBACK'); } catch { /* Preserve the original transaction failure. */ }
+      }
       throw error;
     } finally {
       unlock();
