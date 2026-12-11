@@ -1,0 +1,227 @@
+import React, { useEffect, useRef, useState } from 'react';
+import type { MatchProfileResponseDto, MatchProfileStatisticsDto, MetricRatioDto } from '../../../packages/contracts/src/matches-http.js';
+import type { RosterListResponseDto, RosterMemberDto } from '../../../packages/contracts/src/roster-http.js';
+import { InfoCell, InfoGrid } from './info-cell';
+
+type Locale = 'ru' | 'uk' | 'en';
+type Period = 'all' | 'current-month' | 'current-year' | 'custom';
+type ProfileResult = { statistics?: MatchProfileStatisticsDto; history?: MatchProfileResponseDto['history']; projectionContext: string };
+type State = 'loading' | 'ready' | 'empty' | 'error' | 'restricted';
+type CompareState = 'idle' | 'loading' | 'ready' | 'error' | 'unavailable';
+type Copy = {
+  title: string; eyebrow: string; mock: string; intro: string; compare: string; refresh: string; selectA: string; selectB: string;
+  choose: string; period: string; all: string; month: string; year: string; custom: string; from: string; to: string;
+  timezone: string; noMembers: string; listError: string; restricted: string; retry: string; loading: string;
+  chooseTwo: string; rangeRequired: string; sameProfile: string; compareButton: string; noData: string; noStatistics: string; noMatches: string;
+  unavailable: string; requestError: string; incomplete: string; notComparable: string; matches: string; kills: string;
+  deaths: string; assists: string; plusMinus: string; kd: string; adr: string; hs: string; winRate: string;
+  kast: string; rating: string; accuracy: string; coverageNote: string; metric: string;
+};
+const copy: Record<Locale, Copy> = {
+  ru: { title: 'Статистика CS2', eyebrow: 'MAD / CS2 ANALYTICS', mock: 'Синтетическая демонстрация', intro: 'Сравнение агрегированной статистики двух явно выбранных активных участников за один период.', compare: 'Сравнение игроков', refresh: 'Обновить ростер', selectA: 'Игрок A', selectB: 'Игрок B', choose: 'Выберите участника', period: 'Период', all: 'Всё время', month: 'Текущий месяц · Europe/Kyiv', year: 'Текущий год · Europe/Kyiv', custom: 'Выбрать даты', from: 'С даты', to: 'По дату (не включая)', timezone: 'Границы календарных периодов вычисляет сервер в Europe/Kyiv.', noMembers: 'Нет участников с разрешённой ссылкой на профиль.', listError: 'Не удалось загрузить ростер.', restricted: 'Ростер недоступен.', retry: 'Повторить', loading: 'Загрузка…', chooseTwo: 'Выберите двух разных участников для сравнения.', rangeRequired: 'Укажите обе даты диапазона.', sameProfile: 'Нужно выбрать двух разных участников.', compareButton: 'Сравнить', noData: 'Нет данных', noStatistics: 'Сводные показатели не вернулись в разрешённых проекциях обоих профилей; тире не означает ноль.', noMatches: 'В выбранном периоде нет подтверждённых матчей с доступной историей.', unavailable: 'Профиль сейчас недоступен. Обновите ростер и выберите участников снова.', requestError: 'Не удалось проверить оба профиля. Результаты очищены; повторите запрос.', incomplete: 'Неполное покрытие', notComparable: 'Разные знаменатели — значения не сравниваются', matches: 'Матчи', kills: 'Убийства', deaths: 'Смерти', assists: 'Помощь', plusMinus: '+/-', kd: 'K/D', adr: 'ADR', hs: 'HS%', winRate: 'WIN%', kast: 'KAST', rating: 'Rating', accuracy: 'S.ACC', coverageNote: 'Показываются только поля, выданные сервером. Неизвестные значения остаются тире; соотношения сопоставляются только при одинаковом знаменателе.', metric: 'Показатель' },
+  uk: { title: 'Статистика CS2', eyebrow: 'MAD / CS2 ANALYTICS', mock: 'Синтетична демонстрація', intro: 'Порівняння агрегованої статистики двох явно вибраних активних учасників за один період.', compare: 'Порівняння гравців', refresh: 'Оновити ростер', selectA: 'Гравець A', selectB: 'Гравець B', choose: 'Оберіть учасника', period: 'Період', all: 'Увесь час', month: 'Поточний місяць · Europe/Kyiv', year: 'Поточний рік · Europe/Kyiv', custom: 'Обрати дати', from: 'Від дати', to: 'До дати (не включно)', timezone: 'Межі календарних періодів обчислює сервер у Europe/Kyiv.', noMembers: 'Немає учасників із дозволеним посиланням на профіль.', listError: 'Не вдалося завантажити ростер.', restricted: 'Ростер недоступний.', retry: 'Повторити', loading: 'Завантаження…', chooseTwo: 'Оберіть двох різних учасників для порівняння.', rangeRequired: 'Укажіть обидві дати періоду.', sameProfile: 'Потрібно обрати двох різних учасників.', compareButton: 'Порівняти', noData: 'Немає даних', noStatistics: 'Зведені показники не повернулися у дозволених проєкціях обох профілів; тире не означає нуль.', noMatches: 'У вибраному періоді немає підтверджених матчів із доступною історією.', unavailable: 'Профіль зараз недоступний. Оновіть ростер і виберіть учасників знову.', requestError: 'Не вдалося перевірити обидва профілі. Результати очищено; повторіть запит.', incomplete: 'Неповне покриття', notComparable: 'Різні знаменники — значення не порівнюються', matches: 'Матчі', kills: 'Убивства', deaths: 'Смерті', assists: 'Асисти', plusMinus: '+/-', kd: 'K/D', adr: 'ADR', hs: 'HS%', winRate: 'WIN%', kast: 'KAST', rating: 'Rating', accuracy: 'S.ACC', coverageNote: 'Показано лише поля, надані сервером. Невідомі значення залишаються тире; співвідношення зіставляються лише за однакового знаменника.', metric: 'Показник' },
+  en: { title: 'CS2 statistics', eyebrow: 'MAD / CS2 ANALYTICS', mock: 'Synthetic demo', intro: 'Compare aggregated statistics for two explicitly selected active members over one period.', compare: 'Player comparison', refresh: 'Refresh roster', selectA: 'Player A', selectB: 'Player B', choose: 'Choose a member', period: 'Period', all: 'All time', month: 'Current month · Europe/Kyiv', year: 'Current year · Europe/Kyiv', custom: 'Choose dates', from: 'From date', to: 'To date (exclusive)', timezone: 'The server calculates calendar boundaries in Europe/Kyiv.', noMembers: 'No members with an authorized profile reference are available.', listError: 'Could not load the roster.', restricted: 'Roster unavailable.', retry: 'Retry', loading: 'Loading…', chooseTwo: 'Choose two different members to compare.', rangeRequired: 'Enter both dates for the selected range.', sameProfile: 'Choose two different members.', compareButton: 'Compare', noData: 'No data', noStatistics: 'Summary values were not returned in both authorized profile projections; a dash does not mean zero.', noMatches: 'No confirmed matches with available history exist in this period.', unavailable: 'A profile is unavailable now. Refresh the roster and select members again.', requestError: 'Could not verify both profiles. Results were cleared; retry the request.', incomplete: 'Incomplete coverage', notComparable: 'Different denominators — values are not compared', matches: 'Matches', kills: 'Kills', deaths: 'Deaths', assists: 'Assists', plusMinus: '+/-', kd: 'K/D', adr: 'ADR', hs: 'HS%', winRate: 'WIN%', kast: 'KAST', rating: 'Rating', accuracy: 'S.ACC', coverageNote: 'Only server-authorized fields are shown. Unknown values remain dashes; ratios are compared only when denominators match.', metric: 'Metric' },
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> { return !!value && typeof value === 'object' && !Array.isArray(value); }
+function isRosterList(value: unknown): value is RosterListResponseDto {
+  return isRecord(value) && typeof value.projectionContext === 'string' && Array.isArray(value.items)
+    && Object.keys(value).every(key => ['projectionContext', 'items'].includes(key))
+    && value.items.every(row => isRecord(row) && Object.keys(row).every(key => ['profileRef', 'nickname', 'role'].includes(key))
+      && (row.profileRef === undefined || (typeof row.profileRef === 'string' && row.profileRef.length > 0 && row.profileRef.length <= 128))
+      && (row.nickname === undefined || row.nickname === null || typeof row.nickname === 'string')
+      && (row.role === undefined || row.role === null || typeof row.role === 'string'));
+}
+function isRatio(value: unknown): value is MetricRatioDto {
+  return isRecord(value) && (value.status === 'unknown' ? Object.keys(value).length === 1
+    : value.status === 'confirmed' && Number.isFinite(value.numerator) && Number(value.numerator) >= 0
+      && Number.isFinite(value.denominator) && Number(value.denominator) > 0
+      && ['complete', 'incomplete'].includes(String(value.coverage)) && Object.keys(value).length === 4);
+}
+function isStatistics(value: unknown): value is MatchProfileStatisticsDto {
+  if (!isRecord(value)) return false;
+  const keys = ['matches', 'wins', 'draws', 'losses', 'kills', 'deaths', 'assists', 'plusMinus', 'plusMinusCoverage', 'kd', 'adr', 'headshotPercent', 'winPercent', 'kast', 'rating', 'accuracy', 'completeness'];
+  if (Object.keys(value).some(key => !keys.includes(key)) || !['matches', 'wins', 'draws', 'losses'].every(key => Number.isSafeInteger(value[key]) && Number(value[key]) >= 0)) return false;
+  if (!['complete', 'incomplete', 'unknown'].includes(String(value.plusMinusCoverage)) || !['complete', 'incomplete'].includes(String(value.completeness))) return false;
+  for (const key of ['kills', 'deaths', 'assists', 'plusMinus']) if (value[key] !== null && (typeof value[key] !== 'number' || !Number.isFinite(value[key]))) return false;
+  if (!['kd', 'adr', 'headshotPercent', 'winPercent', 'kast', 'accuracy'].every(key => isRatio(value[key]))) return false;
+  const rating = value.rating;
+  return isRecord(rating) && (rating.status === 'unknown' ? Object.keys(rating).length === 1
+    : rating.status === 'confirmed' && typeof rating.value === 'number' && Number.isFinite(rating.value)
+      && ['complete', 'incomplete'].includes(String(rating.coverage)) && Object.keys(rating).length === 3);
+}
+function readProfile(value: unknown): ProfileResult | null {
+  if (!isRecord(value) || typeof value.projectionContext !== 'string'
+    || Object.keys(value).some(key => !['projectionContext', 'nickname', 'role', 'avatar', 'history', 'membershipHistory', 'statistics'].includes(key))) return null;
+  if (value.statistics !== undefined && !isStatistics(value.statistics)) return null;
+  if (value.history !== undefined && (!Array.isArray(value.history) || value.history.some(row => !isRecord(row) || Object.keys(row).some(key => !['date', 'result', 'map'].includes(key))))) return null;
+  return { projectionContext: value.projectionContext, ...(value.statistics === undefined ? {} : { statistics: value.statistics }), ...(value.history === undefined ? {} : { history: value.history as MatchProfileResponseDto['history'] }) };
+}
+
+type TextValue = { value: string; unknown: boolean; unknownLabel?: string };
+function count(value: number | null, locale: Locale, unknown: string): TextValue { return value === null ? { value: '—', unknown: true, unknownLabel: unknown } : { value: new Intl.NumberFormat(locale).format(value), unknown: false }; }
+function ratioValue(value: MetricRatioDto, percent: boolean, digits: number, locale: Locale, unknown: string, incomplete: string): TextValue {
+  if (value.status === 'unknown') return { value: '—', unknown: true, unknownLabel: unknown };
+  const raw = value.numerator / value.denominator * (percent ? 100 : 1);
+  const formatted = new Intl.NumberFormat(locale, { minimumFractionDigits: percent ? 1 : digits, maximumFractionDigits: percent ? 1 : digits }).format(raw);
+  return { value: `${formatted}${percent ? '%' : ''} · ${value.numerator}/${value.denominator}${value.coverage === 'incomplete' ? ` · ${incomplete}` : ''}`, unknown: false };
+}
+function pairedRatio(a: MetricRatioDto | undefined, b: MetricRatioDto | undefined, percent: boolean, digits: number, locale: Locale, text: Copy): [TextValue, TextValue] {
+  if (!a || !b || a.status === 'unknown' || b.status === 'unknown') return [
+    a ? ratioValue(a, percent, digits, locale, text.noData, text.incomplete) : { value: '—', unknown: true, unknownLabel: text.noStatistics },
+    b ? ratioValue(b, percent, digits, locale, text.noData, text.incomplete) : { value: '—', unknown: true, unknownLabel: text.noStatistics },
+  ];
+  if (a.denominator !== b.denominator) return [
+    { value: '—', unknown: true, unknownLabel: text.notComparable },
+    { value: '—', unknown: true, unknownLabel: text.notComparable },
+  ];
+  return [ratioValue(a, percent, digits, locale, text.noData, text.incomplete), ratioValue(b, percent, digits, locale, text.noData, text.incomplete)];
+}
+
+export function Cs2AnalyticsView() {
+  const [locale, setLocale] = useState<Locale>('ru');
+  const text = copy[locale];
+  const [listState, setListState] = useState<State>('loading');
+  const [members, setMembers] = useState<readonly RosterMemberDto[]>([]);
+  const [firstRef, setFirstRef] = useState('');
+  const [secondRef, setSecondRef] = useState('');
+  const [period, setPeriod] = useState<Period>('all');
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [compareState, setCompareState] = useState<CompareState>('idle');
+  const [profiles, setProfiles] = useState<readonly [ProfileResult, ProfileResult] | null>(null);
+  const [message, setMessage] = useState('');
+  const rosterSequence = useRef(0);
+  const rosterAbort = useRef<AbortController | null>(null);
+  const compareSequence = useRef(0);
+  const compareAbort = useRef<AbortController | null>(null);
+
+  const clearRosterAfterAccessChange = (nextState: 'restricted' | 'error') => {
+    rosterSequence.current += 1; rosterAbort.current?.abort(); rosterAbort.current = null;
+    setMembers([]); setFirstRef(''); setSecondRef(''); setListState(nextState);
+  };
+  const clearCompare = () => { compareSequence.current += 1; compareAbort.current?.abort(); compareAbort.current = null; setProfiles(null); setCompareState('idle'); setMessage(''); };
+  const loadRoster = async () => {
+    const sequence = ++rosterSequence.current;
+    rosterAbort.current?.abort();
+    clearCompare(); setMembers([]); setFirstRef(''); setSecondRef(''); setListState('loading');
+    const controller = new AbortController(); rosterAbort.current = controller;
+    try {
+      const response = await fetch('/api/roster', { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal: controller.signal });
+      if (sequence !== rosterSequence.current || controller.signal.aborted) return;
+      const body: unknown = await response.json();
+      if (sequence !== rosterSequence.current || controller.signal.aborted) return;
+      if (response.status === 403) { setListState('restricted'); return; }
+      if (!response.ok || !isRosterList(body)) throw new Error('invalid-roster-response');
+      const selectable = body.items.filter(row => !!row.profileRef);
+      setMembers(selectable); setListState(selectable.length ? 'ready' : 'empty');
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return;
+      if (sequence !== rosterSequence.current || controller.signal.aborted) return;
+      setMembers([]); setListState('error');
+    }
+  };
+  const fetchProfile = async (profileRef: string, query: URLSearchParams, signal: AbortSignal): Promise<{ response: Response; result: ProfileResult | null }> => {
+    const response = await fetch(`/api/roster/profiles/${encodeURIComponent(profileRef)}?${query}`, { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal });
+    const body: unknown = await response.json();
+    return { response, result: readProfile(body) };
+  };
+  const compare = async () => {
+    if (!firstRef || !secondRef) { setProfiles(null); setCompareState('error'); setMessage(text.chooseTwo); return; }
+    if (firstRef === secondRef) { setProfiles(null); setCompareState('error'); setMessage(text.sameProfile); return; }
+    if (period === 'custom' && (!from || !to)) { setProfiles(null); setCompareState('error'); setMessage(text.rangeRequired); return; }
+    const sequence = ++compareSequence.current;
+    compareAbort.current?.abort();
+    const controller = new AbortController(); compareAbort.current = controller;
+    setProfiles(null); setCompareState('loading'); setMessage('');
+    const query = new URLSearchParams({ period });
+    if (period === 'custom') { query.set('from', from); query.set('to', to); }
+    try {
+      const [first, second] = await Promise.all([fetchProfile(firstRef, query, controller.signal), fetchProfile(secondRef, query, controller.signal)]);
+      if (sequence !== compareSequence.current || controller.signal.aborted) return;
+      if (first.response.status === 404 || second.response.status === 404 || first.response.status === 403 || second.response.status === 403) {
+        setCompareState('unavailable'); setMessage(text.unavailable); clearRosterAfterAccessChange('restricted'); return;
+      }
+      if (first.response.status === 400 || second.response.status === 400) { setCompareState('error'); setMessage(text.requestError); return; }
+      if (!first.response.ok || !second.response.ok || !first.result || !second.result) throw new Error('invalid-profile-projection');
+      const rosterResponse = await fetch('/api/roster', { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal: controller.signal });
+      if (sequence !== compareSequence.current || controller.signal.aborted) return;
+      const rosterBody: unknown = await rosterResponse.json();
+      if (sequence !== compareSequence.current || controller.signal.aborted) return;
+      if (rosterResponse.status === 403) {
+        setCompareState('unavailable'); setMessage(text.unavailable); clearRosterAfterAccessChange('restricted'); return;
+      }
+      if (!rosterResponse.ok || !isRosterList(rosterBody)) throw new Error('invalid-refreshed-roster');
+      const currentMembers = rosterBody.items.filter(member => !!member.profileRef);
+      if (!currentMembers.some(member => member.profileRef === firstRef) || !currentMembers.some(member => member.profileRef === secondRef)) {
+        setCompareState('unavailable'); setMessage(text.unavailable); clearRosterAfterAccessChange('restricted'); return;
+      }
+      setMembers(currentMembers);
+            setProfiles([first.result, second.result]); setCompareState('ready');
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return;
+      if (sequence !== compareSequence.current || controller.signal.aborted) return;
+      setProfiles(null); setCompareState('error'); setMessage(text.requestError); clearRosterAfterAccessChange('error');
+    }
+  };
+  useEffect(() => { void loadRoster(); return () => { rosterSequence.current += 1; rosterAbort.current?.abort(); compareSequence.current += 1; compareAbort.current?.abort(); }; }, []);
+
+  const selected = (ref: string) => members.find(member => member.profileRef === ref);
+  const number = (value: number | null | undefined): TextValue => value === undefined ? { value: '—', unknown: true, unknownLabel: text.noStatistics } : count(value, locale, text.noData);
+  const metricRows = profiles?.[0].statistics && profiles?.[1].statistics ? (() => {
+    const a = profiles[0].statistics; const b = profiles[1].statistics;
+    const rows: { label: string; a: TextValue; b: TextValue }[] = [];
+    const add = (label: string, left: TextValue, right: TextValue) => rows.push({ label, a: left, b: right });
+    add(text.matches, number(a?.matches), number(b?.matches));
+    add(text.kills, number(a?.kills), number(b?.kills)); add(text.deaths, number(a?.deaths), number(b?.deaths)); add(text.assists, number(a?.assists), number(b?.assists));
+    const plusMinus = (stats: MatchProfileStatisticsDto | undefined): TextValue => {
+      if (!stats) return { value: '—', unknown: true, unknownLabel: text.noStatistics };
+      const result = count(stats.plusMinus, locale, text.noData);
+      return result.unknown || stats.plusMinusCoverage !== 'incomplete' ? result : { ...result, value: `${result.value} · ${text.incomplete}` };
+    };
+    add(text.plusMinus, plusMinus(a), plusMinus(b));
+    const ratioSpecs: [string, MatchProfileStatisticsDto['kd'] | undefined, MatchProfileStatisticsDto['kd'] | undefined, boolean, number][] = [
+      [text.kd, a?.kd, b?.kd, false, 2], [text.adr, a?.adr, b?.adr, false, 1], [text.hs, a?.headshotPercent, b?.headshotPercent, true, 1],
+      [text.winRate, a?.winPercent, b?.winPercent, true, 1], [text.kast, a?.kast, b?.kast, true, 1], [text.accuracy, a?.accuracy, b?.accuracy, true, 1],
+    ];
+    for (const [label, left, right, percent, digits] of ratioSpecs) { const [lv, rv] = pairedRatio(left, right, percent, digits, locale, text); add(label, lv, rv); }
+    const rating = (value: MatchProfileStatisticsDto['rating'] | undefined): TextValue => !value || value.status === 'unknown'
+      ? { value: '—', unknown: true, unknownLabel: value ? text.noData : text.noStatistics }
+      : { value: `${new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value.value)}${value.coverage === 'incomplete' ? ` · ${text.incomplete}` : ''}`, unknown: false };
+    add(text.rating, rating(a?.rating), rating(b?.rating));
+    return rows;
+  })() : [];
+  const firstMember = selected(firstRef); const secondMember = selected(secondRef);
+  const historyForBothEmpty = !!profiles && Array.isArray(profiles[0].history) && Array.isArray(profiles[1].history) && profiles[0].history.length === 0 && profiles[1].history.length === 0;
+
+  return <main className="analytics-shell">
+    <div className="analytics-topline"><div><p className="eyebrow">{text.eyebrow}</p><h1>{text.title}</h1></div><div className="analytics-topline-right"><span className="demo-badge"><span className="demo-dot" />{text.mock}</span><div className="locale-switch" aria-label="Language">{(['ru', 'uk', 'en'] as const).map(lang => <button key={lang} className={`locale-button${locale === lang ? ' is-selected' : ''}`} aria-pressed={locale === lang} onClick={() => setLocale(lang)}>{lang.toUpperCase()}</button>)}</div></div></div>
+    <div className="content"><p className="analytics-intro">{text.intro}</p>
+      <section className="matches-panel" aria-labelledby="analytics-heading"><div className="panel-head"><div><h2 id="analytics-heading">{text.compare}</h2><span className="panel-note">{listState === 'loading' ? text.loading : `${members.length}`}</span></div><button className="button quiet" type="button" onClick={() => void loadRoster()} disabled={listState === 'loading'}>{text.refresh}</button></div>
+        <form className="analytics-form" onSubmit={event => { event.preventDefault(); void compare(); }}>
+          <div className="analytics-control"><label htmlFor="analytics-player-a">{text.selectA}</label><select id="analytics-player-a" value={firstRef} disabled={listState !== 'ready'} onChange={event => { setFirstRef(event.target.value); clearCompare(); }}><option value="">{text.choose}</option>{members.map((member, index) => <option key={member.profileRef} value={member.profileRef}>{member.nickname ?? `${text.selectA} ${index + 1}`}</option>)}</select></div>
+          <div className="analytics-control"><label htmlFor="analytics-player-b">{text.selectB}</label><select id="analytics-player-b" value={secondRef} disabled={listState !== 'ready'} onChange={event => { setSecondRef(event.target.value); clearCompare(); }}><option value="">{text.choose}</option>{members.map((member, index) => <option key={member.profileRef} value={member.profileRef}>{member.nickname ?? `${text.selectB} ${index + 1}`}</option>)}</select></div>
+          <div className="analytics-control"><label htmlFor="analytics-period">{text.period}</label><select id="analytics-period" value={period} onChange={event => { setPeriod(event.target.value as Period); clearCompare(); }}><option value="all">{text.all}</option><option value="current-month">{text.month}</option><option value="current-year">{text.year}</option><option value="custom">{text.custom}</option></select></div>
+          {period === 'custom' && <div className="analytics-period-dates"><div className="analytics-control"><label htmlFor="analytics-from">{text.from}</label><input id="analytics-from" type="date" value={from} onChange={event => { setFrom(event.target.value); clearCompare(); }} /></div><div className="analytics-control"><label htmlFor="analytics-to">{text.to}</label><input id="analytics-to" type="date" value={to} onChange={event => { setTo(event.target.value); clearCompare(); }} /></div></div>}
+          <p className="analytics-period-note">{text.timezone}</p>
+          <div className="analytics-actions"><button className="button primary" type="submit" disabled={listState !== 'ready' || compareState === 'loading'}>{text.compareButton}</button>{compareState === 'loading' && <span role="status">{text.loading}</span>}</div>
+        </form>
+        {listState === 'empty' && <p className="analytics-state" role="status">{text.noMembers}</p>}
+        {listState === 'restricted' && <p className="analytics-state" role="status">{text.restricted}</p>}
+        {listState === 'error' && <p className="analytics-state" role="alert">{text.listError}</p>}
+        {compareState === 'error' && <p className="analytics-state" role="alert">{message}</p>}
+        {compareState === 'unavailable' && <p className="analytics-state" role="status">{message}</p>}
+      </section>
+      {compareState === 'ready' && profiles && <section className="matches-panel analytics-results" aria-labelledby="analytics-results-heading" aria-live="polite">
+        <div className="panel-head"><h2 id="analytics-results-heading">{text.compare}</h2><span className="panel-note">{period === 'custom' ? `${from} — ${to}` : period}</span></div>
+        <div className="analytics-compare"><div className="analytics-player-heads"><div className="analytics-player-head"><strong>{firstMember?.nickname ?? text.selectA}</strong>{profiles[0].statistics?.completeness === 'incomplete' && <span>{text.incomplete}</span>}</div><div className="analytics-player-head"><strong>{secondMember?.nickname ?? text.selectB}</strong>{profiles[1].statistics?.completeness === 'incomplete' && <span>{text.incomplete}</span>}</div></div>
+          {metricRows.length > 0 ? <InfoGrid columns={2} className="analytics-metric-grid">{metricRows.flatMap(row => [
+            <InfoCell key={`${row.label}-a`} label={`${row.label} · ${firstMember?.nickname ?? text.selectA}`} value={row.a.value} unknown={row.a.unknown} unknownLabel={row.a.unknownLabel ?? text.noData} numeric />,
+            <InfoCell key={`${row.label}-b`} label={`${row.label} · ${secondMember?.nickname ?? text.selectB}`} value={row.b.value} unknown={row.b.unknown} unknownLabel={row.b.unknownLabel ?? text.noData} numeric />,
+          ])}</InfoGrid> : <p role="status" className="analytics-state">{historyForBothEmpty ? text.noMatches : text.noStatistics}</p>}
+          {metricRows.length > 0 && <p className="analytics-footnote">{text.coverageNote}</p>}
+        </div>
+      </section>}
+    </div>
+  </main>;
+}

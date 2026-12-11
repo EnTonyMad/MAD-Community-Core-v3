@@ -306,14 +306,21 @@ test('synthetic roster is independent of match history, keeps no-match active me
     assertNoStore(response);
     assertMatchesOpenApiResponse('/api/roster', 'GET', response.status, response.body);
     assert.match(response.body.projectionContext, /^[0-9a-f-]{36}$/);
-    assert.equal(response.body.items.length, 2);
-    assert.deepEqual(response.body.items.map(row => row.nickname), ['CurrentNickA', 'NoMatchMember']);
+    assert.equal(response.body.items.length, 3);
+    assert.deepEqual(response.body.items.map(row => row.nickname), ['CurrentNickA', 'CurrentNickB', 'NoMatchMember']);
     assert.ok(response.body.items.every(row => typeof row.profileRef === 'string'));
     assert.equal(response.raw.includes('person-private'), false);
     assert.equal(response.raw.includes('FormerMember'), false);
     assert.equal(response.raw.includes('Steam'), false);
 
-    const noMatchRef = response.body.items[1].profileRef;
+    const secondMatchedProfile = await requestHttp(baseUrl, `/api/roster/profiles/${encodeURIComponent(response.body.items[1].profileRef)}?period=all`);
+    assert.equal(secondMatchedProfile.status, 200);
+    assertNoStore(secondMatchedProfile);
+    assert.equal(secondMatchedProfile.body.nickname, 'CurrentNickB');
+    assert.ok(secondMatchedProfile.body.statistics.matches > 0, 'second explicitly selectable synthetic member has server-aggregated confirmed history');
+    assert.equal(secondMatchedProfile.raw.includes('person-private'), false);
+
+    const noMatchRef = response.body.items[2].profileRef;
     const noMatch = await requestHttp(baseUrl, `/api/roster/profiles/${encodeURIComponent(noMatchRef)}?period=all`);
     assert.equal(noMatch.status, 200, 'active member profile is valid without match or Steam history');
     assertNoStore(noMatch);
@@ -349,6 +356,39 @@ test('synthetic roster is independent of match history, keeps no-match active me
     assertNoStore(former);
     assertNoStore(absent);
     assertMatchesOpenApiResponse('/api/roster/profiles/{profileRef}', 'GET', former.status, former.body);
+  } finally { await fixture.close(); }
+});
+
+test('explicit active-roster comparison reads the same authorized aggregate and fails closed when profile statistics are omitted', async () => {
+  const fixture = createSyntheticMatchesHttpHarness({ scenario: 'archive' });
+  const baseUrl = await fixture.start();
+  try {
+    const roster = await requestHttp(baseUrl, '/api/roster');
+    assert.equal(roster.status, 200);
+    assertNoStore(roster);
+    const selected = roster.body.items.slice(0, 2);
+    assert.deepEqual(selected.map(row => row.nickname), ['CurrentNickA', 'CurrentNickB']);
+    const query = 'period=custom&from=2026-12-01&to=2027-01-01';
+    const [first, second] = await Promise.all(selected.map(row => requestHttp(baseUrl, `/api/roster/profiles/${encodeURIComponent(row.profileRef)}?${query}`)));
+    for (const response of [first, second]) {
+      assert.equal(response.status, 200);
+      assertNoStore(response);
+      assert.ok(response.body.statistics.matches > 0, 'each selected profile uses the server aggregate over the same range');
+      assert.equal(response.raw.includes('person-private'), false);
+      assert.equal(response.raw.includes('evidence-private'), false);
+    }
+    assert.ok(first.body.projectionContext && second.body.projectionContext, 'each profile response has an opaque request projection context');
+    assert.equal(first.body.statistics.completeness, 'incomplete');
+    const matchProfile = await requestHttp(baseUrl, `/api/matches/profiles/${encodeURIComponent(selected[0].profileRef)}?${query}`);
+    assert.equal(matchProfile.status, 200);
+    assertNoStore(matchProfile);
+    assert.deepEqual(first.body.statistics, matchProfile.body.statistics, 'roster and match-card profile surfaces return the same authorized aggregate');
+
+    fixture.setGrant({ active: true, revision: 'access-analytics-no-stats', fields: ['memberProfile', 'profileNickname', 'profileRole', 'matchHistory'] });
+    const withoutStatistics = await requestHttp(baseUrl, `/api/roster/profiles/${encodeURIComponent(selected[0].profileRef)}?${query}`);
+    assert.equal(withoutStatistics.status, 200);
+    assertNoStore(withoutStatistics);
+    assert.equal(Object.hasOwn(withoutStatistics.body, 'statistics'), false, 'a missing statistics grant is not represented as zeroes');
   } finally { await fixture.close(); }
 });
 
