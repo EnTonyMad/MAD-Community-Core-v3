@@ -1,3 +1,5 @@
+import type { CommunityLifeFreshnessPort, CommunityLifeFreshnessToken } from './community-life-freshness.ts';
+
 /**
  * Read-only application boundary for the synthetic Community Life previews.
  * Product sources, publication audiences and Lobby write operations are injected
@@ -128,9 +130,16 @@ function areaResult<T>(items: readonly T[]): CommunityLifeAreaResult<T> {
 export class CommunityLifeReadApplication {
   private readonly access: CommunityLifeAccessPort;
   private readonly content: CommunityLifeContentPort;
-  constructor(access: CommunityLifeAccessPort, content: CommunityLifeContentPort) {
+  private readonly freshness: CommunityLifeFreshnessPort;
+  constructor(access: CommunityLifeAccessPort, content: CommunityLifeContentPort, freshness: CommunityLifeFreshnessPort) {
     this.access = access;
     this.content = content;
+    this.freshness = freshness;
+  }
+
+  /** Trusted server Access hook; never invoke from a client supplied grant/revision. */
+  invalidateOnAccessRevocation(context: CommunityLifeReadContext, area?: CommunityLifeArea): void {
+    this.freshness.invalidate(context, area);
   }
 
   async home(context: CommunityLifeReadContext): Promise<CommunityLifeReadResult> {
@@ -139,7 +148,7 @@ export class CommunityLifeReadApplication {
       assembly: { status: 'restricted' }, lobby: { status: 'unavailable' },
     });
     let snapshot: Awaited<ReturnType<CommunityLifeContentPort['readSnapshot']>>;
-    const initial = new Map<CommunityLifeArea, { fields: readonly string[]; accessRevision: string }>();
+    const initial = new Map<CommunityLifeArea, { fields: readonly string[]; accessRevision: string; token?: CommunityLifeFreshnessToken }>();
     try {
       for (const area of ['chronicle', 'calendar', 'assembly'] as const) {
         const decision = await this.access.authorize(context, area);
@@ -148,30 +157,38 @@ export class CommunityLifeReadApplication {
           initial.set(area, { fields: [], accessRevision: decision.accessRevision });
           continue;
         }
-        initial.set(area, { fields, accessRevision: decision.accessRevision });
+        const token = this.freshness.capture(context, area, decision.accessRevision);
+        if (!this.freshness.isCurrent(context, token)) return denied();
+        initial.set(area, { fields, accessRevision: decision.accessRevision, token });
       }
       const requestedAreas = (['chronicle', 'calendar', 'assembly'] as const).filter(area => (initial.get(area)?.fields.length ?? 0) > 0);
       if (requestedAreas.length === 0) return denied();
       snapshot = await this.content.readSnapshot(requestedAreas);
-      const final = new Map<CommunityLifeArea, readonly string[]>();
+      const final = new Map<CommunityLifeArea, { fields: readonly string[]; token?: CommunityLifeFreshnessToken }>();
       for (const area of ['chronicle', 'calendar', 'assembly'] as const) {
         const prior = initial.get(area) ?? { fields: [], accessRevision: '' };
-        if (!prior.fields.length) { final.set(area, []); continue; }
+        if (!prior.fields.length) { final.set(area, { fields: [] }); continue; }
         const decision = await this.access.authorize(context, area);
         const fields = grantedFields(decision);
-        if (!fields || decision.accessRevision !== prior.accessRevision || !sameFields(prior.fields, fields)) return denied();
-        final.set(area, fields);
+        if (!fields || !prior.token || decision.accessRevision !== prior.accessRevision || !sameFields(prior.fields, fields)
+          || !this.freshness.isCurrent(context, prior.token)) return denied();
+        final.set(area, { fields, token: prior.token });
       }
       const currentSnapshot = await this.content.readSnapshot(requestedAreas);
       if (!snapshot.revision || currentSnapshot.revision !== snapshot.revision) return denied();
 
-      const chronicleFields = final.get('chronicle') ?? [];
-      const calendarFields = final.get('calendar') ?? [];
-      const assemblyFields = final.get('assembly') ?? [];
-      const chronicle = chronicleFields.length ? areaResult(projectChronicle(snapshot.value.chronicle, chronicleFields)) : { status: 'restricted' as const };
-      const calendar = calendarFields.length ? areaResult(projectCalendar(snapshot.value.calendar, calendarFields)) : { status: 'restricted' as const };
-      const assembly = assemblyFields.length ? areaResult(projectAssembly(snapshot.value.assembly, assemblyFields)) : { status: 'restricted' as const };
-      return { cachePolicy: 'private-no-store', chronicle, calendar, assembly, lobby: { status: 'unavailable' } };
+      const chronicleState = final.get('chronicle') ?? { fields: [] };
+      const calendarState = final.get('calendar') ?? { fields: [] };
+      const assemblyState = final.get('assembly') ?? { fields: [] };
+      const chronicle = chronicleState.fields.length ? areaResult(projectChronicle(snapshot.value.chronicle, chronicleState.fields)) : { status: 'restricted' as const };
+      const calendar = calendarState.fields.length ? areaResult(projectCalendar(snapshot.value.calendar, calendarState.fields)) : { status: 'restricted' as const };
+      const assembly = assemblyState.fields.length ? areaResult(projectAssembly(snapshot.value.assembly, assemblyState.fields)) : { status: 'restricted' as const };
+      const result = { cachePolicy: 'private-no-store' as const, chronicle, calendar, assembly, lobby: { status: 'unavailable' as const } };
+      for (const area of ['chronicle', 'calendar', 'assembly'] as const) {
+        const token = final.get(area)?.token;
+        if (token && !this.freshness.isCurrent(context, token)) return denied();
+      }
+      return result;
     } catch {
       return { cachePolicy: 'private-no-store', chronicle: { status: 'error' }, calendar: { status: 'error' }, assembly: { status: 'error' }, lobby: { status: 'unavailable' } };
     }
@@ -182,6 +199,7 @@ export class CommunityLifeReadApplication {
 export function composeCommunityLifeReadApplication(dependencies: {
   access: CommunityLifeAccessPort;
   content: CommunityLifeContentPort;
+  freshness: CommunityLifeFreshnessPort;
 }): CommunityLifeReadApplication {
-  return new CommunityLifeReadApplication(dependencies.access, dependencies.content);
+  return new CommunityLifeReadApplication(dependencies.access, dependencies.content, dependencies.freshness);
 }

@@ -1,4 +1,5 @@
 import { composeCommunityLifeReadApplication, type CommunityLifeAccessPort, type CommunityLifeContentPort, type CommunityLifeReadApplication, type CommunityLifeSnapshot } from './community-life-application.ts';
+import { CommunityLifeFreshnessFence, type CommunityLifeFreshnessPort } from './community-life-freshness.ts';
 
 const text = (ru: string, uk: string, en: string) => ({ ru, uk, en });
 
@@ -22,6 +23,6 @@ export function createSyntheticCommunityLifeContent(): CommunityLifeContentPort 
 }
 
 /** Local/test composition root: authorization remains an explicit injected dependency. */
-export function composeSyntheticCommunityLifeReadApplication(access: CommunityLifeAccessPort): CommunityLifeReadApplication {
-  return composeCommunityLifeReadApplication({ access, content: createSyntheticCommunityLifeContent() });
+export function composeSyntheticCommunityLifeReadApplication(access: CommunityLifeAccessPort, freshness: CommunityLifeFreshnessPort = new CommunityLifeFreshnessFence()): CommunityLifeReadApplication {
+  return composeCommunityLifeReadApplication({ access, content: createSyntheticCommunityLifeContent(), freshness });
 }

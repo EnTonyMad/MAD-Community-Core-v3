@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { composeCommunityLifeReadApplication } from '../modules/community/src/community-life-application.ts';
 import { composeSyntheticCommunityLifeReadApplication } from '../modules/community/src/community-life-synthetic-content.ts';
+import { CommunityLifeFreshnessFence } from '../modules/community/src/community-life-freshness.ts';
 
 const txt = (ru, uk, en) => ({ ru, uk, en });
 const syntheticSnapshot = () => ({
@@ -15,11 +16,12 @@ const grants = {
   calendar: ['date', 'title', 'description', 'time'],
   assembly: ['title', 'summary', 'discussion'],
 };
-function compose({ snapshot = syntheticSnapshot(), grant = grants, onAuthorize, onRead } = {}) {
+function compose({ snapshot = syntheticSnapshot(), grant = grants, onAuthorize, onRead, freshness = new CommunityLifeFreshnessFence() } = {}) {
   let revision = 'snapshot-1';
   const app = composeCommunityLifeReadApplication({
     access: { async authorize(context, area) { return onAuthorize ? onAuthorize(context, area) : { allowed: Boolean(grant[area]), accessRevision: 'access-1', fields: grant[area] ?? [] }; } },
     content: { async readSnapshot(areas) { onRead?.(areas); return { revision, value: snapshot }; } },
+    freshness,
   });
   return { app, setRevision(value) { revision = value; } };
 }
@@ -89,6 +91,61 @@ test('access revocation after the content read fails closed for the entire proje
   assert.equal(result.cachePolicy, 'private-no-store');
 });
 
+test('server freshness invalidation drops a late projection even if the access adapter still returns its earlier revision', async () => {
+  const freshness = new CommunityLifeFreshnessFence();
+  let notifyStarted;
+  let releaseRead;
+  const started = new Promise(resolve => { notifyStarted = resolve; });
+  const gate = new Promise(resolve => { releaseRead = resolve; });
+  let reads = 0;
+  const { CommunityLifeReadApplication } = await import('../modules/community/src/community-life-application.ts');
+  const app = new CommunityLifeReadApplication(
+    { async authorize(_context, area) { return { allowed: true, accessRevision: 'access-1', fields: grants[area] }; } },
+    { async readSnapshot() {
+      reads += 1;
+      if (reads === 1) { notifyStarted(); await gate; }
+      return { revision: 'same-source', value: syntheticSnapshot() };
+    } },
+    freshness,
+  );
+  const pending = app.home(context);
+  await started;
+  app.invalidateOnAccessRevocation(context);
+  releaseRead();
+  const result = await pending;
+  assert.equal(result.chronicle.status, 'restricted');
+  assert.equal(result.calendar.status, 'restricted');
+  assert.equal(result.assembly.status, 'restricted');
+});
+
+test('new access revision supersedes older in-flight tokens and invalidate advances the server epoch', () => {
+  const fence = new CommunityLifeFreshnessFence();
+  const oldToken = fence.capture(context, 'chronicle', 'grant-1');
+  assert.equal(fence.isCurrent(context, oldToken), true);
+  const currentToken = fence.capture(context, 'chronicle', 'grant-2');
+  assert.equal(fence.isCurrent(context, oldToken), false);
+  assert.equal(fence.isCurrent(context, currentToken), true);
+  fence.invalidate(context, 'chronicle');
+  assert.equal(fence.isCurrent(context, currentToken), false);
+});
+
+test('revoked server revision cannot be recaptured from a stale Access read', async () => {
+  const freshness = new CommunityLifeFreshnessFence();
+  freshness.capture(context, 'chronicle', 'revoked-grant');
+  let reads = 0;
+  const { app } = compose({
+    freshness,
+    onAuthorize(_context, area) { return { allowed: true, accessRevision: 'revoked-grant', fields: grants[area] }; },
+    onRead() { reads += 1; },
+  });
+  app.invalidateOnAccessRevocation(context, 'chronicle');
+  // The authoritative Access adapter is intentionally stale in this fixture; the
+  // server-owned revocation hook must still prevent a new read using that grant.
+  const result = await app.home(context);
+  assert.equal(result.chronicle.status, 'restricted');
+  assert.equal(reads, 0);
+});
+
 test('changed access revision and changed source snapshot fail closed', async () => {
   let calls = 0;
   const revisionApp = compose({ onAuthorize(_context, area) {
@@ -104,6 +161,7 @@ test('changed access revision and changed source snapshot fail closed', async ()
   const changing = new CommunityLifeReadApplication(
     { async authorize(_context, area) { return { allowed: true, accessRevision: 'access-1', fields: grants[area] }; } },
     { async readSnapshot() { reads += 1; return { revision: reads === 1 ? 'source-1' : 'source-2', value: syntheticSnapshot() }; } },
+    new CommunityLifeFreshnessFence(),
   );
   const sourceResult = await changing.home(context);
   assert.equal(sourceResult.chronicle.status, 'restricted');
@@ -114,6 +172,7 @@ test('repository errors become safe error states without exposing implementation
   const app = new CommunityLifeReadApplication(
     { async authorize(_context, area) { return { allowed: true, accessRevision: 'access-1', fields: grants[area] }; } },
     { async readSnapshot() { throw new Error('private storage detail'); } },
+    new CommunityLifeFreshnessFence(),
   );
   const result = await app.home(context);
   assert.equal(result.chronicle.status, 'error');
