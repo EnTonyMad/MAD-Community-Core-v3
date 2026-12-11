@@ -10,6 +10,7 @@ import {
   type SourceReceiptIdentity,
   type SourceRecordIdentity,
   type StableId,
+  type PlayerMatchStatistics,
 } from '../domain.ts';
 
 export type SourceAdmission = {
@@ -32,7 +33,17 @@ export type HistoricalMatchObservation = {
   playedAt: NormalizedField<{ value: string; precision: 'instant' | 'day' | 'month' | 'year' }>;
   outcome: NormalizedField<'win' | 'draw' | 'loss'>;
   /** Identity is carried only through a confirmed, reviewed person link. Nicknames are display evidence only. */
-  participants: readonly { personId: string | null; identity: 'confirmed' | 'unknown' | 'conflicted'; nicknameEvidence?: string }[];
+  participants: readonly {
+    personId: string | null;
+    identity: 'confirmed' | 'unknown' | 'conflicted';
+    nicknameEvidence?: string;
+    teamId?: string | null;
+    membershipAtMatch?: 'confirmed' | 'not_member' | 'unknown' | 'conflicted';
+    identityEvidenceRef?: string;
+    teamEvidenceRef?: string;
+    membershipEvidenceRef?: string;
+    statistics?: PlayerMatchStatistics;
+  }[];
 };
 
 export type ImportDisposition =
