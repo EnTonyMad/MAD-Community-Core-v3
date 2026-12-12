@@ -144,20 +144,70 @@ export function parseWorkerPresence(status, body) {
   return false;
 }
 
+const samePreviewIdentity = (actual, expected) => actual?.bootstrap === expected?.bootstrap
+  && (expected.bootstrap === true ? actual?.buildSha === null && expected?.buildSha === null : actual?.buildSha === expected?.buildSha);
+
+export async function waitForStableVersion({ expected, previous, probe, sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)), now = Date.now, timeoutMs = 40_000, intervalMs = 1_500 }) {
+  if (!expected || typeof expected.bootstrap !== 'boolean' || (expected.bootstrap ? expected.buildSha !== null : typeof expected.buildSha !== 'string')
+    || !previous || typeof previous.bootstrap !== 'boolean' || (previous.bootstrap ? previous.buildSha !== null : typeof previous.buildSha !== 'string')
+    || typeof probe !== 'function' || typeof sleep !== 'function' || typeof now !== 'function'
+    || !Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 45_000
+    || !Number.isFinite(intervalMs) || intervalMs <= 0) {
+    throw new Error('Stable Preview propagation check has invalid expected identities or bounds.');
+  }
+
+  const deadline = now() + timeoutMs;
+  while (true) {
+    const remainingMs = deadline - now();
+    if (remainingMs <= 0) throw new Error('Stable Preview did not converge to the expected version within its bounded wait.');
+    const current = await probe(Math.min(5_000, remainingMs));
+    if (now() >= deadline) throw new Error('Stable Preview did not converge to the expected version within its bounded wait.');
+    if (samePreviewIdentity(current, expected)) return current;
+    if (!samePreviewIdentity(current, previous)) {
+      throw new Error('Stable Preview returned a response other than the expected version or its verified predecessor.');
+    }
+    const untilDeadline = deadline - now();
+    if (untilDeadline <= 0) throw new Error('Stable Preview did not converge to the expected version within its bounded wait.');
+    await sleep(Math.min(intervalMs, untilDeadline));
+  }
+}
+
+function stableSmokeFailureClass(error) {
+  const message = error instanceof Error ? error.message : '';
+  if (message.startsWith('Preview HTML label or robots meta')) return 'Preview HTML crawler metadata';
+  if (message.startsWith('Preview HTML does not show')) return 'exact build SHA/date';
+  if (message.startsWith('Preview X-Robots-Tag')) return 'stable crawler response header';
+  if (message.startsWith('robots.txt')) return 'robots.txt directive';
+  if (message.startsWith('No-store is missing')) return 'API cache-control';
+  if (message.startsWith('Public API returned')) return 'synthetic guest API projection';
+  if (message.startsWith('Match card projection')) return 'match-card projection';
+  if (message.startsWith('HTTP smoke expected')) return 'HTTP status';
+  if (message.startsWith('curl smoke failed')) return 'curl transport';
+  if (message.startsWith('Headless Chromium')) return 'Chromium browser rendering';
+  if (message.startsWith('A headless Chromium')) return 'Chromium availability';
+  return 'unclassified smoke assertion';
+}
+
 export async function promoteAfterSmoke({ candidate, previous, smokeCandidate, verifyFreshHead, promote, smokeStable, rollback }) {
   await smokeCandidate(candidate);
   await verifyFreshHead();
+  let failedStage = 'Cloudflare promotion or stable-version propagation';
   try {
     await promote(candidate.versionId);
-    await smokeStable(candidate);
+    try {
+      await smokeStable(candidate);
+    } catch (error) {
+      failedStage = `post-promotion stable smoke (${stableSmokeFailureClass(error)})`;
+      throw error;
+    }
   } catch {
     try {
       await rollback(previous.versionId);
       await smokeStable(previous);
     } catch {
-      throw new Error('Promotion failed and rollback could not be verified; inspect mad-30-preview before retrying.');
+      throw new Error(`Candidate ${failedStage} failed; rollback to the recorded previous version could not be verified.`);
     }
-    throw new Error('Candidate promotion failed; the recorded previous version was restored and its smoke passed.');
+    throw new Error(`Candidate ${failedStage} failed; the recorded previous version was restored and its smoke passed.`);
   }
 }
 
@@ -220,6 +270,22 @@ function smokeBootstrap(baseUrl) {
   assertBootstrapSmoke(baseUrl, response);
 }
 
+function stablePreviewIdentity(baseUrl, timeoutMs) {
+  const response = request(`${baseUrl}/`, null, [], timeoutMs);
+  if (response.status === 503) {
+    assertBootstrapSmoke(baseUrl, response);
+    return { bootstrap: true, buildSha: null };
+  }
+  if (response.status !== 200) throw new Error(`Stable Preview returned HTTP ${response.status} at / during version propagation.`);
+  if (!/public preview/i.test(response.body) || !response.body.includes('noindex,nofollow,noarchive')) {
+    throw new Error('Stable Preview crawler metadata was invalid during version propagation.');
+  }
+  const buildSha = /Build SHA\s*<code>([0-9a-f]{40})<\/code>/i.exec(response.body)?.[1] ?? null;
+  const hasBuildDate = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z/.test(response.body);
+  if (!buildSha || !hasBuildDate) throw new Error('Stable Preview build identity was unavailable during version propagation.');
+  return { bootstrap: false, buildSha };
+}
+
 export function stableUrlFromVersionUrl(versionUrl) {
   const url = new URL(versionUrl);
   const marker = `-${workerName}.`;
@@ -233,16 +299,17 @@ export function stableUrlFromVersionUrl(versionUrl) {
   return url.origin;
 }
 
-function request(url, expectedStatus = 200, extraHeaders = []) {
+function request(url, expectedStatus = 200, extraHeaders = [], timeoutMs = 20_000) {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'mad-preview-smoke-'));
   const bodyPath = path.join(directory, 'body');
   const headersPath = path.join(directory, 'headers');
+  const timeoutSeconds = Math.max(1, Math.ceil(timeoutMs / 1_000));
   try {
     const status = execFileSync('curl', [
-      '--silent', '--show-error', '--max-time', '20', '--connect-timeout', '10',
+      '--silent', '--show-error', '--max-time', String(timeoutSeconds), '--connect-timeout', String(Math.min(10, timeoutSeconds)),
       '--output', bodyPath, '--dump-header', headersPath, '--write-out', '%{http_code}',
       ...extraHeaders.flatMap(header => ['--header', header]), url,
-    ], { encoding: 'utf8', timeout: 25_000, stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: process.env.PATH, HOME: os.tmpdir() } });
+    ], { encoding: 'utf8', timeout: timeoutMs + 1_000, stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: process.env.PATH, HOME: os.tmpdir() } });
     const code = Number(status.trim());
     const body = readFileSync(bodyPath, 'utf8');
     const blocks = readFileSync(headersPath, 'utf8').trim().split(/\r?\n\r?\n/);
@@ -251,7 +318,7 @@ function request(url, expectedStatus = 200, extraHeaders = []) {
       if (colon > 0) result.push([line.slice(0, colon).trim(), line.slice(colon + 1).trim()]);
       return result;
     }, []));
-    if (code !== expectedStatus) throw new Error(`HTTP smoke expected ${expectedStatus} and received ${code} for ${new URL(url).pathname}.`);
+    if (expectedStatus !== null && code !== expectedStatus) throw new Error(`HTTP smoke expected ${expectedStatus} and received ${code} for ${new URL(url).pathname}.`);
     return { body, headers, status: code };
   } catch (error) {
     if (error instanceof Error && error.message.startsWith('HTTP smoke')) throw error;
@@ -381,14 +448,21 @@ async function main() {
     previous.buildSha = previousSmoke.buildSha;
   }
   const candidate = { versionId: uploaded.version_id, buildSha: expectedSha, bootstrap: false };
+  const probeStable = timeoutMs => stablePreviewIdentity(stableUrl, timeoutMs);
   await promoteAfterSmoke({
     candidate,
     previous,
     smokeCandidate: async () => smoke(uploaded.preview_url, candidate.buildSha, { candidateStableUrl: stableUrl }),
     verifyFreshHead,
-    promote: async versionId => runWrangler(['versions', 'deploy', `${versionId}@100%`, '--config', 'wrangler.preview.toml', '--name', workerName, '--yes', '--message', `Promote Package G Preview ${expectedSha}`], cloudflareEnv),
+    promote: async versionId => {
+      runWrangler(['versions', 'deploy', `${versionId}@100%`, '--config', 'wrangler.preview.toml', '--name', workerName, '--yes', '--message', `Promote Package G Preview ${expectedSha}`], cloudflareEnv);
+      await waitForStableVersion({ expected: candidate, previous, probe: probeStable });
+    },
     smokeStable: async identity => identity.bootstrap ? smokeBootstrap(stableUrl) : smoke(stableUrl, identity.buildSha),
-    rollback: async versionId => runWrangler(['versions', 'deploy', `${versionId}@100%`, '--config', 'wrangler.preview.toml', '--name', workerName, '--yes', '--message', `Rollback mad-30-preview to previous version ${versionId}`], cloudflareEnv),
+    rollback: async versionId => {
+      runWrangler(['versions', 'deploy', `${versionId}@100%`, '--config', 'wrangler.preview.toml', '--name', workerName, '--yes', '--message', `Rollback mad-30-preview to previous version ${versionId}`], cloudflareEnv);
+      await waitForStableVersion({ expected: previous, previous: candidate, probe: probeStable });
+    },
   });
   console.log(`Public Preview stable URL ${stableUrl} passed candidate and stable curl/Chromium smoke on ${expectedSha}.`);
 }

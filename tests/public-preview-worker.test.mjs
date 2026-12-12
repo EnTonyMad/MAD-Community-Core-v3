@@ -17,6 +17,7 @@ import {
   selectStableVersion,
   shouldBootstrapWorker,
   stableUrlFromVersionUrl,
+  waitForStableVersion,
 } from '../tools/deploy-mad-preview.mjs';
 
 function fixtureAssets() {
@@ -145,10 +146,90 @@ test('post-promotion failure rolls back and smokes the recorded prior build SHA'
     smokeCandidate: async identity => calls.push(`candidate-smoke:${identity.buildSha}`),
     verifyFreshHead: async () => calls.push('verify-head'),
     promote: async version => calls.push(`promote:${version}`),
-    smokeStable: async identity => { calls.push(`stable-smoke:${identity.buildSha}`); if (identity === candidate) throw new Error('synthetic post-smoke failure'); },
+    smokeStable: async identity => { calls.push(`stable-smoke:${identity.buildSha}`); if (identity === candidate) throw new Error('Preview X-Robots-Tag must include noindex, nofollow, and noarchive; diagnostic-secret-must-not-escape'); },
     rollback: async version => calls.push(`rollback:${version}`),
-  }), /previous version was restored/);
+  }), error => {
+    assert.match(error.message, /post-promotion stable smoke \(stable crawler response header\).*previous version was restored/);
+    assert.doesNotMatch(error.message, /diagnostic-secret-must-not-escape/);
+    return true;
+  });
   assert.deepEqual(calls, ['candidate-smoke:new-build-sha', 'verify-head', 'promote:candidate', 'stable-smoke:new-build-sha', 'rollback:stable', 'stable-smoke:old-build-sha']);
+});
+
+test('stable version wait accepts only the expected candidate after a verified prior SHA', async () => {
+  let time = 0;
+  const prior = { bootstrap: false, buildSha: 'prior-build-sha' };
+  const candidate = { bootstrap: false, buildSha: 'candidate-build-sha' };
+  const readings = [prior, prior, candidate];
+  const timeouts = [];
+  const result = await waitForStableVersion({
+    expected: candidate,
+    previous: prior,
+    timeoutMs: 5_000,
+    now: () => time,
+    probe: async timeoutMs => { timeouts.push(timeoutMs); return readings.shift(); },
+    sleep: async milliseconds => { time += milliseconds; },
+  });
+  assert.deepEqual(result, candidate);
+  assert.equal(time, 3_000);
+  assert.deepEqual(timeouts, [5_000, 3_500, 2_000]);
+});
+
+test('stable version wait exits immediately for the expected version and fails closed on unrelated state', async () => {
+  const expected = { bootstrap: false, buildSha: 'expected-sha' };
+  const previous = { bootstrap: true, buildSha: null };
+  let sleeps = 0;
+  await waitForStableVersion({ expected, previous, probe: async () => expected, sleep: async () => { sleeps++; } });
+  assert.equal(sleeps, 0);
+  await assert.rejects(waitForStableVersion({
+    expected,
+    previous,
+    probe: async () => ({ bootstrap: false, buildSha: 'unrelated-sha' }),
+    sleep: async () => { sleeps++; },
+  }), /other than the expected version or its verified predecessor/);
+  assert.equal(sleeps, 0);
+});
+
+test('stable version wait has a hard timeout while the verified bootstrap remains active', async () => {
+  let time = 0;
+  const bootstrap = { bootstrap: true, buildSha: null };
+  const timeoutValues = [];
+  await assert.rejects(waitForStableVersion({
+    expected: { bootstrap: false, buildSha: 'candidate-sha' },
+    previous: bootstrap,
+    timeoutMs: 2_500,
+    now: () => time,
+    probe: async timeoutMs => { timeoutValues.push(timeoutMs); return bootstrap; },
+    sleep: async milliseconds => { time += milliseconds; },
+  }), /did not converge to the expected version within its bounded wait/);
+  assert.equal(time, 2_500);
+  assert.deepEqual(timeoutValues, [2_500, 1_000]);
+
+  let lateTime = 0;
+  await assert.rejects(waitForStableVersion({
+    expected: { bootstrap: false, buildSha: 'late-candidate-sha' },
+    previous: bootstrap,
+    timeoutMs: 2_500,
+    now: () => lateTime,
+    probe: async () => { lateTime = 2_501; return { bootstrap: false, buildSha: 'late-candidate-sha' }; },
+    sleep: async milliseconds => { lateTime += milliseconds; },
+  }), /did not converge to the expected version within its bounded wait/);
+});
+
+test('rollback version wait tolerates only the confirmed candidate until the prior SHA returns', async () => {
+  let time = 0;
+  const prior = { bootstrap: false, buildSha: 'prior-sha' };
+  const candidate = { bootstrap: false, buildSha: 'candidate-sha' };
+  const readings = [candidate, candidate, prior];
+  await waitForStableVersion({
+    expected: prior,
+    previous: candidate,
+    timeoutMs: 5_000,
+    now: () => time,
+    probe: async () => readings.shift(),
+    sleep: async milliseconds => { time += milliseconds; },
+  });
+  assert.equal(time, 3_000);
 });
 
 test('a stale PR head after candidate smoke blocks promotion', async () => {
