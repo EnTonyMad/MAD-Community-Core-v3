@@ -4,8 +4,8 @@ export const PRIMARY_NAVIGATION = [
   ['home', 'home'],
   ['roster', 'roster'],
   ['cs2', 'cs2'],
-  ['achievements', 'trophy'],
-  ['history', 'history'],
+  ['achievements', 'achievements'],
+  ['history', 'chronicle'],
   ['calendar', 'calendar'],
   ['assembly', 'assembly'],
 ] as const;

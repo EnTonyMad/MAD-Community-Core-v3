@@ -1,6 +1,7 @@
+import { isRosterList, rosterUnavailable, rosterUnavailableText } from './roster-projection';
 import React, { useEffect, useRef, useState } from 'react';
 import type { MatchProfileResponseDto, MatchProfileStatisticsDto, MetricRatioDto } from '../../../packages/contracts/src/matches-http.js';
-import type { RosterListResponseDto, RosterMemberDto } from '../../../packages/contracts/src/roster-http.js';
+import type { RosterMemberDto } from '../../../packages/contracts/src/roster-http.js';
 import { AnalyticsMetricGrid } from './analytics-primitives';
 import { ArchiveSummaryPanel } from './archive-summary';
 import './cs2-analytics.css';
@@ -8,7 +9,7 @@ import './cs2-analytics.css';
 type Locale = 'ru' | 'uk' | 'en';
 type Period = 'all' | 'current-month' | 'current-year' | 'custom';
 type ProfileResult = { statistics?: MatchProfileStatisticsDto; history?: MatchProfileResponseDto['history']; projectionContext: string };
-type State = 'loading' | 'ready' | 'empty' | 'error' | 'restricted';
+type State = 'loading' | 'ready' | 'empty' | 'error' | 'restricted' | 'unavailable';
 type CompareState = 'idle' | 'loading' | 'ready' | 'error' | 'unavailable';
 type Copy = {
   title: string; eyebrow: string; mock: string; intro: string; compare: string; refresh: string; selectA: string; selectB: string;
@@ -26,14 +27,6 @@ const copy: Record<Locale, Copy> = {
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> { return !!value && typeof value === 'object' && !Array.isArray(value); }
-function isRosterList(value: unknown): value is RosterListResponseDto {
-  return isRecord(value) && typeof value.projectionContext === 'string' && Array.isArray(value.items)
-    && Object.keys(value).every(key => ['projectionContext', 'items'].includes(key))
-    && value.items.every(row => isRecord(row) && Object.keys(row).every(key => ['profileRef', 'nickname', 'role'].includes(key))
-      && (row.profileRef === undefined || (typeof row.profileRef === 'string' && row.profileRef.length > 0 && row.profileRef.length <= 128))
-      && (row.nickname === undefined || row.nickname === null || typeof row.nickname === 'string')
-      && (row.role === undefined || row.role === null || typeof row.role === 'string'));
-}
 function isRatio(value: unknown): value is MetricRatioDto {
   return isRecord(value) && (value.status === 'unknown' ? Object.keys(value).length === 1
     : value.status === 'confirmed' && Number.isFinite(value.numerator) && Number(value.numerator) >= 0
@@ -105,6 +98,7 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false }: 
   };
   const clearCompare = () => { compareSequence.current += 1; compareAbort.current?.abort(); compareAbort.current = null; setProfiles(null); setCompareState('idle'); setMessage(''); };
   const loadRoster = async () => {
+    if (rosterUnavailable()) { setListState('unavailable'); return; }
     const sequence = ++rosterSequence.current;
     rosterAbort.current?.abort();
     clearCompare(); setMembers([]); setFirstRef(''); setSecondRef(''); setListState('loading');
@@ -112,9 +106,9 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false }: 
     try {
       const response = await fetch('/api/roster', { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal: controller.signal });
       if (sequence !== rosterSequence.current || controller.signal.aborted) return;
+      if (response.status === 401 || response.status === 403) { setListState('restricted'); return; }
       const body: unknown = await response.json();
       if (sequence !== rosterSequence.current || controller.signal.aborted) return;
-      if (response.status === 403) { setListState('restricted'); return; }
       if (!response.ok || !isRosterList(body)) throw new Error('invalid-roster-response');
       const selectable = body.items.filter(row => !!row.profileRef);
       setMembers(selectable); setListState(selectable.length ? 'ready' : 'empty');
@@ -126,6 +120,7 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false }: 
   };
   const fetchProfile = async (profileRef: string, query: URLSearchParams, signal: AbortSignal): Promise<{ response: Response; result: ProfileResult | null }> => {
     const response = await fetch(`/api/roster/profiles/${encodeURIComponent(profileRef)}?${query}`, { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal });
+    if (!response.ok) return { response, result: null };
     const body: unknown = await response.json();
     return { response, result: readProfile(body) };
   };
@@ -142,16 +137,16 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false }: 
     try {
       const [first, second] = await Promise.all([fetchProfile(firstRef, query, controller.signal), fetchProfile(secondRef, query, controller.signal)]);
       if (sequence !== compareSequence.current || controller.signal.aborted) return;
-      if (first.response.status === 404 || second.response.status === 404 || first.response.status === 403 || second.response.status === 403) {
+      if ([first, second].some(({ response }) => [401, 403, 404].includes(response.status))) {
         setCompareState('unavailable'); setMessage(text.unavailable); clearRosterAfterAccessChange('restricted'); return;
       }
       if (first.response.status === 400 || second.response.status === 400) { setCompareState('error'); setMessage(text.requestError); return; }
       if (!first.response.ok || !second.response.ok || !first.result || !second.result) throw new Error('invalid-profile-projection');
       const rosterResponse = await fetch('/api/roster', { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal: controller.signal });
       if (sequence !== compareSequence.current || controller.signal.aborted) return;
-      const rosterBody: unknown = await rosterResponse.json();
+      const rosterBody: unknown = rosterResponse.ok ? await rosterResponse.json() : null;
       if (sequence !== compareSequence.current || controller.signal.aborted) return;
-      if (rosterResponse.status === 403) {
+      if (rosterResponse.status === 401 || rosterResponse.status === 403) {
         setCompareState('unavailable'); setMessage(text.unavailable); clearRosterAfterAccessChange('restricted'); return;
       }
       if (!rosterResponse.ok || !isRosterList(rosterBody)) throw new Error('invalid-refreshed-roster');
@@ -200,7 +195,7 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false }: 
   return <section className={`analytics-shell${embedded ? ' analytics-shell--embedded' : ''}`}>
     <div className="analytics-topline"><div><p className="eyebrow">{text.eyebrow}</p><h1>{text.title}</h1></div><div className="analytics-topline-right"><span className="demo-badge"><span className="demo-dot" />{text.mock}</span>{!embedded && <div className="locale-switch" aria-label="Language">{(['ru', 'uk', 'en'] as const).map(lang => <button key={lang} className={`locale-button${locale === lang ? ' is-selected' : ''}`} aria-pressed={locale === lang} onClick={() => setStandaloneLocale(lang)}>{lang.toUpperCase()}</button>)}</div>}</div></div>
     <div className="content"><p className="analytics-intro">{text.intro}</p><ArchiveSummaryPanel locale={locale} />
-      <section className="matches-panel" aria-labelledby="analytics-heading"><div className="panel-head"><div><h2 id="analytics-heading">{text.compare}</h2><span className="panel-note">{listState === 'loading' ? text.loading : `${members.length}`}</span></div><button className="button quiet" type="button" onClick={() => void loadRoster()} disabled={listState === 'loading'}>{text.refresh}</button></div>
+      <section className="matches-panel" aria-labelledby="analytics-heading"><div className="panel-head"><div><h2 id="analytics-heading">{text.compare}</h2><span className="panel-note">{listState === 'loading' ? text.loading : listState === 'ready' || listState === 'empty' ? members.length : null}</span></div><button className="button quiet" type="button" onClick={() => void loadRoster()} disabled={listState === 'loading'}>{text.refresh}</button></div>
         <form className="analytics-form" onSubmit={event => { event.preventDefault(); void compare(); }}>
           <div className="analytics-control"><label htmlFor="analytics-player-a">{text.selectA}</label><select id="analytics-player-a" value={firstRef} disabled={listState !== 'ready'} onChange={event => { setFirstRef(event.target.value); clearCompare(); }}><option value="">{text.choose}</option>{members.map((member, index) => <option key={member.profileRef} value={member.profileRef}>{member.nickname ?? `${text.selectA} ${index + 1}`}</option>)}</select></div>
           <div className="analytics-control"><label htmlFor="analytics-player-b">{text.selectB}</label><select id="analytics-player-b" value={secondRef} disabled={listState !== 'ready'} onChange={event => { setSecondRef(event.target.value); clearCompare(); }}><option value="">{text.choose}</option>{members.map((member, index) => <option key={member.profileRef} value={member.profileRef}>{member.nickname ?? `${text.selectB} ${index + 1}`}</option>)}</select></div>
@@ -209,6 +204,7 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false }: 
           <p className="analytics-period-note">{text.timezone}</p>
           <div className="analytics-actions"><button className="button primary" type="submit" disabled={listState !== 'ready' || compareState === 'loading'}>{text.compareButton}</button>{compareState === 'loading' && <span role="status">{text.loading}</span>}</div>
         </form>
+        {listState === 'unavailable' && <p className="analytics-state" role="status">{rosterUnavailableText[locale]}</p>}
         {listState === 'empty' && <p className="analytics-state" role="status">{text.noMembers}</p>}
         {listState === 'restricted' && <p className="analytics-state" role="status">{text.restricted}</p>}
         {listState === 'error' && <p className="analytics-state" role="alert">{text.listError}</p>}

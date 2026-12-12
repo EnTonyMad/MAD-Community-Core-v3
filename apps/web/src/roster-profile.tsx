@@ -6,9 +6,13 @@ import { formatMatchDate } from "./match-date";
 
 export type CompositionSide = { participantCount: number };
 
-export function MatchComposition({ sides, labels }: { sides: readonly CompositionSide[]; labels: { composition: string; side: string; participants: string; noData: string } }) {
+export function MatchComposition({ sides, labels, reversed = false }: { reversed?: boolean; sides: readonly CompositionSide[]; labels: { composition: string; side: string; participants: string; noData: string } }) {
   return <InfoGrid columns={sides.length} className="composition-info-grid">
-    {sides.map((side, index) => <InfoCell key={index} label={`${labels.composition} · ${labels.side} ${index + 1}`} value={<>{side.participantCount} {labels.participants}</>} numeric unknownLabel={labels.noData} />)}
+    {sides.map((_, i) => {
+      const index = reversed ? sides.length - 1 - i : i;
+      return <InfoCell key={index} label={`${labels.composition} · ${labels.side} ${index + 1}`}
+        value={<>{sides[index]!.participantCount} {labels.participants}</>} unknownLabel={labels.noData} />;
+    })}
   </InfoGrid>;
 }
 

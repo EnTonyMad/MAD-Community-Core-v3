@@ -74,7 +74,7 @@ export function ArchiveSummaryPanel({ locale = 'ru' }: { locale?: Locale }) {
         const response = await fetch(`/api/matches/summary?${query}`, { method: 'GET', credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' }, signal: request.signal });
         if (disposed || request.signal.aborted || current !== sequence) return;
         if (!response.ok) {
-          accessDenied = response.status === 403;
+          accessDenied = response.status === 401 || response.status === 403;
           setState({ status: accessDenied ? 'restricted' : 'error' });
           return;
         }
@@ -118,7 +118,7 @@ export function ArchiveSummaryPanel({ locale = 'ru' }: { locale?: Locale }) {
       </div>
       {(state.status === 'loading' || (state.status === 'ready' && state.key !== key)) && <p className="analytics-state" role="status">{t.loading}</p>}
       {state.status === 'invalid' && <p className="analytics-state" role="status">{t.invalid}</p>}
-      {state.status === 'restricted' && <><p className="analytics-state" role="status">{t.restricted}</p><button className="button quiet" type="button" onClick={() => setAttempt(value => value + 1)}>{t.retry}</button></>}
+      {state.status === 'restricted' && <p className="analytics-state" role="status">{t.restricted}</p>}
       {state.status === 'error' && <><p className="analytics-state" role="alert">{t.error}</p><button className="button quiet" type="button" onClick={() => setAttempt(value => value + 1)}>{t.retry}</button></>}
       {state.status === 'ready' && state.key === key && <>
         <InfoGrid columns={2} className="archive-summary__grid">
