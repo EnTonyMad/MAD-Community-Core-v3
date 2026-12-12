@@ -62,6 +62,33 @@ export function assertBootstrapSmoke(baseUrl, response) {
   }
 }
 
+export function assertCandidatePreviewUrl(candidateUrl, stableUrl) {
+  assertStablePreviewUrl(stableUrl);
+  let candidate;
+  try { candidate = new URL(candidateUrl); } catch { throw new Error('Cloudflare candidate Preview URL is invalid.'); }
+  const deploymentPrefix = candidate.hostname.split(`-${workerName}.`)[0];
+  if (candidate.protocol !== 'https:' || candidate.username || candidate.password || candidate.port
+    || candidate.pathname !== '/' || candidate.search || candidate.hash
+    || !/^[a-f0-9]{8,}$/i.test(deploymentPrefix ?? '')
+    || stableUrlFromVersionUrl(candidateUrl) !== new URL(stableUrl).origin) {
+    throw new Error('Cloudflare candidate Preview URL is not a version URL for the exact stable mad-30-preview host.');
+  }
+}
+
+export function assertPreviewRobotsHeader(baseUrl, headers, { candidateStableUrl } = {}) {
+  const value = headers?.get('x-robots-tag') ?? '';
+  if (candidateStableUrl !== undefined) {
+    assertCandidatePreviewUrl(baseUrl, candidateStableUrl);
+    if (!/^noindex$/i.test(value.trim())) {
+      throw new Error('Cloudflare candidate Preview must return X-Robots-Tag: noindex.');
+    }
+    return;
+  }
+  if (!/noindex,\s*nofollow,\s*noarchive/i.test(value)) {
+    throw new Error('Preview X-Robots-Tag must include noindex, nofollow, and noarchive.');
+  }
+}
+
 export function parseVersionsList(output) {
   let versions;
   try { versions = JSON.parse(output); } catch { throw new Error('Wrangler versions list did not return valid JSON.'); }
@@ -254,13 +281,13 @@ function runChromium(baseUrl) {
   }
 }
 
-function smoke(baseUrl, expectedSha = null) {
+function smoke(baseUrl, expectedSha = null, { candidateStableUrl } = {}) {
   const rootResponse = request(`${baseUrl}/`);
   if (!/public preview/i.test(rootResponse.body) || !rootResponse.body.includes('noindex,nofollow,noarchive')) throw new Error('Preview HTML label or robots meta is missing.');
   const buildSha = /Build SHA\s*<code>([0-9a-f]{40})<\/code>/i.exec(rootResponse.body)?.[1] ?? null;
   const hasBuildDate = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z/.test(rootResponse.body);
   if (expectedSha && (buildSha !== expectedSha || !hasBuildDate)) throw new Error('Preview HTML does not show the exact build SHA and UTC build date.');
-  if (!/noindex,\s*nofollow,\s*noarchive/i.test(rootResponse.headers.get('x-robots-tag') ?? '')) throw new Error('X-Robots-Tag is missing.');
+  assertPreviewRobotsHeader(baseUrl, rootResponse.headers, { candidateStableUrl });
 
   const robots = request(`${baseUrl}/robots.txt`);
   if (!robots.body.includes('Disallow: /')) throw new Error('robots.txt does not disallow crawling.');
@@ -357,7 +384,7 @@ async function main() {
   await promoteAfterSmoke({
     candidate,
     previous,
-    smokeCandidate: async () => smoke(uploaded.preview_url, candidate.buildSha),
+    smokeCandidate: async () => smoke(uploaded.preview_url, candidate.buildSha, { candidateStableUrl: stableUrl }),
     verifyFreshHead,
     promote: async versionId => runWrangler(['versions', 'deploy', `${versionId}@100%`, '--config', 'wrangler.preview.toml', '--name', workerName, '--yes', '--message', `Promote Package G Preview ${expectedSha}`], cloudflareEnv),
     smokeStable: async identity => identity.bootstrap ? smokeBootstrap(stableUrl) : smoke(stableUrl, identity.buildSha),

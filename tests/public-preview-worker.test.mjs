@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fetchPublicPreview } from '../apps/api/src/preview-worker.ts';
 import {
+  assertCandidatePreviewUrl,
   assertBootstrapBindings,
   assertCurrentPullRequest,
   assertPreviewBindings,
   assertBootstrapSmoke,
+  assertPreviewRobotsHeader,
   parseVersionUploadOutput,
   parseVersionView,
   parseVersionsList,
@@ -239,6 +241,22 @@ test('bootstrap smoke rejects arbitrary 503s and anything outside the exact stab
   assert.throws(() => assertBootstrapSmoke(stableUrl, { ...valid, headers: new Headers({ 'x-mad-preview-state': 'bootstrap-placeholder' }) }), /expected bootstrap marker, headers, and body/);
   assert.throws(() => assertBootstrapSmoke(stableUrl, { ...valid, status: 200 }), /expected bootstrap marker, headers, and body/);
   assert.throws(() => assertBootstrapSmoke(stableUrl, { ...valid, headers: new Headers([...valid.headers, ['location', '/redirect']]) }), /expected bootstrap marker, headers, and body/);
+});
+
+test('Cloudflare candidate noindex is normalized and accepted only for its exact stable Preview host', () => {
+  const candidateUrl = 'https://c22aaf9d-mad-30-preview.mad-3-0-preview.workers.dev/';
+  const stableUrl = 'https://mad-30-preview.mad-3-0-preview.workers.dev';
+  const edgeHeaders = new Headers({ 'X-Robots-Tag': ' noindex ' });
+
+  assert.doesNotThrow(() => assertCandidatePreviewUrl(candidateUrl, stableUrl));
+  assert.doesNotThrow(() => assertPreviewRobotsHeader(candidateUrl, edgeHeaders, { candidateStableUrl: stableUrl }));
+  assert.throws(() => assertPreviewRobotsHeader(candidateUrl, new Headers(), { candidateStableUrl: stableUrl }), /candidate Preview must return X-Robots-Tag: noindex/);
+  assert.throws(() => assertPreviewRobotsHeader(candidateUrl, new Headers({ 'X-Robots-Tag': 'noindex, nofollow, noarchive' }), { candidateStableUrl: stableUrl }), /candidate Preview must return X-Robots-Tag: noindex/);
+  assert.throws(() => assertCandidatePreviewUrl(candidateUrl, 'https://other-worker.mad-3-0-preview.workers.dev'), /stable mad-30-preview HTTPS host/);
+  assert.throws(() => assertPreviewRobotsHeader('https://c22aaf9d-mad-30-preview.attacker.workers.dev/', edgeHeaders, { candidateStableUrl: stableUrl }), /not a version URL/);
+
+  assert.doesNotThrow(() => assertPreviewRobotsHeader(stableUrl, new Headers({ 'X-Robots-Tag': 'noindex, nofollow, noarchive' })));
+  assert.throws(() => assertPreviewRobotsHeader(stableUrl, edgeHeaders), /must include noindex, nofollow, and noarchive/);
 });
 
 test('stable version classification preserves the strict ASSETS requirement', () => {
