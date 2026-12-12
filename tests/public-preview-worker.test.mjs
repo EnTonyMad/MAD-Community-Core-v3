@@ -5,13 +5,16 @@ import {
   assertBootstrapBindings,
   assertCurrentPullRequest,
   assertPreviewBindings,
+  assertBootstrapSmoke,
   parseVersionUploadOutput,
   parseVersionView,
   parseVersionsList,
   parseWorkerPresence,
+  classifyStableVersion,
   promoteAfterSmoke,
   selectStableVersion,
   shouldBootstrapWorker,
+  stableUrlFromVersionUrl,
 } from '../tools/deploy-mad-preview.mjs';
 
 function fixtureAssets() {
@@ -169,6 +172,79 @@ test('bootstrap and stable deployment parsing fail closed on ambiguous state', (
   assert.throws(() => selectStableVersion([{ created_on: '2026-01-01', versions: [{ version_id: 'a', percentage: 50 }, { version_id: 'b', percentage: 50 }] }]), /single 100% stable/);
   assert.equal(selectStableVersion([{ created_on: '2026-01-01', versions: [{ version_id: 'stable-id', percentage: 100 }] }]), 'stable-id');
   assert.throws(() => assertBootstrapBindings({ resources: { bindings: [{ type: 'assets', name: 'ASSETS' }] } }), /unexpected bindings/);
+});
+
+test('an existing zero-binding Preview is a rollback target only after strict stable-host bootstrap smoke', async () => {
+  const stableUrl = 'https://mad-30-preview.account-hash.workers.dev';
+  const bootstrapResponse = {
+    status: 503,
+    body: 'MAD Preview bootstrap placeholder; not ready',
+    headers: new Headers({
+      'cache-control': 'private, no-store, no-cache, max-age=0, must-revalidate',
+      'content-type': 'text/plain; charset=utf-8',
+      'x-content-type-options': 'nosniff',
+      'x-mad-preview-state': 'bootstrap-placeholder',
+      'x-robots-tag': 'noindex, nofollow, noarchive',
+    }),
+  };
+  const priorVersion = { id: 'existing-bootstrap-version', resources: { bindings: [] } };
+  assert.equal(classifyStableVersion(priorVersion), 'bootstrap');
+  assert.equal(stableUrlFromVersionUrl('https://version-mad-30-preview.account-hash.workers.dev/'), stableUrl);
+  assert.doesNotThrow(() => assertBootstrapSmoke(stableUrl, bootstrapResponse));
+
+  const calls = [];
+  const candidate = { versionId: 'candidate', buildSha: 'candidate-build', bootstrap: false };
+  const previous = { versionId: priorVersion.id, buildSha: null, bootstrap: true };
+  await assert.rejects(promoteAfterSmoke({
+    candidate,
+    previous,
+    smokeCandidate: async () => calls.push('candidate-smoke'),
+    verifyFreshHead: async () => calls.push('verify-head'),
+    promote: async versionId => calls.push(`promote:${versionId}`),
+    smokeStable: async identity => {
+      if (identity.bootstrap) {
+        calls.push(`bootstrap-smoke:${identity.versionId}`);
+        assert.doesNotThrow(() => assertBootstrapSmoke(stableUrl, bootstrapResponse));
+      } else {
+        calls.push(`candidate-stable-smoke:${identity.versionId}`);
+        throw new Error('candidate stable failed');
+      }
+    },
+    rollback: async versionId => calls.push(`rollback:${versionId}`),
+  }), /previous version was restored/);
+  assert.deepEqual(calls, [
+    'candidate-smoke', 'verify-head', 'promote:candidate', 'candidate-stable-smoke:candidate',
+    'rollback:existing-bootstrap-version', 'bootstrap-smoke:existing-bootstrap-version',
+  ]);
+});
+
+test('bootstrap smoke rejects arbitrary 503s and anything outside the exact stable Preview host', () => {
+  const stableUrl = 'https://mad-30-preview.account-hash.workers.dev';
+  const valid = {
+    status: 503,
+    body: 'MAD Preview bootstrap placeholder; not ready',
+    headers: new Headers({
+      'cache-control': 'private, no-store, no-cache, max-age=0, must-revalidate',
+      'content-type': 'text/plain; charset=utf-8',
+      'x-content-type-options': 'nosniff',
+      'x-mad-preview-state': 'bootstrap-placeholder',
+      'x-robots-tag': 'noindex, nofollow, noarchive',
+    }),
+  };
+  assert.doesNotThrow(() => assertBootstrapSmoke(stableUrl, valid));
+  assert.throws(() => assertBootstrapSmoke('https://other-worker.account-hash.workers.dev', valid), /stable mad-30-preview HTTPS host/);
+  assert.throws(() => assertBootstrapSmoke('https://mad-30-preview.account-hash.workers.dev.attacker.test', valid), /stable mad-30-preview HTTPS host/);
+  assert.throws(() => assertBootstrapSmoke('http://mad-30-preview.account-hash.workers.dev', valid), /stable mad-30-preview HTTPS host/);
+  assert.throws(() => assertBootstrapSmoke(stableUrl, { ...valid, body: 'Service unavailable' }), /expected bootstrap marker, headers, and body/);
+  assert.throws(() => assertBootstrapSmoke(stableUrl, { ...valid, headers: new Headers({ 'x-mad-preview-state': 'bootstrap-placeholder' }) }), /expected bootstrap marker, headers, and body/);
+  assert.throws(() => assertBootstrapSmoke(stableUrl, { ...valid, status: 200 }), /expected bootstrap marker, headers, and body/);
+  assert.throws(() => assertBootstrapSmoke(stableUrl, { ...valid, headers: new Headers([...valid.headers, ['location', '/redirect']]) }), /expected bootstrap marker, headers, and body/);
+});
+
+test('stable version classification preserves the strict ASSETS requirement', () => {
+  assert.equal(classifyStableVersion({ id: 'healthy', resources: { bindings: [{ type: 'assets', name: 'ASSETS' }] } }), 'assets');
+  assert.throws(() => classifyStableVersion({ id: 'wrong-binding', resources: { bindings: [{ type: 'kv_namespace', name: 'OTHER' }] } }), /exactly the ASSETS binding/);
+  assert.throws(() => classifyStableVersion({ id: 'uninspectable', resources: {} }), /bindings/);
 });
 
 test('versions list is used as an ID index while versions view supplies bindings', () => {

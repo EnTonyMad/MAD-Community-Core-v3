@@ -30,6 +30,38 @@ export function assertBootstrapBindings(version) {
   }
 }
 
+export function classifyStableVersion(version) {
+  const bindings = version?.resources?.bindings;
+  if (!Array.isArray(bindings)) throw new Error('The existing stable Preview version bindings could not be inspected.');
+  if (bindings.length === 0) return 'bootstrap';
+  assertPreviewBindings(version);
+  return 'assets';
+}
+
+function assertStablePreviewUrl(baseUrl) {
+  let url;
+  try { url = new URL(baseUrl); } catch { throw new Error('The stable mad-30-preview HTTPS host is invalid.'); }
+  if (url.protocol !== 'https:' || url.username || url.password || url.port || url.pathname !== '/' || url.search || url.hash
+    || !new RegExp(`^${workerName}\\.[a-z0-9-]+\\.workers\\.dev$`, 'i').test(url.hostname)) {
+    throw new Error('Bootstrap smoke requires the stable mad-30-preview HTTPS host.');
+  }
+}
+
+export function assertBootstrapSmoke(baseUrl, response) {
+  assertStablePreviewUrl(baseUrl);
+  const headers = response?.headers;
+  if (response?.status !== 503 || response.body !== 'MAD Preview bootstrap placeholder; not ready'
+    || headers?.get('x-mad-preview-state') !== 'bootstrap-placeholder'
+    || !/^text\/plain(?:;|$)/i.test(headers?.get('content-type') ?? '')
+    || headers?.get('x-content-type-options') !== 'nosniff'
+    || !/noindex,\s*nofollow,\s*noarchive/i.test(headers?.get('x-robots-tag') ?? '')
+    || !/private/i.test(headers?.get('cache-control') ?? '')
+    || !/no-store/i.test(headers?.get('cache-control') ?? '')
+    || headers?.has('location')) {
+    throw new Error('Stable bootstrap smoke did not return the expected bootstrap marker, headers, and body.');
+  }
+}
+
 export function parseVersionsList(output) {
   let versions;
   try { versions = JSON.parse(output); } catch { throw new Error('Wrangler versions list did not return valid JSON.'); }
@@ -156,29 +188,21 @@ function latestStableVersion(env) {
   return selectStableVersion(deployments);
 }
 
-function isBootstrapPlaceholder(response) {
-  return response.status === 503
-    && response.headers.get('x-mad-preview-state') === 'bootstrap-placeholder'
-    && response.body.includes('MAD Preview bootstrap placeholder');
-}
-
 function smokeBootstrap(baseUrl) {
   const response = request(`${baseUrl}/`, 503);
-  if (!isBootstrapPlaceholder(response)
-    || !/noindex,\s*nofollow,\s*noarchive/i.test(response.headers.get('x-robots-tag') ?? '')
-    || !/no-store/i.test(response.headers.get('cache-control') ?? '')) {
-    throw new Error('The recorded Preview bootstrap version could not be confirmed safely.');
-  }
+  assertBootstrapSmoke(baseUrl, response);
 }
 
-function stableUrlFromVersionUrl(versionUrl) {
+export function stableUrlFromVersionUrl(versionUrl) {
   const url = new URL(versionUrl);
   const marker = `-${workerName}.`;
   const index = url.hostname.indexOf(marker);
-  if (url.protocol !== 'https:' || index <= 0 || !url.hostname.endsWith('.workers.dev')) {
+  if (url.protocol !== 'https:' || url.username || url.password || url.port || index <= 0
+    || !url.hostname.endsWith('.workers.dev') || url.pathname !== '/' || url.search || url.hash) {
     throw new Error('Cloudflare did not return the expected public mad-30-preview Version URL.');
   }
   url.hostname = `${workerName}${url.hostname.slice(index + marker.length - 1)}`;
+  assertStablePreviewUrl(url.origin);
   return url.origin;
 }
 
@@ -305,8 +329,9 @@ async function main() {
   } else {
     const previousVersionId = latestStableVersion(cloudflareEnv);
     if (!previousVersionId) throw new Error('The existing Preview Worker has no healthy stable version; bootstrap is only for a missing Worker.');
-    assertPreviewBindings(versionView(previousVersionId, cloudflareEnv));
-    previous = { versionId: previousVersionId, buildSha: null, bootstrap: false };
+    const existingStableVersion = versionView(previousVersionId, cloudflareEnv);
+    const existingStableKind = classifyStableVersion(existingStableVersion);
+    previous = { versionId: previousVersionId, buildSha: null, bootstrap: existingStableKind === 'bootstrap' };
   }
 
   const outputPath = path.join(os.tmpdir(), `mad-preview-version-${process.pid}-${Date.now()}.json`);
@@ -322,7 +347,7 @@ async function main() {
   if (!candidateVersions.some(version => version.id === uploaded.version_id)) throw new Error('Uploaded candidate is missing from Wrangler versions list.');
   assertPreviewBindings(versionView(uploaded.version_id, cloudflareEnv));
   const stableUrl = stableUrlFromVersionUrl(uploaded.preview_url);
-  if (bootstrap) smokeBootstrap(stableUrl);
+  if (previous.bootstrap) smokeBootstrap(stableUrl);
   else {
     const previousSmoke = smoke(stableUrl);
     if (!previousSmoke.buildSha) throw new Error('The previous stable Preview does not identify its build SHA; promotion stopped.');
@@ -338,7 +363,7 @@ async function main() {
     smokeStable: async identity => identity.bootstrap ? smokeBootstrap(stableUrl) : smoke(stableUrl, identity.buildSha),
     rollback: async versionId => runWrangler(['versions', 'deploy', `${versionId}@100%`, '--config', 'wrangler.preview.toml', '--name', workerName, '--yes', '--message', `Rollback mad-30-preview to previous version ${versionId}`], cloudflareEnv),
   });
-  console.log(`Public Preview candidate ${uploaded.version_id} passed candidate and stable curl/Chromium smoke on ${expectedSha}.`);
+  console.log(`Public Preview stable URL ${stableUrl} passed candidate and stable curl/Chromium smoke on ${expectedSha}.`);
 }
 
 if (process.argv[1] && import.meta.url === new URL(`file://${path.resolve(process.argv[1])}`).href) {
