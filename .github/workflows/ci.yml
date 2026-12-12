@@ -78,7 +78,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           MAD_30_PREVIEW_FREE_CONFIRMED: ${{ vars.MAD_30_PREVIEW_FREE_CONFIRMED }}
-          MAD_PREVIEW_BOOTSTRAP: ${{ vars.MAD_30_PREVIEW_BOOTSTRAP }}
+          MAD_PREVIEW_BOOTSTRAP: ${{ secrets.MAD_PREVIEW_BOOTSTRAP_ALLOWED }}
           MAD_PREVIEW_EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
           GITHUB_TOKEN: ${{ github.token }}
         run: node tools/deploy-mad-preview.mjs
