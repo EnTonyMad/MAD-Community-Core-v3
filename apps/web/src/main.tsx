@@ -156,6 +156,9 @@ const loadingCommunityLifeFeed = (): CommunityLifeHomeFeed => ({
   chronicle: { status: "loading" }, calendar: { status: "loading" },
   assembly: { status: "loading" }, lobby: { status: "loading" },
 });
+const failedCommunityLifeFeed = (status: "error" | "restricted"): CommunityLifeHomeFeed => ({
+  chronicle: { status }, calendar: { status }, assembly: { status }, lobby: { status },
+});
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 const hasExactKeys = (value: Record<string, unknown>, keys: readonly string[]) => Object.keys(value).length === keys.length && keys.every(key => key in value);
 function isLocalizedText(value: unknown): boolean {
@@ -192,6 +195,7 @@ function isCommunityLifeFeed(value: unknown): value is CommunityLifeHomeResponse
 function useCommunityLifeFeed() {
   const [feed, setFeed] = useState<CommunityLifeHomeFeed>(loadingCommunityLifeFeed);
   const [attempt, setAttempt] = useState(0);
+  const lastResolvedFeed = useRef<CommunityLifeHomeFeed | null>(null);
   useEffect(() => {
     let disposed = false;
     let sequence = 0;
@@ -202,26 +206,55 @@ function useCommunityLifeFeed() {
       const request = new AbortController();
       controller = request;
       const current = ++sequence;
-      // Protected Community Life data is cleared while the server revalidates access.
-      setFeed(loadingCommunityLifeFeed());
+      // Keep the last server-confirmed projection while a background read is pending.
+      if (lastResolvedFeed.current === null) setFeed(loadingCommunityLifeFeed());
       try {
         const response = await fetch("/api/community-life/home", { method: "GET", credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" }, signal: request.signal });
         if (disposed || request.signal.aborted || current !== sequence) return;
         if (!response.ok) {
-          const state = response.status === 403 ? "restricted" : "error";
-          setFeed({ chronicle: { status: state }, calendar: { status: state }, assembly: { status: state }, lobby: { status: state } });
+          if (response.status === 401 || response.status === 403) {
+            const restricted = failedCommunityLifeFeed("restricted");
+            lastResolvedFeed.current = restricted;
+            setFeed(restricted);
+          } else if (response.status === 408 || response.status === 429 || response.status >= 500) {
+            if (lastResolvedFeed.current === null) {
+              const failed = failedCommunityLifeFeed("error");
+              lastResolvedFeed.current = failed;
+              setFeed(failed);
+            }
+          } else {
+            const failed = failedCommunityLifeFeed("error");
+            lastResolvedFeed.current = failed;
+            setFeed(failed);
+          }
         } else {
-          const body: unknown = await response.json();
+          let body: unknown;
+          try { body = await response.json(); }
+          catch {
+            if (disposed || request.signal.aborted || current !== sequence) return;
+            const failed = failedCommunityLifeFeed("error");
+            lastResolvedFeed.current = failed;
+            setFeed(failed);
+            return;
+          }
           // Recheck after body parsing: an aborted/late response must not restore protected fields.
           if (disposed || request.signal.aborted || current !== sequence) return;
           if (!isCommunityLifeFeed(body)) {
-            setFeed({ chronicle: { status: "error" }, calendar: { status: "error" }, assembly: { status: "error" }, lobby: { status: "error" } });
+            const failed = failedCommunityLifeFeed("error");
+            lastResolvedFeed.current = failed;
+            setFeed(failed);
           } else {
-            setFeed({ chronicle: body.chronicle, calendar: body.calendar, assembly: body.assembly, lobby: body.lobby });
+            const resolved = { chronicle: body.chronicle, calendar: body.calendar, assembly: body.assembly, lobby: body.lobby };
+            lastResolvedFeed.current = resolved;
+            setFeed(resolved);
           }
         }
       } catch {
-        if (!disposed && !request.signal.aborted && current === sequence) setFeed({ chronicle: { status: "error" }, calendar: { status: "error" }, assembly: { status: "error" }, lobby: { status: "error" } });
+        if (!disposed && !request.signal.aborted && current === sequence && lastResolvedFeed.current === null) {
+          const failed = failedCommunityLifeFeed("error");
+          lastResolvedFeed.current = failed;
+          setFeed(failed);
+        }
       } finally {
         if (!disposed && current === sequence) timer = window.setTimeout(() => { void load(); }, 5000);
       }
