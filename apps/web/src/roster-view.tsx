@@ -1,0 +1,134 @@
+import React, { useLayoutEffect, useRef, useState } from 'react';
+import type { MatchProfileResponseDto } from '../../../packages/contracts/src/matches-http.js';
+import type { RosterListResponseDto, RosterMemberDto, RosterProfileResponseDto } from '../../../packages/contracts/src/roster-http.js';
+import { MatchProfileDisplay, ActiveMemberRoster } from './roster-profile';
+
+type Locale = 'ru' | 'uk' | 'en';
+type Period = 'all' | 'current-month' | 'current-year' | 'custom';
+type SelectedMember = { member: RosterMemberDto; index: number };
+type Copy = {
+  title: string; eyebrow: string; mock: string; list: string; loading: string; empty: string; emptyBody: string;
+  error: string; retry: string; restricted: string; unknown: string; role: string; open: string; back: string;
+  period: string; all: string; month: string; year: string; custom: string; from: string; to: string; profileUnavailable: string; profileError: string;
+  noData: string; incomplete: string; matches: string; wins: string; draws: string; losses: string; kills: string;
+  deaths: string; assists: string; plusMinus: string; kd: string; adr: string; hs: string; winRate: string;
+  kast: string; rating: string; accuracy: string; history: string; membershipHistory: string; present: string;
+  win: string; draw: string; loss: string;
+};
+const copy: Record<Locale, Copy> = {
+  ru: { title: 'Ростер', eyebrow: 'MAD / УЧАСТНИКИ', mock: 'Синтетическая демонстрация', list: 'Активные участники', loading: 'Загружаем ростер…', empty: 'Ростер пуст', emptyBody: 'Подтверждённые активные участники пока не отображаются.', error: 'Не удалось подтвердить ростер', retry: 'Обновить ростер', restricted: 'Ростер недоступен', unknown: 'Нет данных', role: 'Ростер участников', open: 'Открыть профиль', back: 'Вернуться к ростеру', period: 'Период статистики', all: 'Всё время', month: 'Текущий месяц · Europe/Kyiv', year: 'Текущий год · Europe/Kyiv', custom: 'Выбрать даты', from: 'С даты', to: 'По дату (не включая)', profileUnavailable: 'Профиль недоступен', profileError: 'Не удалось загрузить профиль', noData: 'Нет данных', incomplete: 'неполные', matches: 'Матчи', wins: 'Победы', draws: 'Ничьи', losses: 'Поражения', kills: 'Убийства', deaths: 'Смерти', assists: 'Помощь', plusMinus: '+/-', kd: 'K/D', adr: 'ADR', hs: 'HS%', winRate: 'WIN%', kast: 'KAST', rating: 'Rating', accuracy: 'S.ACC', history: 'История матчей', membershipHistory: 'Периоды членства', present: 'по настоящее время', win: 'Победа', draw: 'Ничья', loss: 'Поражение' },
+  uk: { title: 'Ростер', eyebrow: 'MAD / УЧАСНИКИ', mock: 'Синтетична демонстрація', list: 'Активні учасники', loading: 'Завантажуємо ростер…', empty: 'Ростер порожній', emptyBody: 'Підтверджені активні учасники поки не відображаються.', error: 'Не вдалося підтвердити ростер', retry: 'Оновити ростер', restricted: 'Ростер недоступний', unknown: 'Немає даних', role: 'Ростер учасників', open: 'Відкрити профіль', back: 'Повернутися до ростеру', period: 'Період статистики', all: 'Увесь час', month: 'Поточний місяць · Europe/Kyiv', year: 'Поточний рік · Europe/Kyiv', custom: 'Обрати дати', from: 'Від дати', to: 'До дати (не включно)', profileUnavailable: 'Профіль недоступний', profileError: 'Не вдалося завантажити профіль', noData: 'Немає даних', incomplete: 'неповні', matches: 'Матчі', wins: 'Перемоги', draws: 'Нічиї', losses: 'Поразки', kills: 'Убивства', deaths: 'Смерті', assists: 'Асисти', plusMinus: '+/-', kd: 'K/D', adr: 'ADR', hs: 'HS%', winRate: 'WIN%', kast: 'KAST', rating: 'Rating', accuracy: 'S.ACC', history: 'Історія матчів', membershipHistory: 'Періоди членства', present: 'до сьогодні', win: 'Перемога', draw: 'Нічия', loss: 'Поразка' },
+  en: { title: 'Roster', eyebrow: 'MAD / MEMBERS', mock: 'Synthetic demo', list: 'Active members', loading: 'Loading roster…', empty: 'Roster is empty', emptyBody: 'No confirmed active members are available.', error: 'Could not verify roster', retry: 'Refresh roster', restricted: 'Roster unavailable', unknown: 'No data', role: 'Member roster', open: 'Open profile', back: 'Return to roster', period: 'Statistics period', all: 'All time', month: 'Current month · Europe/Kyiv', year: 'Current year · Europe/Kyiv', custom: 'Choose dates', from: 'From date', to: 'To date (exclusive)', profileUnavailable: 'Profile unavailable', profileError: 'Could not load profile', noData: 'No data', incomplete: 'incomplete', matches: 'Matches', wins: 'Wins', draws: 'Draws', losses: 'Losses', kills: 'Kills', deaths: 'Deaths', assists: 'Assists', plusMinus: '+/-', kd: 'K/D', adr: 'ADR', hs: 'HS%', winRate: 'WIN%', kast: 'KAST', rating: 'Rating', accuracy: 'S.ACC', history: 'Match history', membershipHistory: 'Membership periods', present: 'current', win: 'Win', draw: 'Draw', loss: 'Loss' },
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> { return !!value && typeof value === 'object' && !Array.isArray(value); }
+function isRosterList(value: unknown): value is RosterListResponseDto {
+  if (!isRecord(value) || typeof value.projectionContext !== 'string' || !Array.isArray(value.items) || Object.keys(value).some(key => !['projectionContext', 'items'].includes(key))) return false;
+  return value.items.every(item => isRecord(item) && Object.keys(item).every(key => ['profileRef', 'nickname', 'role'].includes(key))
+    && (item.profileRef === undefined || (typeof item.profileRef === 'string' && item.profileRef.length > 0 && item.profileRef.length <= 128))
+    && (item.nickname === undefined || item.nickname === null || typeof item.nickname === 'string')
+    && (item.role === undefined || item.role === null || typeof item.role === 'string'));
+}
+function isRosterProfile(value: unknown): value is RosterProfileResponseDto {
+  if (!isRecord(value) || typeof value.projectionContext !== 'string' || Object.keys(value).some(key => !['projectionContext', 'nickname', 'role', 'history', 'membershipHistory', 'statistics'].includes(key))) return false;
+  if (value.nickname !== undefined && value.nickname !== null && typeof value.nickname !== 'string') return false;
+  if (value.role !== undefined && value.role !== null && typeof value.role !== 'string') return false;
+  return true;
+}
+
+export function RosterView({ locale }: { locale: Locale }) {
+  const text = copy[locale];
+  const [state, setState] = useState<'loading' | 'ready' | 'empty' | 'error' | 'restricted'>('loading');
+  const [members, setMembers] = useState<readonly RosterMemberDto[]>([]);
+  const [selected, setSelected] = useState<SelectedMember | null>(null);
+  const [profile, setProfile] = useState<RosterProfileResponseDto | null>(null);
+  const [profileState, setProfileState] = useState<'idle' | 'loading' | 'ready' | 'error' | 'restricted'>('idle');
+  const [period, setPeriod] = useState<Period>('all');
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const listSequence = useRef(0);
+  const listAbort = useRef<AbortController | null>(null);
+  const profileSequence = useRef(0);
+  const profileAbort = useRef<AbortController | null>(null);
+  const pendingFocusIndex = useRef<number | null>(null);
+
+  const loadRoster = async () => {
+    const sequence = ++listSequence.current;
+    listAbort.current?.abort();
+    profileSequence.current += 1; profileAbort.current?.abort(); profileAbort.current = null;
+    const controller = new AbortController(); listAbort.current = controller;
+    setMembers([]); setSelected(null); setProfile(null); setProfileState('idle'); setState('loading');
+    try {
+      const response = await fetch('/api/roster', { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal: controller.signal });
+      if (sequence !== listSequence.current || controller.signal.aborted) return;
+      const body: unknown = await response.json();
+      if (sequence !== listSequence.current || controller.signal.aborted) return;
+      if (response.status === 403) { setState('restricted'); return; }
+      if (!response.ok || !isRosterList(body)) throw new Error('invalid-roster-response');
+      setMembers(body.items); setState(body.items.length ? 'ready' : 'empty');
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return;
+      if (sequence !== listSequence.current || controller.signal.aborted) return;
+      setMembers([]); setSelected(null); setProfile(null); setState('error');
+    }
+  };
+
+  const loadProfile = async (member: RosterMemberDto, index: number, nextPeriod: Period, nextFrom = from, nextTo = to) => {
+    if (!member.profileRef) return;
+    const sequence = ++profileSequence.current;
+    profileAbort.current?.abort();
+    const controller = new AbortController(); profileAbort.current = controller;
+    setSelected({ member, index }); setProfile(null); setPeriod(nextPeriod); setFrom(nextFrom); setTo(nextTo);
+    if (nextPeriod === 'custom' && (!nextFrom || !nextTo)) { setProfileState('idle'); return; }
+    setProfileState('loading');
+    try {
+      const query = new URLSearchParams({ period: nextPeriod });
+      if (nextPeriod === 'custom') { query.set('from', nextFrom); query.set('to', nextTo); }
+      const response = await fetch(`/api/roster/profiles/${encodeURIComponent(member.profileRef)}?${query}`, { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal: controller.signal });
+      if (sequence !== profileSequence.current || controller.signal.aborted) return;
+      const body: unknown = await response.json();
+      if (sequence !== profileSequence.current || controller.signal.aborted) return;
+      if (response.status === 404) { setProfileState('restricted'); return; }
+      if (!response.ok || !isRosterProfile(body)) throw new Error('invalid-profile-response');
+      setProfile(body); setProfileState('ready');
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return;
+      if (sequence !== profileSequence.current || controller.signal.aborted) return;
+      setProfile(null); setProfileState('error');
+    }
+  };
+
+  const backToRoster = () => {
+    pendingFocusIndex.current = selected?.index ?? null;
+    profileSequence.current += 1; profileAbort.current?.abort(); profileAbort.current = null;
+    setSelected(null); setProfile(null); setProfileState('idle');
+  };
+  useLayoutEffect(() => {
+    const index = pendingFocusIndex.current;
+    if (selected || index === null) return;
+    pendingFocusIndex.current = null;
+    document.querySelector<HTMLButtonElement>(`[data-roster-profile-trigger="${index}"]`)?.focus();
+  }, [selected]);
+  React.useEffect(() => () => { listSequence.current += 1; listAbort.current?.abort(); profileSequence.current += 1; profileAbort.current?.abort(); }, []);
+  React.useEffect(() => { void loadRoster(); }, []);
+
+  return <section className="roster-connected" aria-labelledby="roster-heading">
+    <div className="page-heading"><div><p className="eyebrow">{text.eyebrow}</p><h1 id="roster-heading">{selected ? (profile?.nickname ?? selected.member.nickname ?? text.title) : text.title}</h1></div><div className="heading-meta"><span className="demo-badge"><span className="demo-dot" />{text.mock}</span></div></div>
+    {!selected && <section className="matches-panel" aria-labelledby="roster-list-heading">
+      <div className="panel-head"><div><h2 id="roster-list-heading">{text.list}</h2><span className="panel-note">MAD Community</span></div><span className="panel-counter">{String(members.length).padStart(2, '0')}</span></div>
+      {state === 'loading' && <p role="status">{text.loading}</p>}
+      {state === 'error' && <div className="state-card" role="alert"><p>{text.error}</p><button className="button primary" onClick={() => void loadRoster()}>{text.retry}</button></div>}
+      {state === 'restricted' && <div className="state-card" role="status"><p>{text.restricted}</p><button className="button primary" onClick={() => void loadRoster()}>{text.retry}</button></div>}
+      {state === 'empty' && <div className="state-card"><h3>{text.empty}</h3><p>{text.emptyBody}</p></div>}
+      {state === 'ready' && <ActiveMemberRoster members={members} labels={{ roster: text.role, unknown: text.unknown, role: text.role, open: text.open }} onSelect={(member, index) => void loadProfile(member, index, 'all')} />}
+    </section>}
+    {selected && <section className="matches-panel roster-member-profile" aria-labelledby="roster-profile-heading" aria-busy={profileState === 'loading'}>
+      <div className="panel-head"><div><h2 id="roster-profile-heading">{profile?.nickname ?? selected.member.nickname ?? text.unknown}</h2><span className="panel-note">{profile?.role ?? selected.member.role ?? ''}</span></div><button className="button quiet" type="button" onClick={backToRoster}>{text.back}</button></div>
+      <div className="profile-period-controls"><label htmlFor="roster-period">{text.period}</label><select id="roster-period" value={period} onChange={event => void loadProfile(selected.member, selected.index, event.target.value as Period, from, to)}><option value="all">{text.all}</option><option value="current-month">{text.month}</option><option value="current-year">{text.year}</option><option value="custom">{text.custom}</option></select>{period === 'custom' && <><label htmlFor="roster-from">{text.from}</label><input id="roster-from" type="date" value={from} onChange={event => void loadProfile(selected.member, selected.index, 'custom', event.target.value, to)} /><label htmlFor="roster-to">{text.to}</label><input id="roster-to" type="date" value={to} onChange={event => void loadProfile(selected.member, selected.index, 'custom', from, event.target.value)} /></>}</div>
+      {profileState === 'loading' && <p role="status">{text.loading}</p>}
+      {profileState === 'error' && <div className="state-inline" role="alert"><span>{text.profileError}</span><button className="button quiet" onClick={() => void loadProfile(selected.member, selected.index, period, from, to)}>{text.retry}</button></div>}
+      {profileState === 'restricted' && <div className="state-inline" role="status"><span>{text.profileUnavailable}</span></div>}
+      {profileState === 'ready' && profile && <MatchProfileDisplay profile={profile as MatchProfileResponseDto} locale={locale} labels={{ noData: text.noData, incomplete: text.incomplete, matches: text.matches, wins: text.wins, draws: text.draws, losses: text.losses, kills: text.kills, deaths: text.deaths, assists: text.assists, plusMinus: text.plusMinus, kd: text.kd, adr: text.adr, hs: text.hs, winRate: text.winRate, kast: text.kast, rating: text.rating, accuracy: text.accuracy, history: text.history, membershipHistory: text.membershipHistory, present: text.present, win: text.win, draw: text.draw, loss: text.loss }} />}
+    </section>}
+  </section>;
+}

@@ -1,0 +1,7 @@
+{
+  "id": "community",
+  "version": "0.1.0",
+  "dependencies": [],
+  "contractDependencies": ["contracts"],
+  "ownsTables": []
+}

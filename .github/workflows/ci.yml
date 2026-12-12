@@ -10,6 +10,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
@@ -18,7 +20,65 @@ jobs:
         with:
           python-version: '3.12'
       - run: npm ci
+      - run: npm run typecheck
       - run: npm run check
-      - run: npm test
-      - run: python tools/check-migrations.py
-      - run: npx redocly lint openapi.yaml
+      - run: npm run build:web
+      - name: All discovered test suites
+        run: npm test
+      - name: Check immutable migrations
+        env:
+          MAD_MIGRATION_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python tools/check-migrations.py
+      - run: npm run lint:openapi
+
+  deploy-public-preview:
+    name: Verify and publish isolated MAD Preview
+    needs: validate
+    concurrency:
+      group: mad-30-preview-deploy
+      cancel-in-progress: false
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.number == 39 &&
+      github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.head.ref == 'feat/mad-03-3-connected-matches' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.MAD_30_PREVIEW_FREE_CONFIRMED == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: mad-30-preview
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 22
+          cache: npm
+      - name: Verify exact PR source checkout
+        env:
+          MAD_PREVIEW_EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: test "$(git rev-parse HEAD)" = "$MAD_PREVIEW_EXPECTED_SHA"
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run check
+      - name: Test exact PR source without deployment credentials
+        run: npm test
+      - name: Record Preview build date
+        run: echo "MAD_PREVIEW_BUILD_DATE=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_ENV"
+      - run: npm run build:web
+        env:
+          MAD_PREVIEW_BUILD_SHA: ${{ github.event.pull_request.head.sha }}
+      - name: Upload, smoke, and conditionally promote mad-30-preview
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          MAD_30_PREVIEW_FREE_CONFIRMED: ${{ vars.MAD_30_PREVIEW_FREE_CONFIRMED }}
+          MAD_PREVIEW_BOOTSTRAP: ${{ vars.MAD_30_PREVIEW_BOOTSTRAP }}
+          MAD_PREVIEW_EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node tools/deploy-mad-preview.mjs

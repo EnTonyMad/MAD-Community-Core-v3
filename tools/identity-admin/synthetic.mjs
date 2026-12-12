@@ -1,0 +1,52 @@
+import { RosterReadApplication } from '../../modules/community/src/roster-application.ts';
+import { createIdentityAdminService } from './service.mjs';
+import { createSyntheticIdentityAdminOwner } from './owner.mjs';
+
+/** Explicitly test-only server composition. It has no HTTP, login, or client role input. */
+export function createSyntheticIdentityAdmin({ onEvidenceVerification } = {}) {
+  const owner = createSyntheticIdentityAdminOwner({ onEvidenceVerification });
+  const commands = createIdentityAdminService({ access: owner.access, owner });
+  const rosterReads = new RosterReadApplication(owner.access, owner.directory, {
+    async profile() { return { status: 'not-found' }; },
+  });
+  let commandSequence = 0;
+
+  return Object.freeze({
+    rosterReads,
+    asServerPrincipal(principalKey) {
+      const context = owner.principalContext(principalKey);
+      if (!context) throw new Error('unknown synthetic server principal');
+      return Object.freeze({ execute: (command) => commands.execute(context, command), context });
+    },
+    async prepare(principalKey, operation, targetRef) {
+      const context = owner.principalContext(principalKey);
+      if (!context) throw new Error('unknown synthetic server principal');
+      const target = await owner.resolveTarget(targetRef);
+      if (!target) throw new Error('unknown synthetic target');
+      const revisions = await owner.revisions();
+      const commandId = `synthetic-command-${++commandSequence}`;
+      const decisionEvidenceRef = ['memberAdmit', 'memberRemove', 'siteAdminAppoint'].includes(operation)
+        ? owner.issueEvidence(principalKey, operation, targetRef)
+        : undefined;
+      const confirmationRef = owner.issueStepUp(principalKey, operation, targetRef);
+      return Object.freeze({
+        context,
+        command: Object.freeze({
+          operation, commandId, targetRef,
+          expectedCommunityRevision: revisions.communityRevision,
+          expectedAccessRevision: revisions.accessRevision,
+          expectedTargetRevision: target.revision,
+          ...(decisionEvidenceRef ? { decisionEvidenceRef } : {}),
+          confirmationRef,
+        }),
+      });
+    },
+    readAudit: owner.readAudit,
+    readTarget: owner.internalPerson,
+    revisions: owner.revisions,
+    revokePrincipal: owner.revokePrincipal,
+  });
+}
+
+// Stable default used by the standalone demonstration. Tests create fresh isolated instances.
+export const demo = createSyntheticIdentityAdmin();

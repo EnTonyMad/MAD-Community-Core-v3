@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#101113">
+    <meta name="robots" content="noindex,nofollow,noarchive">
+    <title>MAD Community · Public Preview</title>
+    <style>
+      .public-preview-banner { margin: 0; padding: 10px 16px; color: #f0b286; background: #171719; border-bottom: 1px solid #514033; font: 600 12px/1.5 Arial, sans-serif; letter-spacing: .03em; text-align: center; }
+      .public-preview-build { margin: 0; padding: 5px 12px; color: #b9b8b5; background: #171719; border-bottom: 1px solid #302f2e; font: 10px/1.4 Arial, sans-serif; text-align: center; overflow-wrap: anywhere; }
+    </style>
+  </head>
+  <body>
+    <p class="public-preview-banner">ПУБЛИЧНЫЙ PREVIEW · только синтетические данные · административные сценарии закрыты</p>
+    <p class="public-preview-build">Build SHA <code>__MAD_PREVIEW_SHA__</code> · <time>__MAD_PREVIEW_BUILD_DATE__</time> UTC</p>
+    <div id="root"></div>
+    <script>if (!location.hash) history.replaceState(null, '', '#matches');</script>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
