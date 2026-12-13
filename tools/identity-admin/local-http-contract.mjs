@@ -1,0 +1,31 @@
+/** Private, test-only HTTP contract. It is not mounted by the public Worker. */
+export const SYNTHETIC_IDENTITY_HTTP_PATHS = Object.freeze({
+  session: '/__synthetic/identity/session',
+  roster: '/__synthetic/identity/roster',
+  operations: '/__synthetic/identity/operations',
+});
+
+export const SYNTHETIC_IDENTITY_FIXTURES = Object.freeze([
+  'president',
+  'mad-dad',
+  'vice-president',
+  'main-warden',
+  'warden',
+  'member',
+  'removal-target-member',
+]);
+
+export const SYNTHETIC_IDENTITY_OPERATIONS = Object.freeze([
+  'memberAdmit',
+  'memberRemove',
+  'candidateAppoint',
+  'siteAdminAppoint',
+]);
+
+export const SYNTHETIC_IDENTITY_HTTP_FIELDS = Object.freeze({
+  signInRequest: Object.freeze(['fixtureId']),
+  operationRequest: Object.freeze(['operation']),
+  signInResponse: Object.freeze(['status', 'fixtureId']),
+  operationResponse: Object.freeze(['status', 'operation']),
+  errorResponse: Object.freeze(['error']),
+});
