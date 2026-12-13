@@ -20,7 +20,7 @@ async function capture(page, filename) {
 }
 
 async function waitForArchive(page, filenamePrefix) {
-  await page.goto(demo.url, { waitUntil: 'networkidle' });
+  await page.goto(new URL('/#matches', demo.url).href, { waitUntil: 'networkidle' });
   await page.locator('.match-card').first().waitFor();
   await capture(page, `${filenamePrefix}-01-archive-list.png`);
   await page.getByRole('button', { name: /Открыть сведения|Open information/ }).first().click();
@@ -35,7 +35,8 @@ async function visitRoster(page, mobile) {
   }
   await page.getByRole('link', { name: 'Ростер' }).click();
   await page.locator('.roster-connected .match-card').first().waitFor();
-  assert.equal(await page.locator('.roster-connected .match-card').count(), 2, 'active no-match member appears beside the active member with match history');
+  assert.deepEqual(await page.locator('.roster-connected .match-title').allTextContents(),
+    ['CurrentNickA', 'CurrentNickB', 'NoMatchMember'], 'both archive members and the active no-match member appear');
   assert.doesNotMatch(await page.locator('.roster-connected').innerText(), /FormerMember/);
   await capture(page, `${mobile ? 'mobile' : 'desktop'}-03-roster.png`);
 }
@@ -48,7 +49,7 @@ async function visitProfiles(page, mobile) {
   await page.getByRole('button', { name: 'Вернуться к ростеру' }).click();
   await page.locator('[data-roster-profile-trigger="0"]').waitFor();
   await page.waitForFunction(() => document.activeElement?.getAttribute('data-roster-profile-trigger') === '0');
-  await page.locator('[data-roster-profile-trigger="1"]').click();
+  await page.locator('.match-card').filter({ hasText: 'NoMatchMember' }).getByRole('button').click();
   await page.locator('#roster-profile-heading').filter({ hasText: 'NoMatchMember' }).waitFor();
   await page.locator('.roster-member-profile .profile-statistics').waitFor();
   assert.equal(await page.locator('.profile-stats-grid').count(), 0, 'no-match member metrics remain unknown/absent, never fabricated as zero');

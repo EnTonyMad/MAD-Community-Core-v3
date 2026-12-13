@@ -29,7 +29,7 @@ const assertClearedAndRecoverable = async (page, message) => {
 
 const openList = async () => {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-  await page.goto(demo.url, { waitUntil: 'networkidle' });
+  await page.goto(new URL('/#matches', demo.url).href, { waitUntil: 'networkidle' });
   await page.locator('.match-card').first().waitFor();
   assert.equal(await page.locator('.match-card').count(), 2);
   return page;

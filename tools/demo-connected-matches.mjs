@@ -3,6 +3,7 @@ import { access, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createSyntheticMatchesHttpHarness } from '../tests/support/matches-http-harness.mjs';
+import { createUnifiedImportHttpFixture } from '../tests/support/persistence/unified-import-http-fixture.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const webRoot = path.join(repoRoot, 'apps/web/dist');
@@ -31,12 +32,26 @@ async function readRequest(request, port) {
   });
 }
 
-export async function startConnectedMatchesDemo({ port = 4173, fixture = createSyntheticMatchesHttpHarness({ scenario: 'archive' }) } = {}) {
+export async function startConnectedMatchesDemo({
+  port = 4173,
+  fixture,
+  fixtureFactory,
+  fixtureOptions = { scenario: 'archive' },
+} = {}) {
+  if (fixture !== undefined && fixtureFactory !== undefined) {
+    throw new TypeError('Pass either fixture or fixtureFactory, not both');
+  }
+  const activeFixture = fixture ?? (fixtureFactory
+    ? await fixtureFactory(fixtureOptions)
+    : createSyntheticMatchesHttpHarness(fixtureOptions));
+  if (!activeFixture || typeof activeFixture.fetch !== 'function' || typeof activeFixture.close !== 'function') {
+    throw new TypeError('The demo fixture must provide fetch(request) and close()');
+  }
   const server = http.createServer(async (incoming, outgoing) => {
     try {
       const url = new URL(incoming.url ?? '/', 'http://127.0.0.1');
       if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
-        await writeWebResponse(await fixture.fetch(await readRequest(incoming, port)), outgoing);
+        await writeWebResponse(await activeFixture.fetch(await readRequest(incoming, port)), outgoing);
         return;
       }
       const requested = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname);
@@ -56,9 +71,9 @@ export async function startConnectedMatchesDemo({ port = 4173, fixture = createS
   const address = server.address();
   return {
     url: `http://127.0.0.1:${address.port}`,
-    fixture,
+    fixture: activeFixture,
     async close() {
-      await fixture.close();
+      await activeFixture.close();
       if (server.listening) await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     },
   };
@@ -68,9 +83,27 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   const rawPort = process.env.MAD_MATCH_DEMO_PORT ?? '4173';
   const port = Number(rawPort);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('MAD_MATCH_DEMO_PORT must be a valid TCP port');
-  const demo = await startConnectedMatchesDemo({ port });
+  const args = process.argv.slice(2);
+  const caseIndex = args.indexOf('--import-case');
+  const sqliteIndex = args.indexOf('--sqlite');
+  if (args.some((argument, index) => argument.startsWith('--') && !((argument === '--import-case' && index === caseIndex) || (argument === '--sqlite' && index === sqliteIndex)))
+    || (caseIndex >= 0 && (!args[caseIndex + 1] || args[caseIndex + 1].startsWith('--')))
+    || (sqliteIndex >= 0 && (!args[sqliteIndex + 1] || args[sqliteIndex + 1].startsWith('--')))) {
+    throw new Error('Usage: demo-connected-matches.mjs [--import-case replay|correction|conflict|unknown] [--sqlite /local/synthetic-demo.sqlite]');
+  }
+  const importCase = caseIndex < 0 ? null : args[caseIndex + 1];
+  const sqlitePath = sqliteIndex < 0 ? undefined : path.resolve(args[sqliteIndex + 1]);
+  if (sqlitePath && !importCase) throw new Error('--sqlite requires --import-case');
+  if (importCase !== null && !['replay', 'correction', 'conflict', 'unknown'].includes(importCase)) {
+    throw new Error('Import case must be replay, correction, conflict, or unknown');
+  }
+  const demo = importCase
+    ? await startConnectedMatchesDemo({ port, fixtureFactory: createUnifiedImportHttpFixture, fixtureOptions: { importCase, sqlitePath } })
+    : await startConnectedMatchesDemo({ port });
   console.log(`Synthetic connected matches demo: ${demo.url}`);
-  console.log('Loopback only. Uses an in-memory synthetic principal; no database, authentication, or real data.');
+  if (importCase) console.log(`Synthetic import executed (${importCase}): ${demo.fixture.importResultTrace.join(' → ')}`);
+  if (sqlitePath) console.log(`SQLite test-support file: ${sqlitePath} (synthetic only; not a production provider)`);
+  console.log(`Loopback only. Uses a fixed synthetic principal; no production authentication or real data. ${sqlitePath ? 'SQLite is the disposable persistence contract subject.' : 'Default fixture is in-memory.'}`);
   const stop = async () => { await demo.close(); process.exit(0); };
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
