@@ -36,6 +36,7 @@ export async function startConnectedMatchesDemo({
   port = 4173,
   fixture,
   fixtureFactory,
+  privatePaths = [],
   fixtureOptions = { scenario: 'archive' },
 } = {}) {
   if (fixture !== undefined && fixtureFactory !== undefined) {
@@ -50,7 +51,7 @@ export async function startConnectedMatchesDemo({
   const server = http.createServer(async (incoming, outgoing) => {
     try {
       const url = new URL(incoming.url ?? '/', 'http://127.0.0.1');
-      if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
+      if (url.pathname === '/api' || url.pathname.startsWith('/api/') || privatePaths.includes(url.pathname)) {
         await writeWebResponse(await activeFixture.fetch(await readRequest(incoming, port)), outgoing);
         return;
       }
