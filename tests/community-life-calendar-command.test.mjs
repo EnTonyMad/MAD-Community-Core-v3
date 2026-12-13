@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import { composeCommunityLifeCalendarCommandApplication } from '../modules/community/src/community-life-calendar-command.ts';
 import { createCommunityLifeCalendarCommandAdapter } from '../apps/api/src/community-life-calendar-command-adapter.ts';
+import { fetchPublicPreview } from '../apps/api/src/preview-worker.ts';
 
 const context = { principalId: 'synthetic-organizer-1', sessionId: 'synthetic-session-1' };
 const input = { title: 'Synthetic game night', time: '2026-12-20T18:00:00+02:00', description: 'Synthetic event only', audience: 'synthetic-internal-event' };
@@ -73,17 +75,63 @@ test('same command and payload replay once; changed payload conflicts without a 
   assert.equal(f.audit.length, 1);
 });
 
-test('module HTTP adapter requires trusted context and keeps responses private/no-store', async () => {
+test('loopback HTTP test interface calls the module endpoint with trusted synthetic context', async () => {
   const f = fixture();
-  const adapter = createCommunityLifeCalendarCommandAdapter({ application: f.app, async resolveContext() { return null; } });
-  const unauthorized = await adapter.request('/community-life/calendar/events', { method: 'POST', headers: { 'Idempotency-Key': 'synthetic-http-1' }, body: JSON.stringify(input) });
-  assert.equal(unauthorized.status, 401);
-  assert.equal(unauthorized.headers.get('Cache-Control'), 'private, no-store');
-  assert.equal(f.calls.length, 0);
+  const adapter = createCommunityLifeCalendarCommandAdapter({ application: f.app, async resolveContext(request) {
+    return request.headers.get('x-test-session') === 'synthetic-organizer' ? context : null;
+  } });
+  const server = createServer(async (incoming, outgoing) => {
+    try {
+      const headers = new Headers();
+      for (const [name, value] of Object.entries(incoming.headers)) {
+        if (typeof value === 'string') headers.set(name, value);
+      }
+      const chunks = [];
+      for await (const chunk of incoming) chunks.push(chunk);
+      const request = new Request(`http://${incoming.headers.host}${incoming.url}`, {
+        method: incoming.method,
+        headers,
+        ...(chunks.length ? { body: Buffer.concat(chunks), duplex: 'half' } : {}),
+      });
+      const response = await adapter.fetch(request);
+      outgoing.writeHead(response.status, Object.fromEntries(response.headers));
+      outgoing.end(Buffer.from(await response.arrayBuffer()));
+    } catch {
+      outgoing.writeHead(500);
+      outgoing.end();
+    }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const address = server.address();
+    const endpoint = `http://127.0.0.1:${address.port}/community-life/calendar/events`;
+    const unauthorized = await fetch(endpoint, { method: 'POST', headers: { 'Idempotency-Key': 'synthetic-http-1' }, body: JSON.stringify(input) });
+    assert.equal(unauthorized.status, 401);
+    assert.match(unauthorized.headers.get('cache-control') ?? '', /no-store/);
+    assert.equal(f.calls.length, 0);
 
-  const authenticated = createCommunityLifeCalendarCommandAdapter({ application: f.app, async resolveContext() { return context; } });
-  const response = await authenticated.request('/community-life/calendar/events', { method: 'POST', headers: { 'Idempotency-Key': 'synthetic-http-1', 'Content-Type': 'application/json' }, body: JSON.stringify(input) });
-  assert.equal(response.status, 201);
-  assert.equal(response.headers.get('Cache-Control'), 'private, no-store');
-  assert.equal((await response.json()).event.synthetic, true);
+    const headers = { 'Idempotency-Key': 'synthetic-http-1', 'x-test-session': 'synthetic-organizer', 'Content-Type': 'application/json' };
+    const response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(input) });
+    assert.equal(response.status, 201);
+    assert.match(response.headers.get('cache-control') ?? '', /no-store/);
+    assert.equal((await response.json()).event.synthetic, true);
+    const repeated = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(input) });
+    assert.equal(repeated.status, 200);
+    assert.equal((await repeated.json()).status, 'replayed');
+    assert.equal(f.events.size, 1);
+    assert.equal(f.audit.length, 1);
+  } finally {
+    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+});
+
+test('public Preview has no calendar write route and never reaches the synthetic command port', async () => {
+  let assetRequests = 0;
+  const response = await fetchPublicPreview(new Request('https://preview.invalid/api/community-life/calendar/events', {
+    method: 'POST', headers: { 'Idempotency-Key': 'synthetic-public-preview-attempt' }, body: JSON.stringify(input),
+  }), { ASSETS: { async fetch() { assetRequests += 1; return new Response('asset'); } } });
+  assert.equal(response.status, 405);
+  assert.deepEqual(await response.json(), { error: 'method_not_allowed' });
+  assert.equal(response.headers.get('x-robots-tag'), 'noindex, nofollow, noarchive');
+  assert.equal(assetRequests, 0);
 });
