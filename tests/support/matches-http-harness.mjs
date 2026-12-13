@@ -1,11 +1,8 @@
 import http from 'node:http';
-import { Hono } from 'hono';
 import { MatchReadApplication } from '../../modules/matches/src/application.ts';
 import { InMemoryMatchReadRepository } from '../../modules/matches/src/testing/in-memory-match-read-repository.ts';
-import { createMatchReadHttpAdapter } from '../../apps/api/src/matches-read-adapter.ts';
 import { RosterReadApplication } from '../../modules/community/src/roster-application.ts';
-import { createRosterReadHttpAdapter } from '../../apps/api/src/roster-read-adapter.ts';
-import { createCommunityLifeReadHttpAdapter } from '../../apps/api/src/community-life-read-adapter.ts';
+import { createUnifiedApplicationRouter } from '../../apps/api/src/index.ts';
 import { composeCommunityLifeReadApplication } from '../../modules/community/src/community-life-application.ts';
 import { createSyntheticCommunityLifeContent } from '../../modules/community/src/community-life-synthetic-content.ts';
 import { CommunityLifeFreshnessFence } from '../../modules/community/src/community-life-freshness.ts';
@@ -187,10 +184,11 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
     : accessState.principal === 'guest'
       ? { principalId: 'test-guest', sessionId: 'test-session-guest' }
       : null;
-  const worker = new Hono();
-  worker.route('/api', createMatchReadHttpAdapter(reads, testPrincipalResolver));
-  worker.route('/api', createRosterReadHttpAdapter(rosterReads, testPrincipalResolver));
-  worker.route('/api', createCommunityLifeReadHttpAdapter(communityLifeReads, testPrincipalResolver));
+  const worker = createUnifiedApplicationRouter({
+    matches: { application: reads, resolvePrincipal: testPrincipalResolver },
+    roster: { application: rosterReads, resolvePrincipal: testPrincipalResolver },
+    communityLife: { application: communityLifeReads, resolvePrincipal: testPrincipalResolver },
+  });
 
   const server = http.createServer(async (incoming, outgoing) => {
     try {
