@@ -1,0 +1,51 @@
+.home-grid {
+  display: grid;
+  grid-template-columns: repeat(12,minmax(0,1fr));
+  gap: var(--gap);
+  align-items: start;
+}
+.home-column { min-width: 0; display: grid; grid-template-columns: minmax(0,1fr); gap: var(--gap); }
+.home-column--personal { grid-column: 1 / span 3; grid-row: 1; }
+.home-column--community { grid-column: 4 / span 6; grid-row: 1; }
+.home-column--events { grid-column: 10 / span 3; grid-row: 1; }
+.home-column .archive-summary { margin: 0; }
+.home-column .panel-head:has(.home-text-link) { justify-content: space-between; }
+.home-text-link { color: var(--accent); font-size: var(--type-caption); }
+.home-text-link:hover { text-decoration: underline; }
+.home-panel-body { min-width: 0; padding: var(--pad); }
+.home-muted, .home-state { margin: 0; color: var(--muted); font-size: var(--type-secondary); overflow-wrap: anywhere; }
+.home-faces, .home-match-list { margin: 0; padding: 0; list-style: none; }
+.home-faces { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--space-sm); }
+.home-faces li { min-width: 0; overflow-wrap: anywhere; }
+.home-faces small { display: block; color: var(--muted); font-size: var(--type-caption); }
+.home-match-list { container-type: inline-size; }
+.home-match + .home-match { margin-top: var(--space-sm); padding-top: var(--space-sm); border-top: 1px solid var(--line); }
+.match-summary.match-summary--compact { gap: var(--space-xs); grid-template-columns: minmax(0,1fr); }
+.match-summary--compact .match-outcome { grid-row: 1; justify-content: space-between; }
+.match-summary--compact .match-meta { gap: 0 var(--space-sm); }
+@container (min-width: 400px) {
+  .match-summary.match-summary--compact { grid-template-columns: minmax(0,1fr) auto; gap: var(--space-sm); }
+  .match-summary--compact .match-outcome { grid-column: 2; flex-direction: column; align-items: end; }
+}
+.home-panel-body > .button, .home-match-list + .home-muted { margin-top: var(--space-sm); }
+.radio-control { position: relative; flex: 0 0 auto; }
+.button.radio-toggle { white-space: nowrap; }
+.radio-status {
+  position: absolute; z-index: 5; top: calc(100% + var(--space-sm)); right: 0;
+  width: min(280px, calc(100vw - 32px)); padding: var(--pad);
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); box-shadow: var(--surface-light);
+  color: var(--muted); font-size: var(--type-secondary);
+}
+@media (min-width: 601px) and (max-width: 850px) {
+  .home-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .home-column--personal { grid-column: 1; }
+  .home-column--community { grid-column: 2; grid-row: 1 / span 2; }
+  .home-column--events { grid-column: 1; grid-row: 2; }
+}
+@media (max-width: 700px) {
+  .radio-control { grid-column: 2; grid-row: 2; justify-self: end; }
+}
+@media (max-width: 600px) {
+  .home-grid { grid-template-columns: minmax(0,1fr); }
+  .home-column { grid-column: 1; grid-row: auto; }
+}

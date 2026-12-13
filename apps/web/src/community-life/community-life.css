@@ -1,0 +1,47 @@
+.community-life-preview__grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--gap); align-items: start; }
+.community-life-preview__heading { align-items: flex-start; }
+.community-life-preview__heading .subtitle { max-width: 860px; }
+.community-life-preview__locale { display: flex; gap: var(--space-xs); }
+.community-life-preview__grid > .calendar-view { grid-column: 1 / -1; }
+.community-life__body { min-width: 0; padding: var(--pad); overflow-wrap: anywhere; }
+.community-life__filter { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); margin: 0 0 var(--pad); color: var(--muted); font-size: var(--type-caption); }
+.community-life__filter select { font-size: var(--type-body); }
+.community-life__list, .community-life__comments, .calendar-compact, .calendar-agenda { display: grid; grid-template-columns: minmax(0,1fr); gap: var(--pad); margin: 0; padding: 0; list-style: none; }
+.community-life__record + .community-life__record, .community-life__event + .community-life__event, .calendar-compact li + li {
+  padding-top: var(--pad); border-top: 1px solid var(--line);
+}
+.community-life__record { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-sm); }
+.community-life__record > div { min-width: 0; flex: 1 1 240px; }
+.community-life__record p, .community-life__detail p, .community-life__event p { margin: var(--space-xs) 0 0; color: var(--muted); }
+.community-life__record time, .community-life__event time, .calendar-compact time, .calendar-compact span { display: block; font-size: var(--type-caption); color: var(--muted); }
+.calendar-compact time, .community-life__event time { color: var(--score); }
+.community-life__detail h4 { margin: var(--pad) 0 var(--space-xs); font-size: var(--type-body); }
+.community-life__detail h5 { margin: var(--pad) 0 var(--space-sm); font-size: var(--type-secondary); }
+.community-life__detail > .button, .community-life__facts { margin-top: var(--pad); }
+.community-life__empty, .community-life__note, .community-life__unknown, .community-life__notice { margin: 0; color: var(--muted); font-size: var(--type-secondary); }
+.community-life__note { margin-bottom: var(--pad); }
+.community-life__comments { padding-inline-start: var(--pad); list-style: disc; color: var(--muted); }
+.community-life__actions { display: flex; flex-wrap: wrap; gap: var(--space-sm); margin: var(--pad) 0; }
+.community-life__notice { margin-top: var(--pad); }
+
+.calendar-layout {
+  display: grid; grid-template-columns: minmax(0,1.45fr) minmax(290px,1fr);
+  gap: var(--gap);
+}
+.panel-head.community-life__period { display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: center; gap: var(--space-sm); }
+.community-life__period h2 { text-align: center; text-transform: capitalize; }
+.community-life__calendar { table-layout: fixed; width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.community-life__calendar th { padding: var(--space-sm) 0; color: var(--muted); font-size: var(--type-caption); font-weight: var(--button-weight); }
+.community-life__calendar td { padding: 3px; text-align: center; }
+.button.community-life__day { position: relative; width: 100%; padding: 0; }
+.community-life__day--event::after { content: ""; position: absolute; bottom: 3px; width: 4px; height: 4px; border-radius: 50%; background: var(--accent); }
+.calendar-agenda .calendar-agenda__day { width: 100%; flex-wrap: wrap; justify-content: flex-start; text-align: start; }
+.calendar-agenda__day time { color: var(--score); }
+.calendar-agenda__day span { min-width: 0; }
+@media (max-width: 700px) {
+  .community-life-preview__grid { grid-template-columns: minmax(0,1fr); }
+  .community-life__record > div { flex-basis: 100%; }
+}
+@media (max-width: 640px) {
+  .calendar-layout { grid-template-columns: minmax(0,1fr); }
+}
