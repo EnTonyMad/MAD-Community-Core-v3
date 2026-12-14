@@ -159,7 +159,83 @@ test('durable correction outbox retries idempotently and rejects stale revision 
   assert.equal((await scenario.snapshot()).canonical.get('match-stable-opaque-unified').revision, 'match-r2');
   assert.equal(adapter.outboxState().length, 2);
   assert.equal((await scenario.ingest(correction)).status, 'replay');
+  const afterReplay = await adapter.snapshot();
   assert.equal(adapter.manifest().receipts, 3, 'the stale correction has a durable quarantine receipt');
+  const stableRecordReceipts = afterReplay.receipts
+    .map(receipt => ({ ...receipt, identity: JSON.parse(receipt.key) }))
+    .filter(receipt => receipt.identity[0] === 'source-approved-synthetic' && receipt.identity[1] === 'historic-record-1');
+  assert.deepEqual(stableRecordReceipts.map(receipt => [receipt.identity[3], receipt.payloadDigest, receipt.disposition]).sort(), [
+    ['upstream-r1', 'sha256:synthetic-content-r1', 'accepted'],
+    ['upstream-r2', 'sha256:synthetic-content-r2', 'accepted'],
+    ['upstream-r3', 'sha256:synthetic-content-r3', 'quarantined'],
+  ], 'revisions retain separate source-version/digest receipts and the stale claim remains quarantined');
+  const latest = afterReplay.canonical.get('match-stable-opaque-unified');
+  assert.equal(latest.revision, 'match-r2');
+  assert.equal(latest.archiveReference, 'archive:historic-record-1:upstream-r2');
+  assert.equal(latest.archiveDigest, 'sha256:synthetic-content-r2');
+  assert.deepEqual(latest.sourceAssociations.map(({ sourceId, sourceRecordId }) => [sourceId, sourceRecordId]), [['source-approved-synthetic', 'historic-record-1']], 'stable source association is retained once across source revisions');
+  assert.deepEqual(latest.revisionEvidence, [
+    { revision: 'match-r1', evidenceRef: 'evidence:confirmed-association' },
+    { revision: 'match-r2', evidenceRef: 'evidence:confirmed-correction' },
+  ]);
+  assert.deepEqual(adapter.outboxState().map(row => [row.revision, row.state]), [['match-r1', 'delivered'], ['match-r2', 'delivered']]);
+  const currentContributions = adapter.allContributions('match-stable-opaque-unified');
+  assert.equal(currentContributions.length, 10, 'replacement plus replay leaves one current contribution per identified player');
+  assert.ok(currentContributions.every(row => row.revision === 'match-r2'));
+  assert.equal(currentContributions.find(row => row.personId === 'person-a').statistics.kills, 21);
+  const finalProfile = await scenario.readProfile('person-a');
+  assert.equal(finalProfile.status, 'found');
+  if (finalProfile.status === 'found') {
+    assert.equal(finalProfile.fields.statistics?.matches, 1);
+    assert.equal(finalProfile.fields.statistics?.kills, 21, 'read snapshot stays at one current match after replay');
+  }
+  adapter.close();
+});
+
+test('SQLite import preserves confirmed MAD membership with unknown outcome and records an ineligible current contribution', async t => {
+  const { database } = scratch(t);
+  const { adapter, scenario } = openScenario(database);
+  const input = unifiedInput({ recordId: 'unknown-outcome-record', version: 'unknown-v1', digest: 'sha256:unknown-outcome', revision: 'unknown-match-r1', outcome: { status: 'unknown' } });
+  input.association = { status: 'accepted', canonicalMatchId: 'match-unknown-outcome', expectedRevision: null, evidenceRef: 'evidence:confirmed-association' };
+
+  const imported = await scenario.ingest(input);
+  assert.equal(imported.status, 'incomplete', 'SQLite boundary matches the existing import transaction boundary');
+  const canonical = (await adapter.snapshot()).canonical.get('match-unknown-outcome');
+  assert.equal(canonical.revision, 'unknown-match-r1');
+  const observation = canonical.observation;
+  const assessment = assessMatch({
+    format: { status: 'confirmed', value: 'CS2', evidenceRef: 'evidence:format' },
+    teams: { status: 'confirmed', value: [{ teamId: 'mad', rosterSize: 5 }, { teamId: 'opponent', rosterSize: 5 }], evidenceRef: 'evidence:teams' },
+    participants: observation.participants.map(person => ({
+      personId: person.personId, identityStatus: person.identity, identityEvidenceRef: person.identityEvidenceRef ?? null,
+      teamId: person.teamId ?? null, teamAssignment: person.teamId ? 'confirmed' : 'unknown', teamEvidenceRef: person.teamEvidenceRef ?? null,
+      membershipAtMatch: person.membershipAtMatch ?? 'unknown', membershipEvidenceRef: person.membershipEvidenceRef ?? null,
+    })),
+    outcome: 'unknown', completeness: 'complete', concession: false,
+  });
+  assert.equal(assessment.madMatch, 'confirmed');
+  assert.equal(assessment.statistics, 'unknown');
+  assert.ok(assessment.reasons.includes('outcome-unknown'));
+
+  await deliver(adapter);
+  const contribution = adapter.allContributions('match-unknown-outcome').find(row => row.personId === 'person-a');
+  assert.equal(contribution.revision, 'unknown-match-r1');
+  assert.equal(contribution.outcome, 'unknown');
+  assert.equal(contribution.eligible, false);
+  assert.equal(contribution.statistics.kills, 18, 'observed player value stays preserved without becoming an eligible aggregate');
+  await scenario.reloadReadPort();
+  const match = await scenario.readMatch('match-unknown-outcome');
+  assert.equal(match.revision, 'unknown-match-r1');
+  assert.equal(match.outcome, 'unknown');
+  assert.equal(match.statistics, 'unknown');
+  assert.equal(match.participants.find(row => row.personId === 'person-a').statistics.kills, 18);
+  const profile = await scenario.readProfile('person-a');
+  assert.equal(profile.status, 'found');
+  if (profile.status === 'found') {
+    assert.equal(profile.fields.history?.[0]?.result, 'unknown');
+    assert.equal(profile.fields.statistics?.matches, 0);
+    assert.equal(profile.fields.statistics?.kills, null);
+  }
   adapter.close();
 });
 

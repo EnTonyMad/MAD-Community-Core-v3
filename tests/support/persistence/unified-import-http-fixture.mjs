@@ -7,10 +7,14 @@ const IMPORT_CASES = new Set(['replay', 'correction', 'conflict', 'unknown']);
 const STATISTICS_OUTBOX_HANDLER = 'synthetic-http-demo-statistics-v1';
 
 /** Test-only composition: raw synthetic input → persistence boundary → outbox → read-only HTTP. */
-export async function createUnifiedImportHttpFixture({ importCase = 'replay', sqlitePath } = {}) {
+export async function createUnifiedImportHttpFixture({ importCase = 'replay', sqlitePath, persistenceAdapter, correctionOnRestore = false, replayOnRestore = false, deferOutbox = false } = {}) {
   if (!IMPORT_CASES.has(importCase)) throw new TypeError('Unsupported synthetic import case');
-  const persistence = sqlitePath ? new SqlitePersistenceTestAdapter(sqlitePath) : null;
+  if (sqlitePath && persistenceAdapter) throw new TypeError('Pass either sqlitePath or persistenceAdapter, not both');
+  const persistence = persistenceAdapter ?? (sqlitePath ? new SqlitePersistenceTestAdapter(sqlitePath) : null);
+  const ownsPersistence = !persistenceAdapter && Boolean(persistence);
+  let nextId = persistence?.manifest().receipts ?? 0;
   const imported = new UnifiedImportScenario({
+    allocateId: () => `bridge-id-${++nextId}`,
     ...(persistence ? {
       importTransactions: persistence,
       statisticsTransactions: persistence,
@@ -21,6 +25,18 @@ export async function createUnifiedImportHttpFixture({ importCase = 'replay', sq
   const existing = persistence ? await persistence.snapshot() : { canonical: new Map() };
   if (existing.canonical.size > 0) {
     resultTrace.push('restored');
+    if (correctionOnRestore) {
+      resultTrace.push((await imported.ingest(unifiedInput({
+        version: 'upstream-r2', digest: 'sha256:synthetic-content-r2', revision: 'match-r2',
+        expectedRevision: 'match-r1', kills: 21, associationEvidence: 'evidence:confirmed-correction',
+      }))).status);
+    } else if (replayOnRestore) {
+      const replayInput = importCase === 'correction' ? unifiedInput({
+        version: 'upstream-r2', digest: 'sha256:synthetic-content-r2', revision: 'match-r2',
+        expectedRevision: 'match-r1', kills: 21, associationEvidence: 'evidence:confirmed-correction',
+      }) : unifiedInput();
+      resultTrace.push((await imported.ingest(replayInput)).status);
+    }
   } else {
     const firstInput = importCase === 'unknown'
       ? unifiedInput({ revision: 'match-unknown-r1', outcome: { status: 'unknown' } })
@@ -40,10 +56,10 @@ export async function createUnifiedImportHttpFixture({ importCase = 'replay', sq
   }
 
   let outboxTrace = [];
-  if (persistence) {
+  if (persistence && !deferOutbox) {
     outboxTrace = await persistence.drainOutbox(STATISTICS_OUTBOX_HANDLER, contributionsForCanonical);
-    await imported.reloadReadPort();
   }
+  if (persistence) await imported.reloadReadPort();
   const harness = createSyntheticMatchesHttpHarness({
     scenario: 'archive',
     matchRepository: imported.readRepository,
@@ -59,7 +75,7 @@ export async function createUnifiedImportHttpFixture({ importCase = 'replay', sq
     outboxTrace: Object.freeze([...outboxTrace]),
     persistence,
     async close() {
-      try { await closeHarness(); } finally { persistence?.close(); }
+      try { await closeHarness(); } finally { if (ownsPersistence) persistence?.close(); }
     },
   });
 }
