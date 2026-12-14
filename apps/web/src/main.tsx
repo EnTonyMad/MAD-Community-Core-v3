@@ -11,8 +11,8 @@ import { RosterView } from "./roster-view";
 import { HomeView, RadioControl } from "./home";
 import { Cs2AnalyticsView } from "./cs2-analytics-view";
 import { CommunityLifeHomeWidgets, type CommunityLifeHomeFeed } from "./community-life/community-life";
-import { PRIMARY_NAVIGATION, isCs2Section, sectionFromHash } from "./navigation";
-import type { AppSection } from "./navigation";
+import { PRIMARY_NAVIGATION, isCs2Section, productNestedView, sectionFromHash } from "./navigation";
+import { ProductSubnavigation, ProductUnavailable } from "./product-subsections";
 import "./style.css";
 
 type Locale = "ru" | "uk" | "en";
@@ -197,7 +197,9 @@ function CommunityLifeFeedView({ locale, area }: { locale: Locale; area: "chroni
 
 function App() {
   const [locale, setLocale] = useState<Locale>("ru");
-  const [section, setSection] = useState<AppSection>(() => sectionFromHash(window.location.hash));
+  const [hash, setHash] = useState(() => window.location.hash);
+  const section = sectionFromHash(hash);
+  const nestedView = productNestedView(hash, section);
   const [status, setStatus] = useState<ListStatus>("loading");
   const [items, setItems] = useState<MatchListItem[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -221,7 +223,7 @@ function App() {
   useEffect(() => {
     const syncSection = () => {
       setMobileNavOpen(false);
-      setSection(sectionFromHash(window.location.hash));
+      setHash(window.location.hash);
     };
     window.addEventListener("hashchange", syncSection);
     return () => window.removeEventListener("hashchange", syncSection);
@@ -438,10 +440,13 @@ function App() {
           </nav>
         </div>}
         {section === "home" && <HomeConnectedView locale={locale} />}
-        {section === "roster" && <RosterView locale={locale} />}
+        {(section === "roster" || section === "history" || section === "assembly") &&
+          <ProductSubnavigation parent={section} nestedView={nestedView} locale={locale} />}
+        {nestedView && <ProductUnavailable view={nestedView} locale={locale} />}
+        {section === "roster" && !nestedView && <RosterView locale={locale} />}
         {section === "analytics" && <Cs2AnalyticsView locale={locale} embedded />}
         {section === "achievements" && <UnavailableSection locale={locale} section={section} />}
-        {(section === "history" || section === "calendar" || section === "assembly") &&
+        {!nestedView && (section === "history" || section === "calendar" || section === "assembly") &&
           <CommunityLifeRoute title={text(section)} locale={locale}>
             <CommunityLifeFeedView locale={locale} area={section === "history" ? "chronicle" : section} />
           </CommunityLifeRoute>}
