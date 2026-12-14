@@ -34,6 +34,7 @@ export type CommunityLifeCalendarCommand = Readonly<{
   commandId: string;
   digest: string;
   actorId: string;
+  sessionId: string;
   accessRevision: string;
   event: CommunityLifeCalendarEventInput;
 }>;
@@ -61,6 +62,16 @@ const text = (value: unknown, limit: number): string | null => {
   const normalized = value.trim();
   return normalized.length > 0 && normalized.length <= limit ? normalized : null;
 };
+
+/** The synthetic command accepts a date and time with an explicit offset. */
+function calendarTime(value: unknown): string | null {
+  const time = text(value, 40);
+  if (!time || !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(time)) return null;
+  const date = time.slice(0, 10);
+  const midnight = new Date(`${date}T00:00:00Z`);
+  return Number.isFinite(Date.parse(time)) && Number.isFinite(midnight.getTime())
+    && midnight.toISOString().slice(0, 10) === date ? time : null;
+}
 
 async function canonicalDigest(input: CommunityLifeCalendarEventInput): Promise<string> {
   const canonical = JSON.stringify([input.title, input.time, input.description, input.audience]);
@@ -93,7 +104,7 @@ export class CommunityLifeCalendarCommandApplication {
     }
     const value = raw as Record<string, unknown>;
     const title = text(value.title, 160);
-    const time = text(value.time, 80);
+    const time = calendarTime(value.time);
     const description = text(value.description, 1000);
     const audience = text(value.audience, 120);
     if (!title || !time || !description || !audience) return { status: 'invalid', cachePolicy: 'private-no-store' };
@@ -103,6 +114,7 @@ export class CommunityLifeCalendarCommandApplication {
       // Check rights before touching the persistence/idempotency boundary.
       const initial = await this.access.authorizeEventOrganization(context, event);
       if (!initial.allowed || !initial.accessRevision) return { status: 'denied', cachePolicy: 'private-no-store' };
+      const digest = await canonicalDigest(event);
       // Revalidate immediately before commit so a revoked organizer cannot
       // complete an operation that waited on another asynchronous boundary.
       const current = await this.access.authorizeEventOrganization(context, event);
@@ -111,8 +123,9 @@ export class CommunityLifeCalendarCommandApplication {
       }
       const committed = await this.commands.commit({
         commandId: id,
-        digest: await canonicalDigest(event),
+        digest,
         actorId: context.principalId,
+        sessionId: context.sessionId,
         accessRevision: current.accessRevision,
         event,
       });
