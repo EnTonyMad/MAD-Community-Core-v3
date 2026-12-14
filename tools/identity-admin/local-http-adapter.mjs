@@ -157,5 +157,9 @@ export function createSyntheticIdentityAdminLocalHttpAdapter(composition, { enab
   app.all(SYNTHETIC_IDENTITY_HTTP_PATHS.roster, () => json({ error: 'method_not_allowed' }, 405, { allow: 'GET' }));
   app.all(SYNTHETIC_IDENTITY_HTTP_PATHS.operations, () => json({ error: 'method_not_allowed' }, 405, { allow: 'POST' }));
   app.all(SYNTHETIC_IDENTITY_HTTP_PATHS.session, () => json({ error: 'method_not_allowed' }, 405, { allow: 'GET, POST' }));
-  return app;
+  return Object.assign(app, {
+    async resolvePrincipal(request) {
+      return (await currentSession(request))?.principal.context ?? null;
+    },
+  });
 }

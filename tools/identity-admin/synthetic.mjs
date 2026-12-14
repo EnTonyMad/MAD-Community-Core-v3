@@ -3,15 +3,16 @@ import { createIdentityAdminService } from './service.mjs';
 import { createSyntheticIdentityAdminOwner } from './owner.mjs';
 
 /** Explicitly test-only server composition. It has no HTTP, login, or client role input. */
-export function createSyntheticIdentityAdmin({ onEvidenceVerification, stateStore } = {}) {
+export function createSyntheticIdentityAdmin({ onEvidenceVerification, stateStore, composeRosterReads } = {}) {
   const owner = createSyntheticIdentityAdminOwner({ onEvidenceVerification, stateStore });
   const commands = createIdentityAdminService({ access: owner.access, owner });
-  const rosterReads = new RosterReadApplication(owner.access, owner.directory, {
+  const rosterReads = composeRosterReads?.(owner.access, owner.directory) ?? new RosterReadApplication(owner.access, owner.directory, {
     async profile() { return { status: 'not-found' }; },
   });
 
   return Object.freeze({
     rosterReads,
+    currentActor: owner.activeActor,
     asServerPrincipal(principalKey) {
       const context = owner.principalContext(principalKey);
       if (!context) throw new Error('unknown synthetic server principal');

@@ -315,6 +315,7 @@ export function createSyntheticIdentityAdminOwner({ onEvidenceVerification = asy
   const owner = Object.freeze({
     access,
     directory,
+    activeActor,
     revisions: currentRevisions,
     principalContext(principalKey) {
       const p = principals.get(principalKey);

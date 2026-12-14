@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -27,11 +27,12 @@ function nextMessage(child) {
 async function start(database) {
   const child = fork(new URL('../tools/unified-p0-process.mjs', import.meta.url), [database]);
   const { url } = await nextMessage(child);
-  async function request(path, status, { cookie, body } = {}) {
+  async function request(path, status, { cookie, body, headers } = {}) {
     const response = await fetch(new URL(path, url), {
       method: body === undefined ? 'GET' : 'POST',
       headers: {
         'x-mad-role': 'President',
+        ...headers,
         ...(cookie ? { cookie } : {}),
         ...(body === undefined ? {} : { 'content-type': 'application/json' }),
       },
@@ -43,11 +44,12 @@ async function start(database) {
   }
   return {
     pid: child.pid,
+    url,
     request,
-    async signIn(fixtureId) {
-      const response = await request(paths.session, 200, { body: { fixtureId } });
+    async signIn(assertion) {
+      const response = await request(paths.session, 200, { body: { provider: 'steam', assertion } });
       const cookie = response.headers.get('set-cookie').split(';', 1)[0];
-      assert.match(cookie, /^mad_p0_session=[0-9a-f-]{36}$/);
+      assert.match(cookie, /^mad_synthetic_identity_session=synthetic-session-[0-9a-f-]{36}$/);
       return cookie;
     },
     async command(kind, cookie) {
@@ -67,6 +69,22 @@ async function start(database) {
 }
 
 const listPath = '/api/matches?limit=2';
+const calendarPath = '/api/community-life/calendar/events';
+const practice = { title: 'Unified synthetic practice', description: 'Local test fixture', time: '2026-12-20T18:00:00+02:00', audience: 'synthetic-event-audience' };
+const calendarHeaders = { 'idempotency-key': 'unified-practice-1' };
+
+async function roster(server, cookie) {
+  return (await (await server.request('/api/roster', 200, { cookie })).json()).items;
+}
+async function presidentProfile(server, cookie) {
+  const row = (await roster(server, cookie)).find(item => item.nickname === 'Synthetic President');
+  return (await (await server.request('/api/roster/profiles/' + encodeURIComponent(row.profileRef), 200, { cookie })).json());
+}
+async function assertPractice(server, cookie, eventId) {
+  const feed = await (await server.request('/api/community-life/home', 200, { cookie })).json();
+  assert.deepEqual(feed.calendar.items.filter(item => item.key === eventId).map(item => item.title.en), [practice.title]);
+}
+
 async function readMatch(server, cookie) {
   const { items } = await (await server.request(listPath, 200, { cookie })).json();
   assert.equal(items.length, 1);
@@ -79,20 +97,30 @@ async function readMatch(server, cookie) {
   return { revision: card.revision, statistics: profile.statistics, cardPath, profilePath };
 }
 
-test('authorized loopback import and administration, then recovery in another process', { timeout: 15000 }, async () => {
+test('authorized loopback import and administration, then recovery in another process', { timeout: process.env.MAD_UNIFIED_ARTIFACTS ? 120000 : 15000 }, async () => {
   const rejected = await fetchPublicPreview(new Request('https://preview.invalid' + paths.session, {
     method: 'POST', body: '{}',
   }), {});
   assert.equal(rejected.status, 405);
+  const publicCalendar = await fetchPublicPreview(new Request('https://preview.invalid' + calendarPath, { method: 'POST', body: '{}' }), {});
+  assert.equal(publicCalendar.status, 405);
   const directory = await mkdtemp(join(tmpdir(), 'mad-p0-'));
   const database = join(directory, 'fixture.sqlite');
-  let server;
+  let server, browserProof;
   try {
     server = await start(database);
     const firstPid = server.pid;
     await server.request(listPath, 403);
-    const member = await server.signIn('removal-target-member');
-    const president = await server.signIn('president');
+    const member = await server.signIn('stub-removal-target');
+    const president = await server.signIn('stub-president');
+    assert.deepEqual((await (await server.request(listPath, 200, { cookie: president })).json()).items, []);
+    assert.equal((await presidentProfile(server, president)).statistics, undefined);
+    if (process.env.MAD_UNIFIED_ARTIFACTS) {
+      browserProof = await startBrowserProof(process.env.MAD_UNIFIED_ARTIFACTS);
+      await browserProof.beforeImport(server.url, president);
+    }
+    await server.request(calendarPath, 401, { body: practice, headers: calendarHeaders });
+    await server.request(calendarPath, 403, { cookie: member, body: practice, headers: calendarHeaders });
     await server.request(paths.operations, 403, { cookie: member, body: { operation: 'memberRemove' } });
     const before = await server.command('inspect');
     assert.equal(before.manifest.canonical, 0);
@@ -102,8 +130,11 @@ test('authorized loopback import and administration, then recovery in another pr
     assert.deepEqual(await server.command('import', president), { status: 'accepted' });
     assert.deepEqual(await server.command('import', president), { status: 'replay' });
     const first = await readMatch(server, member);
-    const roster = await (await server.request('/api/roster', 200, { cookie: member })).json();
-    assert.ok(roster.items.length > 0);
+    assert.ok((await roster(server, member)).some(item => item.nickname === 'Synthetic Removal Target'));
+    assert.equal((await presidentProfile(server, member)).statistics.kills, 18);
+    const { event } = await (await server.request(calendarPath, 201, { cookie: president, body: practice, headers: calendarHeaders })).json();
+    await assertPractice(server, member, event.id);
+    await browserProof?.connected(server.url, president, 'before-restart');
     const community = await (await server.request('/api/community-life/home', 200, { cookie: member })).json();
     for (const area of ['chronicle', 'calendar', 'assembly']) assert.equal(community[area].status, 'ready');
     assert.equal(community.lobby.status, 'unavailable');
@@ -125,6 +156,9 @@ test('authorized loopback import and administration, then recovery in another pr
     assert.equal(committed.outbox[0].state, 'delivered');
     assert.equal(committed.contributions.length, 10);
     assert.equal(committed.audit.length, 1);
+    assert.equal(committed.calendarAudit.length, 1);
+    assert.equal(committed.calendarAudit[0].eventId, event.id);
+    assert.ok(!(await roster(server, president)).some(item => item.nickname === 'Synthetic Removal Target'));
     assert.equal(committed.audit[0].action, 'memberRemove');
     assert.equal(committed.audit[0].decision, 'committed');
     assert.ok(committed.auditFrozen);
@@ -135,7 +169,13 @@ test('authorized loopback import and administration, then recovery in another pr
     server = await start(database);
     assert.notEqual(server.pid, firstPid);
     await server.request(paths.session, 401, { cookie: president });
-    const fresh = await server.signIn('president');
+    const fresh = await server.signIn('stub-president');
+    await server.request(paths.session, 403, { body: { provider: 'steam', assertion: 'stub-removal-target' } });
+    assert.ok(!(await roster(server, fresh)).some(item => item.nickname === 'Synthetic Removal Target'));
+    await assertPractice(server, fresh, event.id);
+    const calendarReplay = await (await server.request(calendarPath, 200, { cookie: fresh, body: practice, headers: calendarHeaders })).json();
+    assert.deepEqual(calendarReplay, { status: 'replayed', event });
+    await browserProof?.connected(server.url, fresh, 'after-restart');
     await server.request(paths.session, 401, { cookie: president });
     await server.request(listPath, 403, { cookie: president });
     await server.request(paths.session, 401, { cookie: member });
@@ -146,12 +186,75 @@ test('authorized loopback import and administration, then recovery in another pr
     assert.equal(recovered.revision, first.revision);
     assert.deepEqual(recovered.statistics, first.statistics);
     const restarted = await server.command('inspect');
-    for (const field of ['manifest', 'outbox', 'contributions']) assert.deepEqual(restarted[field], committed[field]);
-    // The existing #42 owner has no durable audit or membership restore port.
-    assert.deepEqual(restarted.audit, []);
-    console.log(`PID ${firstPid} → ${server.pid}: 1 receipt, 1 delivered outbox entry, 10 contributions, 18 kills. Old session rejected. #42 audit is process-local.`);
+    for (const field of ['manifest', 'outbox', 'contributions', 'audit', 'calendarAudit']) assert.deepEqual(restarted[field], committed[field]);
+    console.log(`PID ${firstPid} → ${server.pid}: 1 receipt, 1 delivered outbox entry, 10 contributions, 18 kills. Revocation, practice and both audits restored. Old session rejected.`);
   } finally {
+    await browserProof?.close();
     await server?.close();
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+async function startBrowserProof(directory) {
+  const { chromium } = await import('playwright');
+  await mkdir(directory, { recursive: true });
+  const browser = await chromium.launch({
+    ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}),
+  });
+  async function withPage(url, cookie, viewport, run) {
+    const page = await browser.newPage({ viewport });
+    page.setDefaultTimeout(8000);
+    const [name, value] = cookie.split('=', 2);
+    await page.context().addCookies([{ name, value, url, httpOnly: true, sameSite: 'Strict' }]);
+    await page.route('**/*', route => new URL(route.request().url()).origin === url ? route.continue() : route.abort());
+    try { await run(page); }
+    finally { await page.context().close(); }
+  }
+  const desktop = { width: 1440, height: 900 };
+  const mobile = { width: 390, height: 844 };
+  const statsValue = (root, label, value) => root.locator('.info-cell')
+    .filter({ hasText: label }).getByText(String(value), { exact: true });
+  return {
+    beforeImport(url, cookie) {
+      return withPage(url, cookie, desktop, async page => {
+        await page.goto(url + '/#matches');
+        await page.getByRole('heading', { name: 'Матчей пока нет' }).waitFor();
+        await page.screenshot({ path: join(directory, 'desktop-before-import.png') });
+      });
+    },
+    async connected(url, cookie, phase) {
+      for (const viewport of [desktop, mobile]) {
+        const prefix = (viewport === desktop ? 'desktop-' : 'mobile-') + phase;
+        await withPage(url, cookie, viewport, async page => {
+          const capture = async suffix => {
+            await page.evaluate(() => document.fonts.ready);
+            assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+            await page.screenshot({ path: join(directory, prefix + '-' + suffix + '.png'), fullPage: true });
+          };
+          await page.goto(url + '/#matches');
+          await page.locator('.match-result[data-result="win"]').waitFor();
+          await capture('archive');
+
+          await page.goto(url + '/#roster');
+          const member = page.getByRole('article').filter({ hasText: 'Synthetic President' });
+          await member.getByRole('button').click();
+          await statsValue(page.locator('.roster-member-profile'), 'Убийства', 18).waitFor();
+          await capture('roster-profile');
+
+          await page.goto(url + '/#analytics');
+          await page.getByLabel('Игрок A', { exact: true }).selectOption({ label: 'Synthetic President' });
+          await page.getByRole('button', { name: 'Показать статистику' }).click();
+          await statsValue(page.locator('.analytics-results'), 'Убийства', 18).waitFor();
+          await capture('analytics');
+
+          await page.goto(url + '/#calendar');
+          await page.getByRole('button', { name: 'Повестка' }).click();
+          await page.getByRole('button', { name: new RegExp(practice.title) }).click();
+          await page.getByText(practice.description, { exact: true }).waitFor();
+          await capture('calendar');
+        });
+      }
+    },
+    close: () => browser.close(),
+  };
+}

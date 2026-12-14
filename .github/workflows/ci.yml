@@ -29,6 +29,7 @@ jobs:
         run: |
           npx playwright install --with-deps chromium
           node tools/check-cs2-analytics-browser.mjs
+          MAD_UNIFIED_ARTIFACTS="$RUNNER_TEMP/unified" node --test tests/unified-p0-restart.test.mjs
       - name: Check immutable migrations
         env:
           MAD_MIGRATION_BASE_SHA: ${{ github.event.pull_request.base.sha }}
