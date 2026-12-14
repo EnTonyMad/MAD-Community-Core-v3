@@ -2,12 +2,14 @@ import http from 'node:http';
 import { createSyntheticIdentityAdmin } from './synthetic.mjs';
 import { createSyntheticIdentityAdminLocalHttpAdapter } from './local-http-adapter.mjs';
 
+import { createStubIdentityTransport, createSyntheticSignIn } from './local-sign-in.mjs';
+
 /** Actual loopback HTTP fixture. Explicit opt-in and fixed loopback binding are mandatory. */
-export async function createIdentityAdminHttpFixture({ optIn = false, host = '127.0.0.1', now } = {}) {
+export async function createIdentityAdminHttpFixture({ optIn = false, host = '127.0.0.1', now, stateStore, transport = createStubIdentityTransport() } = {}) {
   if (optIn !== true) throw new Error('identity admin HTTP fixture requires explicit opt-in');
   if (host !== '127.0.0.1') throw new Error('identity admin HTTP fixture only binds to loopback');
-  const composition = createSyntheticIdentityAdmin();
-  const worker = createSyntheticIdentityAdminLocalHttpAdapter(composition, { enabled: true, ...(now ? { now } : {}) });
+  const composition = createSyntheticIdentityAdmin({ stateStore });
+  const worker = createSyntheticIdentityAdminLocalHttpAdapter(composition, { enabled: true, now, signIn: createSyntheticSignIn(transport) });
   const server = http.createServer(async (incoming, outgoing) => {
     try {
       const chunks = [];

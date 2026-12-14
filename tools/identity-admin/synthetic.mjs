@@ -3,13 +3,12 @@ import { createIdentityAdminService } from './service.mjs';
 import { createSyntheticIdentityAdminOwner } from './owner.mjs';
 
 /** Explicitly test-only server composition. It has no HTTP, login, or client role input. */
-export function createSyntheticIdentityAdmin({ onEvidenceVerification } = {}) {
-  const owner = createSyntheticIdentityAdminOwner({ onEvidenceVerification });
+export function createSyntheticIdentityAdmin({ onEvidenceVerification, stateStore } = {}) {
+  const owner = createSyntheticIdentityAdminOwner({ onEvidenceVerification, stateStore });
   const commands = createIdentityAdminService({ access: owner.access, owner });
   const rosterReads = new RosterReadApplication(owner.access, owner.directory, {
     async profile() { return { status: 'not-found' }; },
   });
-  let commandSequence = 0;
 
   return Object.freeze({
     rosterReads,
@@ -24,7 +23,7 @@ export function createSyntheticIdentityAdmin({ onEvidenceVerification } = {}) {
       const target = await owner.resolveTarget(targetRef);
       if (!target) throw new Error('unknown synthetic target');
       const revisions = await owner.revisions();
-      const commandId = `synthetic-command-${++commandSequence}`;
+      const commandId = `synthetic-command-${crypto.randomUUID()}`;
       const decisionEvidenceRef = ['memberAdmit', 'memberRemove', 'siteAdminAppoint'].includes(operation)
         ? owner.issueEvidence(principalKey, operation, targetRef)
         : undefined;

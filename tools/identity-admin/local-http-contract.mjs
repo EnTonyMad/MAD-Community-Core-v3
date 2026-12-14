@@ -23,6 +23,7 @@ export const SYNTHETIC_IDENTITY_OPERATIONS = Object.freeze([
 ]);
 
 export const SYNTHETIC_IDENTITY_HTTP_FIELDS = Object.freeze({
+  providerSignInRequest: Object.freeze(['provider', 'assertion']),
   signInRequest: Object.freeze(['fixtureId']),
   operationRequest: Object.freeze(['operation']),
   signInResponse: Object.freeze(['status', 'fixtureId']),
