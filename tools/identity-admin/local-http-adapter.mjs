@@ -142,9 +142,17 @@ export function createSyntheticIdentityAdminLocalHttpAdapter(composition, { enab
     const body = await strictJson(context.req.raw, SYNTHETIC_IDENTITY_HTTP_FIELDS.operationRequest);
     if (!body || typeof body.operation !== 'string' || !OPERATIONS.has(body.operation)) return json({ error: 'invalid_request' }, 400);
     const targetRef = TARGET_FOR_OPERATION[body.operation];
+    const target = await composition.readTarget(targetRef);
+    if (!target) return json({ error: 'forbidden' }, 403);
+    const revisionMatch = /^person-r([1-9][0-9]*)$/.exec(target.revision);
+    if (!revisionMatch) return json({ error: 'forbidden' }, 403);
+    const targetRevision = target.membershipStatus === 'former' && body.operation === 'memberRemove'
+      ? Math.max(1, Number(revisionMatch[1]) - 1)
+      : Number(revisionMatch[1]);
+    const commandId = `synthetic-command:${session.fixtureId}:${body.operation}:${target.personId}:person-r${targetRevision}`;
     let prepared;
     try {
-      prepared = await composition.prepare(session.fixtureId, body.operation, targetRef);
+      prepared = await composition.prepare(session.fixtureId, body.operation, targetRef, commandId);
     } catch {
       return json({ error: 'forbidden' }, 403);
     }

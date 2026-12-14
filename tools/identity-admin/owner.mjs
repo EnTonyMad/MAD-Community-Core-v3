@@ -8,10 +8,9 @@ const REQUIRED_EVIDENCE = Object.freeze({
   siteAdminAppoint: 'site-admin-recipient-confirmed',
 });
 export function identityAdminCommandDigest(input) {
-  return JSON.stringify([
-    input.operation, input.targetRef, input.expectedCommunityRevision, input.expectedAccessRevision,
-    input.expectedTargetRevision, input.decisionEvidenceRef ?? null, input.confirmationRef,
-  ]);
+  // The synthetic HTTP command has no caller-editable payload beyond this action and target.
+  // Reissued step-up proofs and fresh read revisions must not turn a retry into a new action.
+  return JSON.stringify([input.operation, input.targetRef]);
 }
 const INTERNAL_ROLES = new Set(['MAD DAD', 'President', 'Vice-President', 'Main Warden', 'Warden', 'Game Warden', 'Ancient', 'Legend', 'Member']);
 

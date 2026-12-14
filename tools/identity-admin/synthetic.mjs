@@ -18,13 +18,13 @@ export function createSyntheticIdentityAdmin({ onEvidenceVerification, stateStor
       if (!context) throw new Error('unknown synthetic server principal');
       return Object.freeze({ execute: (command) => commands.execute(context, command), context });
     },
-    async prepare(principalKey, operation, targetRef) {
+    async prepare(principalKey, operation, targetRef, commandId) {
       const context = owner.principalContext(principalKey);
       if (!context) throw new Error('unknown synthetic server principal');
       const target = await owner.resolveTarget(targetRef);
       if (!target) throw new Error('unknown synthetic target');
       const revisions = await owner.revisions();
-      const commandId = `synthetic-command-${crypto.randomUUID()}`;
+      const identity = commandId ?? `synthetic-command-${crypto.randomUUID()}`;
       const decisionEvidenceRef = ['memberAdmit', 'memberRemove', 'siteAdminAppoint'].includes(operation)
         ? owner.issueEvidence(principalKey, operation, targetRef)
         : undefined;
@@ -32,7 +32,7 @@ export function createSyntheticIdentityAdmin({ onEvidenceVerification, stateStor
       return Object.freeze({
         context,
         command: Object.freeze({
-          operation, commandId, targetRef,
+          operation, commandId: identity, targetRef,
           expectedCommunityRevision: revisions.communityRevision,
           expectedAccessRevision: revisions.accessRevision,
           expectedTargetRevision: target.revision,
