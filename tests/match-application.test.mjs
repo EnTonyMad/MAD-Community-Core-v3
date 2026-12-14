@@ -7,7 +7,7 @@ const record = (matchId, revision = 'match-r3', outcome = 'unknown') => ({
   matchId, revision,
   playedAt: { status: 'unknown' }, format: { status: 'confirmed', value: 'CS2', evidenceRef: 'private-format-evidence' },
   map: { status: 'confirmed', value: 'Synthetic Map A', evidenceRef: 'private-map-evidence' },
-  outcome, completeness: 'incomplete', statistics: 'unknown',
+  outcome, completeness: 'incomplete', statisticalScope: 'eligible', statistics: 'unknown',
   teams: { status: 'confirmed', value: [{ teamId: 'private-mad-team', rosterSize: 5 }, { teamId: 'private-opponent-team', rosterSize: 5 }], evidenceRef: 'private-team-evidence' },
   participants: [
     { personId: 'private-person-a', identityStatus: 'confirmed', teamId: 'private-mad-team', teamAssignment: 'confirmed', membershipAtMatch: 'confirmed' },
@@ -119,6 +119,67 @@ test('correct continuation uses opaque cursor and deterministic order in the sam
   assert.equal(second.projectionContext, first.projectionContext);
   assert.deepEqual(second.items, [{ cardRef: 'match-ref-2', revision: 'match-r2', fields: { result: 'loss' } }]);
   assert.notEqual(second.nextCursor, first.nextCursor);
+});
+
+test('archive summary requires a stable repository snapshot and never substitutes a cursor page', async () => {
+  const canonical = new InMemoryMatchReadRepository([record('match-private-a', 'current-r1', 'win')]);
+  let pagedReads = 0;
+  const withoutSnapshot = {
+    async list(input) { pagedReads++; return canonical.list(input); },
+    getById: (...args) => canonical.getById(...args),
+    referenceFor: (...args) => canonical.referenceFor(...args),
+    resolveReference: (...args) => canonical.resolveReference(...args),
+    profileReferenceFor: (...args) => canonical.profileReferenceFor(...args),
+    resolveProfileReference: (...args) => canonical.resolveProfileReference(...args),
+    recordsForPerson: (...args) => canonical.recordsForPerson(...args),
+  };
+  const fields = ['result', 'completeness', 'playerStatistics'];
+  const access = { async authorizeList() { return { allowed: true, accessRevision: 'access-r1', fields }; }, async authorizeCard() { return { allowed: true, accessRevision: 'access-r1', fields }; } };
+  const absent = new MatchReadApplication(access, withoutSnapshot);
+  assert.deepEqual(await absent.archiveSummary(allowedContext), { status: 'internal-error' });
+  assert.equal(pagedReads, 0);
+
+  let snapshots = 0;
+  const readSnapshot = canonical.readCanonicalSnapshot.bind(canonical);
+  canonical.readCanonicalSnapshot = async () => {
+    const snapshot = await readSnapshot();
+    snapshots++;
+    return snapshots === 1 ? snapshot : { ...snapshot, viewRevision: 'changed-view' };
+  };
+  const inconsistent = new MatchReadApplication(access, canonical);
+  assert.deepEqual(await inconsistent.archiveSummary(allowedContext), { status: 'restricted' });
+});
+
+test('archive periods reuse Kyiv boundaries and require full date-precision containment', async () => {
+  const dateTime = instant => ({ status: 'confirmed', precision: 'date-time', instant, evidenceRef: 'private-date-proof' });
+  const rows = [
+    { ...record('march-start', 'r1', 'win'), matchDate: dateTime('2026-03-29T00:30:00Z') },
+    { ...record('april-boundary', 'r1', 'loss'), matchDate: dateTime('2026-03-31T21:00:00Z') },
+    { ...record('march-coarse', 'r1', 'draw'), matchDate: { status: 'confirmed', precision: 'month', month: '2026-03', evidenceRef: 'private-month-proof' } },
+    { ...record('date-unknown', 'r1', 'unknown'), matchDate: { status: 'unknown' } },
+  ];
+  const repo = new InMemoryMatchReadRepository(rows);
+  const fields = ['result', 'completeness', 'playerStatistics'];
+  const access = { async authorizeList() { return { allowed: true, accessRevision: 'access-r1', fields }; }, async authorizeCard() { return { allowed: true, accessRevision: 'access-r1', fields }; } };
+  const app = new MatchReadApplication(access, repo);
+  const march = await app.archiveSummary(allowedContext, { period: 'current-month', now: '2026-03-29T00:30:00Z' });
+  assert.equal(march.status, 'ok');
+  assert.deepEqual(march.value, { period: 'current-month', dateUncertainMatches: 1, eligibleMatches: 2, knownOutcomeMatches: 2, unknownOutcomeMatches: 0, confirmedOutcomes: { wins: 1, draws: 1, losses: 0 }, winPercent: 50, metrics: { kd: 'unknown', adr: 'unknown', headshotPercent: 'unknown', rating: 'unknown' }, coverage: 'unknown' });
+  const year = await app.archiveSummary(allowedContext, { period: 'current-year', now: '2026-03-29T00:30:00Z' });
+  assert.equal(year.status, 'ok');
+  assert.equal(year.value.eligibleMatches, 3);
+  assert.equal(year.value.dateUncertainMatches, 1);
+  const custom = await app.archiveSummary(allowedContext, { period: 'custom', from: '2026-03-29', to: '2026-03-30' });
+  assert.equal(custom.status, 'ok');
+  assert.equal(custom.value.eligibleMatches, 1);
+  assert.equal(custom.value.dateUncertainMatches, 2);
+  const unknownOnly = new MatchReadApplication(access, new InMemoryMatchReadRepository([rows[3]]));
+  const zeroKnown = await unknownOnly.archiveSummary(allowedContext, { period: 'all' });
+  assert.equal(zeroKnown.status, 'ok');
+  assert.equal(zeroKnown.value.eligibleMatches, 1);
+  assert.equal(zeroKnown.value.dateUncertainMatches, 1);
+  assert.equal(zeroKnown.value.knownOutcomeMatches, 0);
+  assert.equal(zeroKnown.value.winPercent, null);
 });
 
 test('malformed, unknown, and stale-revision cursors fail explicitly instead of restarting at page one', async () => {

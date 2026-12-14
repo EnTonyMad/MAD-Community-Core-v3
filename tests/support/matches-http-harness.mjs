@@ -5,6 +5,11 @@ import { InMemoryMatchReadRepository } from '../../modules/matches/src/testing/i
 import { createMatchReadHttpAdapter } from '../../apps/api/src/matches-read-adapter.ts';
 import { RosterReadApplication } from '../../modules/community/src/roster-application.ts';
 import { createRosterReadHttpAdapter } from '../../apps/api/src/roster-read-adapter.ts';
+import { createCommunityLifeReadHttpAdapter } from '../../apps/api/src/community-life-read-adapter.ts';
+import { composeCommunityLifeReadApplication } from '../../modules/community/src/community-life-application.ts';
+import { createSyntheticCommunityLifeContent } from '../../modules/community/src/community-life-synthetic-content.ts';
+import { CommunityLifeFreshnessFence } from '../../modules/community/src/community-life-freshness.ts';
+import { createSyntheticIdentityAdmin } from '../../tools/identity-admin/synthetic.mjs';
 
 const createRecord = (matchId, revision, outcome, { mapName = 'Synthetic Map A', completeness = 'incomplete', dateFact = { status: 'confirmed', precision: 'date-time', instant: '2026-12-01T18:30:00Z', evidenceRef: 'evidence-private-date' }, scoreValues = [13, 9], concession = false } = {}) => ({
   matchId, revision,
@@ -12,7 +17,9 @@ const createRecord = (matchId, revision, outcome, { mapName = 'Synthetic Map A',
   matchDate: dateFact,
   format: { status: 'confirmed', value: 'CS2', evidenceRef: 'evidence-private-format' },
   map: mapName === null ? { status: 'unknown' } : { status: 'confirmed', value: mapName, evidenceRef: 'evidence-private-map' },
-  outcome, completeness, statistics: concession ? 'excluded' : 'eligible',
+  outcome, completeness,
+  statisticalScope: concession ? 'excluded' : 'eligible',
+  statistics: concession ? 'excluded' : outcome === 'unknown' ? 'unknown' : 'eligible',
   score: scoreValues === null ? { status: 'unknown' } : { status: 'confirmed', sides: [{ teamId: 'team-private-mad', score: scoreValues[0] }, { teamId: 'team-private-opponents', score: scoreValues[1] }], evidenceRef: 'evidence-private-score' },
   concession: concession ? { status: 'confirmed', teamId: 'team-private-opponents' } : { status: 'unknown' },
   teams: { status: 'confirmed', value: [{ teamId: 'team-private-mad', rosterSize: 5, displayName: { status: 'confirmed', value: 'Synthetic MAD', evidenceRef: 'evidence-private-team-name' } }, { teamId: 'team-private-opponents', rosterSize: 5, displayName: { status: 'confirmed', value: 'Synthetic Opponents', evidenceRef: 'evidence-private-team-name' } }], evidenceRef: 'evidence-private-teams' },
@@ -33,10 +40,11 @@ const createRecord = (matchId, revision, outcome, { mapName = 'Synthetic Map A',
   diagnostic: 'private-diagnostic',
 });
 
-export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', matchRepository, rosterMembers: suppliedRosterMembers } = {}) {
+export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', matchRepository, rosterMembers: suppliedRosterMembers, communityLifeContent } = {}) {
+  const syntheticIdentityAdmin = scenario === 'identity-admin' ? createSyntheticIdentityAdmin() : null;
   const accessState = {
     principal: 'member', active: true, revision: 'access-r1', fields: scenario === 'archive' ? ['result', 'completeness', 'map', 'composition', 'matchDate', 'matchFormat', 'teamDisplayNames', 'score', 'concession', 'historicalPlayerNickname', 'currentMadNickname', 'organizationRole', 'playerStatistics', 'memberProfile', 'profileNickname', 'profileRole', 'membershipHistory', 'matchHistory', 'profileStatistics'] : ['result', 'completeness', 'map', 'composition'],
-    revokeAfter: null,
+    revokeAfter: null, hiddenMatchIds: new Set(),
   };
   let records = matchRepository ? [] : scenario === 'archive'
     ? [
@@ -45,11 +53,15 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
         createRecord('canonical-match-private-c', 'match-r3', 'draw', { mapName: null, completeness: 'complete', dateFact: { status: 'confirmed', precision: 'month', month: '2026-12', evidenceRef: 'evidence-private-date' } }),
         createRecord('canonical-match-private-d', 'match-r4', 'unknown', { mapName: 'Synthetic Map C', scoreValues: null, concession: true, dateFact: { status: 'unknown' } }),
         createRecord('canonical-match-private-e', 'match-r5', 'win', { mapName: null, dateFact: { status: 'confirmed', precision: 'year', year: 2026, evidenceRef: 'evidence-private-date' } }),
+        createRecord('canonical-match-private-f', 'match-r6', 'unknown', { mapName: 'Synthetic Map D', completeness: 'complete' }),
       ]
     : [createRecord('canonical-match-private-a', 'match-r1', 'win'), createRecord('canonical-match-private-b', 'match-r2', 'unknown')];
   let viewRevision = 'synthetic-view-r1';
   const failNext = { list: false, card: false, profile: false };
+  const communityLifeContext = { principalId: 'test-member', sessionId: 'test-session-member' };
+  const communityLifeFreshness = new CommunityLifeFreshnessFence();
   const repository = matchRepository ?? new InMemoryMatchReadRepository(records, viewRevision);
+  const matchReadMetrics = { listChecks: 0, cardChecks: 0, snapshotReads: 0, snapshotRecords: 0, snapshotBytes: 0 };
   const repositoryPort = {
     async list(input) {
       if (failNext.list) { failNext.list = false; throw new Error('synthetic repository unavailable'); }
@@ -73,6 +85,16 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
     resolveReference: reference => repository.resolveReference(reference),
     profileReferenceFor: personId => repository.profileReferenceFor(personId),
     resolveProfileReference: reference => repository.resolveProfileReference(reference),
+    readCanonicalSnapshot: () => {
+      if (typeof repository.readCanonicalSnapshot !== 'function') throw new Error('Canonical repository snapshot is unavailable');
+      return Promise.resolve(repository.readCanonicalSnapshot()).then(snapshot => {
+        matchReadMetrics.snapshotReads++;
+        matchReadMetrics.snapshotRecords += snapshot.items.length;
+        matchReadMetrics.snapshotBytes += new TextEncoder().encode(JSON.stringify(snapshot)).byteLength;
+        if (accessState.revokeAfter === 'summary') revoke();
+        return snapshot;
+      });
+    },
   };
   let rosterRevision = 'synthetic-roster-r1';
   const defaultRosterMembers = [
@@ -100,16 +122,19 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
     accessState.active = false;
     accessState.revision = `access-r${Number(accessState.revision.slice('access-r'.length)) + 1}`;
     accessState.revokeAfter = null;
+    communityLifeFreshness.invalidate(communityLifeContext);
   };
   const accessPort = {
     async authorizeList(context) {
+      matchReadMetrics.listChecks++;
       const allowed = accessState.active && context.principalId === 'test-member';
       return allowed
         ? { allowed: true, accessRevision: accessState.revision, fields: [...accessState.fields] }
         : { allowed: false, accessRevision: accessState.revision };
     },
-    async authorizeCard(context) {
-      const allowed = accessState.active && context.principalId === 'test-member';
+    async authorizeCard(context, matchId) {
+      matchReadMetrics.cardChecks++;
+      const allowed = accessState.active && context.principalId === 'test-member' && !accessState.hiddenMatchIds.has(matchId);
       return allowed
         ? { allowed: true, accessRevision: accessState.revision, fields: [...accessState.fields] }
         : { allowed: false, accessRevision: accessState.revision };
@@ -124,15 +149,40 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
     },
   };
   const reads = new MatchReadApplication(accessPort, repositoryPort);
-  const rosterReads = new RosterReadApplication(accessPort, rosterDirectory, {
+  const rosterReads = syntheticIdentityAdmin?.rosterReads ?? new RosterReadApplication(accessPort, rosterDirectory, {
     async profile(context, reference, range) {
       const result = await reads.profile(context, reference, range);
       return result.status === 'found' ? { status: 'found', fields: result.fields } : { status: result.status };
     },
   });
+  const communityLifeFields = {
+    chronicle: ['date', 'event', 'description'],
+    calendar: ['date', 'title', 'description', 'time'],
+    assembly: ['title', 'summary', 'discussion'],
+  };
+  const communityLifeSource = communityLifeContent ?? createSyntheticCommunityLifeContent();
+  const communityLifeReads = composeCommunityLifeReadApplication({
+    access: {
+      async authorize(context, area) {
+        return accessState.active && context.principalId === 'test-member'
+          ? { allowed: true, accessRevision: accessState.revision, fields: communityLifeFields[area] ?? [] }
+          : { allowed: false, accessRevision: accessState.revision };
+      },
+    },
+    content: {
+      async readSnapshot(areas) {
+        const source = await communityLifeSource.readSnapshot(areas);
+        if (accessState.revokeAfter === 'community-life') revoke();
+        return source;
+      },
+    },
+    freshness: communityLifeFreshness,
+  });
 
   // Test principal is fixed by composition state; it never reads headers, query params, or bodies.
-  const testPrincipalResolver = async () => accessState.principal === 'member'
+  const testPrincipalResolver = async () => syntheticIdentityAdmin
+    ? syntheticIdentityAdmin.asServerPrincipal('president').context
+    : accessState.principal === 'member'
     ? { principalId: 'test-member', sessionId: 'test-session-member' }
     : accessState.principal === 'guest'
       ? { principalId: 'test-guest', sessionId: 'test-session-guest' }
@@ -140,6 +190,7 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
   const worker = new Hono();
   worker.route('/api', createMatchReadHttpAdapter(reads, testPrincipalResolver));
   worker.route('/api', createRosterReadHttpAdapter(rosterReads, testPrincipalResolver));
+  worker.route('/api', createCommunityLifeReadHttpAdapter(communityLifeReads, testPrincipalResolver));
 
   const server = http.createServer(async (incoming, outgoing) => {
     try {
@@ -189,10 +240,26 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
       if (server.listening) await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     },
     setPrincipal(principal) { accessState.principal = principal; },
+    setMatchVisible(matchId, visible) {
+      if (visible) accessState.hiddenMatchIds.delete(matchId);
+      else accessState.hiddenMatchIds.add(matchId);
+    },
+    async runSyntheticRosterAdmission() {
+      if (!syntheticIdentityAdmin) throw new Error('Synthetic identity-admin scenario is not enabled');
+      const command = await syntheticIdentityAdmin.prepare('president', 'memberAdmit', 'target:admit');
+      return syntheticIdentityAdmin.asServerPrincipal('president').execute(command.command);
+    },
+    readSyntheticAudit() {
+      if (!syntheticIdentityAdmin) throw new Error('Synthetic identity-admin scenario is not enabled');
+      return syntheticIdentityAdmin.readAudit();
+    },
+    readMatchReadMetrics() { return { ...matchReadMetrics }; },
     setGrant({ active = accessState.active, fields = accessState.fields, revision = accessState.revision } = {}) {
+      const changed = active !== accessState.active || revision !== accessState.revision || fields.length !== accessState.fields.length || fields.some((field, index) => field !== accessState.fields[index]);
       accessState.active = active;
       accessState.fields = [...fields];
       accessState.revision = revision;
+      if (changed) communityLifeFreshness.invalidate(communityLifeContext);
     },
     revokeAfterRead(kind) { accessState.revokeAfter = kind; },
     failNextRead(kind) { failNext[kind] = true; },

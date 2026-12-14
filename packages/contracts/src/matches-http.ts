@@ -97,6 +97,23 @@ export type MatchProfileProjectionDto = {
 };
 export type MatchProfileResponseDto = MatchProfileProjectionDto & { projectionContext: string };
 
+/** Counts only unique, current, eligible archive records visible to the trusted principal. */
+export type MatchArchiveSummaryDto = {
+  period: MatchProfilePeriodDto;
+  from?: string;
+  to?: string;
+  /** Accessible eligible records with unknown/ambiguous dates; never a hidden-record count. */
+  dateUncertainMatches: number;
+  eligibleMatches: number;
+  knownOutcomeMatches: number;
+  unknownOutcomeMatches: number;
+  confirmedOutcomes: { wins: number; draws: number; losses: number };
+  winPercent: number | null;
+  metrics: { kd: 'unknown'; adr: 'unknown'; headshotPercent: 'unknown'; rating: 'unknown' };
+  /** The current repository snapshot is not a claim that archive ingestion is complete. */
+  coverage: "unknown";
+};
+
 export type MatchReadErrorDto =
   | { error: "invalid_query" }
   | { error: "invalid_cursor" }

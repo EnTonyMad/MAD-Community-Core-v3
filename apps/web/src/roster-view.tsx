@@ -1,6 +1,7 @@
+import { isRosterList, rosterUnavailable, rosterUnavailableText } from './roster-projection';
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import type { MatchProfileResponseDto } from '../../../packages/contracts/src/matches-http.js';
-import type { RosterListResponseDto, RosterMemberDto, RosterProfileResponseDto } from '../../../packages/contracts/src/roster-http.js';
+import type { RosterMemberDto, RosterProfileResponseDto } from '../../../packages/contracts/src/roster-http.js';
 import { MatchProfileDisplay, ActiveMemberRoster } from './roster-profile';
 
 type Locale = 'ru' | 'uk' | 'en';
@@ -22,13 +23,6 @@ const copy: Record<Locale, Copy> = {
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> { return !!value && typeof value === 'object' && !Array.isArray(value); }
-function isRosterList(value: unknown): value is RosterListResponseDto {
-  if (!isRecord(value) || typeof value.projectionContext !== 'string' || !Array.isArray(value.items) || Object.keys(value).some(key => !['projectionContext', 'items'].includes(key))) return false;
-  return value.items.every(item => isRecord(item) && Object.keys(item).every(key => ['profileRef', 'nickname', 'role'].includes(key))
-    && (item.profileRef === undefined || (typeof item.profileRef === 'string' && item.profileRef.length > 0 && item.profileRef.length <= 128))
-    && (item.nickname === undefined || item.nickname === null || typeof item.nickname === 'string')
-    && (item.role === undefined || item.role === null || typeof item.role === 'string'));
-}
 function isRosterProfile(value: unknown): value is RosterProfileResponseDto {
   if (!isRecord(value) || typeof value.projectionContext !== 'string' || Object.keys(value).some(key => !['projectionContext', 'nickname', 'role', 'history', 'membershipHistory', 'statistics'].includes(key))) return false;
   if (value.nickname !== undefined && value.nickname !== null && typeof value.nickname !== 'string') return false;
@@ -38,7 +32,7 @@ function isRosterProfile(value: unknown): value is RosterProfileResponseDto {
 
 export function RosterView({ locale }: { locale: Locale }) {
   const text = copy[locale];
-  const [state, setState] = useState<'loading' | 'ready' | 'empty' | 'error' | 'restricted'>('loading');
+  const [state, setState] = useState<'loading' | 'ready' | 'empty' | 'error' | 'restricted' | 'unavailable'>('loading');
   const [members, setMembers] = useState<readonly RosterMemberDto[]>([]);
   const [selected, setSelected] = useState<SelectedMember | null>(null);
   const [profile, setProfile] = useState<RosterProfileResponseDto | null>(null);
@@ -53,6 +47,7 @@ export function RosterView({ locale }: { locale: Locale }) {
   const pendingFocusIndex = useRef<number | null>(null);
 
   const loadRoster = async () => {
+    if (rosterUnavailable()) { setState('unavailable'); return; }
     const sequence = ++listSequence.current;
     listAbort.current?.abort();
     profileSequence.current += 1; profileAbort.current?.abort(); profileAbort.current = null;
@@ -61,9 +56,9 @@ export function RosterView({ locale }: { locale: Locale }) {
     try {
       const response = await fetch('/api/roster', { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal: controller.signal });
       if (sequence !== listSequence.current || controller.signal.aborted) return;
+      if (response.status === 401 || response.status === 403) { setState('restricted'); return; }
       const body: unknown = await response.json();
       if (sequence !== listSequence.current || controller.signal.aborted) return;
-      if (response.status === 403) { setState('restricted'); return; }
       if (!response.ok || !isRosterList(body)) throw new Error('invalid-roster-response');
       setMembers(body.items); setState(body.items.length ? 'ready' : 'empty');
     } catch (error) {
@@ -86,9 +81,12 @@ export function RosterView({ locale }: { locale: Locale }) {
       if (nextPeriod === 'custom') { query.set('from', nextFrom); query.set('to', nextTo); }
       const response = await fetch(`/api/roster/profiles/${encodeURIComponent(member.profileRef)}?${query}`, { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal: controller.signal });
       if (sequence !== profileSequence.current || controller.signal.aborted) return;
+      if (response.status === 401 || response.status === 403) {
+        setMembers([]); setSelected(null); setProfile(null); setState('restricted'); return;
+      }
+      if (response.status === 404) { setProfileState('restricted'); return; }
       const body: unknown = await response.json();
       if (sequence !== profileSequence.current || controller.signal.aborted) return;
-      if (response.status === 404) { setProfileState('restricted'); return; }
       if (!response.ok || !isRosterProfile(body)) throw new Error('invalid-profile-response');
       setProfile(body); setProfileState('ready');
     } catch (error) {
@@ -115,10 +113,11 @@ export function RosterView({ locale }: { locale: Locale }) {
   return <section className="roster-connected" aria-labelledby="roster-heading">
     <div className="page-heading"><div><p className="eyebrow">{text.eyebrow}</p><h1 id="roster-heading">{selected ? (profile?.nickname ?? selected.member.nickname ?? text.title) : text.title}</h1></div><div className="heading-meta"><span className="demo-badge"><span className="demo-dot" />{text.mock}</span></div></div>
     {!selected && <section className="matches-panel" aria-labelledby="roster-list-heading">
-      <div className="panel-head"><div><h2 id="roster-list-heading">{text.list}</h2><span className="panel-note">MAD Community</span></div><span className="panel-counter">{String(members.length).padStart(2, '0')}</span></div>
+      <div className="panel-head"><div><h2 id="roster-list-heading">{text.list}</h2><span className="panel-note">MAD Community</span></div>{(state === 'ready' || state === 'empty') && <span className="panel-counter">{String(members.length).padStart(2, '0')}</span>}</div>
       {state === 'loading' && <p role="status">{text.loading}</p>}
       {state === 'error' && <div className="state-card" role="alert"><p>{text.error}</p><button className="button primary" onClick={() => void loadRoster()}>{text.retry}</button></div>}
       {state === 'restricted' && <div className="state-card" role="status"><p>{text.restricted}</p><button className="button primary" onClick={() => void loadRoster()}>{text.retry}</button></div>}
+      {state === 'unavailable' && <p className="analytics-state" role="status">{rosterUnavailableText[locale]}</p>}
       {state === 'empty' && <div className="state-card"><h3>{text.empty}</h3><p>{text.emptyBody}</p></div>}
       {state === 'ready' && <ActiveMemberRoster members={members} labels={{ roster: text.role, unknown: text.unknown, role: text.role, open: text.open }} onSelect={(member, index) => void loadProfile(member, index, 'all')} />}
     </section>}

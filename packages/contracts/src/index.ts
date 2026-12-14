@@ -2,6 +2,7 @@ export type { DomainEvent, EventHandler, ModuleAddedV1 } from "./events.js";
 export type { ModuleManifest } from "./modules.js";
 export type {
   MatchCardResponseDto,
+  MatchArchiveSummaryDto,
   MatchCompletenessDto,
   MatchCompositionDto,
   MatchListItemDto,
@@ -17,3 +18,13 @@ export type {
   MatchSideCompositionDto,
 } from "./matches-http.js";
 export type { RosterMemberDto, RosterListResponseDto, RosterProfileResponseDto, RosterReadErrorDto } from "./roster-http.js";
+export type {
+  CommunityLifeAssemblyItemDto,
+  CommunityLifeCalendarItemDto,
+  CommunityLifeChronicleItemDto,
+  CommunityLifeHomeResponseDto,
+  CommunityLifeHttpAreaDto,
+  CommunityLifeHttpAreaStatus,
+  CommunityLifeHttpErrorDto,
+  CommunityLifeLocaleTextDto,
+} from "./community-life-http.js";

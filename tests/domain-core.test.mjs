@@ -167,7 +167,7 @@ test('MAD match requires two confirmed MAD members on the same team; 5x5 and con
     completeness: 'complete', concession: false,
   };
   assert.deepEqual(assessMatch(base), {
-    madMatch: 'confirmed', outcome: 'win', completeness: 'complete', statistics: 'eligible', reasons: [],
+    madMatch: 'confirmed', statisticalScope: 'eligible', outcome: 'win', completeness: 'complete', statistics: 'eligible', reasons: [],
   });
   assert.equal(assessMatch({ ...base, participants: participants().map(p => ({ ...p, membershipAtMatch: 'unknown' })) }).madMatch, 'not_confirmed');
   assert.equal(assessMatch({ ...base, participants: participants().map(p => ({ ...p, identityEvidenceRef: null })) }).madMatch, 'not_confirmed');
@@ -179,6 +179,8 @@ test('MAD match requires two confirmed MAD members on the same team; 5x5 and con
   const partial = assessMatch({ ...base, completeness: 'incomplete', outcome: 'unknown' });
   assert.equal(partial.completeness, 'incomplete');
   assert.equal(partial.outcome, 'unknown');
+  assert.equal(partial.madMatch, 'confirmed');
+  assert.equal(partial.statisticalScope, 'eligible');
   assert.equal(partial.statistics, 'unknown');
   assert.ok(partial.reasons.includes('outcome-unknown'));
   assert.equal(assessMatch({ ...base, completeness: 'incomplete' }).statistics, 'partial');
