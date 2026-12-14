@@ -16,7 +16,10 @@ export const SYNTHETIC_IDENTITY_FIXTURES = Object.freeze([
 ]);
 
 export const SYNTHETIC_IDENTITY_OPERATIONS = Object.freeze([
+  'memberAdmit',
   'memberRemove',
+  'candidateAppoint',
+  'siteAdminAppoint',
 ]);
 
 export const SYNTHETIC_IDENTITY_HTTP_FIELDS = Object.freeze({
