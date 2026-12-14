@@ -91,7 +91,7 @@ function validObservation(input: ImportCommitInput): boolean {
   }
   if (input.archiveReference === null && input.archiveDigest !== null) return false;
   if (input.archiveReference !== null && input.archiveDigest === null) return false;
-  if (input.admission.retentionClass === 'permitted-match-archive' && (input.admission.archiveRights !== 'confirmed' || !input.archiveReference)) return false;
+  if (input.admission.retentionClass === 'permitted-match-archive' && !input.archiveReference) return false;
   return true;
 }
 
