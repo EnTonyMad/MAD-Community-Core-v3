@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isCs2Section, PRIMARY_NAVIGATION, sectionFromHash } from '../apps/web/src/navigation.ts';
+import { isCs2Section, PRIMARY_NAVIGATION, productNestedView, sectionFromHash } from '../apps/web/src/navigation.ts';
 
 test('the shared shell keeps seven primary sections and nests analytics under CS2', () => {
   assert.equal(PRIMARY_NAVIGATION.length, 7);
@@ -19,4 +19,15 @@ test('hash history resolves all primary navigation destinations and defaults saf
   }
   assert.equal(sectionFromHash(''), 'home');
   assert.equal(sectionFromHash('#unknown'), 'home');
+});
+
+test('approved nested destinations keep the parent selected and reject unknown routes', () => {
+  for (const [parent, view] of [['roster', 'junior'], ['history', 'media'], ['assembly', 'charter']]) {
+    const hash = `#${parent}/${view}`;
+    assert.equal(sectionFromHash(hash), parent);
+    assert.equal(productNestedView(hash, parent), view);
+    assert.equal(productNestedView('#' + parent, parent), null);
+    assert.equal(productNestedView(hash, 'home'), null);
+    assert.equal(sectionFromHash(hash + '/extra'), 'home');
+  }
 });

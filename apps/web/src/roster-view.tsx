@@ -1,6 +1,5 @@
-import { isRosterList, rosterUnavailable, rosterUnavailableText } from './roster-projection';
+import { isRosterList, isRosterProfile, rosterPeriodQuery, rosterUnavailable, rosterUnavailableText } from './roster-projection';
 import React, { useLayoutEffect, useRef, useState } from 'react';
-import type { MatchProfileResponseDto } from '../../../packages/contracts/src/matches-http.js';
 import type { RosterMemberDto, RosterProfileResponseDto } from '../../../packages/contracts/src/roster-http.js';
 import { MatchProfileDisplay, ActiveMemberRoster } from './roster-profile';
 
@@ -22,14 +21,6 @@ const copy: Record<Locale, Copy> = {
   en: { title: 'Roster', eyebrow: 'MAD / MEMBERS', mock: 'Synthetic demo', list: 'Active members', loading: 'Loading roster…', empty: 'Roster is empty', emptyBody: 'No confirmed active members are available.', error: 'Could not verify roster', retry: 'Refresh roster', restricted: 'Roster unavailable', unknown: 'No data', role: 'Member roster', open: 'Open profile', back: 'Return to roster', period: 'Statistics period', all: 'All time', month: 'Current month · Europe/Kyiv', year: 'Current year · Europe/Kyiv', custom: 'Choose dates', from: 'From date', to: 'To date (exclusive)', profileUnavailable: 'Profile unavailable', profileError: 'Could not load profile', noData: 'No data', incomplete: 'incomplete', matches: 'Matches', wins: 'Wins', draws: 'Draws', losses: 'Losses', kills: 'Kills', deaths: 'Deaths', assists: 'Assists', plusMinus: '+/-', kd: 'K/D', adr: 'ADR', hs: 'HS%', winRate: 'WIN%', kast: 'KAST', rating: 'Rating', accuracy: 'S.ACC', history: 'Match history', membershipHistory: 'Membership periods', present: 'current', win: 'Win', draw: 'Draw', loss: 'Loss' },
 };
 
-function isRecord(value: unknown): value is Record<string, unknown> { return !!value && typeof value === 'object' && !Array.isArray(value); }
-function isRosterProfile(value: unknown): value is RosterProfileResponseDto {
-  if (!isRecord(value) || typeof value.projectionContext !== 'string' || Object.keys(value).some(key => !['projectionContext', 'nickname', 'role', 'history', 'membershipHistory', 'statistics'].includes(key))) return false;
-  if (value.nickname !== undefined && value.nickname !== null && typeof value.nickname !== 'string') return false;
-  if (value.role !== undefined && value.role !== null && typeof value.role !== 'string') return false;
-  return true;
-}
-
 export function RosterView({ locale }: { locale: Locale }) {
   const text = copy[locale];
   const [state, setState] = useState<'loading' | 'ready' | 'empty' | 'error' | 'restricted' | 'unavailable'>('loading');
@@ -44,6 +35,9 @@ export function RosterView({ locale }: { locale: Locale }) {
   const listAbort = useRef<AbortController | null>(null);
   const profileSequence = useRef(0);
   const profileAbort = useRef<AbortController | null>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const selectedRef = selected?.member.profileRef;
+  useLayoutEffect(() => { if (selectedRef) headingRef.current?.focus(); }, [selectedRef]);
   const pendingFocusIndex = useRef<number | null>(null);
 
   const loadRoster = async () => {
@@ -74,11 +68,10 @@ export function RosterView({ locale }: { locale: Locale }) {
     profileAbort.current?.abort();
     const controller = new AbortController(); profileAbort.current = controller;
     setSelected({ member, index }); setProfile(null); setPeriod(nextPeriod); setFrom(nextFrom); setTo(nextTo);
-    if (nextPeriod === 'custom' && (!nextFrom || !nextTo)) { setProfileState('idle'); return; }
+    const query = rosterPeriodQuery(nextPeriod, nextFrom, nextTo);
+    if (!query) { setProfileState('idle'); return; }
     setProfileState('loading');
     try {
-      const query = new URLSearchParams({ period: nextPeriod });
-      if (nextPeriod === 'custom') { query.set('from', nextFrom); query.set('to', nextTo); }
       const response = await fetch(`/api/roster/profiles/${encodeURIComponent(member.profileRef)}?${query}`, { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal: controller.signal });
       if (sequence !== profileSequence.current || controller.signal.aborted) return;
       if (response.status === 401 || response.status === 403) {
@@ -110,8 +103,14 @@ export function RosterView({ locale }: { locale: Locale }) {
   React.useEffect(() => () => { listSequence.current += 1; listAbort.current?.abort(); profileSequence.current += 1; profileAbort.current?.abort(); }, []);
   React.useEffect(() => { void loadRoster(); }, []);
 
+  const profileName = profileState === 'restricted' ? text.profileUnavailable : (profile?.nickname ?? text.title);
+  const rangeHint = {
+    ru: 'Выберите две даты. Конечная дата должна быть позже начальной.',
+    uk: 'Оберіть дві дати. Кінцева дата має бути пізнішою за початкову.',
+    en: 'Choose two dates. The end date must be later than the start date.',
+  }[locale];
   return <section className="roster-connected" aria-labelledby="roster-heading">
-    <div className="page-heading"><div><p className="eyebrow">{text.eyebrow}</p><h1 id="roster-heading">{selected ? (profile?.nickname ?? selected.member.nickname ?? text.title) : text.title}</h1></div><div className="heading-meta"><span className="demo-badge"><span className="demo-dot" />{text.mock}</span></div></div>
+    <div className="page-heading"><div><p className="eyebrow">{text.eyebrow}</p><h1 id="roster-heading">{selected ? profileName : text.title}</h1></div><div className="heading-meta"><span className="demo-badge"><span className="demo-dot" />{text.mock}</span></div></div>
     {!selected && <section className="matches-panel" aria-labelledby="roster-list-heading">
       <div className="panel-head"><div><h2 id="roster-list-heading">{text.list}</h2><span className="panel-note">MAD Community</span></div>{(state === 'ready' || state === 'empty') && <span className="panel-counter">{String(members.length).padStart(2, '0')}</span>}</div>
       {state === 'loading' && <p role="status">{text.loading}</p>}
@@ -122,12 +121,13 @@ export function RosterView({ locale }: { locale: Locale }) {
       {state === 'ready' && <ActiveMemberRoster members={members} labels={{ roster: text.role, unknown: text.unknown, role: text.role, open: text.open }} onSelect={(member, index) => void loadProfile(member, index, 'all')} />}
     </section>}
     {selected && <section className="matches-panel roster-member-profile" aria-labelledby="roster-profile-heading" aria-busy={profileState === 'loading'}>
-      <div className="panel-head"><div><h2 id="roster-profile-heading">{profile?.nickname ?? selected.member.nickname ?? text.unknown}</h2><span className="panel-note">{profile?.role ?? selected.member.role ?? ''}</span></div><button className="button quiet" type="button" onClick={backToRoster}>{text.back}</button></div>
+      <div className="panel-head"><div><h2 id="roster-profile-heading" tabIndex={-1} ref={headingRef}>{profileName}</h2>{profile?.role && <span className="panel-note">{profile.role}</span>}</div><button className="button quiet" type="button" onClick={backToRoster}>{text.back}</button></div>
       <div className="profile-period-controls"><label htmlFor="roster-period">{text.period}</label><select id="roster-period" value={period} onChange={event => void loadProfile(selected.member, selected.index, event.target.value as Period, from, to)}><option value="all">{text.all}</option><option value="current-month">{text.month}</option><option value="current-year">{text.year}</option><option value="custom">{text.custom}</option></select>{period === 'custom' && <><label htmlFor="roster-from">{text.from}</label><input id="roster-from" type="date" value={from} onChange={event => void loadProfile(selected.member, selected.index, 'custom', event.target.value, to)} /><label htmlFor="roster-to">{text.to}</label><input id="roster-to" type="date" value={to} onChange={event => void loadProfile(selected.member, selected.index, 'custom', from, event.target.value)} /></>}</div>
+      {profileState === 'idle' && period === 'custom' && <p className="panel-note" role="status">{rangeHint}</p>}
       {profileState === 'loading' && <p role="status">{text.loading}</p>}
       {profileState === 'error' && <div className="state-inline" role="alert"><span>{text.profileError}</span><button className="button quiet" onClick={() => void loadProfile(selected.member, selected.index, period, from, to)}>{text.retry}</button></div>}
       {profileState === 'restricted' && <div className="state-inline" role="status"><span>{text.profileUnavailable}</span></div>}
-      {profileState === 'ready' && profile && <MatchProfileDisplay profile={profile as MatchProfileResponseDto} locale={locale} labels={{ noData: text.noData, incomplete: text.incomplete, matches: text.matches, wins: text.wins, draws: text.draws, losses: text.losses, kills: text.kills, deaths: text.deaths, assists: text.assists, plusMinus: text.plusMinus, kd: text.kd, adr: text.adr, hs: text.hs, winRate: text.winRate, kast: text.kast, rating: text.rating, accuracy: text.accuracy, history: text.history, membershipHistory: text.membershipHistory, present: text.present, win: text.win, draw: text.draw, loss: text.loss }} />}
+      {profileState === 'ready' && profile && <MatchProfileDisplay profile={profile} locale={locale} labels={{ noData: text.noData, incomplete: text.incomplete, matches: text.matches, wins: text.wins, draws: text.draws, losses: text.losses, kills: text.kills, deaths: text.deaths, assists: text.assists, plusMinus: text.plusMinus, kd: text.kd, adr: text.adr, hs: text.hs, winRate: text.winRate, kast: text.kast, rating: text.rating, accuracy: text.accuracy, history: text.history, membershipHistory: text.membershipHistory, present: text.present, win: text.win, draw: text.draw, loss: text.loss }} />}
     </section>}
   </section>;
 }
