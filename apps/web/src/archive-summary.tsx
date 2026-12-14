@@ -71,7 +71,7 @@ export function ArchiveSummaryPanel({ locale = 'ru' }: { locale?: Locale }) {
       try {
         const query = new URLSearchParams({ period });
         if (period === 'custom') { query.set('from', from); query.set('to', to); }
-        const response = await fetch(`/api/matches/summary?${query}`, { method: 'GET', credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' }, signal: request.signal });
+        const response = await fetch(`/api/matches/summary?${query}`, { method: 'GET', credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' }, signal: AbortSignal.any([request.signal, AbortSignal.timeout(8000)]) });
         if (disposed || request.signal.aborted || current !== sequence) return;
         if (!response.ok) {
           accessDenied = response.status === 401 || response.status === 403;
