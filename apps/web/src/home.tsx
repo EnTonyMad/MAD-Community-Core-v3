@@ -143,7 +143,10 @@ export function RadioControl({ locale }: { locale: Locale }) {
   }, [open]);
   return <div className="radio-control" data-open={open}>
     <button ref={buttonRef} className="button quiet radio-toggle" type="button" aria-expanded={open} aria-controls="radio-status" onClick={() => setOpen(value => !value)}><Icon name="radio" />{t.radio}</button>
-    {open && <div className="radio-status" id="radio-status" role="status"><span>{t.radioInfo}</span></div>}
+    <div className="radio-status" id="radio-status" role="status" hidden={!open}>
+      <strong>{locale === 'ru' ? 'Очередь MAD Radio' : locale === 'uk' ? 'Черга MAD Radio' : 'MAD Radio queue'}</strong>
+      <div>{t.radioInfo}</div>
+    </div>
   </div>;
 }
 

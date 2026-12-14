@@ -1,4 +1,6 @@
-import type { RosterListResponseDto } from '../../../packages/contracts/src/roster-http.js';
+import type { RosterListResponseDto, RosterProfileResponseDto } from '../../../packages/contracts/src/roster-http.js';
+
+import { isMetricRatio, isOpaqueProjectionContext, isProjection } from './match-projection.ts';
 
 // A presentation hint from the guest entry point. Only the API can grant access.
 export function rosterUnavailable() {
@@ -13,10 +15,50 @@ export const rosterUnavailableText = {
 
 function isRecord(value: unknown): value is Record<string, unknown> { return !!value && typeof value === 'object' && !Array.isArray(value); }
 export function isRosterList(value: unknown): value is RosterListResponseDto {
-  return isRecord(value) && typeof value.projectionContext === 'string' && Array.isArray(value.items)
+  return isRecord(value) && isOpaqueProjectionContext(value.projectionContext) && Array.isArray(value.items)
     && Object.keys(value).every(key => ['projectionContext', 'items'].includes(key))
     && value.items.every(row => isRecord(row) && Object.keys(row).every(key => ['profileRef', 'nickname', 'role'].includes(key))
       && (row.profileRef === undefined || (typeof row.profileRef === 'string' && row.profileRef.length > 0 && row.profileRef.length <= 128))
       && (row.nickname === undefined || row.nickname === null || typeof row.nickname === 'string')
       && (row.role === undefined || row.role === null || typeof row.role === 'string'));
+}
+
+export function rosterPeriodQuery(period: 'all' | 'current-month' | 'current-year' | 'custom', from: string, to: string): URLSearchParams | null {
+  if (period !== 'custom') return new URLSearchParams({ period });
+  const isDay = (day: string) => /^\d{4}-\d{2}-\d{2}$/.test(day) && isProjection({ matchDate: { status: 'confirmed', precision: 'day', day } });
+  return isDay(from) && isDay(to) && from < to ? new URLSearchParams({ period, from, to }) : null;
+}
+
+export function isRosterProfile(value: unknown): value is RosterProfileResponseDto {
+  if (!isRecord(value) || !isOpaqueProjectionContext(value.projectionContext)) return false;
+  if (Object.keys(value).some(key => !['projectionContext', 'nickname', 'role', 'history', 'membershipHistory', 'statistics'].includes(key))) return false;
+  for (const field of ['nickname', 'role']) {
+    if (value[field] !== undefined && value[field] !== null && typeof value[field] !== 'string') return false;
+  }
+  const validDate = (date: unknown) => date !== undefined && isProjection({ matchDate: date });
+  if (value.history !== undefined && (!Array.isArray(value.history) || !value.history.every(row =>
+    isRecord(row) && Object.keys(row).every(key => ['date', 'result', 'map'].includes(key))
+    && isProjection({ matchDate: row.date, result: row.result ?? undefined, map: row.map })))) return false;
+  if (value.membershipHistory !== undefined && value.membershipHistory !== 'unknown'
+    && (!Array.isArray(value.membershipHistory) || !value.membershipHistory.every(period => isRecord(period)
+      && Object.keys(period).length === 2 && validDate(period.from) && (period.to === null || validDate(period.to))))) return false;
+
+  const stats = value.statistics;
+  if (stats === undefined) return true;
+  if (!isRecord(stats)) return false;
+  const counts = ['matches', 'wins', 'draws', 'losses'];
+  const totals = ['kills', 'deaths', 'assists', 'plusMinus'];
+  const ratios = ['kd', 'adr', 'headshotPercent', 'winPercent', 'kast', 'accuracy'];
+  const fields = [...counts, ...totals, ...ratios, 'rating', 'plusMinusCoverage', 'completeness'];
+  if (Object.keys(stats).length !== fields.length || !fields.every(key => Object.hasOwn(stats, key))) return false;
+  if (!counts.every(key => Number.isSafeInteger(stats[key]) && Number(stats[key]) >= 0)
+    || !totals.every(key => stats[key] === null || (Number.isSafeInteger(stats[key]) && (key === 'plusMinus' || Number(stats[key]) >= 0)))
+    || !ratios.every(key => isMetricRatio(stats[key]))) return false;
+  const rating = stats.rating;
+  return ['complete', 'incomplete'].includes(String(stats.completeness))
+    && ['complete', 'incomplete', 'unknown'].includes(String(stats.plusMinusCoverage))
+    && isRecord(rating)
+    && (rating.status === 'unknown' ? Object.keys(rating).length === 1 :
+      rating.status === 'confirmed' && Object.keys(rating).length === 3 && Number.isFinite(rating.value)
+        && ['complete', 'incomplete'].includes(String(rating.coverage)));
 }
