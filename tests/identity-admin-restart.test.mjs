@@ -77,6 +77,7 @@ test('identity owner rolls back failed writes and retains removal, revoked acces
     assert.deepEqual(await run.audit(), []);
     const restoredPresident = await run.signIn('stub-president');
     assert.equal((await remove(restoredPresident.cookie)).status, 200);
+    assert.equal((await remove(restoredPresident.cookie)).status, 200);
     assert.equal((await run.request(paths.roster, { cookie: restoredMember.cookie })).status, 401);
     const committedAudit = await run.audit();
     assert.equal(committedAudit.length, 1);
@@ -90,6 +91,7 @@ test('identity owner rolls back failed writes and retains removal, revoked acces
     assert.equal((await run.signIn('stub-removal-target')).status, 403);
     assert.equal((await run.request(paths.session, { body: { fixtureId: 'removal-target-member' } })).status, 403);
     const nextPresident = await run.signIn('stub-president');
+    assert.equal((await run.request(paths.operations, { cookie: nextPresident.cookie, body: { operation: 'memberRemove' } })).status, 200);
     const roster = await run.request(paths.roster, { cookie: nextPresident.cookie });
     assert.equal(roster.status, 200);
     assert.equal(roster.body.items.some(item => item.nickname === 'Synthetic Removal Target'), false);

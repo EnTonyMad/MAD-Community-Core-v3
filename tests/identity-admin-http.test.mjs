@@ -104,6 +104,19 @@ test('President HTTP member removal revokes the member session before the next p
     assert.equal(Object.isFrozen(audit) && Object.isFrozen(audit[0]), true);
     assert.throws(() => { audit[0].action = 'siteAdminAppoint'; }, TypeError);
     assert.deepEqual(fixture.composition.readAudit(), audit);
+    assert.equal((await fetch(`${fixture.baseUrl}${paths.operations}`, {
+      method: 'POST', headers: { cookie: president.cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ operation: 'memberRemove' }),
+    })).status, 200);
+    assert.equal(fixture.composition.readAudit().length, 1);
+    fixture.composition.revokePrincipal('president');
+    const revokedReplay = await fetch(`${fixture.baseUrl}${paths.operations}`, {
+      method: 'POST', headers: { cookie: president.cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ operation: 'memberRemove' }),
+    });
+    noStore(revokedReplay);
+    assert.equal(revokedReplay.status, 401);
+    assert.equal(fixture.composition.readAudit().length, 1);
   } finally { await fixture.close(); }
 });
 
