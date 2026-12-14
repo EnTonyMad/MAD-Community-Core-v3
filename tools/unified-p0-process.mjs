@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { createUnifiedApplicationRouter } from '../apps/api/src/index.ts';
+import { composeCommunityLifeReadApplication } from '../modules/community/src/community-life-application.ts';
+import { CommunityLifeFreshnessFence } from '../modules/community/src/community-life-freshness.ts';
+import { createSyntheticCommunityLifeContent } from '../modules/community/src/community-life-synthetic-content.ts';
 import { MatchReadApplication } from '../modules/matches/src/application.ts';
 import { SqlitePersistenceTestAdapter } from '../tests/support/persistence/sqlite-reference-adapter.mjs';
 import { UnifiedImportScenario, contributionsForCanonical } from '../tests/support/persistence/unified-import-scenario.mjs';
@@ -18,6 +21,11 @@ const sessions = new Map();
 const cookieName = 'mad_p0_session';
 const readFields = ['result', 'memberProfile', 'profileStatistics'];
 const handler = 'synthetic-http-demo-statistics-v1';
+const communityFields = new Map([
+  ['chronicle', ['date', 'event', 'description']],
+  ['calendar', ['date', 'title', 'description', 'time']],
+  ['assembly', ['title', 'summary', 'discussion']],
+]);
 
 function sessionFor(headers) {
   const cookies = (headers.get('cookie') ?? '').split(';').map(value => value.trim());
@@ -90,6 +98,20 @@ await publish();
 const router = createUnifiedApplicationRouter({
   matches: { application: new MatchReadApplication({ authorizeList: authorize, authorizeCard: authorize }, imports.readRepository), resolvePrincipal },
   roster: { application: identity.rosterReads, resolvePrincipal },
+  communityLife: {
+    application: composeCommunityLifeReadApplication({
+      access: {
+        async authorize(context, area) {
+          const { allowed, accessRevision } = await authorize(context);
+          const fields = communityFields.get(area);
+          return allowed && fields ? { allowed: true, accessRevision, fields } : { allowed: false, accessRevision };
+        },
+      },
+      content: createSyntheticCommunityLifeContent(),
+      freshness: new CommunityLifeFreshnessFence(),
+    }),
+    resolvePrincipal,
+  },
 });
 const privatePaths = Object.values(paths);
 const demo = await startConnectedMatchesDemo({

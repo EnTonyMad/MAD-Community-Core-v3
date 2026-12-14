@@ -102,9 +102,17 @@ test('authorized loopback import and administration, then recovery in another pr
     assert.deepEqual(await server.command('import', president), { status: 'accepted' });
     assert.deepEqual(await server.command('import', president), { status: 'replay' });
     const first = await readMatch(server, member);
+    const roster = await (await server.request('/api/roster', 200, { cookie: member })).json();
+    assert.ok(roster.items.length > 0);
+    const community = await (await server.request('/api/community-life/home', 200, { cookie: member })).json();
+    for (const area of ['chronicle', 'calendar', 'assembly']) assert.equal(community[area].status, 'ready');
+    assert.equal(community.lobby.status, 'unavailable');
+    await server.request('/api/community-life/home', 405, { cookie: member, body: {} });
     await server.request(paths.operations, 200, { cookie: president, body: { operation: 'memberRemove' } });
     await server.request(paths.session, 401, { cookie: member });
     await server.request(listPath, 403, { cookie: member });
+    await server.request('/api/roster', 403, { cookie: member });
+    await server.request('/api/community-life/home', 403, { cookie: member });
     const hidden = await server.request(first.cardPath, 404, { cookie: member });
     const absent = await server.request('/api/matches/absent', 404, { cookie: member });
     assert.deepEqual(await hidden.json(), await absent.json());
