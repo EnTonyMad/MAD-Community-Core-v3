@@ -1,0 +1,115 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { runCollector } from '../modules/integrations/src/collector.ts';
+import { deliverDiscordEffect, readDiscordOnline } from '../modules/integrations/src/discord.ts';
+import { EventDispatcher, MemoryEventReceiptStore } from '../packages/kernel/src/events.ts';
+
+test('IF-09 filters current voice activity and never serves a disconnected snapshot', async () => {
+  let snapshot = { status: 'current', channels: [
+    { channel: 'synthetic-open', active: 2, unrelated: 'discard' },
+    { channel: 'synthetic-closed', active: 1 },
+  ] };
+  let audience = new Set(['synthetic-open']);
+  const read = () => readDiscordOnline({ current: async () => snapshot }, async () => audience);
+  assert.deepEqual(await read(), { status: 'current', channels: [{ channel: 'synthetic-open', active: 2 }] });
+  snapshot = { status: 'unavailable' };
+  assert.deepEqual(await read(), { status: 'unavailable' });
+  snapshot = { status: 'current', channels: [] };
+  assert.deepEqual(await read(), { status: 'current', channels: [] });
+  assert.deepEqual(await readDiscordOnline({
+    current: async () => {
+      audience = new Set();
+      return { status: 'current', channels: [{ channel: 'synthetic-open', active: 2 }] };
+    },
+  }, async () => audience), { status: 'unavailable' });
+});
+
+for (const flow of ['IF-03', 'IF-04', 'IF-05', 'IF-06']) {
+  test(`${flow}: reconcile an ambiguous delivery without duplicating the external effect`, async () => {
+    const effects = new Set();
+    let unknown = false;
+    let attempts = 0;
+    const transport = {
+      reconcile: async e => unknown ? 'unknown' : effects.has(e.id) ? 'confirmed' : 'absent',
+      deliver: async e => {
+        attempts++;
+        effects.add(e.id);
+        unknown = true;
+        throw new Error('synthetic timeout after effect');
+      },
+    };
+    const effect = { id: 'synthetic-operation', flow, target: 'synthetic-scope', revision: 'r1' };
+    const dispatcher = new EventDispatcher(new MemoryEventReceiptStore());
+    let peer = 0;
+    dispatcher.register('demo.effect', 'discord', async () => {
+      const result = await deliverDiscordEffect(effect, transport, async () => true);
+      if (result !== 'confirmed') throw new Error(result);
+    });
+    dispatcher.register('demo.effect', 'independent', async () => { peer++; });
+    const event = { id: 'synthetic-event', type: 'demo.effect' };
+    assert.equal((await dispatcher.dispatch(event)).length, 1);
+    assert.equal((await dispatcher.dispatch(event)).length, 1);
+    assert.equal(attempts, 1);
+    unknown = false;
+    assert.deepEqual(await dispatcher.dispatch(event), []);
+    assert.deepEqual(await dispatcher.dispatch(event), []);
+    assert.equal(attempts, 1);
+    assert.equal(peer, 1);
+  });
+}
+
+test('Discord effect rechecks authorization after transport reconciliation', async () => {
+  let permitted = true;
+  assert.equal(await deliverDiscordEffect({ id: 'op', flow: 'IF-04', target: 'scope', revision: 'r1' }, {
+    reconcile: async () => { permitted = false; return 'absent'; },
+    deliver: async () => assert.fail('must not deliver'),
+  }, async () => permitted), 'blocked');
+});
+
+test('synthetic collector isolates source failure and retries unresolved input at the same cursor', async () => {
+  const cursors = new Map();
+  const receipts = new Map();
+  const attempts = [];
+  let offline = true;
+  let unresolved = true;
+  let allowB = true;
+  const source = id => ({
+    id,
+    readAfter: async cursor => {
+      if (id === 'synthetic-a' && offline) throw new Error('source outage');
+      const rows = [{ cursor: '1', input: 'record-1' }, { cursor: '2', input: 'record-2' }];
+      return rows.slice(cursor === null ? 0 : Number(cursor));
+    },
+  });
+  const sources = [source('synthetic-a'), source('synthetic-b')];
+  const ingestion = {
+    allowed: async id => id !== 'synthetic-b' || allowB,
+    checkpoint: async id => cursors.get(id) ?? null,
+    submit: async (id, previous, next, input) => {
+      assert.equal(previous, cursors.get(id) ?? null);
+      const key = JSON.stringify([id, next, input]);
+      attempts.push(key);
+      if (id === 'synthetic-b' && next === '1' && unresolved) return 'unknown';
+      assert.equal(receipts.has(key), false);
+      receipts.set(key, input);
+      cursors.set(id, next);
+      return 'recorded';
+    },
+  };
+  const statuses = async () => (await runCollector(sources, ingestion)).map(result => result.status);
+  assert.deepEqual(await statuses(), ['pending', 'pending']);
+  assert.equal(cursors.size, 0);
+  assert.equal(attempts.length, 1);
+  unresolved = false;
+  assert.deepEqual(await statuses(), ['pending', 'complete']);
+  assert.equal(attempts[0], attempts[1]);
+  assert.equal(cursors.get('synthetic-b'), '2');
+  assert.equal(receipts.size, 2);
+  offline = false;
+  allowB = false;
+  assert.deepEqual(await statuses(), ['complete', 'blocked']);
+  assert.equal(receipts.size, 4);
+  allowB = true;
+  assert.deepEqual(await statuses(), ['complete', 'complete']);
+  assert.equal(attempts.length, 5);
+});
