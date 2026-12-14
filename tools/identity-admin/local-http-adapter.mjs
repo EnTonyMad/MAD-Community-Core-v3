@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import {
   SYNTHETIC_IDENTITY_FIXTURES,
@@ -6,6 +7,7 @@ import {
   SYNTHETIC_IDENTITY_OPERATIONS,
 } from './local-http-contract.mjs';
 
+const sessionKey = token => createHash('sha256').update(token).digest('hex');
 const COOKIE_NAME = 'mad_synthetic_identity_session';
 const FIXTURE_IDS = new Set(SYNTHETIC_IDENTITY_FIXTURES);
 const OPERATIONS = new Set(SYNTHETIC_IDENTITY_OPERATIONS);
@@ -38,10 +40,10 @@ function cookieToken(request) {
   const matches = raw.split(';').map(part => part.trim()).filter(part => part.startsWith(`${COOKIE_NAME}=`));
   if (matches.length !== 1) return null;
   const token = matches[0].slice(COOKIE_NAME.length + 1);
-  return /^synthetic-session-[1-9][0-9]*$/.test(token) ? token : null;
+  return /^synthetic-session-[0-9a-f-]{36}$/.test(token) ? token : null;
 }
 
-async function strictJson(request, expectedKeys) {
+async function strictJson(request, ...shapes) {
   if (request.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() !== 'application/json') return null;
   let body;
   try {
@@ -51,7 +53,7 @@ async function strictJson(request, expectedKeys) {
   } catch { return null; }
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
   const keys = Object.keys(body);
-  if (keys.length !== expectedKeys.length || keys.some(key => !expectedKeys.includes(key))) return null;
+  if (!shapes.some(shape => keys.length === shape.length && keys.every(key => shape.includes(key)))) return null;
   return body;
 }
 
@@ -63,7 +65,7 @@ function clearCookie() {
  * Opt-in, local-only adapter for synthetic identity/admin acceptance tests.
  * Do not import this adapter from apps/api/src/index.ts or a web/Preview entry point.
  */
-export function createSyntheticIdentityAdminLocalHttpAdapter(composition, { enabled = false, now = () => Date.now() } = {}) {
+export function createSyntheticIdentityAdminLocalHttpAdapter(composition, { enabled = false, now = () => Date.now(), signIn } = {}) {
   if (enabled !== true) throw new Error('synthetic identity HTTP adapter requires explicit opt-in');
   if (isPublicRuntime()) throw new Error('synthetic identity HTTP adapter is unavailable in public/production runtimes');
   if (!composition?.asServerPrincipal || !composition?.prepare || !composition?.rosterReads) {
@@ -71,43 +73,51 @@ export function createSyntheticIdentityAdminLocalHttpAdapter(composition, { enab
   }
 
   const sessions = new Map();
-  let sessionSequence = 0;
   const app = new Hono();
   app.onError(() => json({ error: 'internal_error' }, 500));
   app.notFound(() => json({ error: 'not_found' }, 404));
 
   async function currentSession(request) {
     const token = cookieToken(request);
-    const session = token ? sessions.get(token) : null;
+    const key = token ? sessionKey(token) : null;
+    const session = key ? sessions.get(key) : null;
     if (!session) return null;
     if (session.expiresAt <= now()) {
-      sessions.delete(token);
+      sessions.delete(key);
       return null;
     }
     try {
       const check = await composition.rosterReads.list(session.principal.context);
       if (check.status !== 'ok') {
-        sessions.delete(token);
+        sessions.delete(key);
         return null;
       }
-      return { ...session, token };
+      return session;
     } catch {
-      sessions.delete(token);
+      sessions.delete(key);
       return null;
     }
   }
 
   app.post(SYNTHETIC_IDENTITY_HTTP_PATHS.session, async context => {
-    const body = await strictJson(context.req.raw, SYNTHETIC_IDENTITY_HTTP_FIELDS.signInRequest);
-    if (!body || typeof body.fixtureId !== 'string' || !FIXTURE_IDS.has(body.fixtureId)) return json({ error: 'invalid_request' }, 400);
+    const body = await strictJson(context.req.raw, SYNTHETIC_IDENTITY_HTTP_FIELDS.signInRequest, SYNTHETIC_IDENTITY_HTTP_FIELDS.providerSignInRequest);
+    if (!body) return json({ error: 'invalid_request' }, 400);
+    let fixtureId;
     let principal;
-    try { principal = composition.asServerPrincipal(body.fixtureId); } catch { return json({ error: 'restricted' }, 403); }
-    // Sign-in selects a fixed server-owned fixture only; it cannot set a role or grant.
+    try {
+      fixtureId = Object.hasOwn(body, 'fixtureId') ? body.fixtureId : await signIn?.resolve(body);
+      if (!FIXTURE_IDS.has(fixtureId)) {
+        return Object.hasOwn(body, 'fixtureId')
+          ? json({ error: 'invalid_request' }, 400)
+          : json({ error: 'restricted' }, 403);
+      }
+      principal = composition.asServerPrincipal(fixtureId);
+    } catch { return json({ error: 'restricted' }, 403); }
     const current = await composition.rosterReads.list(principal.context);
     if (current.status !== 'ok') return json({ error: 'restricted' }, 403);
-    const token = `synthetic-session-${++sessionSequence}`;
-    sessions.set(token, { fixtureId: body.fixtureId, principal, expiresAt: now() + 10 * 60 * 1000 });
-    return json({ status: 'signed-in', fixtureId: body.fixtureId }, 200, {
+    const token = `synthetic-session-${randomUUID()}`;
+    sessions.set(sessionKey(token), { fixtureId, principal, expiresAt: now() + 10 * 60 * 1000 });
+    return json({ status: 'signed-in', fixtureId }, 200, {
       'set-cookie': `${COOKIE_NAME}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=600`,
     });
   });
