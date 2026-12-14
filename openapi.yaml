@@ -103,9 +103,12 @@ paths:
         custom half-open date ranges using the same date-precision containment rules as profiles.
         A date-uncertain count includes only individually visible eligible records whose date is
         unknown or whose coarse precision intersects the requested range but cannot be wholly
-        placed inside it; these records do not contribute to a limited-period total. K/D, ADR, HS%,
-        and Rating remain unknown until an authorized cross-player aggregate sample and Rating rules
-        are approved. Responses are never cached.
+        placed inside it; these records do not contribute to a limited-period total. Optional per-match
+        maximum K and Chemistry projections are returned only when their existing per-field display
+        grants authorize the source fields. Chemistry includes pairs with at least five distinct eligible
+        canonical matches on the same confirmed side and is not a ranking or score. Personal Wrapped is
+        available only through the existing authorized profile projection. K/D, ADR, HS%, and Rating in
+        the cross-player archive summary remain unknown. Responses are never cached.
       parameters:
         - name: period
           in: query
@@ -716,6 +719,48 @@ components:
           type: string
           const: unknown
           description: The snapshot does not prove completeness of the archive.
+        maximumKills:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [status]
+              properties: { status: { type: string, const: unknown } }
+            - type: object
+              additionalProperties: false
+              required: [status, kills, holders, coverage]
+              properties:
+                status: { type: string, const: confirmed }
+                kills: { type: integer, minimum: 0 }
+                holders:
+                  type: array
+                  minItems: 1
+                  items: { type: string, minLength: 1, maxLength: 80 }
+                coverage: { type: string, const: unknown }
+        chemistry:
+          type: array
+          description: Omitted when current display-name fields are not granted; empty means no qualifying pair in the visible slice.
+          items:
+            type: object
+            additionalProperties: false
+            required: [members, eligibleMatches, confirmedOutcomes, unknownOutcomeMatches, winPercent, coverage]
+            properties:
+              members:
+                type: array
+                minItems: 2
+                maxItems: 2
+                items: { type: string, minLength: 1, maxLength: 80 }
+              eligibleMatches: { type: integer, minimum: 5 }
+              confirmedOutcomes:
+                type: object
+                additionalProperties: false
+                required: [wins, draws, losses]
+                properties:
+                  wins: { type: integer, minimum: 0 }
+                  draws: { type: integer, minimum: 0 }
+                  losses: { type: integer, minimum: 0 }
+              unknownOutcomeMatches: { type: integer, minimum: 0 }
+              winPercent: { type: [number, 'null'], minimum: 0, maximum: 100 }
+              coverage: { type: string, const: unknown }
     MatchCardResponse:
       allOf:
         - $ref: '#/components/schemas/MatchProjectionFields'

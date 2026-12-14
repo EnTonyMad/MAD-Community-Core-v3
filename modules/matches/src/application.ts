@@ -139,6 +139,17 @@ export type MatchArchiveSummary = {
   winPercent: number | null;
   metrics: { kd: 'unknown'; adr: 'unknown'; headshotPercent: 'unknown'; rating: 'unknown' };
   coverage: 'unknown';
+  /** Per-match maximum from the same authorized canonical snapshot; current display names require their grant. */
+  maximumKills: { status: 'unknown' } | { status: 'confirmed'; kills: number; holders: readonly string[]; coverage: 'unknown' };
+  /** Pairs are emitted only when current display names are granted and five distinct eligible matches are visible. */
+  chemistry?: readonly {
+    members: readonly [string, string];
+    eligibleMatches: number;
+    confirmedOutcomes: { wins: number; draws: number; losses: number };
+    unknownOutcomeMatches: number;
+    winPercent: number | null;
+    coverage: 'unknown';
+  }[];
 };
 export type MatchArchiveSummaryResult =
   | { status: 'ok'; value: MatchArchiveSummary }
@@ -451,6 +462,10 @@ export class MatchReadApplication {
       let wins = 0;
       let draws = 0;
       let losses = 0;
+      const maximumKillCandidates: { personId: string; kills: number; nickname: string }[] = [];
+      const pairMatches = new Map<string, { names: readonly [string, string]; outcomes: { win: number; draw: number; loss: number; unknown: number }; matches: Set<string> }>();
+      let maximumKillFieldsAvailable = true;
+      let chemistryNamesAvailable = false;
       for (const [index, record] of records.entries()) {
         const fields = finalCardAccess[index]?.fields;
         if (!fields || !required.every(field => fields.includes(field)) || record.statisticalScope !== 'eligible') continue;
@@ -469,8 +484,91 @@ export class MatchReadApplication {
         if (record.outcome === 'win') wins++;
         if (record.outcome === 'draw') draws++;
         if (record.outcome === 'loss') losses++;
+
+        // F06: calculate from current canonical per-match contributions. If identity or
+        // statistics are not granted for a visible eligible card, do not infer a maximum.
+        if (!fields.includes('playerStatistics') || !fields.includes('currentMadNickname')) {
+          maximumKillFieldsAvailable = false;
+        } else {
+          const matchKillRows = new Map<string, { kills: number; nickname: string }>();
+          const conflictingPeople = new Set<string>();
+          for (const participant of record.participants) {
+            if (participant.identityStatus !== 'confirmed' || participant.membershipAtMatch !== 'confirmed'
+              || participant.teamAssignment !== 'confirmed' || !participant.personId) continue;
+            const kills = participant.statistics?.kills;
+            const nickname = participant.currentMadNickname?.status === 'confirmed' ? participant.currentMadNickname.value.trim().slice(0, 80) : '';
+            if (!Number.isSafeInteger(kills) || kills! < 0 || !nickname) { maximumKillFieldsAvailable = false; continue; }
+            const previous = matchKillRows.get(participant.personId);
+            if (previous && (previous.kills !== kills || previous.nickname !== nickname)) conflictingPeople.add(participant.personId);
+            else matchKillRows.set(participant.personId, { kills: kills!, nickname });
+          }
+          if (conflictingPeople.size > 0) maximumKillFieldsAvailable = false;
+          for (const [personId, value] of matchKillRows) if (!conflictingPeople.has(personId)) maximumKillCandidates.push({ personId, ...value });
+        }
+
+        // F21: use the canonical eligible decision and only current, explicitly granted
+        // display names. personId is a private in-memory join key and is never projected.
+        if (fields.includes('currentMadNickname')) {
+          chemistryNamesAvailable = true;
+          const byPerson = new Map<string, { teamId: string; name: string }>();
+          const conflictingPeople = new Set<string>();
+          for (const participant of record.participants) {
+            if (!participant.personId || participant.identityStatus !== 'confirmed' || participant.membershipAtMatch !== 'confirmed'
+              || participant.teamAssignment !== 'confirmed' || !participant.teamId
+              || participant.currentMadNickname?.status !== 'confirmed') continue;
+            const name = participant.currentMadNickname.value.trim().slice(0, 80);
+            if (name) {
+              const current = byPerson.get(participant.personId);
+              if (current && (current.teamId !== participant.teamId || current.name !== name)) conflictingPeople.add(participant.personId);
+              else byPerson.set(participant.personId, { teamId: participant.teamId, name });
+            }
+          }
+          for (const personId of conflictingPeople) byPerson.delete(personId);
+          const members = [...byPerson.entries()].sort(([a], [b]) => a.localeCompare(b));
+          for (let left = 0; left < members.length; left++) for (let right = left + 1; right < members.length; right++) {
+            const [firstId, first] = members[left]!;
+            const [secondId, second] = members[right]!;
+            if (first.teamId !== second.teamId || first.name === second.name) continue;
+            const ids = [firstId, secondId] as const;
+            const names = [first.name, second.name].sort((a, b) => a.localeCompare(b)) as unknown as readonly [string, string];
+            const key = JSON.stringify(ids);
+            let pair = pairMatches.get(key);
+            if (!pair) {
+              pair = { names, outcomes: { win: 0, draw: 0, loss: 0, unknown: 0 }, matches: new Set() };
+              pairMatches.set(key, pair);
+            }
+            // A changing/ambiguous display name cannot be silently merged into one label.
+            if (pair.names[0] !== names[0] || pair.names[1] !== names[1]) continue;
+            if (pair.matches.has(record.matchId)) continue;
+            pair.matches.add(record.matchId);
+            if (record.outcome === 'win') pair.outcomes.win++;
+            else if (record.outcome === 'draw') pair.outcomes.draw++;
+            else if (record.outcome === 'loss') pair.outcomes.loss++;
+            else pair.outcomes.unknown++;
+          }
+        }
       }
       const knownOutcomeMatches = wins + draws + losses;
+      const maximumKills = maximumKillFieldsAvailable && maximumKillCandidates.length > 0
+        ? (() => {
+          const kills = Math.max(...maximumKillCandidates.map(row => row.kills));
+          const holdersByPerson = new Map<string, string>();
+          for (const row of maximumKillCandidates) if (row.kills === kills) holdersByPerson.set(row.personId, row.nickname);
+          return { status: 'confirmed' as const, kills, holders: [...holdersByPerson.values()].sort((a, b) => a.localeCompare(b)), coverage: 'unknown' as const };
+        })()
+        : { status: 'unknown' as const };
+      const chemistry = [...pairMatches.values()].filter(pair => pair.matches.size >= 5)
+        .map(pair => {
+          const known = pair.outcomes.win + pair.outcomes.draw + pair.outcomes.loss;
+          return {
+            members: pair.names,
+            eligibleMatches: pair.matches.size,
+            confirmedOutcomes: { wins: pair.outcomes.win, draws: pair.outcomes.draw, losses: pair.outcomes.loss },
+            unknownOutcomeMatches: pair.outcomes.unknown,
+            winPercent: known > 0 ? 100 * pair.outcomes.win / known : null,
+            coverage: 'unknown' as const,
+          };
+        }).sort((a, b) => a.members[0].localeCompare(b.members[0]) || a.members[1].localeCompare(b.members[1]));
       return { status: 'ok', value: {
         period: input.period,
         ...(input.period === 'custom' ? { from: input.from, to: input.to } : {}),
@@ -485,6 +583,8 @@ export class MatchReadApplication {
         // A global player-stat denominator/roster selection is not defined by the profile contract.
         metrics: { kd: 'unknown', adr: 'unknown', headshotPercent: 'unknown', rating: 'unknown' },
         coverage: 'unknown',
+        maximumKills,
+        ...(chemistryNamesAvailable ? { chemistry } : {}),
       } };
     } catch {
       return { status: 'internal-error' };
@@ -624,8 +724,9 @@ export class MatchReadApplication {
       const rows: StatisticMatchInput[] = authorized.map(({ record }) => {
         const participant = record.participants.find(row => row.personId === personId && row.identityStatus === 'confirmed' && row.membershipAtMatch === 'confirmed'
           && hasConfirmedMembershipForDate(record.matchDate, row.membershipPeriods))!;
-        const eligible = record.statistics === 'eligible';
-        return { canonicalMatchId: record.matchId, revision: record.revision, outcome: record.outcome, eligible, completeness: record.completeness, statistics: participant.statistics ?? {} };
+        const eligible = record.statisticalScope === 'eligible';
+        const contributionAvailable = record.statistics === 'eligible' || record.statistics === 'partial';
+        return { canonicalMatchId: record.matchId, revision: record.revision, outcome: record.outcome, eligible, completeness: contributionAvailable ? record.completeness : 'incomplete', statistics: contributionAvailable ? participant.statistics ?? {} : {} };
       });
       const aggregate = aggregateMatchStatistics(rows);
       const rating = aggregate.rating.status === 'confirmed'

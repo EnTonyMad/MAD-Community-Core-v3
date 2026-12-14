@@ -6,15 +6,22 @@ type Locale = 'ru' | 'uk' | 'en';
 type Period = 'all' | 'current-month' | 'current-year' | 'custom';
 type SummaryState = { status: 'loading' | 'restricted' | 'error' | 'invalid' } | { status: 'ready'; value: MatchArchiveSummaryDto; key: string };
 const text = {
-  ru: { title: 'Сводка доступного архива', loading: 'Загружаем сводку…', restricted: 'Сводка недоступна для текущего доступа.', error: 'Не удалось подтвердить доступную сводку.', invalid: 'Укажите обе даты: начало включительно, конец не включительно.', retry: 'Повторить', period: 'Период архива', all: 'Вся доступная история', month: 'Текущий месяц · Europe/Kyiv', year: 'Текущий год · Europe/Kyiv', custom: 'Произвольный диапазон', from: 'С даты (включительно)', to: 'По дату (не включая)', matches: 'Пригодные MAD-матчи', known: 'Известный исход', unknownOutcomes: 'Неизвестный исход', dateUncertain: 'Дата не подтверждена в периоде', wins: 'Победы', draws: 'Ничьи', losses: 'Поражения', winPercent: 'WIN%', kd: 'K/D', adr: 'ADR', hs: 'HS%', rating: 'Rating', coverage: 'Счётчики учитывают только текущие доступные канонические записи; полный охват архива неизвестен. Это не официальный итог MAD.', unknownNote: 'Неизвестный исход не считается поражением или нулём.', dateNote: 'Эти записи видимы, но их дата неизвестна или её точность не позволяет целиком отнести матч к выбранному диапазону.', metricsNote: 'K/D, ADR, HS% и Rating не агрегируются: не утверждены межигроковая выборка и грант на такой агрегат; для Rating также нет правила объединения методик.' },
-  uk: { title: 'Зведення доступного архіву', loading: 'Завантажуємо зведення…', restricted: 'Зведення недоступне для поточного доступу.', error: 'Не вдалося підтвердити доступне зведення.', invalid: 'Укажіть обидві дати: початок включно, кінець не включно.', retry: 'Повторити', period: 'Період архіву', all: 'Уся доступна історія', month: 'Поточний місяць · Europe/Kyiv', year: 'Поточний рік · Europe/Kyiv', custom: 'Довільний діапазон', from: 'Від дати (включно)', to: 'До дати (не включно)', matches: 'Придатні MAD-матчі', known: 'Відомий результат', unknownOutcomes: 'Невідомий результат', dateUncertain: 'Дата не підтверджена в періоді', wins: 'Перемоги', draws: 'Нічиї', losses: 'Поразки', winPercent: 'WIN%', kd: 'K/D', adr: 'ADR', hs: 'HS%', rating: 'Rating', coverage: 'Лічильники враховують лише поточні доступні канонічні записи; повне охоплення архіву невідоме. Це не офіційний підсумок MAD.', unknownNote: 'Невідомий результат не є поразкою або нулем.', dateNote: 'Ці записи видимі, але дата невідома або її точності недостатньо, щоб повністю віднести матч до діапазону.', metricsNote: 'K/D, ADR, HS% і Rating не агрегуються: не затверджено вибірку між гравцями та грант на такий агрегат; для Rating також немає правила поєднання методик.' },
-  en: { title: 'Available archive summary', loading: 'Loading summary…', restricted: 'Summary is unavailable for the current access.', error: 'Could not verify the available summary.', invalid: 'Choose both dates: start inclusive, end exclusive.', retry: 'Retry', period: 'Archive period', all: 'All available history', month: 'Current month · Europe/Kyiv', year: 'Current year · Europe/Kyiv', custom: 'Custom range', from: 'From date (inclusive)', to: 'Through date (exclusive)', matches: 'Eligible MAD matches', known: 'Known outcome', unknownOutcomes: 'Unknown outcome', dateUncertain: 'Date uncertain in period', wins: 'Wins', draws: 'Draws', losses: 'Losses', winPercent: 'WIN%', kd: 'K/D', adr: 'ADR', hs: 'HS%', rating: 'Rating', coverage: 'Counts use only currently available canonical records; complete archive coverage is unknown. These are not official MAD totals.', unknownNote: 'An unknown outcome is not a loss or zero.', dateNote: 'These records are visible, but their date is unknown or too imprecise to place the whole match in the selected range.', metricsNote: 'K/D, ADR, HS%, and Rating are not aggregated: no cross-player sample or grant for that aggregate is approved; Rating also lacks a rule for combining methods.' },
+  ru: { title: 'MAD Wrapped · сводка доступного архива', loading: 'Загружаем сводку…', restricted: 'Сводка недоступна для текущего доступа.', error: 'Не удалось подтвердить доступную сводку.', invalid: 'Укажите обе даты: начало включительно, конец не включительно.', retry: 'Повторить', period: 'Период архива', all: 'Вся доступная история', month: 'Текущий месяц · Europe/Kyiv', year: 'Текущий год · Europe/Kyiv', custom: 'Произвольный диапазон', from: 'С даты (включительно)', to: 'По дату (не включая)', matches: 'Пригодные MAD-матчи', known: 'Известный исход', unknownOutcomes: 'Неизвестный исход', dateUncertain: 'Дата не подтверждена в периоде', wins: 'Победы', draws: 'Ничьи', losses: 'Поражения', winPercent: 'WIN%', kd: 'K/D', adr: 'ADR', hs: 'HS%', rating: 'Rating', coverage: 'Счётчики учитывают только текущие доступные канонические записи; полный охват архива неизвестен. Это не официальный итог MAD.', unknownNote: 'Неизвестный исход не считается поражением или нулём.', dateNote: 'Эти записи видимы, но их дата неизвестна или её точность не позволяет целиком отнести матч к выбранному диапазону.', metricsNote: 'K/D, ADR, HS% и Rating не агрегируются: не утверждены межигроковая выборка и грант на такой агрегат; для Rating также нет правила объединения методик.' },
+  uk: { title: 'MAD Wrapped · зведення доступного архіву', loading: 'Завантажуємо зведення…', restricted: 'Зведення недоступне для поточного доступу.', error: 'Не вдалося підтвердити доступне зведення.', invalid: 'Укажіть обидві дати: початок включно, кінець не включно.', retry: 'Повторити', period: 'Період архіву', all: 'Уся доступна історія', month: 'Поточний місяць · Europe/Kyiv', year: 'Поточний рік · Europe/Kyiv', custom: 'Довільний діапазон', from: 'Від дати (включно)', to: 'До дати (не включно)', matches: 'Придатні MAD-матчі', known: 'Відомий результат', unknownOutcomes: 'Невідомий результат', dateUncertain: 'Дата не підтверджена в періоді', wins: 'Перемоги', draws: 'Нічиї', losses: 'Поразки', winPercent: 'WIN%', kd: 'K/D', adr: 'ADR', hs: 'HS%', rating: 'Rating', coverage: 'Лічильники враховують лише поточні доступні канонічні записи; повне охоплення невідоме. Це не офіційний підсумок MAD.', unknownNote: 'Невідомий результат не є поразкою або нулем.', dateNote: 'Ці записи видимі, але дата невідома або її точності недостатньо, щоб повністю віднести матч до діапазону.', metricsNote: 'K/D, ADR, HS% і Rating не агрегуються: не затверджено вибірку між гравцями та грант на такий агрегат; для Rating також немає правила поєднання методик.' },
+  en: { title: 'MAD Wrapped · available archive', loading: 'Loading summary…', restricted: 'Summary is unavailable for the current access.', error: 'Could not verify the available summary.', invalid: 'Choose both dates: start inclusive, end exclusive.', retry: 'Retry', period: 'Archive period', all: 'All available history', month: 'Current month · Europe/Kyiv', year: 'Current year · Europe/Kyiv', custom: 'Custom range', from: 'From date (inclusive)', to: 'Through date (exclusive)', matches: 'Eligible MAD matches', known: 'Known outcome', unknownOutcomes: 'Unknown outcome', dateUncertain: 'Date uncertain in period', wins: 'Wins', draws: 'Draws', losses: 'Losses', winPercent: 'WIN%', kd: 'K/D', adr: 'ADR', hs: 'HS%', rating: 'Rating', coverage: 'Counts use only currently available canonical records; complete archive coverage is unknown. These are not official MAD totals.', unknownNote: 'An unknown outcome is not a loss or zero.', dateNote: 'These records are visible, but their date is unknown or too imprecise to place the whole match in the selected range.', metricsNote: 'K/D, ADR, HS%, and Rating are not aggregated: no cross-player sample or grant for that aggregate is approved; Rating also lacks a rule for combining methods.' },
+} satisfies Record<Locale, Record<string, string>>;
+const featureText = {
+  ru: { maximum: 'Максимум подтверждённых K за матч', holders: 'Рекордсмены', chemistry: 'MAD Chemistry', together: 'Совместные матчи', coverage: 'Охват доступной истории неизвестен.' },
+  uk: { maximum: 'Максимум підтверджених K за матч', holders: 'Рекордсмени', chemistry: 'MAD Chemistry', together: 'Спільні матчі', coverage: 'Охоплення доступної історії невідоме.' },
+  en: { maximum: 'Maximum confirmed K in one match', holders: 'Record holders', chemistry: 'MAD Chemistry', together: 'Matches together', coverage: 'Coverage of available history is unknown.' },
 } satisfies Record<Locale, Record<string, string>>;
 
 function isSummary(value: unknown, period: Period, from: string, to: string): value is MatchArchiveSummaryDto {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const summary = value as Record<string, unknown>;
   const expectedBase = ['confirmedOutcomes', 'coverage', 'dateUncertainMatches', 'eligibleMatches', 'knownOutcomeMatches', 'metrics', 'period', 'unknownOutcomeMatches', 'winPercent'];
+  if ('maximumKills' in summary) expectedBase.push('maximumKills');
+  if ('chemistry' in summary) expectedBase.push('chemistry');
   if ((value as Record<string, unknown>).period === 'custom') expectedBase.push('from', 'to');
   const expected = expectedBase.sort().join(',');
   if (Object.keys(summary).sort().join(',') !== expected || summary.coverage !== 'unknown') return false;
@@ -31,7 +38,27 @@ function isSummary(value: unknown, period: Period, from: string, to: string): va
     .every(item => Number.isSafeInteger(item) && Number(item) >= 0);
   const known = Number(counts.wins) + Number(counts.draws) + Number(counts.losses);
   const percentage = summary.winPercent;
-  return countsAreValid
+  const maximum = summary.maximumKills as Record<string, unknown> | null | undefined;
+  const maximumValid = maximum === undefined || (!!maximum && (maximum.status === 'unknown' ? Object.keys(maximum).length === 1
+    : maximum.status === 'confirmed' && Number.isSafeInteger(maximum.kills) && Number(maximum.kills) >= 0
+      && maximum.coverage === 'unknown' && Array.isArray(maximum.holders) && maximum.holders.length > 0
+      && maximum.holders.every(name => typeof name === 'string' && name.length > 0 && name.length <= 80)
+      && Object.keys(maximum).length === 4));
+  const chemistryValid = !('chemistry' in summary) || (Array.isArray(summary.chemistry) && summary.chemistry.every(row => {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) return false;
+    const pair = row as Record<string, unknown>;
+    const pairOutcomes = pair.confirmedOutcomes as Record<string, unknown> | null;
+    if (Object.keys(pair).sort().join(',') !== 'confirmedOutcomes,coverage,eligibleMatches,members,unknownOutcomeMatches,winPercent'
+      || pair.coverage !== 'unknown' || !Number.isSafeInteger(pair.eligibleMatches) || Number(pair.eligibleMatches) < 5
+      || !Number.isSafeInteger(pair.unknownOutcomeMatches) || Number(pair.unknownOutcomeMatches) < 0
+      || !Array.isArray(pair.members) || pair.members.length !== 2 || pair.members.some(name => typeof name !== 'string' || !name)
+      || !pairOutcomes || Object.keys(pairOutcomes).sort().join(',') !== 'draws,losses,wins'
+      || !Object.values(pairOutcomes).every(value => Number.isSafeInteger(value) && Number(value) >= 0)) return false;
+    const knownOutcomes = Number(pairOutcomes.wins) + Number(pairOutcomes.draws) + Number(pairOutcomes.losses);
+    return Number(pair.eligibleMatches) === knownOutcomes + Number(pair.unknownOutcomeMatches)
+      && (knownOutcomes === 0 ? pair.winPercent === null : typeof pair.winPercent === 'number' && Math.abs(pair.winPercent - 100 * Number(pairOutcomes.wins) / knownOutcomes) < 1e-9);
+  }));
+  return maximumValid && chemistryValid && countsAreValid
     && typeof summary.eligibleMatches === 'number'
     && typeof summary.knownOutcomeMatches === 'number'
     && typeof summary.unknownOutcomeMatches === 'number'
@@ -135,6 +162,27 @@ export function ArchiveSummaryPanel({ locale = 'ru' }: { locale?: Locale }) {
           <InfoCell label={t.hs} value="—" unknown unknownLabel={t.metricsNote} numeric />
           <InfoCell label={t.rating} value="—" unknown unknownLabel={t.metricsNote} numeric />
         </InfoGrid>
+        <section className="archive-summary__details" aria-label={featureText[locale].maximum}>
+          <h3>{featureText[locale].maximum}</h3>
+          {state.value.maximumKills?.status === 'confirmed' ? <>
+            <InfoGrid columns={2}><InfoCell label={featureText[locale].maximum} value={number(state.value.maximumKills.kills)} numeric unknownLabel={featureText[locale].coverage} /><InfoCell label={featureText[locale].holders} value={state.value.maximumKills.holders.join(', ') || '—'} unknown={!state.value.maximumKills.holders.length} unknownLabel={featureText[locale].coverage} /></InfoGrid>
+            <p className="archive-summary__note">{featureText[locale].coverage}</p>
+          </> : <p className="analytics-state" role="status">— {featureText[locale].coverage}</p>}
+        </section>
+        {state.value.chemistry && <section className="archive-summary__details" aria-label={featureText[locale].chemistry}>
+          <h3>{featureText[locale].chemistry}</h3>
+          {state.value.chemistry.length === 0 ? <p className="analytics-state" role="status">—</p> : state.value.chemistry.map((pair, index) => <article key={`${pair.members.join('|')}-${index}`}>
+            <h4>{pair.members.join(' · ')}</h4>
+            <InfoGrid columns={2}>
+              <InfoCell label={featureText[locale].together} value={number(pair.eligibleMatches)} numeric unknownLabel={featureText[locale].coverage} />
+              <InfoCell label={t.unknownOutcomes} value={number(pair.unknownOutcomeMatches)} numeric unknownLabel={t.unknownNote} />
+              <InfoCell label={t.wins} value={number(pair.confirmedOutcomes.wins)} numeric unknownLabel={t.unknownNote} />
+              <InfoCell label={t.draws} value={number(pair.confirmedOutcomes.draws)} numeric unknownLabel={t.unknownNote} />
+              <InfoCell label={t.losses} value={number(pair.confirmedOutcomes.losses)} numeric unknownLabel={t.unknownNote} />
+              <InfoCell label={t.winPercent} value={pair.winPercent === null ? '—' : `${pair.winPercent.toLocaleString(locale === 'uk' ? 'uk-UA' : locale === 'ru' ? 'ru-RU' : 'en-GB', { maximumFractionDigits: 1 })}%`} unknown={pair.winPercent === null} unknownLabel={t.unknownNote} numeric />
+            </InfoGrid><p className="archive-summary__note">{featureText[locale].coverage}</p>
+          </article>)}
+        </section>}
         <p className="archive-summary__note">{t.coverage} {t.unknownNote} {state.value.dateUncertainMatches > 0 ? t.dateNote : ''} {t.metricsNote}</p>
       </>}
     </div>
