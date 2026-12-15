@@ -196,6 +196,21 @@ export class SqlitePersistenceTestAdapter {
         return row ? decode(row.result_json) : null;
       },
       recordDisposition: async ({ identity, receiptId, processingKey, result, sourcePosition }) => recordResult(identity, receiptId, processingKey, result, sourcePosition),
+      recordReplayPosition: async ({ identity, result, sourcePosition }) => {
+        const key = JSON.stringify([
+          identity.sourceId, identity.sourceRecordId,
+          identity.reliableVersion && identity.sourceRecordVersion !== null ? 'version' : 'digest',
+          identity.reliableVersion && identity.sourceRecordVersion !== null ? identity.sourceRecordVersion : identity.payloadDigest,
+        ]);
+        const current = db.prepare('SELECT payload_digest FROM receipts WHERE receipt_key = ?').get(key);
+        if (!current || current.payload_digest !== identity.payloadDigest) throw new Error('replay receipt no longer matches source input');
+        const occupied = db.prepare('SELECT receipt_key FROM import_positions WHERE source_id = ? AND sequence = ?').get(sourcePosition.sourceId, sourcePosition.sequence);
+        if (occupied && occupied.receipt_key !== key) throw new Error('source position already has a different receipt');
+        db.prepare(`INSERT INTO import_positions(source_id, sequence, receipt_key, disposition, result_json)
+          VALUES(?, ?, ?, 'replay', ?) ON CONFLICT(source_id, sequence) DO NOTHING`)
+          .run(sourcePosition.sourceId, sourcePosition.sequence, key, json(result));
+        return result;
+      },
       commitImport: async input => {
         const { identity, observation: _observation, ...values } = input;
         const matchId = values.association.canonicalMatchId;
@@ -315,7 +330,7 @@ export class SqlitePersistenceTestAdapter {
   }
 
   sourcePosition(sourceId) {
-    const rows = this.db.prepare('SELECT sequence FROM import_positions WHERE source_id = ? AND disposition IN (\'accepted\', \'incomplete\', \'rejected\', \'quarantined\', \'receipt-conflict\') ORDER BY sequence').all(sourceId);
+    const rows = this.db.prepare('SELECT sequence FROM import_positions WHERE source_id = ? AND disposition IN (\'accepted\', \'incomplete\', \'rejected\', \'quarantined\', \'receipt-conflict\', \'replay\') ORDER BY sequence').all(sourceId);
     let sequence = 0;
     for (const row of rows) {
       if (row.sequence !== sequence + 1) break;

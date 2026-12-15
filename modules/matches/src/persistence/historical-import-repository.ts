@@ -72,6 +72,8 @@ export interface HistoricalImportTransactionPort {
   previousResult(key: string): Promise<ImportDisposition | null>;
   /** Store a receipt and terminal non-canonical disposition atomically. */
   recordDisposition(input: { identity: SourceReceiptIdentity; receiptId: string; processingKey: ProcessingKey; result: Exclude<ImportDisposition, { status: 'replay' }>; sourcePosition?: ImportCommitInput['sourcePosition'] }): Promise<ImportDisposition>;
+  /** Store a repeat delivery at a new source position without replaying canonical or outbox effects. */
+  recordReplayPosition(input: { identity: SourceReceiptIdentity; receiptId: string; processingKey: ProcessingKey; result: Extract<ImportDisposition, { status: 'replay' }>; sourcePosition: NonNullable<ImportCommitInput['sourcePosition']> }): Promise<ImportDisposition>;
   commitImport(input: ImportCommitInput & { receiptId: string; observationId: string; processingKey: ProcessingKey }): Promise<ImportDisposition>;
 }
 
@@ -125,7 +127,11 @@ export class HistoricalImportRepository implements HistoricalImportRepositoryPor
       if (assessed.status === 'repeat') {
         const processKey = processingKey(assessed.receiptId, input.identity.payloadDigest, input.versions);
         const prior = await transaction.previousResult(receipt);
-        if (prior) return { status: 'replay', receiptId: assessed.receiptId, processingKey: processKey, prior: prior as Exclude<ImportDisposition, { status: 'replay' }> };
+        if (prior) {
+          const replay: Extract<ImportDisposition, { status: 'replay' }> = { status: 'replay', receiptId: assessed.receiptId, processingKey: processKey, prior: prior as Exclude<ImportDisposition, { status: 'replay' }> };
+          if (input.sourcePosition) return transaction.recordReplayPosition({ identity: input.identity, receiptId: assessed.receiptId, processingKey: processKey, result: replay, sourcePosition: input.sourcePosition });
+          return replay;
+        }
         return { status: 'quarantined', receiptId: assessed.receiptId, processingKey: processKey, reason: 'invalid-structure' };
       }
       const receiptId = this.allocateId();
