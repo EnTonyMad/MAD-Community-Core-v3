@@ -68,7 +68,7 @@ function clearCookie() {
 export function createSyntheticIdentityAdminLocalHttpAdapter(composition, { enabled = false, now = () => Date.now(), signIn } = {}) {
   if (enabled !== true) throw new Error('synthetic identity HTTP adapter requires explicit opt-in');
   if (isPublicRuntime()) throw new Error('synthetic identity HTTP adapter is unavailable in public/production runtimes');
-  if (!composition?.asServerPrincipal || !composition?.prepare || !composition?.rosterReads) {
+  if (!composition?.asServerPrincipal || !composition?.prepare || !composition?.rosterReads || !composition?.memberRemovalReadiness) {
     throw new TypeError('synthetic identity composition is required');
   }
 
@@ -136,6 +136,16 @@ export function createSyntheticIdentityAdminLocalHttpAdapter(composition, { enab
     return json({ status: 'ok', items: result.value.items });
   });
 
+  app.get(SYNTHETIC_IDENTITY_HTTP_PATHS.memberRemoveReadiness, async context => {
+    const session = await currentSession(context.req.raw);
+    if (!session) return json({ error: 'restricted' }, 403, clearCookie());
+    let readiness;
+    try { readiness = await composition.memberRemovalReadiness(session.principal.context); }
+    catch { return json({ error: 'restricted' }, 403, clearCookie()); }
+    if (!readiness?.applicable || !readiness?.procedureConfirmed) return json({ error: 'restricted' }, 403, clearCookie());
+    return json({ operation: 'memberRemove', applicable: true, procedureConfirmed: true });
+  });
+
   app.post(SYNTHETIC_IDENTITY_HTTP_PATHS.operations, async context => {
     const session = await currentSession(context.req.raw);
     if (!session) return json({ error: 'unauthorized' }, 401, clearCookie());
@@ -163,6 +173,7 @@ export function createSyntheticIdentityAdminLocalHttpAdapter(composition, { enab
   });
 
   app.all(SYNTHETIC_IDENTITY_HTTP_PATHS.roster, () => json({ error: 'method_not_allowed' }, 405, { allow: 'GET' }));
+  app.all(SYNTHETIC_IDENTITY_HTTP_PATHS.memberRemoveReadiness, () => json({ error: 'method_not_allowed' }, 405, { allow: 'GET' }));
   app.all(SYNTHETIC_IDENTITY_HTTP_PATHS.operations, () => json({ error: 'method_not_allowed' }, 405, { allow: 'POST' }));
   app.all(SYNTHETIC_IDENTITY_HTTP_PATHS.session, () => json({ error: 'method_not_allowed' }, 405, { allow: 'GET, POST' }));
   return Object.assign(app, {

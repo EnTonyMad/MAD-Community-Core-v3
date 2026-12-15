@@ -142,6 +142,37 @@ test('HTTP organizational role operation uses approved command grants and does n
   } finally { await fixture.close(); }
 });
 
+test('memberRemove readiness is a minimal server-side projection and fails closed for denied or revoked sessions', async () => {
+  const fixture = await createIdentityAdminHttpFixture({ optIn: true });
+  try {
+    const president = await signIn(fixture.baseUrl, 'president');
+    const roster = await fetch(`${fixture.baseUrl}${paths.roster}`, { headers: { cookie: president.cookie } });
+    noStore(roster);
+    assert.equal(roster.status, 200);
+    assert.equal((await roster.json()).items.some(item => item.nickname === 'Synthetic Removal Target'), true);
+
+    const readiness = await fetch(`${fixture.baseUrl}${paths.memberRemoveReadiness}`, { headers: { cookie: president.cookie } });
+    noStore(readiness);
+    assert.equal(readiness.status, 200);
+    assert.deepEqual(await readiness.json(), {
+      operation: 'memberRemove', applicable: true, procedureConfirmed: true,
+    });
+    assert.equal(fixture.composition.readAudit().length, 0);
+
+    const member = await signIn(fixture.baseUrl, 'member');
+    const denied = await fetch(`${fixture.baseUrl}${paths.memberRemoveReadiness}`, { headers: { cookie: member.cookie } });
+    noStore(denied);
+    assert.equal(denied.status, 403);
+    assert.deepEqual(await denied.json(), { error: 'restricted' });
+
+    fixture.composition.revokePrincipal('president');
+    const revoked = await fetch(`${fixture.baseUrl}${paths.memberRemoveReadiness}`, { headers: { cookie: president.cookie } });
+    noStore(revoked);
+    assert.equal(revoked.status, 403);
+    assert.deepEqual(await revoked.json(), { error: 'restricted' });
+  } finally { await fixture.close(); }
+});
+
 test('protected local routes fail closed without a valid session and return no-store errors', async () => {
   const fixture = await createIdentityAdminHttpFixture({ optIn: true });
   try {

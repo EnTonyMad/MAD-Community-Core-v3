@@ -10,6 +10,10 @@ export function createSyntheticIdentityAdmin({ onEvidenceVerification, stateStor
     async profile() { return { status: 'not-found' }; },
   });
 
+  // This fixed, server-owned synthetic fixture represents current procedure evidence.
+  // It is bound to the actor, operation, target, and revisions by the owner.
+  owner.issueEvidence('president', 'memberRemove', 'target:remove');
+
   return Object.freeze({
     rosterReads,
     currentActor: owner.activeActor,
@@ -43,6 +47,7 @@ export function createSyntheticIdentityAdmin({ onEvidenceVerification, stateStor
     },
     readAudit: owner.readAudit,
     readTarget: owner.internalPerson,
+    memberRemovalReadiness: owner.memberRemovalReadiness,
     revisions: owner.revisions,
     revokePrincipal: owner.revokePrincipal,
   });
