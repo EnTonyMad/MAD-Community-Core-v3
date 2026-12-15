@@ -2,5 +2,6 @@
   "0001_foundation_event_receipts.sql": "611fba31417e5a003cfe410bfb8116bf47a156bca914b1bb3549c368d4bd7d7a",
   "0002_matches_d1_core.sql": "104d6bc529d8b0056861eff3c8cd4f189482a739711bb3b487b4ee51d1899cd8",
   "0003_matches_read_view_revision.sql": "882aa0b000cb286129bda91edbeff6846bd9f1a8629557d2116276ba3986d035",
-  "0004_identity_sessions.sql": "e5869d4027929ee50c1c53eb10c33e03c22fe0e288eaa46e3472542687cf5fda"
+  "0004_identity_sessions.sql": "e5869d4027929ee50c1c53eb10c33e03c22fe0e288eaa46e3472542687cf5fda",
+  "0007_community_calendar_creations.sql": "c92cff0ab0caeb1fcdee2c4eea6bbf64f1de9134415f19bdf5362f7d64326f1d"
 }
