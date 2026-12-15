@@ -231,6 +231,38 @@ test('positioned import commits receipt and source position together and resumes
   adapter.close();
 });
 
+test('replay at a new source position advances once without repeating canonical or outbox effects', async t => {
+  const { database } = scratch(t);
+  let { adapter, scenario } = openScenario(database);
+  const original = unifiedInput({ sourcePosition: { sourceId: 'source-approved-synthetic', sequence: 1 } });
+  assert.equal((await scenario.ingest(original)).status, 'accepted');
+  const canonicalBefore = await adapter.snapshot();
+  const outboxBefore = adapter.outboxState();
+
+  const replayAtTwo = unifiedInput({ sourcePosition: { sourceId: 'source-approved-synthetic', sequence: 2 } });
+  assert.equal((await scenario.ingest(replayAtTwo)).status, 'replay');
+  assert.equal(adapter.sourcePosition('source-approved-synthetic'), 2);
+  assert.deepEqual(await adapter.snapshot(), canonicalBefore, 'replay position does not rewrite receipt or canonical state');
+  assert.deepEqual(adapter.outboxState(), outboxBefore, 'replay position does not add outbox work');
+  assert.equal((await scenario.ingest(replayAtTwo)).status, 'replay');
+  assert.equal(adapter.sourcePosition('source-approved-synthetic'), 2, 'same source position is idempotent');
+
+  const replayAtThree = unifiedInput({ sourcePosition: { sourceId: 'source-approved-synthetic', sequence: 3 } });
+  adapter.failBeforeCommitOnce();
+  await assert.rejects(scenario.ingest(replayAtThree), /synthetic interruption before commit/);
+  assert.equal(adapter.sourcePosition('source-approved-synthetic'), 2, 'rollback does not advance a replay position');
+  adapter.close();
+
+  ({ adapter, scenario } = openScenario(database));
+  assert.equal(adapter.sourcePosition('source-approved-synthetic'), 2, 'restart resumes at last contiguous terminal disposition');
+  assert.equal((await scenario.ingest(replayAtThree)).status, 'replay');
+  assert.equal(adapter.sourcePosition('source-approved-synthetic'), 3);
+  assert.equal(adapter.manifest().canonical, 1);
+  assert.equal(adapter.outboxState().length, 1);
+  assert.equal(adapter.manifest().receipts, 1);
+  adapter.close();
+});
+
 test('durable correction outbox retries idempotently and rejects stale revision writes', async t => {
   const { database } = scratch(t);
   let { adapter, scenario } = openScenario(database);
