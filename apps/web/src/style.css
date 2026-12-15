@@ -296,3 +296,16 @@ select, input {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation: none !important; transition: none !important; }
 }
+
+.member-removal-admin { border-inline-start: 2px solid var(--accent); }
+.member-removal-scope { max-width: 72ch; color: var(--muted); line-height: 1.5; }
+.member-removal-target { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 2px var(--space-sm); align-items: baseline; margin-block: var(--space-sm); }
+.member-removal-target span { color: var(--muted); font-size: var(--type-caption); }
+.member-removal-target strong { grid-column: 1; font-weight: 600; }
+.member-removal-target small { grid-column: 2; grid-row: 1 / span 2; color: var(--muted); }
+.member-removal-action { margin-block-start: var(--space-xs); }
+.member-removal-confirm { margin-block-start: var(--space-sm); padding: var(--pad); border: 1px solid var(--line); border-radius: var(--nested-radius); background: var(--nested); }
+.member-removal-confirm h3 { margin: 0 0 var(--space-xs); font-size: var(--type-body); }
+.member-removal-confirm p, .member-removal-status { margin: 0 0 var(--space-sm); color: var(--muted); line-height: 1.5; }
+.member-removal-controls { display: flex; flex-wrap: wrap; gap: var(--space-sm); justify-content: flex-end; }
+.member-removal-controls .button { min-height: var(--control-h); }
