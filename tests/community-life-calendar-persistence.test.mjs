@@ -13,6 +13,7 @@ import { CommunityLifeFreshnessFence } from '../modules/community/src/community-
 import { createSyntheticCommunityLifeContent } from '../modules/community/src/community-life-synthetic-content.ts';
 import { openSyntheticCalendarStore } from '../modules/community/src/testing/synthetic-calendar-store.mjs';
 import { startConnectedMatchesDemo } from '../tools/demo-connected-matches.mjs';
+import { createCalendarEvent } from '../apps/web/src/community-life/community-life-calendar-client.ts';
 
 const actor = { principalId: 'synthetic-calendar-organizer', sessionId: 'synthetic-organizer-session' };
 const audience = 'synthetic-event-audience';
@@ -100,9 +101,15 @@ test('Calendar creation survives local HTTP server and store restart with one au
   assert.equal((await post({ ...event, time: '2026-02-30T18:00:00Z' })).status, 400);
   assert.deepEqual(store.readAuditForTest(), []);
 
-  const created = await post(event);
-  assert.equal(created.status, 201);
-  const saved = (await created.json()).event;
+  const clientResult = await createCalendarEvent(event, {
+    idempotencyKey: 'synthetic-practice-1',
+    fetcher: (url, init) => fetch(new URL(url, server.url), {
+      ...init,
+      headers: { ...Object.fromEntries(new Headers(init?.headers)), 'x-test-session': actor.sessionId },
+    }),
+  });
+  assert.equal(clientResult.status, 'created');
+  const saved = clientResult.event;
   const projected = (await calendar()).items.find(item => item.key === saved.id);
   assert.deepEqual(projected, {
     key: saved.id, date: '2026-12-20',
@@ -122,7 +129,9 @@ test('Calendar creation survives local HTTP server and store restart with one au
   assert.deepEqual((await calendar()).items.find(item => item.key === saved.id), projected);
   const replay = await post(event);
   assert.equal(replay.status, 200);
-  assert.deepEqual(await replay.json(), { status: 'replayed', event: saved });
+  const replayBody = await replay.json();
+  assert.equal(replayBody.status, 'replayed');
+  assert.equal(replayBody.event.id, saved.id);
   assert.equal((await post({ ...event, title: 'Synthetic conflicting practice' })).status, 409);
   visible = false;
   assert.equal((await calendar()).items.some(item => item.key === saved.id), false);

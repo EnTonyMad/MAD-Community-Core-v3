@@ -38,6 +38,11 @@
 .calendar-agenda .calendar-agenda__day { width: 100%; flex-wrap: wrap; justify-content: flex-start; text-align: start; }
 .calendar-agenda__day time { color: var(--score); }
 .calendar-agenda__day span { min-width: 0; }
+.community-life__create-form { display: grid; gap: var(--space-sm); }
+.community-life__create-form label { display: grid; gap: var(--space-xs); }
+.community-life__create-form input, .community-life__create-form textarea { width: 100%; min-width: 0; padding: var(--space-sm); color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: var(--control-radius); font: inherit; }
+.community-life__create-form textarea { min-height: 5em; resize: vertical; }
+.community-life__create-form [role="alert"] { color: var(--danger); }
 @media (max-width: 700px) {
   .community-life-preview__grid { grid-template-columns: minmax(0,1fr); }
   .community-life__record > div { flex-basis: 100%; }
