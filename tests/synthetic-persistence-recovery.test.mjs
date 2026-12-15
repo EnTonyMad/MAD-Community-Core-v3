@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { createVerifiedRecoveryCopy } from '../tools/synthetic-persistence-recovery.mjs';
 import { SqlitePersistenceTestAdapter } from './support/persistence/sqlite-reference-adapter.mjs';
 import { UnifiedImportScenario, contributionsForCanonical } from './support/persistence/unified-import-scenario.mjs';
@@ -22,11 +24,12 @@ test('recovery command verifies an independent synthetic copy and preserves cano
   const conflict = await scenario.ingest(unifiedInput({ digest: 'sha256:synthetic-recovery-conflict', version: 'upstream-r1' }));
   assert.equal(conflict.status, 'receipt-conflict');
 
-  const sourceBefore = adapter.manifest();
-  const result = createVerifiedRecoveryCopy(sourcePath, copyPath);
+  const sourceBefore = JSON.parse(JSON.stringify(adapter.manifest()));
+  const command = fileURLToPath(new URL('../tools/synthetic-persistence-recovery.mjs', import.meta.url));
+  const result = JSON.parse(execFileSync(process.execPath, [command, sourcePath, copyPath], { encoding: 'utf8' }));
   assert.equal(result.integrity, 'ok');
   assert.deepEqual(result.manifest, sourceBefore);
-  assert.deepEqual(adapter.manifest(), sourceBefore, 'backup leaves source state intact');
+  assert.deepEqual(JSON.parse(JSON.stringify(adapter.manifest())), sourceBefore, 'backup leaves source state intact');
   assert.throws(() => createVerifiedRecoveryCopy(sourcePath, copyPath), /destination already exists/);
 
   adapter.close();
