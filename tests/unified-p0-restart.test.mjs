@@ -185,6 +185,7 @@ test('authorized loopback import and administration, then recovery in another pr
     const fresh = await server.signIn('stub-president');
     await server.request(paths.session, 403, { body: { provider: 'steam', assertion: 'stub-removal-target' } });
     assert.ok(!(await roster(server, fresh)).some(item => item.nickname === 'Synthetic Removal Target'));
+    assert.equal((await presidentProfile(server, fresh)).statistics.kills, 18, 'the roster profile re-resolves authorized match statistics after restart');
     await assertPractice(server, fresh, event.id);
     const calendarReplay = await (await server.request(calendarPath, 200, { cookie: fresh, body: practice, headers: calendarHeaders })).json();
     assert.deepEqual(calendarReplay, { status: 'replayed', event });

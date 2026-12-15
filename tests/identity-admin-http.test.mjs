@@ -164,6 +164,29 @@ test('memberRemove readiness is a minimal server-side projection and fails close
     noStore(denied);
     assert.equal(denied.status, 403);
     assert.deepEqual(await denied.json(), { error: 'restricted' });
+    assert.equal(denied.headers.get('set-cookie'), null, 'operation denial does not clear a still-valid member session');
+    const memberSession = await fetch(`${fixture.baseUrl}${paths.session}`, { headers: { cookie: member.cookie } });
+    noStore(memberSession);
+    assert.equal(memberSession.status, 200);
+
+    const removal = await fetch(`${fixture.baseUrl}${paths.operations}`, {
+      method: 'POST', headers: { cookie: president.cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ operation: 'memberRemove' }),
+    });
+    noStore(removal);
+    assert.equal(removal.status, 200);
+    const noLongerApplicable = await fetch(`${fixture.baseUrl}${paths.memberRemoveReadiness}`, { headers: { cookie: president.cookie } });
+    noStore(noLongerApplicable);
+    assert.equal(noLongerApplicable.status, 403);
+    assert.equal(noLongerApplicable.headers.get('set-cookie'), null, 'a no-longer-applicable admin action does not invalidate another authorized read session');
+    const presidentSession = await fetch(`${fixture.baseUrl}${paths.session}`, { headers: { cookie: president.cookie } });
+    noStore(presidentSession);
+    assert.equal(presidentSession.status, 200);
+    const remainingRoster = await fetch(`${fixture.baseUrl}${paths.roster}`, { headers: { cookie: president.cookie } });
+    noStore(remainingRoster);
+    assert.equal(remainingRoster.status, 200);
+    assert.equal((await remainingRoster.json()).items.some(item => item.nickname === 'Synthetic Removal Target'), false);
+    assert.equal(fixture.composition.readAudit().length, 1);
 
     fixture.composition.revokePrincipal('president');
     const revoked = await fetch(`${fixture.baseUrl}${paths.memberRemoveReadiness}`, { headers: { cookie: president.cookie } });

@@ -166,8 +166,10 @@ export function createSyntheticIdentityAdminLocalHttpAdapter(composition, { enab
     if (!session) return json({ error: 'restricted' }, 403, clearCookie());
     let readiness;
     try { readiness = await composition.memberRemovalReadiness(session.principal.context); }
-    catch { return json({ error: 'restricted' }, 403, clearCookie()); }
-    if (!readiness?.applicable || !readiness?.procedureConfirmed) return json({ error: 'restricted' }, 403, clearCookie());
+    catch { return json({ error: 'restricted' }, 403); }
+    // Operation-specific denial does not revoke an otherwise valid principal session.
+    // Only currentSession's failed revalidation clears the cookie.
+    if (!readiness?.applicable || !readiness?.procedureConfirmed) return json({ error: 'restricted' }, 403);
     return json({ operation: 'memberRemove', applicable: true, procedureConfirmed: true });
   });
 
