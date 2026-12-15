@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runCollector } from '../modules/integrations/src/collector.ts';
-import { deliverDiscordEffect, readDiscordOnline } from '../modules/integrations/src/discord.ts';
+import { deliverDiscordEffect, readDiscordOnline, updateAssignedVoiceMessage } from '../modules/integrations/src/discord.ts';
 import { EventDispatcher, MemoryEventReceiptStore } from '../packages/kernel/src/events.ts';
 
 test('IF-09 filters current voice activity and never serves a disconnected snapshot', async () => {
@@ -22,6 +22,42 @@ test('IF-09 filters current voice activity and never serves a disconnected snaps
       return { status: 'current', channels: [{ channel: 'synthetic-open', active: 2 }] };
     },
   }, async () => audience), { status: 'unavailable' });
+});
+
+test('IF-09 edits one assigned compact message and blocks unavailable, unknown, and revoked updates', async () => {
+  let target = { messageId: 'synthetic-assigned-message', channelId: 'voice-a' };
+  let permitted = new Set(['voice-a']);
+  let snapshot = { status: 'current', channels: [{ channel: 'voice-a', active: 1 }, { channel: 'voice-private', active: 9 }] };
+  const edits = [];
+  const outcomes = ['updated', 'updated', 'retryable', 'updated', 'unknown'];
+  const voice = { current: async () => snapshot };
+  const message = {
+    assignedTarget: async () => target,
+    allowedChannels: async () => permitted,
+    editAssigned: async (id, value) => { edits.push([id, value]); return outcomes.shift(); },
+  };
+  assert.equal(await updateAssignedVoiceMessage(voice, message), 'updated');
+  assert.equal(await updateAssignedVoiceMessage(voice, message), 'updated');
+  assert.deepEqual(edits.map(([id]) => id), [target.messageId, target.messageId]);
+  assert.ok(edits.every(([, value]) => value.channels.every(row => row.channel === 'voice-a')));
+  assert.equal(await updateAssignedVoiceMessage(voice, message), 'retryable');
+  assert.equal(await updateAssignedVoiceMessage(voice, message), 'updated');
+  assert.equal(edits.length, 4);
+  assert.equal(await updateAssignedVoiceMessage(voice, message), 'unknown');
+  assert.equal(edits.length, 5);
+
+  permitted = new Set();
+  const beforeRevocation = edits.length;
+  assert.equal(await updateAssignedVoiceMessage(voice, message), 'blocked');
+  assert.equal(edits.length, beforeRevocation);
+  permitted = new Set(['voice-a']);
+  snapshot = { status: 'unavailable' };
+  assert.equal(await updateAssignedVoiceMessage(voice, message), 'stale');
+  assert.equal(edits.length, beforeRevocation);
+  target = null;
+  snapshot = { status: 'current', channels: [{ channel: 'voice-a', active: 1 }] };
+  assert.equal(await updateAssignedVoiceMessage(voice, message), 'blocked');
+  assert.equal(edits.length, beforeRevocation);
 });
 
 for (const flow of ['IF-03', 'IF-04', 'IF-05', 'IF-06']) {
