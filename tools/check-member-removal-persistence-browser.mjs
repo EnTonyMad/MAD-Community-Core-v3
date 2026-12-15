@@ -62,6 +62,12 @@ async function request(baseUrl, path, { body, cookie } = {}) {
   return { status: response.status, cookie: response.headers.get('set-cookie')?.split(';', 1)[0], body: await response.json() };
 }
 
+async function visibleMainRoster(page) {
+  await page.locator('.roster-connected .match-card').first().waitFor();
+  const counter = await page.locator('[aria-labelledby="roster-list-heading"] .panel-counter').innerText();
+  return { count: Number(counter), text: await page.locator('.roster-connected .match-list').innerText() };
+}
+
 function persistedAudit() {
   const store = openSyntheticIdentityState(filename);
   try {
@@ -81,21 +87,82 @@ try {
   const cookieName = firstCookie.slice(0, firstCookie.indexOf('='));
   const page = await context.newPage();
   const mutationRequests = [];
+  const mutationStatuses = [];
   page.on('request', request => {
     if (new URL(request.url()).pathname === paths.operations && request.method() === 'POST') mutationRequests.push(request.postDataJSON());
   });
+  page.on('response', response => {
+    if (new URL(response.url()).pathname === paths.operations && response.request().method() === 'POST') mutationStatuses.push(response.status());
+  });
   await context.addCookies([{ name: cookieName, value: firstCookie.slice(firstCookie.indexOf('=') + 1), url: demo.url, httpOnly: true, sameSite: 'Strict' }]);
   await page.goto(`${demo.url}/#roster`, { waitUntil: 'domcontentloaded' });
+  const rosterBefore = await visibleMainRoster(page);
+  assert.match(rosterBefore.text, /Synthetic Removal Target/, 'the authorized main roster reads the identity SQLite projection');
+  const directMainRoster = await request(demo.url, '/api/roster', { cookie: firstCookie });
+  assert.equal(directMainRoster.status, 200);
+  assert.equal(directMainRoster.body.items.length, rosterBefore.count);
+  assert.equal(directMainRoster.body.items.some(item => item.nickname === 'Synthetic Removal Target'), true);
+
+  // The same approved DTO profile route remains backed by the identity roster application.
+  await page.locator('[data-roster-profile-trigger="0"]').click();
+  await page.locator('#roster-profile-heading').waitFor();
+  await page.getByRole('button', { name: 'Вернуться к ростеру' }).click();
+  await visibleMainRoster(page);
+
+  let rejectNextMutation = true;
+  await page.route('**/__synthetic/identity/operations', async route => {
+    if (rejectNextMutation && route.request().method() === 'POST' && new URL(route.request().url()).pathname === paths.operations) {
+      rejectNextMutation = false;
+      await route.fulfill({ status: 403, contentType: 'application/json', headers: { 'cache-control': 'private, no-store' }, body: '{"error":"restricted"}' });
+      return;
+    }
+    await route.continue();
+  });
   const panel = page.getByTestId('member-removal-admin');
   await panel.waitFor();
-  assert.equal(await panel.getByText('Synthetic Removal Target').count(), 1);
   await panel.getByRole('button', { name: 'Удалить синтетическую цель' }).click();
   await panel.getByRole('button', { name: 'Подтвердить' }).click();
-  await panel.getByRole('status').filter({ hasText: 'Синтетический ростер обновлён' }).waitFor();
-  assert.deepEqual(mutationRequests, [{ operation: 'memberRemove' }]);
+  await panel.waitFor({ state: 'detached' });
+  const rosterAfterRefusal = await visibleMainRoster(page);
+  assert.equal(rosterAfterRefusal.count, rosterBefore.count, 'a refused action leaves the main roster count unchanged');
+  assert.match(rosterAfterRefusal.text, /Synthetic Removal Target/, 'a refused action leaves the target in the main roster');
+  assert.equal(persistedAudit().length, 0, 'a refused action creates no persistent audit event');
+
+  // Restore the authorized action, then make the first post-commit primary-roster read fail once.
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  const rosterAfterReload = await visibleMainRoster(page);
+  assert.equal(rosterAfterReload.count, rosterBefore.count);
+  let failNextMainRosterRefresh = false;
+  await page.route('**/api/roster', async route => {
+    if (failNextMainRosterRefresh && new URL(route.request().url()).pathname === '/api/roster') {
+      failNextMainRosterRefresh = false;
+      await route.fulfill({ status: 503, contentType: 'application/json', headers: { 'cache-control': 'private, no-store' }, body: '{"error":"temporary_unavailable"}' });
+      return;
+    }
+    await route.continue();
+  });
+  const beforeSuccessTimeOrigin = await page.evaluate(() => performance.timeOrigin);
+  const successPanel = page.getByTestId('member-removal-admin');
+  await successPanel.waitFor();
+  await successPanel.getByRole('button', { name: 'Удалить синтетическую цель' }).click();
+  failNextMainRosterRefresh = true;
+  await successPanel.getByRole('button', { name: 'Подтвердить' }).click();
+  await successPanel.getByRole('alert').filter({ hasText: 'основной ростер не удалось обновить' }).waitFor();
+  assert.equal(await successPanel.getByRole('status').filter({ hasText: 'Синтетический ростер обновлён' }).count(), 0, 'failed primary refresh is not shown as synchronized success');
+  const retryRosterSync = successPanel.getByRole('button', { name: 'Повторить обновление ростера' });
+  await retryRosterSync.click();
+  await successPanel.getByRole('status').filter({ hasText: 'Синтетический ростер обновлён' }).waitFor();
+  const rosterAfterSuccess = await visibleMainRoster(page);
+  assert.equal(rosterAfterSuccess.count, rosterBefore.count - 1, 'main roster counter changes from N to N-1 after the successful read');
+  assert.doesNotMatch(rosterAfterSuccess.text, /Synthetic Removal Target/);
+  assert.equal(await page.evaluate(() => performance.timeOrigin), beforeSuccessTimeOrigin, 'main roster refreshed without a document reload');
+  assert.deepEqual(mutationRequests, [{ operation: 'memberRemove' }, { operation: 'memberRemove' }]);
+  assert.deepEqual(mutationStatuses, [403, 200]);
   const beforeRestart = await request(demo.url, paths.roster, { cookie: firstCookie });
   assert.equal(beforeRestart.status, 200);
   assert.equal(beforeRestart.body.items.some(item => item.nickname === 'Synthetic Removal Target'), false);
+  const mainRosterBeforeRestart = await request(demo.url, '/api/roster', { cookie: firstCookie });
+  assert.equal(mainRosterBeforeRestart.body.items.length, rosterBefore.count - 1);
   await context.close();
 
   // Stop the exact CLI process and relaunch the same command with the same file.
@@ -111,27 +178,32 @@ try {
   const restartedRoster = await request(demo.url, paths.roster, { cookie: reauthenticated.cookie });
   assert.equal(restartedRoster.status, 200);
   assert.equal(restartedRoster.body.items.some(item => item.nickname === 'Synthetic Removal Target'), false, 'SQLite state survives process death');
+  const mainRosterAfterRestart = await request(demo.url, '/api/roster', { cookie: reauthenticated.cookie });
+  assert.equal(mainRosterAfterRestart.status, 200);
+  assert.equal(mainRosterAfterRestart.body.items.length, rosterBefore.count - 1);
+  assert.equal(mainRosterAfterRestart.body.items.some(item => item.nickname === 'Synthetic Removal Target'), false);
 
   const restartedContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   await restartedContext.addCookies([{ name: cookieName, value: reauthenticated.cookie.slice(reauthenticated.cookie.indexOf('=') + 1), url: demo.url, httpOnly: true, sameSite: 'Strict' }]);
   const restartedPage = await restartedContext.newPage();
   await restartedPage.goto(`${demo.url}/#roster`, { waitUntil: 'domcontentloaded' });
-  const restartedPanel = restartedPage.getByTestId('member-removal-admin');
-  await restartedPanel.waitFor();
-  await restartedPanel.getByRole('status').filter({ hasText: 'Синтетической цели нет' }).waitFor();
-  assert.equal(await restartedPanel.getByRole('button', { name: 'Удалить синтетическую цель' }).count(), 0, 'UI shows persisted absence and offers no repeat action');
+  const rosterAfterRestartInUi = await visibleMainRoster(restartedPage);
+  assert.equal(rosterAfterRestartInUi.count, rosterBefore.count - 1);
+  assert.doesNotMatch(rosterAfterRestartInUi.text, /Synthetic Removal Target/);
+  assert.equal(await restartedPage.getByTestId('member-removal-admin').count(), 0, 'UI hides action after persisted target removal');
 
   const duplicate = await request(demo.url, paths.operations, { cookie: reauthenticated.cookie, body: { operation: 'memberRemove' } });
   assert.equal(duplicate.status, 200, 'the server accepts an idempotent retry');
   const auditAfterRestart = persistedAudit();
   assert.deepEqual(auditAfterRestart, auditBeforeRestart, 'the same single audit event survives restart and retry');
   assert.equal((await request(demo.url, paths.roster, { cookie: reauthenticated.cookie })).body.items.some(item => item.nickname === 'Synthetic Removal Target'), false);
-  assert.deepEqual(mutationRequests, [{ operation: 'memberRemove' }], 'browser submitted only the fixed operation once');
+  assert.deepEqual(mutationRequests, [{ operation: 'memberRemove' }, { operation: 'memberRemove' }], 'the UI submits the fixed operation once for refusal and once for the confirmed action');
   console.log(JSON.stringify({
     result: 'PASS', browser: 'Chromium', runtime: 'tools/demo-connected-matches.mjs --synthetic-identity-admin --identity-sqlite <same-file>',
     loopback: '127.0.0.1', processRestart: true, sameDatabaseFile: true,
-    checks: ['explicit synthetic sign-in; no automatic session', 'UI confirmation removed synthetic target', 'same CLI restarted with same SQLite file', 'old session rejected after restart', 'reauthenticated UI shows target absent and action hidden', 'one audit event persisted unchanged after restart and idempotent retry'],
-    uiMutationRequests: mutationRequests.length, auditEventsAfterRestart: auditAfterRestart.length,
+    checks: ['explicit synthetic sign-in; no automatic session', 'main roster target and N counter read from identity state', 'roster profile still reads through the same authorized projection', 'refused UI action leaves main roster and audit unchanged', 'confirmed UI action removes target; primary roster refresh retry reaches N-1 without document reload', 'sync failure is not shown as successful refresh', 'same CLI restarted with same SQLite file', 'old session rejected after restart', 'reauthenticated main roster and UI remain at N-1 with target absent', 'one audit event persisted unchanged after restart and idempotent retry'],
+    uiMutationRequests: mutationRequests.length, operationStatuses: mutationStatuses, mainRosterBefore: rosterBefore.count,
+    mainRosterAfter: rosterAfterSuccess.count, mainRosterAfterRestart: rosterAfterRestartInUi.count, auditEventsAfterRestart: auditAfterRestart.length,
   }, null, 2));
   await restartedContext.close();
 } finally {

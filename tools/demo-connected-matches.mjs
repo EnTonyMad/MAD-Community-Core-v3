@@ -43,16 +43,38 @@ async function createPersistentIdentityAdminDemoFixture(filename) {
     identity = await createIdentityAdminHttpFixture({ optIn: true, host: '127.0.0.1', stateStore });
     matches = createSyntheticMatchesHttpHarness({ scenario: 'archive' });
     const privatePaths = new Set(Object.values(SYNTHETIC_IDENTITY_HTTP_PATHS));
+    async function forwardIdentity(request, pathname) {
+      const url = new URL(request.url);
+      const body = ['GET', 'HEAD'].includes(request.method) ? undefined : await request.arrayBuffer();
+      return fetch(new URL(`${pathname}${url.search}`, identity.baseUrl), {
+        method: request.method,
+        headers: request.headers,
+        ...(body ? { body } : {}),
+      });
+    }
     const fixture = {
       async fetch(request) {
         const url = new URL(request.url);
         if (privatePaths.has(url.pathname)) {
-          const body = ['GET', 'HEAD'].includes(request.method) ? undefined : await request.arrayBuffer();
-          return fetch(new URL(`${url.pathname}${url.search}`, identity.baseUrl), {
-            method: request.method,
-            headers: request.headers,
-            ...(body ? { body } : {}),
-          });
+          return forwardIdentity(request, url.pathname);
+        }
+        if (request.method === 'GET' && url.pathname === '/api/roster') {
+          const response = await forwardIdentity(request, SYNTHETIC_IDENTITY_HTTP_PATHS.roster);
+          if (!response.ok) return response;
+          const body = await response.json();
+          if (body?.status !== 'ok' || typeof body.projectionContext !== 'string' || !Array.isArray(body.items)) {
+            return new Response('{"error":"invalid_roster_projection"}', { status: 502, headers: { 'cache-control': 'private, no-store', 'content-type': 'application/json; charset=utf-8' } });
+          }
+          const headers = new Headers(response.headers);
+          headers.delete('content-length');
+          headers.set('content-type', 'application/json; charset=utf-8');
+          return new Response(JSON.stringify({ projectionContext: body.projectionContext, items: body.items }), { status: 200, headers });
+        }
+        const profilePrefix = '/api/roster/profiles/';
+        if (request.method === 'GET' && url.pathname.startsWith(profilePrefix)) {
+          const profileRef = url.pathname.slice(profilePrefix.length);
+          if (!profileRef || profileRef.includes('/')) return new Response('{"error":"not_found"}', { status: 404, headers: { 'cache-control': 'private, no-store', 'content-type': 'application/json; charset=utf-8' } });
+          return forwardIdentity(request, `${SYNTHETIC_IDENTITY_HTTP_PATHS.rosterProfiles}/${profileRef}`);
         }
         return matches.fetch(request);
       },
