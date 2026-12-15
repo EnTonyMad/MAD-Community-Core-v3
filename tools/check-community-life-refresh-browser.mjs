@@ -137,6 +137,34 @@ try {
   assert.ok(initialReadyIndex >= 0, 'initial loading must reach a confirmed ready state');
   const initialShiftCount = initialMetrics.shifts.length;
   const beforeHeight = await normal.page.locator('.community-life__widget').nth(1).evaluate(element => element.getBoundingClientRect().height);
+
+  for (const [index, expected, archiveExpected] of [[2, 'Refresh Community Life', 'Refresh'], [1, 'Оновити стрічку MAD', 'Оновити'], [0, 'Обновить ленту MAD', 'Обновить']]) {
+    await normal.page.locator('.locale-button').nth(index).click();
+    await normal.page.getByRole('button', { name: expected, exact: true }).waitFor();
+    await normal.page.locator('.archive-summary .panel-head').getByRole('button', { name: archiveExpected, exact: true }).waitFor();
+  }
+  const sharedControlStyle = await normal.page.evaluate(() => {
+    const nodes = [document.querySelector('.archive-summary .panel-head .button.quiet'), document.querySelector('.home-page button.button.quiet')].filter(Boolean);
+    return nodes.slice(0, 2).map(node => {
+      const style = getComputedStyle(node);
+      return { className: node.className, height: style.height, radius: style.borderRadius, font: style.font, padding: style.padding, shadow: style.boxShadow, background: style.backgroundImage };
+    });
+  });
+  assert.equal(sharedControlStyle.length, 2);
+  assert.deepEqual(sharedControlStyle[0], sharedControlStyle[1], 'manual refresh controls reuse the same quiet Button tokens');
+  const visibility = async state => normal.page.evaluate(next => {
+    if (!Object.prototype.hasOwnProperty.call(document, '__testVisibility')) {
+      Object.defineProperty(document, '__testVisibility', { value: 'visible', writable: true, configurable: true });
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => document.__testVisibility });
+    }
+    document.__testVisibility = next;
+    document.dispatchEvent(new Event('visibilitychange'));
+    if (next === 'visible') window.dispatchEvent(new Event('focus'));
+  }, state);
+  await visibility('hidden');
+  await normal.page.waitForTimeout(100);
+  assert.equal(normal.requests, 1, 'hidden visibility does not issue an additional read');
+  await visibility('visible');
   await normal.waitStarted(2);
   await waitForReady(normal.page);
   await noLoading(normal.page);
@@ -147,10 +175,14 @@ try {
   const normalMetrics = await getMetrics(normal.page);
   assert.equal(normalMetrics.shifts.length, initialShiftCount, 'a ready-state background poll must add no layout shifts');
   assert.ok(normalMetrics.states.slice(initialReadyIndex + 1).every(state => state.widgets.every(widget => !widget.loading)), 'background refresh must not regress ready widgets to loading');
-  const normalPollIntervalMs = normal.started[1] - normal.started[0];
-  assert.ok(normalPollIntervalMs >= 4500 && normalPollIntervalMs < 8000, `expected the configured five-second poll, got ${normalPollIntervalMs}ms`);
+  await normal.page.waitForTimeout(5500);
+  assert.equal(normal.requests, 2, 'active Home does not poll after the single visibility-return refresh');
+  await normal.page.locator('.locale-button').nth(0).click();
+  await normal.page.getByRole('button', { name: 'Обновить ленту MAD', exact: true }).click();
+  await normal.waitStarted(3);
+  await waitForReady(normal.page);
   await normal.page.screenshot({ path: path.join(artifactDir, 'home-1440x900.png') });
-  report.scenarios.normal = { requests: normal.requests, maxConcurrentRequests: normal.maxActive, initialWidgetStillConnected: true, heightBefore: beforeHeight, heightAfter: afterHeight, pollIntervalMs: normalPollIntervalMs, layoutShiftsBeforeRefresh: initialShiftCount, layoutShiftsAfterRefresh: normalMetrics.shifts.length, metrics: normalMetrics };
+  report.scenarios.normal = { requests: normal.requests, maxConcurrentRequests: normal.maxActive, initialWidgetStillConnected: true, heightBefore: beforeHeight, heightAfter: afterHeight, automaticActiveTabPollsAfterResume: 0, manualRefreshPassed: true, localizedRefreshLabels: ['ru', 'uk', 'en'], sharedControlStyle, layoutShiftsBeforeRefresh: initialShiftCount, layoutShiftsAfterRefresh: normalMetrics.shifts.length, metrics: normalMetrics };
 
   let resolveSlowStarted;
   const slowSignal = new Promise(resolve => { resolveSlowStarted = resolve; });
@@ -161,6 +193,7 @@ try {
     await route.fulfill({ response: await route.fetch() });
     return true;
   } });
+  await slow.page.getByRole('button', { name: 'Обновить ленту MAD', exact: true }).click();
   await slowSignal;
   await slow.page.waitForTimeout(500);
   assert.equal(await slow.page.getByText('Синтетическое событие MAD', { exact: true }).count(), 1, 'last allowed content stays visible while refresh is slow');
@@ -181,10 +214,12 @@ try {
     if (number === 2) { await route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"temporary_unavailable"}' }); return true; }
     return false;
   } });
+  await error.page.getByRole('button', { name: 'Обновить ленту MAD', exact: true }).click();
   await error.waitStarted(2);
   await error.waitFinished(2);
   assert.equal(await error.page.getByText('Синтетическое событие MAD', { exact: true }).count(), 1, 'temporary HTTP 503 preserves last allowed content');
   await noLoading(error.page);
+  await error.page.getByRole('button', { name: 'Обновить ленту MAD', exact: true }).click();
   await error.waitStarted(3);
   await waitForReady(error.page);
   assert.equal(error.maxActive, 1, 'error retry must not overlap the prior request');
@@ -195,6 +230,7 @@ try {
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(restrictedBody) });
     return true;
   } });
+  await revoke.page.getByRole('button', { name: 'Обновить ленту MAD', exact: true }).click();
   await revoke.waitStarted(2);
   await revoke.page.getByText('Доступ ограничен.', { exact: true }).first().waitFor({ timeout: 8000 });
   assert.equal(await revoke.page.getByText('Синтетическое событие MAD', { exact: true }).count(), 0, 'revoked projection is removed immediately');
@@ -207,6 +243,7 @@ try {
     await route.fulfill({ status: 403, contentType: 'application/json', body: '{"error":"restricted"}' });
     return true;
   } });
+  await revoke403.page.getByRole('button', { name: 'Обновить ленту MAD', exact: true }).click();
   await revoke403.waitStarted(2);
   await revoke403.page.getByText('Доступ ограничен.', { exact: true }).first().waitFor({ timeout: 8000 });
   assert.equal(await revoke403.page.getByText('Синтетическое событие MAD', { exact: true }).count(), 0, 'HTTP 403 clears the last allowed projection');

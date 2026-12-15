@@ -100,16 +100,19 @@ function isCommunityLifeFeed(value: unknown): value is CommunityLifeHomeResponse
 }
 function useCommunityLifeFeed() {
   const [feed, setFeed] = useState<CommunityLifeHomeFeed>(loadingCommunityLifeFeed);
+  const [refreshing, setRefreshing] = useState(true);
   const [attempt, setAttempt] = useState(0);
   const lastResolvedFeed = useRef<CommunityLifeHomeFeed | null>(null);
+  const refreshingRef = useRef(true);
   useEffect(() => {
     let disposed = false;
     let sequence = 0;
-    let timer: number | undefined;
     let wasHidden = document.visibilityState !== "visible";
     let controller: AbortController | null = null;
     const load = async () => {
       if (disposed || document.visibilityState !== "visible") return;
+      refreshingRef.current = true;
+      setRefreshing(true);
       controller?.abort();
       const request = new AbortController();
       controller = request;
@@ -164,14 +167,12 @@ function useCommunityLifeFeed() {
           setFeed(failed);
         }
       } finally {
-        if (!disposed && current === sequence && document.visibilityState === "visible") timer = window.setTimeout(() => { void load(); }, 5000);
+        if (!disposed && current === sequence) { refreshingRef.current = false; setRefreshing(false); }
       }
     };
     const onVisibilityChange = () => {
       if (document.visibilityState === "hidden") {
         wasHidden = true;
-        if (timer !== undefined) window.clearTimeout(timer);
-        timer = undefined;
         sequence++;
         controller?.abort();
         return;
@@ -187,27 +188,28 @@ function useCommunityLifeFeed() {
     return () => {
       disposed = true;
       sequence++;
-      if (timer !== undefined) window.clearTimeout(timer);
       controller?.abort();
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("focus", onFocus);
     };
   }, [attempt]);
-  return { feed, retry: () => setAttempt(value => value + 1) };
+  return { feed, refreshing, retry: () => { if (!refreshingRef.current) setAttempt(value => value + 1); } };
 }
-function CommunityLifeRetry({ feed, locale, onRetry }: { feed: CommunityLifeHomeFeed; locale: Locale; onRetry: () => void }) {
-  const needsRetry = Object.values(feed).some(area => area.status === "error");
-  if (!needsRetry) return null;
-  return <button className="button quiet" type="button" onClick={onRetry}>{locale === "en" ? "Retry Community Life" : locale === "uk" ? "Повторити завантаження" : "Повторить загрузку"}</button>;
+function CommunityLifeRetry({ feed, locale, onRetry, refreshing }: { feed: CommunityLifeHomeFeed; locale: Locale; onRetry: () => void; refreshing: boolean }) {
+  const needsRetry = Object.values(feed).some(area => area.status === "error" || area.status === "restricted");
+  const label = needsRetry
+    ? locale === "en" ? "Retry Community Life" : locale === "uk" ? "Повторити завантаження" : "Повторить загрузку"
+    : locale === "en" ? "Refresh Community Life" : locale === "uk" ? "Оновити стрічку MAD" : "Обновить ленту MAD";
+  return <button className="button quiet" type="button" disabled={refreshing} onClick={onRetry}>{label}</button>;
 }
 function HomeConnectedView({ locale, onOpenMatch }: { locale: Locale; onOpenMatch: (cardRef: string) => void }) {
-  const { feed, retry } = useCommunityLifeFeed();
+  const { feed, retry, refreshing } = useCommunityLifeFeed();
   return <HomeView locale={locale} feed={feed}
-    retry={<CommunityLifeRetry feed={feed} locale={locale} onRetry={retry} />} onOpenMatch={onOpenMatch} />;
+    retry={<CommunityLifeRetry feed={feed} locale={locale} onRetry={retry} refreshing={refreshing} />} onOpenMatch={onOpenMatch} />;
 }
 function CommunityLifeFeedView({ locale, area }: { locale: Locale; area: "chronicle" | "calendar" | "assembly" }) {
-  const { feed, retry } = useCommunityLifeFeed();
-  return <><CommunityLifeHomeWidgets locale={locale} feed={feed} area={area} /><CommunityLifeRetry feed={feed} locale={locale} onRetry={retry} /></>;
+  const { feed, retry, refreshing } = useCommunityLifeFeed();
+  return <><CommunityLifeHomeWidgets locale={locale} feed={feed} area={area} /><CommunityLifeRetry feed={feed} locale={locale} onRetry={retry} refreshing={refreshing} /></>;
 }
 
 function App() {

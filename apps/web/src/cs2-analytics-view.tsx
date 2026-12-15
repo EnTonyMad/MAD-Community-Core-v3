@@ -197,7 +197,6 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
 
   useEffect(() => {
     if (listState !== 'ready') return;
-    let timer: number | undefined;
     let wasHidden = document.visibilityState !== 'visible';
     let resumeSelectedComparison = false;
     const revalidate = () => {
@@ -205,20 +204,16 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
       if (compareState === 'ready') void readStatistics(true);
       else if (compareState !== 'loading') void loadRoster(true);
     };
-    const schedule = () => { if (!wasHidden && document.visibilityState === 'visible') timer = window.setTimeout(() => { revalidate(); schedule(); }, 5000); };
     const resume = () => {
       if (resumeSelectedComparison && firstRef) {
         resumeSelectedComparison = false;
         void readStatistics(true);
       } else revalidate();
-      schedule();
     };
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
         wasHidden = true;
         resumeSelectedComparison = compareState === 'loading';
-        if (timer !== undefined) window.clearTimeout(timer);
-        timer = undefined;
         rosterAbort.current?.abort(); rosterAbort.current = null; rosterSequence.current += 1;
         compareAbort.current?.abort(); compareAbort.current = null; compareSequence.current += 1;
         return;
@@ -226,11 +221,9 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
       if (wasHidden) { wasHidden = false; resume(); }
     };
     const onFocus = () => { if (document.visibilityState === 'visible' && wasHidden) { wasHidden = false; resume(); } };
-    schedule();
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
-      if (timer !== undefined) window.clearTimeout(timer);
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
