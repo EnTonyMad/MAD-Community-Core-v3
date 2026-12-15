@@ -8,10 +8,9 @@ const REQUIRED_EVIDENCE = Object.freeze({
   siteAdminAppoint: 'site-admin-recipient-confirmed',
 });
 export function identityAdminCommandDigest(input) {
-  return JSON.stringify([
-    input.operation, input.targetRef, input.expectedCommunityRevision, input.expectedAccessRevision,
-    input.expectedTargetRevision, input.decisionEvidenceRef ?? null, input.confirmationRef,
-  ]);
+  // The synthetic HTTP command has no caller-editable payload beyond this action and target.
+  // Reissued step-up proofs and fresh read revisions must not turn a retry into a new action.
+  return JSON.stringify([input.operation, input.targetRef]);
 }
 const INTERNAL_ROLES = new Set(['MAD DAD', 'President', 'Vice-President', 'Main Warden', 'Warden', 'Game Warden', 'Ancient', 'Legend', 'Member']);
 
@@ -24,7 +23,7 @@ function record(personId, nickname, role, membershipStatus, extra = {}) {
 }
 
 /** Synthetic owner for the Access → Community roster → Audit contract slice. */
-export function createSyntheticIdentityAdminOwner({ onEvidenceVerification = async () => {} } = {}) {
+export function createSyntheticIdentityAdminOwner({ onEvidenceVerification = async () => {}, stateStore } = {}) {
   const principals = new Map([
     ['president', { principalId: 'principal:synthetic-president', sessionId: 'session:synthetic-president', personId: 'person:synthetic-president', organizationalRole: 'President', identityStatus: 'confirmed', membershipStatus: 'active' }],
     ['mad-dad', { principalId: 'principal:synthetic-mad-dad', sessionId: 'session:synthetic-mad-dad', personId: 'person:synthetic-mad-dad', organizationalRole: 'MAD DAD', identityStatus: 'confirmed', membershipStatus: 'active' }],
@@ -64,6 +63,35 @@ export function createSyntheticIdentityAdminOwner({ onEvidenceVerification = asy
   let auditEvents = [];
   let commandReceipts = new Map();
 
+  // The test store publishes the entire owner commit under a single generation.
+  const restored = stateStore?.loadOrInitialize({
+    people: [...people], communityRevision, accessRevision, auditEvents, commandReceipts: [],
+  });
+  let generation = restored?.generation;
+  if (restored) {
+    const state = restored.state;
+    people = new Map(state.people);
+    ({ communityRevision, accessRevision, auditEvents } = state);
+    commandReceipts = new Map(state.commandReceipts);
+  }
+
+  function publish(nextPeople, nextCommunityRevision, nextAccessRevision, nextAuditEvents, nextReceipts) {
+    if (stateStore) {
+      const nextGeneration = stateStore.commit(generation, {
+        people: [...nextPeople], communityRevision: nextCommunityRevision,
+        accessRevision: nextAccessRevision, auditEvents: nextAuditEvents, commandReceipts: [...nextReceipts],
+      });
+      if (nextGeneration === null) return false;
+      generation = nextGeneration;
+    }
+    people = nextPeople;
+    communityRevision = nextCommunityRevision;
+    accessRevision = nextAccessRevision;
+    auditEvents = nextAuditEvents;
+    commandReceipts = nextReceipts;
+    return true;
+  }
+
   const currentRevisions = () => Object.freeze({ communityRevision: `community-r${communityRevision}`, accessRevision: `access-r${accessRevision}` });
   const contextPrincipal = (context) => {
     if (!context || typeof context.principalId !== 'string' || typeof context.sessionId !== 'string') return null;
@@ -73,6 +101,7 @@ export function createSyntheticIdentityAdminOwner({ onEvidenceVerification = asy
     return null;
   };
   const activeActor = (context) => {
+    if (stateStore && !stateStore.isCurrent(generation)) return null;
     const principal = contextPrincipal(context);
     const person = principal ? people.get(principal.personId) : null;
     if (!principal || !person || person.identityStatus !== 'confirmed' || person.membershipStatus !== 'active') return null;
@@ -135,6 +164,31 @@ export function createSyntheticIdentityAdminOwner({ onEvidenceVerification = asy
     const ref = `synthetic-decision-evidence-${++tokenSequence}`;
     decisionEvidence.set(ref, { key, kind, used: false });
     return ref;
+  }
+
+  async function memberRemovalReadiness(context) {
+    if (!activeActor(context)) return null;
+    const authorization = await access.authorizeAdminCommand(context, 'memberRemove');
+    const actor = activeActor(context);
+    if (!authorization.allowed || !actor || authorization.accessRevision !== currentRevisions().accessRevision) return null;
+    const targetRef = 'target:remove';
+    const targetId = targetIds.get(targetRef);
+    const target = targetId ? people.get(targetId) : null;
+    const applicable = Boolean(target
+      && target.identityStatus === 'confirmed'
+      && target.role.status === 'confirmed'
+      && target.role.value === 'Member'
+      && target.membershipStatus === 'active'
+      && target.personId !== actor.personId);
+    if (!applicable) return null;
+    const revisions = currentRevisions();
+    const key = evidenceTuple({ actorRef: actor.personId, operation: 'memberRemove', targetRef: target.personId, ...revisions });
+    const procedureConfirmed = [...decisionEvidence].some(([ref, evidence]) => (
+      !consumedEvidence.has(ref)
+      && evidence.kind === REQUIRED_EVIDENCE.memberRemove
+      && evidence.key === key
+    ));
+    return procedureConfirmed ? Object.freeze({ applicable: true, procedureConfirmed: true }) : null;
   }
 
   function issueStepUp(principalKey, operation, targetRef) {
@@ -252,13 +306,14 @@ export function createSyntheticIdentityAdminOwner({ onEvidenceVerification = asy
     const nextAuditEvents = [...auditEvents, auditEvent];
     const nextCommandReceipts = new Map(commandReceipts);
     nextCommandReceipts.set(input.commandId, { actorRef: actor.personId, digest: input.digest, result });
-    // This synchronous, non-yielding owner commit groups Community, Access, audit and command receipt.
-    people = nextPeople;
-    communityRevision = nextCommunityRevision;
-    accessRevision = nextAccessRevision;
+    try {
+      if (!publish(nextPeople, nextCommunityRevision, nextAccessRevision, nextAuditEvents, nextCommandReceipts)) {
+        return { status: 'conflict', code: 'REVISION_CHANGED' };
+      }
+    } catch {
+      return { status: 'denied', code: 'DENY_OWNER_UNAVAILABLE' };
+    }
     consumedEvidence = nextConsumedEvidence;
-    auditEvents = nextAuditEvents;
-    commandReceipts = nextCommandReceipts;
     return { status: 'committed', result, replay: false };
   }
 
@@ -269,10 +324,9 @@ export function createSyntheticIdentityAdminOwner({ onEvidenceVerification = asy
     const nextPerson = { ...person, membershipStatus: 'former', revision: `person-r${Number(person.revision.slice('person-r'.length)) + 1}` };
     const nextPeople = new Map(people);
     nextPeople.set(person.personId, nextPerson);
-    people = nextPeople;
-    communityRevision++;
-    accessRevision++;
-    return true;
+    // Test-only fault injection is kept out of persisted administrative state.
+    if (stateStore) throw new Error('use an audited command with the persistent fixture');
+    return publish(nextPeople, communityRevision + 1, accessRevision + 1, auditEvents, commandReceipts);
   }
 
   function readAudit() { return Object.freeze(auditEvents.map((event) => freezeRecord(event))); }
@@ -298,6 +352,7 @@ export function createSyntheticIdentityAdminOwner({ onEvidenceVerification = asy
     readAudit,
     revokePrincipal,
     issueEvidence,
+    memberRemovalReadiness,
     issueStepUp,
     internalPerson(targetRef) { return readPerson(targetRef); },
   });

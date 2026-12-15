@@ -3,13 +3,16 @@ import { createIdentityAdminService } from './service.mjs';
 import { createSyntheticIdentityAdminOwner } from './owner.mjs';
 
 /** Explicitly test-only server composition. It has no HTTP, login, or client role input. */
-export function createSyntheticIdentityAdmin({ onEvidenceVerification } = {}) {
-  const owner = createSyntheticIdentityAdminOwner({ onEvidenceVerification });
+export function createSyntheticIdentityAdmin({ onEvidenceVerification, stateStore } = {}) {
+  const owner = createSyntheticIdentityAdminOwner({ onEvidenceVerification, stateStore });
   const commands = createIdentityAdminService({ access: owner.access, owner });
   const rosterReads = new RosterReadApplication(owner.access, owner.directory, {
     async profile() { return { status: 'not-found' }; },
   });
-  let commandSequence = 0;
+
+  // This fixed, server-owned synthetic fixture represents current procedure evidence.
+  // It is bound to the actor, operation, target, and revisions by the owner.
+  owner.issueEvidence('president', 'memberRemove', 'target:remove');
 
   return Object.freeze({
     rosterReads,
@@ -18,13 +21,13 @@ export function createSyntheticIdentityAdmin({ onEvidenceVerification } = {}) {
       if (!context) throw new Error('unknown synthetic server principal');
       return Object.freeze({ execute: (command) => commands.execute(context, command), context });
     },
-    async prepare(principalKey, operation, targetRef) {
+    async prepare(principalKey, operation, targetRef, commandId) {
       const context = owner.principalContext(principalKey);
       if (!context) throw new Error('unknown synthetic server principal');
       const target = await owner.resolveTarget(targetRef);
       if (!target) throw new Error('unknown synthetic target');
       const revisions = await owner.revisions();
-      const commandId = `synthetic-command-${++commandSequence}`;
+      const identity = commandId ?? `synthetic-command-${crypto.randomUUID()}`;
       const decisionEvidenceRef = ['memberAdmit', 'memberRemove', 'siteAdminAppoint'].includes(operation)
         ? owner.issueEvidence(principalKey, operation, targetRef)
         : undefined;
@@ -32,7 +35,7 @@ export function createSyntheticIdentityAdmin({ onEvidenceVerification } = {}) {
       return Object.freeze({
         context,
         command: Object.freeze({
-          operation, commandId, targetRef,
+          operation, commandId: identity, targetRef,
           expectedCommunityRevision: revisions.communityRevision,
           expectedAccessRevision: revisions.accessRevision,
           expectedTargetRevision: target.revision,
@@ -43,6 +46,7 @@ export function createSyntheticIdentityAdmin({ onEvidenceVerification } = {}) {
     },
     readAudit: owner.readAudit,
     readTarget: owner.internalPerson,
+    memberRemovalReadiness: owner.memberRemovalReadiness,
     revisions: owner.revisions,
     revokePrincipal: owner.revokePrincipal,
   });
