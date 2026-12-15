@@ -119,6 +119,47 @@ test('synthetic persistent import survives rollback, process restart and receipt
   adapter.close();
 });
 
+test('portable restore retains a suppressed contribution and rejects a source conflict without canonical changes', async t => {
+  const { directory, database } = scratch(t);
+  const { adapter, scenario } = openScenario(database);
+  const first = await scenario.ingest(unifiedInput());
+  await deliver(adapter);
+  assert.equal(adapter.allContributions('match-stable-opaque-unified').length, 10);
+  await adapter.suppressContribution({ personId: 'person-a', matchId: 'match-stable-opaque-unified', reason: 'synthetic-dp06-request' });
+  assert.equal(adapter.allContributions('match-stable-opaque-unified').some(row => row.personId === 'person-a'), false);
+
+  const beforeConflict = await adapter.snapshot();
+  const conflict = await scenario.ingest(unifiedInput({
+    digest: 'sha256:conflicting-synthetic-bytes',
+    version: 'upstream-r1',
+  }));
+  assert.equal(conflict.status, 'receipt-conflict');
+  assert.deepEqual(await adapter.snapshot(), beforeConflict, 'conflict records no receipt and changes no canonical row');
+
+  const backupPath = join(directory, 'restore.sqlite');
+  const backup = adapter.backupTo(backupPath);
+  assert.equal(SqlitePersistenceTestAdapter.verifyBackup(backupPath, backup).status, 'verified');
+  adapter.close();
+
+  const restored = new SqlitePersistenceTestAdapter(backupPath);
+  const restoredScenario = new UnifiedImportScenario({
+    allocateId: randomUUID,
+    importTransactions: restored,
+    statisticsTransactions: restored,
+    autoProjectStatistics: false,
+  });
+  assert.deepEqual(restored.suppressionState().map(row => ({ ...row })), [{
+    personId: 'person-a', matchId: 'match-stable-opaque-unified', reason: 'synthetic-dp06-request',
+  }]);
+  const replay = await restoredScenario.ingest(unifiedInput());
+  assert.equal(replay.status, 'replay');
+  assert.deepEqual(await deliver(restored), [], 'delivered outbox task is not replayed after restore');
+  assert.equal(restored.allContributions('match-stable-opaque-unified').length, 9);
+  assert.equal(restored.allContributions('match-stable-opaque-unified').some(row => row.personId === 'person-a'), false);
+  assert.equal((await restored.snapshot()).canonical.get('match-stable-opaque-unified').revision, first.canonicalRevision);
+  restored.close();
+});
+
 test('durable correction outbox retries idempotently and rejects stale revision writes', async t => {
   const { database } = scratch(t);
   let { adapter, scenario } = openScenario(database);
