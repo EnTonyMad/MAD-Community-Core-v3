@@ -38,6 +38,16 @@ async function visitRoster(page, mobile) {
   assert.deepEqual(await page.locator('.roster-connected .match-title').allTextContents(),
     ['CurrentNickA', 'CurrentNickB', 'NoMatchMember'], 'both archive members and the active no-match member appear');
   assert.doesNotMatch(await page.locator('.roster-connected').innerText(), /FormerMember/);
+  const search = page.getByRole('searchbox', { name: 'Поиск по текущему нику' });
+  await search.fill('currentnickb');
+  assert.deepEqual(await page.locator('.roster-connected .match-title').allTextContents(), ['CurrentNickB'], 'nickname search ignores case');
+  assert.equal(await page.locator('.roster-connected .panel-counter').innerText(), '03', 'canonical roster count is unchanged by search');
+  await search.fill('no-such-current-nickname');
+  await page.getByText('Участников с таким ником не найдено.', { exact: true }).waitFor();
+  assert.equal(await page.locator('.roster-connected .panel-counter').innerText(), '03');
+  await page.getByRole('button', { name: 'Очистить', exact: true }).click();
+  assert.equal(await search.inputValue(), '');
+  assert.equal(await page.locator('.roster-connected .match-title').count(), 3, 'clearing search restores the authorized roster');
   await capture(page, `${mobile ? 'mobile' : 'desktop'}-03-roster.png`);
 }
 
@@ -75,6 +85,16 @@ async function visitProfiles(page, mobile) {
   await page.getByRole('button', { name: 'Вернуться к ростеру' }).click();
   await page.locator('[data-roster-profile-trigger="0"]').waitFor();
   await page.waitForFunction(() => document.activeElement?.getAttribute('data-roster-profile-trigger') === '0');
+  const search = page.getByRole('searchbox', { name: 'Поиск по текущему нику' });
+  await search.fill('currentnickb');
+  assert.deepEqual(await page.locator('.roster-connected .match-title').allTextContents(), ['CurrentNickB']);
+  await page.locator('[data-roster-profile-trigger="0"]').click();
+  await page.locator('#roster-profile-heading').filter({ hasText: 'CurrentNickB' }).waitFor();
+  await page.getByRole('button', { name: 'Вернуться к ростеру' }).click();
+  await page.waitForFunction(() => document.activeElement?.getAttribute('data-roster-profile-trigger') === '0');
+  assert.equal(await search.inputValue(), 'currentnickb', 'search remains in memory while opening and returning from profile');
+  assert.deepEqual(await page.locator('.roster-connected .match-title').allTextContents(), ['CurrentNickB']);
+  await page.getByRole('button', { name: 'Очистить', exact: true }).click();
   await page.locator('.match-card').filter({ hasText: 'NoMatchMember' }).getByRole('button').click();
   await page.locator('#roster-profile-heading').filter({ hasText: 'NoMatchMember' }).waitFor();
   await page.locator('.roster-member-profile .profile-statistics').waitFor();
@@ -105,6 +125,9 @@ try {
   assert.deepEqual(directRosterMatchReads, [], 'direct roster entry must not fetch the match archive');
   await localePage.getByRole('button', { name: 'UK' }).click();
   await localePage.getByRole('heading', { name: 'Активні учасники' }).waitFor();
+  const ukrainianSearch = localePage.getByRole('searchbox', { name: 'Пошук за поточним ніком' });
+  await ukrainianSearch.fill('currentnicka');
+  assert.deepEqual(await localePage.locator('.roster-connected .match-title').allTextContents(), ['CurrentNickA']);
   await localePage.locator('[data-roster-profile-trigger="0"]').click();
   await localePage.locator('#roster-profile-heading').filter({ hasText: 'CurrentNickA' }).waitFor();
   await localePage.getByRole('button', { name: 'EN' }).click();
@@ -117,7 +140,20 @@ try {
   await localePage.getByLabel('Statistics period').selectOption('current-year');
   await localePage.getByText('Roster unavailable', { exact: true }).waitFor();
   assert.equal(await localePage.locator('.profile-wrapped').count(), 0, 'revoking profile access removes personal Wrapped and protected values');
+  assert.equal(await localePage.getByRole('searchbox').count(), 0, 'profile access denial clears the in-memory roster search');
+  assert.equal(await localePage.locator('.roster-connected .match-card').count(), 0, 'profile access denial clears roster rows');
   await localePage.close();
+  const englishSearchPage = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  await englishSearchPage.goto(`${demo.url}#roster`, { waitUntil: 'networkidle' });
+  await englishSearchPage.getByRole('button', { name: 'EN' }).click();
+  const englishSearch = englishSearchPage.getByRole('searchbox', { name: 'Search current nickname' });
+  await englishSearch.fill('currentnicka');
+  assert.deepEqual(await englishSearchPage.locator('.roster-connected .match-title').allTextContents(), ['CurrentNickA']);
+  await englishSearch.fill('unknown-nickname');
+  await englishSearchPage.getByText('No members match this nickname.', { exact: true }).waitFor();
+  await englishSearchPage.getByRole('button', { name: 'Clear', exact: true }).click();
+  assert.equal(await englishSearchPage.locator('.roster-connected .match-title').count(), 3);
+  await englishSearchPage.close();
   assert.deepEqual(failures, [], `browser errors: ${failures.join('; ')}`);
   assert.ok(traces.length > 0 && traces.every(trace => trace.cache?.includes('no-store')), 'all browser API responses must be no-store');
   console.log(JSON.stringify({ url: demo.url, output, frames: 10, traces, failures }, null, 2));

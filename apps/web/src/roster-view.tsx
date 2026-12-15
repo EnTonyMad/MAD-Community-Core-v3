@@ -22,6 +22,11 @@ const copy: Record<Locale, Copy> = {
   uk: { title: 'Ростер', eyebrow: 'MAD / УЧАСНИКИ', mock: 'Синтетична демонстрація', list: 'Активні учасники', loading: 'Завантажуємо ростер…', empty: 'Ростер порожній', emptyBody: 'Підтверджені активні учасники поки не відображаються.', error: 'Не вдалося підтвердити ростер', retry: 'Оновити ростер', restricted: 'Ростер недоступний', unknown: 'Немає даних', role: 'Ростер учасників', open: 'Відкрити профіль', back: 'Повернутися до ростеру', period: 'Період статистики', all: 'Увесь час', month: 'Поточний місяць · Europe/Kyiv', year: 'Поточний рік · Europe/Kyiv', custom: 'Обрати дати', from: 'Від дати', to: 'До дати (не включно)', profileUnavailable: 'Профіль недоступний', profileError: 'Не вдалося завантажити профіль', noData: 'Немає даних', incomplete: 'неповні', matches: 'Матчі', wins: 'Перемоги', draws: 'Нічиї', losses: 'Поразки', kills: 'Убивства', deaths: 'Смерті', assists: 'Асисти', plusMinus: '+/-', kd: 'K/D', adr: 'ADR', hs: 'HS%', winRate: 'WIN%', kast: 'KAST', rating: 'Rating', accuracy: 'S.ACC', history: 'Історія матчів', membershipHistory: 'Періоди членства', present: 'до сьогодні', win: 'Перемога', draw: 'Нічия', loss: 'Поразка' },
   en: { title: 'Roster', eyebrow: 'MAD / MEMBERS', mock: 'Synthetic demo', list: 'Active members', loading: 'Loading roster…', empty: 'Roster is empty', emptyBody: 'No confirmed active members are available.', error: 'Could not verify roster', retry: 'Refresh roster', restricted: 'Roster unavailable', unknown: 'No data', role: 'Member roster', open: 'Open profile', back: 'Return to roster', period: 'Statistics period', all: 'All time', month: 'Current month · Europe/Kyiv', year: 'Current year · Europe/Kyiv', custom: 'Choose dates', from: 'From date', to: 'To date (exclusive)', profileUnavailable: 'Profile unavailable', profileError: 'Could not load profile', noData: 'No data', incomplete: 'incomplete', matches: 'Matches', wins: 'Wins', draws: 'Draws', losses: 'Losses', kills: 'Kills', deaths: 'Deaths', assists: 'Assists', plusMinus: '+/-', kd: 'K/D', adr: 'ADR', hs: 'HS%', winRate: 'WIN%', kast: 'KAST', rating: 'Rating', accuracy: 'S.ACC', history: 'Match history', membershipHistory: 'Membership periods', present: 'current', win: 'Win', draw: 'Draw', loss: 'Loss' },
 };
+const searchCopy: Record<Locale, { label: string; clear: string; noMatches: string }> = {
+  ru: { label: 'Поиск по текущему нику', clear: 'Очистить', noMatches: 'Участников с таким ником не найдено.' },
+  uk: { label: 'Пошук за поточним ніком', clear: 'Очистити', noMatches: 'Учасників із таким ніком не знайдено.' },
+  en: { label: 'Search current nickname', clear: 'Clear', noMatches: 'No members match this nickname.' },
+};
 
 export function RosterView({ locale }: { locale: Locale }) {
   const text = copy[locale];
@@ -33,6 +38,7 @@ export function RosterView({ locale }: { locale: Locale }) {
   const [period, setPeriod] = useState<Period>('all');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
+  const [search, setSearch] = useState('');
   const listSequence = useRef(0);
   const listAbort = useRef<AbortController | null>(null);
   const profileSequence = useRef(0);
@@ -52,7 +58,7 @@ export function RosterView({ locale }: { locale: Locale }) {
     try {
       const response = await fetch('/api/roster', { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal: controller.signal });
       if (sequence !== listSequence.current || controller.signal.aborted) return null;
-      if (response.status === 401 || response.status === 403) { setState('restricted'); return null; }
+      if (response.status === 401 || response.status === 403) { setMembers([]); setSelected(null); setProfile(null); setSearch(''); setState('restricted'); return null; }
       const body: unknown = await response.json();
       if (sequence !== listSequence.current || controller.signal.aborted) return null;
       if (!response.ok || !isRosterList(body)) throw new Error('invalid-roster-response');
@@ -61,7 +67,7 @@ export function RosterView({ locale }: { locale: Locale }) {
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') return null;
       if (sequence !== listSequence.current || controller.signal.aborted) return null;
-      setMembers([]); setSelected(null); setProfile(null); setState('error');
+      setMembers([]); setSelected(null); setProfile(null); setSearch(''); setState('error');
       return null;
     }
   };
@@ -79,7 +85,7 @@ export function RosterView({ locale }: { locale: Locale }) {
       const response = await fetch(`/api/roster/profiles/${encodeURIComponent(member.profileRef)}?${query}`, { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal: controller.signal });
       if (sequence !== profileSequence.current || controller.signal.aborted) return;
       if (response.status === 401 || response.status === 403) {
-        setMembers([]); setSelected(null); setProfile(null); setState('restricted'); return;
+        setMembers([]); setSelected(null); setProfile(null); setSearch(''); setState('restricted'); return;
       }
       if (response.status === 404) { setProfileState('restricted'); return; }
       const body: unknown = await response.json();
@@ -108,6 +114,8 @@ export function RosterView({ locale }: { locale: Locale }) {
   React.useEffect(() => { void loadRoster(); }, []);
 
   const profileName = profileState === 'restricted' ? text.profileUnavailable : (profile?.nickname ?? text.title);
+  const foldedSearch = search.trim().toLocaleLowerCase(locale === 'ru' ? 'ru-RU' : locale === 'uk' ? 'uk-UA' : 'en-GB');
+  const filteredMembers = members.filter(member => !foldedSearch || (member.nickname ?? '').toLocaleLowerCase(locale === 'ru' ? 'ru-RU' : locale === 'uk' ? 'uk-UA' : 'en-GB').includes(foldedSearch));
   const rangeHint = {
     ru: 'Выберите две даты. Конечная дата должна быть позже начальной.',
     uk: 'Оберіть дві дати. Кінцева дата має бути пізнішою за початкову.',
@@ -119,12 +127,18 @@ export function RosterView({ locale }: { locale: Locale }) {
     {!selected && <MemberRemovalAdmin locale={locale} onRefreshRoster={loadRoster} />}
     {!selected && <section className="matches-panel" aria-labelledby="roster-list-heading">
       <div className="panel-head"><div><h2 id="roster-list-heading">{text.list}</h2><span className="panel-note">MAD Community</span></div>{(state === 'ready' || state === 'empty') && <span className="panel-counter">{String(members.length).padStart(2, '0')}</span>}</div>
+      {!selected && state === 'ready' && <div className="community-life__filter" role="search">
+        <label htmlFor="roster-nickname-search">{searchCopy[locale].label}</label>
+        <input id="roster-nickname-search" type="search" autoComplete="off" value={search} onChange={event => setSearch(event.target.value)} />
+        {search && <button type="button" className="button quiet" onClick={() => setSearch('')}>{searchCopy[locale].clear}</button>}
+      </div>}
       {state === 'loading' && <p role="status">{text.loading}</p>}
       {state === 'error' && <div className="state-card" role="alert"><p>{text.error}</p><button className="button primary" onClick={() => void loadRoster()}>{text.retry}</button></div>}
       {state === 'restricted' && <div className="state-card" role="status"><p>{text.restricted}</p><button className="button primary" onClick={() => void loadRoster()}>{text.retry}</button></div>}
       {state === 'unavailable' && <p className="analytics-state" role="status">{rosterUnavailableText[locale]}</p>}
       {state === 'empty' && <div className="state-card"><h3>{text.empty}</h3><p>{text.emptyBody}</p></div>}
-      {state === 'ready' && <ActiveMemberRoster members={members} labels={{ roster: text.role, unknown: text.unknown, role: text.role, open: text.open }} onSelect={(member, index) => void loadProfile(member, index, 'all')} />}
+      {state === 'ready' && filteredMembers.length === 0 && foldedSearch && <p className="community-life__empty" role="status">{searchCopy[locale].noMatches}</p>}
+      {state === 'ready' && filteredMembers.length > 0 && <ActiveMemberRoster members={filteredMembers} labels={{ roster: text.role, unknown: text.unknown, role: text.role, open: text.open }} onSelect={(member, index) => void loadProfile(member, index, 'all')} />}
     </section>}
     {selected && <section className="matches-panel roster-member-profile" aria-labelledby="roster-profile-heading" aria-busy={profileState === 'loading'}>
       <div className="panel-head"><div><h2 id="roster-profile-heading" tabIndex={-1} ref={headingRef}>{profileName}</h2>{profile?.role && <span className="panel-note">{profile.role}</span>}</div><button className="button quiet" type="button" onClick={backToRoster}>{text.back}</button></div>
