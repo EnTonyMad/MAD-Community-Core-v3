@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 
 type Locale = 'ru' | 'uk' | 'en';
 type Target = { nickname: string; role: string };
-type PanelState = 'checking' | 'hidden' | 'ready' | 'confirm' | 'submitting' | 'complete';
+type PanelState = 'checking' | 'hidden' | 'ready' | 'confirm' | 'submitting' | 'complete' | 'inactive';
 
 const copy = {
   ru: {
@@ -14,6 +14,7 @@ const copy = {
     confirmBody: 'Сервер повторно проверит разрешение и выберет фиксированную цель. Реальные участники не затрагиваются.',
     confirm: 'Подтвердить', cancel: 'Отмена', working: 'Проверяем разрешение…',
     done: 'Сервер подтвердил операцию. Синтетический ростер обновлён; действие больше недоступно.',
+    inactive: 'Синтетической цели нет в текущем разрешённом ростере. Действие недоступно.',
   },
   uk: {
     title: 'Контекстна дія · синтетичний контур',
@@ -24,6 +25,7 @@ const copy = {
     confirmBody: 'Сервер повторно перевірить дозвіл і вибере фіксовану ціль. Реальні учасники не зачіпаються.',
     confirm: 'Підтвердити', cancel: 'Скасувати', working: 'Перевіряємо дозвіл…',
     done: 'Сервер підтвердив операцію. Синтетичний ростер оновлено; дія більше недоступна.',
+    inactive: 'Синтетичної цілі немає в поточному дозволеному ростері. Дія недоступна.',
   },
   en: {
     title: 'Context action · synthetic scope',
@@ -34,6 +36,7 @@ const copy = {
     confirmBody: 'The server will recheck authorization and choose its fixed target. Real members are not affected.',
     confirm: 'Confirm', cancel: 'Cancel', working: 'Rechecking authorization…',
     done: 'The server confirmed the operation. The synthetic roster was refreshed; the action is no longer available.',
+    inactive: 'The synthetic target is absent from the currently authorized roster. The action is unavailable.',
   },
 } as const;
 
@@ -82,9 +85,11 @@ export function MemberRemovalAdmin({ locale }: { locale: Locale }) {
 
   const checkAvailability = async (signal?: AbortSignal) => {
     try {
-      if (!await readReadiness(signal)) return null;
       const roster = await readFixedTarget(signal);
-      return roster.status === 'ok' ? roster.target : null;
+      if (roster.status !== 'ok') return null;
+      if (!roster.target) return { state: 'inactive' as const };
+      if (!await readReadiness(signal)) return null;
+      return { state: 'ready' as const, target: roster.target };
     } catch { return null; }
   };
 
@@ -93,7 +98,8 @@ export function MemberRemovalAdmin({ locale }: { locale: Locale }) {
     void checkAvailability(controller.signal).then(value => {
       if (controller.signal.aborted) return;
       if (!value) { clear(); return; }
-      setTarget(value); setState('ready');
+      if (value.state === 'inactive') { setTarget(null); setState('inactive'); return; }
+      setTarget(value.target); setState('ready');
     });
     return () => controller.abort();
   }, []);
@@ -138,7 +144,7 @@ export function MemberRemovalAdmin({ locale }: { locale: Locale }) {
   if (state === 'checking' || state === 'hidden') return null;
   return <section className="matches-panel member-removal-admin" aria-labelledby="member-removal-heading" data-testid="member-removal-admin">
     <div className="panel-head"><div><h2 id="member-removal-heading">{t.title}</h2><span className="panel-note">{locale === 'en' ? 'Local fixture only' : locale === 'uk' ? 'Лише локальна фікстура' : 'Только локальная фикстура'}</span></div></div>
-    {state === 'complete' ? <p className="member-removal-status" role="status">{t.done}</p> : <>
+    {state === 'complete' ? <p className="member-removal-status" role="status">{t.done}</p> : state === 'inactive' ? <p className="member-removal-status" role="status">{t.inactive}</p> : <>
       <p className="member-removal-scope">{t.scope}</p>
       {target && <div className="member-removal-target"><span>{t.target}</span><strong>{target.nickname}</strong><small>{target.role}</small></div>}
       {state === 'ready' && <button className="button quiet member-removal-action" type="button" ref={actionRef} onClick={() => setState('confirm')}>{t.action}</button>}
