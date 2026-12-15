@@ -312,7 +312,7 @@ function App() {
       detailAborts.current.clear(); profileSequence.current += 1; profileAbort.current?.abort(); setProfileSelection(null); setProfileLoad(null); setDetails({}); if (!preserveExpanded) setExpanded(null);
     } else setPageLoading(true);
     try {
-      const query = new URLSearchParams({ limit: "2" });
+      const query = new URLSearchParams({ limit: "10" });
       if (cursor !== null) query.set("cursor", cursor);
       const response = await fetch(`/api/matches?${query}`, { method: "GET", credentials: "same-origin", cache: "no-store", headers: { accept: "application/json" }, signal: controller.signal });
       const isCurrent = () => epoch === accessEpoch.current && sequence === listSequence.current && listAbort.current === controller && !controller.signal.aborted;
