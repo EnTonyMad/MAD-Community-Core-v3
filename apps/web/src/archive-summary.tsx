@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { MatchArchiveSummaryDto } from '../../../packages/contracts/src/matches-http.js';
 import { InfoCell, InfoGrid } from './info-cell';
 
@@ -20,6 +20,52 @@ const featureText = {
   uk: { title: 'Досягнення та рекорди · доступні дані', maximum: 'Максимум підтверджених K за матч', holders: 'Рекордсмени', chemistry: 'MAD Chemistry', together: 'Спільні матчі', coverage: 'Охоплення доступної історії невідоме.', noRecord: 'Підтверджений запис за доступними даними не знайдено; повне охоплення невідоме.', recordScope: 'Це максимум серед поточних дозволених канонічних матчів; повне охоплення історії невідоме. Значення не є офіційним рекордом MAD.' },
   en: { title: 'Achievements and records · available data', maximum: 'Maximum confirmed K in one match', holders: 'Record holders', chemistry: 'MAD Chemistry', together: 'Matches together', coverage: 'Coverage of available history is unknown.', noRecord: 'No confirmed record was found in the available data; full coverage is unknown.', recordScope: 'This is the maximum among currently authorized canonical matches; full history coverage is unknown. It is not an official MAD record.' },
 } satisfies Record<Locale, Record<string, string>>;
+
+const chemistryText = {
+  ru: { participant: 'Участник пары', all: 'Все доступные пары', insufficient: 'Недостаточно доступных данных о совместных матчах за этот период.', unknown: 'WIN% неизвестен: нет подтверждённых исходов.' },
+  uk: { participant: 'Учасник пари', all: 'Усі доступні пари', insufficient: 'Недостатньо доступних даних про спільні матчі за цей період.', unknown: 'WIN% невідомий: немає підтверджених результатів.' },
+  en: { participant: 'Pair participant', all: 'All available pairs', insufficient: 'There is insufficient available data about matches together in this period.', unknown: 'WIN% is unknown because no outcomes are confirmed.' },
+};
+
+function ChemistryPanel({ pairs, locale }: { pairs: NonNullable<MatchArchiveSummaryDto['chemistry']>; locale: Locale }) {
+  const participantId = useId();
+  const [participant, setParticipant] = useState('');
+  const t = text[locale];
+  const feature = featureText[locale];
+  const copy = chemistryText[locale];
+  const formatLocale = locale === 'uk' ? 'uk-UA' : locale === 'ru' ? 'ru-RU' : 'en-GB';
+  const number = (value: number) => value.toLocaleString(formatLocale);
+  // The summary carries display labels only. Filter returned rows by label and keep each pair's metrics intact.
+  const participants = [...new Set(pairs.flatMap(pair => pair.members))].sort(new Intl.Collator(formatLocale).compare);
+  const selected = participants.includes(participant) ? participant : '';
+  useEffect(() => {
+    if (participant && !selected) setParticipant('');
+  }, [participant, selected]);
+
+  return <section className="archive-summary__details" aria-label={feature.chemistry}>
+    <h3>{feature.chemistry}</h3>
+    {participants.length > 0 && <div className="archive-summary__period">
+      <label htmlFor={participantId}>{copy.participant}</label>
+      <select id={participantId} value={selected} onChange={event => setParticipant(event.target.value)}>
+        <option value="">{copy.all}</option>
+        {participants.map(name => <option key={name} value={name}>{name}</option>)}
+      </select>
+    </div>}
+    {pairs.length === 0 && <p className="analytics-state" role="status">{copy.insufficient}</p>}
+    {pairs.map((pair, index) => (!selected || pair.members.includes(selected)) && <details key={JSON.stringify([selected, pair.members, index])}>
+      <summary>{pair.members.join(' · ')}</summary>
+      <InfoGrid columns={2}>
+        <InfoCell label={feature.together} value={number(pair.eligibleMatches)} numeric unknownLabel={feature.coverage} />
+        <InfoCell label={t.unknownOutcomes} value={number(pair.unknownOutcomeMatches)} numeric unknownLabel={t.unknownNote} />
+        <InfoCell label={t.wins} value={number(pair.confirmedOutcomes.wins)} numeric unknownLabel={t.unknownNote} />
+        <InfoCell label={t.draws} value={number(pair.confirmedOutcomes.draws)} numeric unknownLabel={t.unknownNote} />
+        <InfoCell label={t.losses} value={number(pair.confirmedOutcomes.losses)} numeric unknownLabel={t.unknownNote} />
+        <InfoCell label={t.winPercent} value={pair.winPercent === null ? '—' : `${pair.winPercent.toLocaleString(formatLocale, { maximumFractionDigits: 1 })}%`} unknown={pair.winPercent === null} unknownLabel={copy.unknown} numeric />
+      </InfoGrid>
+      <p className="archive-summary__note">{feature.coverage}</p>
+    </details>)}
+  </section>;
+}
 
 function isSummary(value: unknown, period: Period, from: string, to: string): value is MatchArchiveSummaryDto {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -199,20 +245,7 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { local
             <p className="archive-summary__note">{featureText[locale].coverage}</p>
           </> : <p className="analytics-state" role="status">{mode === 'records' ? featureText[locale].noRecord : `— ${featureText[locale].coverage}`}</p>}
         </section>
-        {mode === 'summary' && state.value.chemistry && <section className="archive-summary__details" aria-label={featureText[locale].chemistry}>
-          <h3>{featureText[locale].chemistry}</h3>
-          {state.value.chemistry.length === 0 ? <p className="analytics-state" role="status">—</p> : state.value.chemistry.map((pair, index) => <article key={`${pair.members.join('|')}-${index}`}>
-            <h4>{pair.members.join(' · ')}</h4>
-            <InfoGrid columns={2}>
-              <InfoCell label={featureText[locale].together} value={number(pair.eligibleMatches)} numeric unknownLabel={featureText[locale].coverage} />
-              <InfoCell label={t.unknownOutcomes} value={number(pair.unknownOutcomeMatches)} numeric unknownLabel={t.unknownNote} />
-              <InfoCell label={t.wins} value={number(pair.confirmedOutcomes.wins)} numeric unknownLabel={t.unknownNote} />
-              <InfoCell label={t.draws} value={number(pair.confirmedOutcomes.draws)} numeric unknownLabel={t.unknownNote} />
-              <InfoCell label={t.losses} value={number(pair.confirmedOutcomes.losses)} numeric unknownLabel={t.unknownNote} />
-              <InfoCell label={t.winPercent} value={pair.winPercent === null ? '—' : `${pair.winPercent.toLocaleString(locale === 'uk' ? 'uk-UA' : locale === 'ru' ? 'ru-RU' : 'en-GB', { maximumFractionDigits: 1 })}%`} unknown={pair.winPercent === null} unknownLabel={t.unknownNote} numeric />
-            </InfoGrid><p className="archive-summary__note">{featureText[locale].coverage}</p>
-          </article>)}
-        </section>}
+        {mode === 'summary' && state.value.chemistry && <ChemistryPanel key={key} pairs={state.value.chemistry} locale={locale} />}
         {mode === 'summary'
           ? <p className="archive-summary__note">{t.coverage} {t.unknownNote} {state.value.dateUncertainMatches > 0 ? t.dateNote : ''} {t.metricsNote}</p>
           : <p className="archive-summary__note">{state.value.maximumKills?.status === 'confirmed' ? featureText[locale].recordScope : featureText[locale].coverage}</p>}

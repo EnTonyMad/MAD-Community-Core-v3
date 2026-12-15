@@ -24,7 +24,7 @@ try {
       if (nextState === 'visible') window.dispatchEvent(new Event('focus'));
     }, state);
     await page.goto(new URL('/cs2-analytics.html', demo.url).href);
-    const archive = page.getByRole('region', { name: 'Сводка доступного архива' });
+    const archive = page.getByRole('region', { name: 'MAD Wrapped · сводка доступного архива' });
   const archiveMetrics = archive.locator('.archive-summary__grid');
   const results = page.getByRole('region', { name: 'Статистика игрока' });
   const cell = (panel, label, value) => panel.locator('dt.info-cell__label')
@@ -34,6 +34,27 @@ try {
       .filter({ hasText: new RegExp(`^${String(value)}$`) });
     await cell(archiveMetrics, 'Пригодные MAD-матчи', 5).waitFor();
     await cell(archiveMetrics, 'Неизвестный исход', 1).waitFor();
+    const chemistry = archive.getByRole('region', { name: 'MAD Chemistry' });
+    const participant = chemistry.getByLabel('Участник пары');
+    const pair = chemistry.locator('details').filter({ has: page.locator('summary').filter({ hasText: /^CurrentNickA · CurrentNickB$/ }) });
+    assert.equal(await chemistry.locator('details').count(), 10);
+    assert.deepEqual(await participant.locator('option').allTextContents(), [
+      'Все доступные пары', 'CurrentNickA', 'CurrentNickB', 'MAD-3', 'MAD-4', 'MAD-5',
+    ]);
+    await participant.selectOption('CurrentNickA');
+    assert.equal(await chemistry.locator('details').count(), 4);
+    await pair.locator('summary').click();
+    await cell(pair, 'Совместные матчи', 5).waitFor();
+    await cell(pair, 'Победы', 2).waitFor();
+    await cell(pair, 'Ничьи', 1).waitFor();
+    await cell(pair, 'Поражения', 1).waitFor();
+    await cell(pair, 'Неизвестный исход', 1).waitFor();
+    await cell(pair, 'WIN%', '50%').waitFor();
+    await page.getByRole('button', { name: 'UK', exact: true }).click();
+    assert.equal(await page.getByLabel('Учасник пари').inputValue(), 'CurrentNickA');
+    await page.getByRole('button', { name: 'EN', exact: true }).click();
+    assert.equal(await page.getByLabel('Pair participant').inputValue(), 'CurrentNickA');
+    await page.getByRole('button', { name: 'RU', exact: true }).click();
     const confirmedSummaryCells = await archiveMetrics.locator('.info-cell').count();
     summaryFailureStatus = 503;
     const summaryFailure = page.waitForResponse(response => new URL(response.url()).pathname === '/api/matches/summary' && response.status() === 503);
@@ -46,6 +67,15 @@ try {
     await archive.getByLabel('С даты (включительно)').fill('2026-12-01');
     await archive.getByLabel('По дату (не включая)').fill('2026-12-03');
     await cell(archiveMetrics, 'Пригодные MAD-матчи', 3).waitFor();
+    await chemistry.getByText('Недостаточно доступных данных о совместных матчах за этот период.').waitFor();
+    assert.equal(await participant.count(), 0);
+    assert.equal(await chemistry.locator('details').count(), 0);
+    await archive.getByLabel('Период архива').selectOption('all');
+    await participant.waitFor();
+    assert.equal(await participant.inputValue(), '', 'period changes clear the previous Chemistry selection');
+    await participant.selectOption('CurrentNickB');
+    await pair.locator('summary').click();
+    await cell(pair, 'WIN%', '50%').waitFor();
 
     await page.getByLabel('Игрок A', { exact: true }).selectOption({ label: 'CurrentNickA' });
     await page.getByRole('button', { name: 'Показать статистику' }).click();
@@ -85,8 +115,9 @@ try {
     await page.getByText('Ростер недоступен.', { exact: true }).waitFor();
     await archive.getByText('Сводка недоступна для текущего доступа.').waitFor();
     assert.equal(await results.count(), 0);
+    assert.equal(await chemistry.count(), 0, 'denial removes the filter and every pair row');
     assert.equal(await page.locator('option').filter({ hasText: 'CurrentNick' }).count(), 0);
-    console.log('CS2 analytics: archive period, individual stats, correction, replay, comparison and revocation passed in Chromium');
+    console.log('CS2 analytics: archive period, individual stats, correction, replay, comparison, Chemistry filtering and revocation passed in Chromium');
   } finally {
     await browser.close();
   }
