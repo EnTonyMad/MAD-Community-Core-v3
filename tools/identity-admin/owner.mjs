@@ -166,6 +166,31 @@ export function createSyntheticIdentityAdminOwner({ onEvidenceVerification = asy
     return ref;
   }
 
+  async function memberRemovalReadiness(context) {
+    if (!activeActor(context)) return null;
+    const authorization = await access.authorizeAdminCommand(context, 'memberRemove');
+    const actor = activeActor(context);
+    if (!authorization.allowed || !actor || authorization.accessRevision !== currentRevisions().accessRevision) return null;
+    const targetRef = 'target:remove';
+    const targetId = targetIds.get(targetRef);
+    const target = targetId ? people.get(targetId) : null;
+    const applicable = Boolean(target
+      && target.identityStatus === 'confirmed'
+      && target.role.status === 'confirmed'
+      && target.role.value === 'Member'
+      && target.membershipStatus === 'active'
+      && target.personId !== actor.personId);
+    if (!applicable) return null;
+    const revisions = currentRevisions();
+    const key = evidenceTuple({ actorRef: actor.personId, operation: 'memberRemove', targetRef: target.personId, ...revisions });
+    const procedureConfirmed = [...decisionEvidence].some(([ref, evidence]) => (
+      !consumedEvidence.has(ref)
+      && evidence.kind === REQUIRED_EVIDENCE.memberRemove
+      && evidence.key === key
+    ));
+    return procedureConfirmed ? Object.freeze({ applicable: true, procedureConfirmed: true }) : null;
+  }
+
   function issueStepUp(principalKey, operation, targetRef) {
     const principal = activeActor(owner.principalContext(principalKey));
     const targetId = targetIds.get(targetRef);
@@ -327,6 +352,7 @@ export function createSyntheticIdentityAdminOwner({ onEvidenceVerification = asy
     readAudit,
     revokePrincipal,
     issueEvidence,
+    memberRemovalReadiness,
     issueStepUp,
     internalPerson(targetRef) { return readPerson(targetRef); },
   });

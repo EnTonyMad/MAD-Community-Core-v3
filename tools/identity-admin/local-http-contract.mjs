@@ -3,6 +3,7 @@ export const SYNTHETIC_IDENTITY_HTTP_PATHS = Object.freeze({
   session: '/__synthetic/identity/session',
   roster: '/__synthetic/identity/roster',
   operations: '/__synthetic/identity/operations',
+  memberRemoveReadiness: '/__synthetic/identity/operations/member-remove/readiness',
 });
 
 export const SYNTHETIC_IDENTITY_FIXTURES = Object.freeze([
@@ -28,5 +29,6 @@ export const SYNTHETIC_IDENTITY_HTTP_FIELDS = Object.freeze({
   operationRequest: Object.freeze(['operation']),
   signInResponse: Object.freeze(['status', 'fixtureId']),
   operationResponse: Object.freeze(['status', 'operation']),
+  memberRemoveReadinessResponse: Object.freeze(['operation', 'applicable', 'procedureConfirmed']),
   errorResponse: Object.freeze(['error']),
 });
