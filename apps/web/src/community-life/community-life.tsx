@@ -12,6 +12,7 @@ import {
   updateLobbyDemo,
 } from "./community-life-model.mjs";
 import type { AssemblyThread, CalendarEvent, CalendarPeriod, ChronicleEntry, Locale } from "./community-life-model.mjs";
+import { createCalendarEvent } from "./community-life-calendar-client";
 import "./community-life.css";
 
 const copy = {
@@ -89,7 +90,7 @@ export function ChronicleWidget({ locale = "ru", entries: sourceEntries = chroni
   </Widget>;
 }
 
-type CalendarProps = { locale: Locale; events: CalendarEvent[]; loadState: FeedStatus };
+type CalendarProps = { locale: Locale; events: CalendarEvent[]; loadState: FeedStatus; onCreate?: (input: { title: string; description: string; time: string }) => Promise<void> };
 const localDay = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Kyiv", year: "numeric", month: "2-digit", day: "2-digit" });
 
 function UpcomingEvents({ locale, events, loadState }: CalendarProps) {
@@ -109,8 +110,21 @@ function UpcomingEvents({ locale, events, loadState }: CalendarProps) {
   </Widget>;
 }
 
-export function CalendarWidget({ locale = "ru", events = calendarEvents, loadState = "ready" }: Partial<CalendarProps>) {
+export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarEvents, loadState = "ready", onCreate }: Partial<CalendarProps>) {
   const t = copy[locale];
+  const [createdEvents, setCreatedEvents] = useState<CalendarEvent[]>([]);
+  const [submitState, setSubmitState] = useState<"idle" | "sending" | "saved" | "denied" | "conflict" | "error">("idle");
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const [time, setTime] = useState("");
+  const events = [...sourceEvents, ...createdEvents];
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!onCreate || submitState === "sending") return;
+    setSubmitState("sending");
+    try { await onCreate({ title: title.trim(), description: description.trim(), time: new Date(time).toISOString() }); setSubmitState("saved"); setTitle(""); setDescription(""); setTime(""); }
+    catch (error) { setSubmitState(error instanceof Error && error.message === "conflict" ? "conflict" : error instanceof Error && error.message === "denied" ? "denied" : "error"); }
+  }
   const [requested, setRequested] = useState<CalendarPeriod | null>(null);
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const [agenda, setAgenda] = useState(false);
@@ -190,6 +204,16 @@ export function CalendarWidget({ locale = "ru", events = calendarEvents, loadSta
             </article>)}
         </div>
       </section>
+      {onCreate && <section className="matches-panel community-life__event-details" aria-labelledby="calendar-create-heading">
+        <div className="panel-head"><h2 id="calendar-create-heading">{locale === "en" ? "Add event" : locale === "uk" ? "Додати подію" : "Добавить событие"}</h2></div>
+        <form className="community-life__body community-life__create-form" onSubmit={submit}>
+          <label>{locale === "en" ? "Title" : locale === "uk" ? "Назва" : "Название"}<input required maxLength={160} value={title} onChange={event => setTitle(event.target.value)} /></label>
+          <label>{locale === "en" ? "Description" : locale === "uk" ? "Опис" : "Описание"}<textarea required maxLength={1000} value={description} onChange={event => setDescription(event.target.value)} /></label>
+          <label>{locale === "en" ? "Date and time" : locale === "uk" ? "Дата і час" : "Дата и время"}<input required type="datetime-local" value={time} onChange={event => setTime(event.target.value)} /></label>
+          <button className="button primary" type="submit" disabled={submitState === "sending"}>{submitState === "sending" ? (locale === "en" ? "Saving…" : locale === "uk" ? "Збереження…" : "Сохранение…") : (locale === "en" ? "Save event" : locale === "uk" ? "Зберегти подію" : "Сохранить событие")}</button>
+          {submitState !== "idle" && <p role={submitState === "denied" || submitState === "conflict" || submitState === "error" ? "alert" : "status"}>{submitState === "saved" ? (locale === "en" ? "Saved" : locale === "uk" ? "Збережено" : "Сохранено") : submitState === "denied" ? (locale === "en" ? "Access denied. Nothing was saved." : locale === "uk" ? "Доступ заборонено. Зміни не збережено." : "Доступ запрещён. Запись не сохранена.") : submitState === "conflict" ? (locale === "en" ? "Calendar revision changed. Reload before retrying." : locale === "uk" ? "Версія календаря змінилася. Оновіть дані." : "Ревизия календаря изменилась. Обновите данные.") : submitState === "error" ? (locale === "en" ? "Save failed. Nothing was added." : locale === "uk" ? "Не вдалося зберегти. Подію не додано." : "Не удалось сохранить. Событие не добавлено.") : ""}</p>}
+        </form>
+      </section>}
     </div>
   </div>;
 }
@@ -235,8 +259,17 @@ export function LobbyWidget({ locale = "ru", mode = "local-demo", status = "unav
 }
 
 export function CommunityLifePreview({ locale = "ru" }: { locale?: Locale }) {
+  const [events, setEvents] = useState<CalendarEvent[]>(calendarEvents);
+  async function createEvent(input: { title: string; description: string; time: string }) {
+    const result = await createCalendarEvent({ ...input, audience: "synthetic-event-audience" });
+    if (result.status === "denied" || result.status === "unauthenticated") throw new Error("denied");
+    if (result.status === "conflict") throw new Error("conflict");
+    if (result.status !== "created" && result.status !== "replayed") throw new Error("unavailable");
+    const date = result.event.time.slice(0, 10);
+    setEvents(current => current.some(item => item.id === result.event.id) ? current : [...current, { id: result.event.id, date, title: { ru: result.event.title, uk: result.event.title, en: result.event.title }, description: { ru: result.event.description, uk: result.event.description, en: result.event.description }, time: { status: "confirmed", value: result.event.time } }]);
+  }
   return <div className="community-life-preview__grid">
-    <ChronicleWidget locale={locale} /><CalendarWidget locale={locale} /><AssemblyWidget locale={locale} /><LobbyWidget locale={locale} />
+    <ChronicleWidget locale={locale} /><CalendarWidget locale={locale} events={events} onCreate={createEvent} /><AssemblyWidget locale={locale} /><LobbyWidget locale={locale} />
   </div>;
 }
 
