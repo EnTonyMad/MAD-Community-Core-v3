@@ -17,7 +17,7 @@ test('list pages preserve each canonical revision and the same fixed view revisi
   const first = await repository.list({ view: LIST_VIEW, limit: 2, cursor: null });
   assert.equal(first.status, 'ok');
   assert.deepEqual(first.items.map(({ matchId, revision }) => [matchId, revision]), [
-    ['match-synthetic-001', 'match-revision-a'],
+    ['match-synthetic-003', 'match-revision-c'],
     ['match-synthetic-002', 'match-revision-b'],
   ]);
   assert.equal(first.viewRevision, SYNTHETIC_MATCH_VIEW_REVISION);
@@ -26,7 +26,7 @@ test('list pages preserve each canonical revision and the same fixed view revisi
   const second = await repository.list({ view: LIST_VIEW, limit: 2, cursor: first.nextCursor });
   assert.equal(second.status, 'ok');
   assert.deepEqual(second.items.map(({ matchId, revision }) => [matchId, revision]), [
-    ['match-synthetic-003', 'match-revision-c'],
+    ['match-synthetic-001', 'match-revision-a'],
   ]);
   assert.equal(second.viewRevision, first.viewRevision);
   assert.equal(second.nextCursor, null);
@@ -56,7 +56,7 @@ test('a cursor is private to its fixed view and explicitly stale after the view 
   const restarted = await repository.list({ view: LIST_VIEW, limit: 1, cursor: null });
   assert.equal(restarted.status, 'ok');
   assert.equal(restarted.viewRevision, 'fixture-match-view-r2');
-  assert.equal(restarted.items[0].revision, 'match-revision-a2');
+  assert.equal(restarted.items[0].revision, 'match-revision-b2');
 });
 
 test('match and profile references round-trip without exposing canonical IDs as the reference', async () => {

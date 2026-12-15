@@ -243,6 +243,22 @@ function dateWindow(value: MatchDateFact | undefined): DateWindow | null {
   return bounds ? { from: Date.parse(bounds.from), to: Date.parse(bounds.to), point: false } : null;
 }
 
+/** Orders by the lower boundary of the confirmed date interval; the projection keeps its original precision. */
+export function compareCanonicalMatchRecency(a: CanonicalMatchReadRecord, b: CanonicalMatchReadRecord): number {
+  const fact = (record: CanonicalMatchReadRecord): MatchDateFact | undefined => {
+    if (record.matchDate !== undefined) return record.matchDate;
+    return record.playedAt.status === 'confirmed'
+      ? { status: 'confirmed', precision: 'date-time', instant: record.playedAt.value.instant, evidenceRef: record.playedAt.evidenceRef }
+      : undefined;
+  };
+  const left = dateWindow(fact(a));
+  const right = dateWindow(fact(b));
+  if (left && !right) return -1;
+  if (!left && right) return 1;
+  if (left && right && left.from !== right.from) return right.from - left.from;
+  return a.matchId.localeCompare(b.matchId);
+}
+
 /** Match dates count only when their whole known interval is inside one confirmed membership period. */
 function hasConfirmedMembershipForDate(
   matchDate: MatchDateFact | undefined,
@@ -442,7 +458,7 @@ export class MatchReadApplication {
         if (prior && (prior.revision !== record.revision || JSON.stringify(prior) !== JSON.stringify(record))) return { status: 'internal-error' };
         canonical.set(record.matchId, record);
       }
-      const records = [...canonical.values()];
+      const records = [...canonical.values()].sort(compareCanonicalMatchRecency);
       const initialCardAccess = await Promise.all(records.map(decisionsFor));
       if (initialCardAccess.some(decision => !decision || decision.accessRevision !== listDecision.accessRevision)) return { status: 'restricted' };
 
@@ -669,7 +685,7 @@ export class MatchReadApplication {
     let records: readonly CanonicalMatchReadRecord[];
     try { personId = await this.matches.resolveProfileReference(reference); } catch { return { status: 'not-found' }; }
     if (!personId) return { status: 'not-found' };
-    try { records = await this.matches.recordsForPerson(personId); } catch { return { status: 'internal-error' }; }
+    try { records = [...await this.matches.recordsForPerson(personId)].sort(compareCanonicalMatchRecency); } catch { return { status: 'internal-error' }; }
     const bounds = periodBounds(input);
     if (bounds === 'invalid') return { status: 'invalid-period' };
     // Resolve profile-level Access independently from the selected period, but only through

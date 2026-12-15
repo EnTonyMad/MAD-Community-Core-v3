@@ -78,6 +78,28 @@ test('independent source record supporting an existing canonical match requires 
   assert.equal((await boundary.snapshot()).canonical.size, 1);
 });
 
+test('replay records its ordered source position without replaying canonical effects', async () => {
+  const { boundary, repository } = setup();
+  const first = await repository.ingest(importInput({ sourcePosition: { sourceId: 'source-synthetic-a', sequence: 1 } }));
+  const replay = await repository.ingest(importInput({ sourcePosition: { sourceId: 'source-synthetic-a', sequence: 2 } }));
+  assert.equal(first.status, 'incomplete');
+  assert.equal(replay.status, 'replay');
+  const saved = await boundary.snapshot();
+  assert.equal(saved.receipts.length, 1);
+  assert.equal(saved.canonical.size, 1);
+  assert.equal(saved.canonical.get('match-stable-opaque-1').revision, 'match-revision-1');
+  assert.deepEqual(saved.sourcePositions, [
+    { sourceId: 'source-synthetic-a', sequence: 1, disposition: 'incomplete' },
+    { sourceId: 'source-synthetic-a', sequence: 2, disposition: 'replay' },
+  ]);
+  await assert.rejects(repository.ingest(importInput({
+    identity: { ...importInput().identity, sourceRecordId: 'another-record', payloadDigest: 'sha256:another-record' },
+    observed: { ...importInput().observed, source: { sourceId: 'source-synthetic-a', sourceRecordId: 'another-record' } },
+    sourcePosition: { sourceId: 'source-synthetic-a', sequence: 2 },
+  })), /source position already has a different receipt/);
+  assert.equal((await boundary.snapshot()).canonical.get('match-stable-opaque-1').revision, 'match-revision-1');
+});
+
 test('transaction exception rolls back staged receipt and canonical state', async () => {
   const { boundary } = setup();
   await assert.rejects(boundary.run(async tx => {
