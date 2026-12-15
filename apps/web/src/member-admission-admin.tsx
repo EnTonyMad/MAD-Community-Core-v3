@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 
 type Locale = 'ru' | 'uk' | 'en';
-type State = 'checking' | 'hidden' | 'ready' | 'confirm' | 'submitting' | 'denied' | 'sync-error' | 'complete' | 'uncertain';
+type State = 'checking' | 'hidden' | 'ready' | 'confirm' | 'submitting' | 'denied' | 'sync-error' | 'complete' | 'uncertain' | 'reconciled';
 
 const copy = {
   ru: {
@@ -17,6 +17,8 @@ const copy = {
     syncError: 'Сервер подтвердил операцию, но ожидаемое изменение счётчика основного ростера не подтверждено.',
     retrySync: 'Повторить только чтение ростера',
     uncertain: 'Ответ сервера не подтверждён. Ростер перечитан; повторная мутация не отправлялась.',
+    retryRead: 'Сверить ростер (только чтение)',
+    reconciled: 'Ростер повторно загружен. Ответ операции по-прежнему не подтверждён; мутация не повторялась.',
   },
   uk: {
     title: 'Прийом учасника · синтетичний контур',
@@ -31,6 +33,8 @@ const copy = {
     syncError: 'Сервер підтвердив операцію, але очікувану зміну лічильника основного ростеру не підтверджено.',
     retrySync: 'Повторити лише читання ростеру',
     uncertain: 'Відповідь сервера не підтверджено. Ростер перечитано; повторну мутацію не надсилали.',
+    retryRead: 'Звірити ростер (лише читання)',
+    reconciled: 'Ростер повторно завантажено. Відповідь операції все ще не підтверджено; мутацію не повторювали.',
   },
   en: {
     title: 'Member admission · synthetic scope',
@@ -45,6 +49,8 @@ const copy = {
     syncError: 'The server confirmed the operation, but the expected primary-roster count change was not confirmed.',
     retrySync: 'Retry roster read only',
     uncertain: 'The server response was not confirmed. The roster was refreshed; no mutation was retried.',
+    retryRead: 'Reconcile roster (read only)',
+    reconciled: 'The roster was reloaded. The operation response remains unconfirmed; no mutation was retried.',
   },
 } as const;
 
@@ -99,6 +105,17 @@ export function MemberAdmissionAdmin({ locale, rosterCount, rosterReady, onRefre
     finally { inFlight.current = false; }
   };
 
+  const reconcileReadOnly = async () => {
+    if (inFlight.current || (state !== 'denied' && state !== 'uncertain')) return;
+    inFlight.current = true;
+    setState('submitting');
+    try {
+      if (await onRefreshRoster() === null) setState('uncertain');
+      else setState('reconciled');
+    } catch { setState('uncertain'); }
+    finally { inFlight.current = false; }
+  };
+
   const confirm = async () => {
     if (inFlight.current || state !== 'confirm') return;
     inFlight.current = true;
@@ -115,10 +132,15 @@ export function MemberAdmissionAdmin({ locale, rosterCount, rosterReady, onRefre
         return;
       }
       const body: unknown = await response.json();
-      if (!body || typeof body !== 'object' || Array.isArray(body)) { setState('uncertain'); return; }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        setState('uncertain');
+        try { await onRefreshRoster(); } catch { /* read only; do not repeat an unknown mutation */ }
+        return;
+      }
       const result = body as Record<string, unknown>;
       if (Object.keys(result).length !== 2 || result.status !== 'committed' || result.operation !== 'memberAdmit') {
         setState('uncertain');
+        try { await onRefreshRoster(); } catch { /* read only; do not repeat an unknown mutation */ }
         return;
       }
       committed.current = true;
@@ -143,8 +165,9 @@ export function MemberAdmissionAdmin({ locale, rosterCount, rosterReady, onRefre
     </div>}
     {state === 'submitting' && <p className="member-removal-status" role="status">{t.working}</p>}
     {state === 'complete' && <p className="member-removal-status" role="status">{t.done}</p>}
-    {state === 'denied' && <p className="member-removal-status" role="status">{t.denied}</p>}
+    {state === 'denied' && <div className="member-removal-status" role="status"><p>{t.denied}</p><button className="button quiet" type="button" onClick={() => void reconcileReadOnly()}>{t.retryRead}</button></div>}
     {state === 'sync-error' && <div className="member-removal-status" role="alert"><p>{t.syncError}</p><button className="button quiet" type="button" onClick={() => void refreshOnly()}>{t.retrySync}</button></div>}
-    {state === 'uncertain' && <p className="member-removal-status" role="alert">{t.uncertain}</p>}
+    {state === 'uncertain' && <div className="member-removal-status" role="alert"><p>{t.uncertain}</p><button className="button quiet" type="button" onClick={() => void reconcileReadOnly()}>{t.retryRead}</button></div>}
+    {state === 'reconciled' && <p className="member-removal-status" role="status">{t.reconciled}</p>}
   </section>;
 }
