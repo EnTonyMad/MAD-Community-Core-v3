@@ -48,13 +48,17 @@ export async function updateAssignedVoiceMessage(
     if (!target) return "blocked";
     const before = await message.allowedChannels();
     if (!before.has(target.channelId)) return "blocked";
-    const snapshot = await voice.current();
+    let snapshot: VoiceSnapshot;
+    try {
+      snapshot = await voice.current();
+    } catch {
+      snapshot = { status: "unavailable" };
+    }
     const current = await message.allowedChannels();
     if (!current.has(target.channelId)) return "blocked";
     const safeSnapshot: VoiceSnapshot = snapshot.status === "current"
       ? { status: "current", channels: snapshot.channels.filter(row => current.has(row.channel)) }
       : { status: "unavailable" };
-    if (safeSnapshot.status === "current" && safeSnapshot.channels.length === 0) return "blocked";
     const assignedAgain = await message.assignedTarget();
     const finalScope = await message.allowedChannels();
     if (!assignedAgain || assignedAgain.messageId !== target.messageId || assignedAgain.channelId !== target.channelId || !finalScope.has(target.channelId) || (safeSnapshot.status === "current" && !safeSnapshot.channels.every(row => finalScope.has(row.channel)))) return "blocked";
