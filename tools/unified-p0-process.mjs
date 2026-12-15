@@ -16,7 +16,7 @@ import { startConnectedMatchesDemo } from './demo-connected-matches.mjs';
 import { createSyntheticIdentityAdmin } from './identity-admin/synthetic.mjs';
 import { createSyntheticIdentityAdminLocalHttpAdapter } from './identity-admin/local-http-adapter.mjs';
 import { SYNTHETIC_IDENTITY_HTTP_PATHS as paths } from './identity-admin/local-http-contract.mjs';
-import { runCollector } from '../modules/integrations/src/collector.ts';
+import { positionedCollectorIngestion, runCollector } from '../modules/integrations/src/collector.ts';
 import { deliverDiscordEffect, readDiscordOnline } from '../modules/integrations/src/discord.ts';
 
 const [databasePath] = process.argv.slice(2);
@@ -142,7 +142,6 @@ const demo = await startConnectedMatchesDemo({
 // Package G ports are wired only into this already-synthetic, process-private
 // application composition. No provider request, HTTP route, or caller-built effect exists.
 const presidentPrincipalId = identity.asServerPrincipal('president').context.principalId;
-const collectorCursors = new Map();
 const discordEffects = new Map();
 let discordDeliveryAttempts = 0;
 const syntheticVoicePort = {
@@ -166,28 +165,25 @@ const principalForCookie = cookie => resolvePrincipal(new Request(demo.url, { he
 async function runSyntheticCollector(cookie) {
   let disposition;
   const source = {
-    id: 'synthetic-match-fixture-v1',
+    id: 'source-approved-synthetic',
     async readAfter(cursor) {
-      return cursor === null ? [{ cursor: 'fixture-cursor-1', input: unifiedInput() }] : [];
+      return cursor === null ? [{ cursor: '1', input: unifiedInput() }] : [];
     },
   };
   const allowed = async sourceId => sourceId === source.id
     && (await principalForCookie(cookie))?.principalId === presidentPrincipalId;
-  const statuses = await runCollector([source], {
-    allowed,
-    async checkpoint(sourceId) { return collectorCursors.get(sourceId) ?? null; },
-    async submit(sourceId, previous, next, input) {
-      if (!await allowed(sourceId) || previous !== (collectorCursors.get(sourceId) ?? null)) return 'unknown';
+  const ingestion = positionedCollectorIngestion({
+    readContiguousPosition: sourceId => persistence.sourcePosition(sourceId),
+    async ingest(input) {
       const result = await imports.ingest(input);
-      if (result.status !== 'accepted' && result.status !== 'replay') return 'unknown';
-      await publish();
-      collectorCursors.set(sourceId, next);
       disposition = result.status;
-      return 'recorded';
+      return result;
     },
-  });
+  }, allowed);
+  const statuses = await runCollector([source], ingestion);
   if (statuses.some(result => result.status === 'blocked')) return { status: 'forbidden' };
   if (statuses.some(result => result.status !== 'complete')) return { status: 'pending' };
+  await publish();
   // An already checkpointed explicit fixture run is a replay, with no new receipt.
   return { status: disposition ?? 'replay' };
 }
