@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { InfoCell, InfoGrid } from "../info-cell";
 import {
   assemblyThreads,
@@ -102,9 +102,11 @@ function UpcomingEvents({ locale, events, loadState }: CalendarProps) {
       ? <p className="community-life__empty" role={loadState === "error" ? "alert" : "status"}>{feedMessage(loadState, t) ?? t.noUpcoming}</p>
       : <ul className="calendar-compact">
         {upcoming.map(event => <li key={event.id}>
-          <time dateTime={event.date}>{dateLabel(event.date, locale)}</time>
-          <h3>{event.title[locale]}</h3>
-          <span>{event.time?.status === "confirmed" ? event.time.value : t.unknownTime}</span>
+          <a className="calendar-compact__link" href={`?date=${encodeURIComponent(event.date)}#calendar`}>
+            <time dateTime={event.date}>{dateLabel(event.date, locale)}</time>
+            <h3>{event.title[locale]}</h3>
+            <span>{event.time?.status === "confirmed" ? event.time.value : t.unknownTime}</span>
+          </a>
         </li>)}
       </ul>}
   </Widget>;
@@ -130,6 +132,7 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
   }
   const [requested, setRequested] = useState<CalendarPeriod | null>(null);
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
+  const appliedDate = useRef<string | null>(null);
   const [agenda, setAgenda] = useState(false);
   const firstDay = events[0]?.date ?? localDay.format(new Date());
   const period = requested ?? { year: Number(firstDay.slice(0, 4)), month: Number(firstDay.slice(5, 7)) - 1 };
@@ -141,6 +144,17 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
   const activeDay = selectedDay?.startsWith(prefix) && (!agenda || dates.includes(selectedDay)) ? selectedDay : dates[0];
   const activeEvents = monthEvents.filter(event => event.date === activeDay);
   const month = monthLabel(period, locale);
+  useEffect(() => {
+    if (loadState !== "ready" && loadState !== "empty") return;
+    const requestedDate = new URLSearchParams(window.location.search).get("date");
+    if (!requestedDate || requestedDate === appliedDate.current) return;
+    const parsed = new Date(`${requestedDate}T00:00:00Z`);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(requestedDate) || Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== requestedDate) return;
+    if (!sourceEvents.some(event => event.date === requestedDate)) return;
+    appliedDate.current = requestedDate;
+    setRequested({ year: Number(requestedDate.slice(0, 4)), month: Number(requestedDate.slice(5, 7)) - 1 });
+    setSelectedDay(requestedDate);
+  }, [loadState, sourceEvents]);
   const moveFocus = (event: React.KeyboardEvent<HTMLButtonElement>, day: number) => {
     const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[event.key];
     if (!step) return;

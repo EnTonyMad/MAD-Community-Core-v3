@@ -1,0 +1,54 @@
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright';
+import { startConnectedMatchesDemo } from './demo-connected-matches.mjs';
+
+const demo = await startConnectedMatchesDemo({ port: 0 });
+const browser = await chromium.launch({
+  headless: true,
+  ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}),
+});
+try {
+  const page = await browser.newPage({
+    viewport: { width: 1440, height: 900 }, timezoneId: 'Europe/Kyiv',
+  });
+  page.setDefaultTimeout(8000);
+  // Put the synthetic January event in the upcoming range while December is current.
+  await page.clock.install({ time: new Date('2026-12-20T12:00:00Z') });
+  await page.goto(`${demo.url}/#home`);
+
+  const eventLink = () => page.locator('.calendar-compact__link')
+    .filter({ hasText: 'Синтетическая встреча состава' });
+  await eventLink().waitFor();
+  assert.equal(await eventLink().getAttribute('href'), '?date=2027-01-08#calendar');
+  await eventLink().click();
+  await page.locator('main#calendar').waitFor();
+  await page.getByRole('heading', { name: 'Январь 2027' }).waitFor();
+  await page.locator('.community-life__event-details')
+    .getByRole('heading', { name: 'Синтетическая встреча состава' }).waitFor();
+  assert.deepEqual(await page.evaluate(() => ({
+    search: location.search, hash: location.hash,
+    keys: [...new URLSearchParams(location.search).keys()],
+  })), { search: '?date=2027-01-08', hash: '#calendar', keys: ['date'] });
+
+  await page.goBack();
+  await page.locator('main#home').waitFor();
+  await eventLink().waitFor();
+
+  // A server-side revocation between the feed display and the next transition
+  // must not expose a cached event in Calendar.
+  demo.fixture.setGrant({ active: false, revision: 'access-revoked' });
+  await eventLink().click();
+  await page.locator('main#calendar').waitFor();
+  await page.locator('.community-life__empty').waitFor();
+  assert.equal(await page.locator('.community-life__event-details .community-life__event').count(), 0);
+  assert.equal(await page.getByText('Синтетическая встреча состава', { exact: true }).count(), 0);
+
+  console.log(JSON.stringify({
+    browser: 'Chromium', synthetic: true, eventDay: '2027-01-08',
+    monthChanged: 'Dec 2026 -> Jan 2027', backRestoredHome: true,
+    queryKeys: ['date'], noEntityIdentifier: true, revokedFeedShowsNoEvent: true,
+  }));
+} finally {
+  await browser.close();
+  await demo.close();
+}
