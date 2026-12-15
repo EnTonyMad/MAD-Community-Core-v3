@@ -12,16 +12,19 @@ try {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
     await page.goto(new URL('/cs2-analytics.html', demo.url).href);
     const archive = page.getByRole('region', { name: 'Сводка доступного архива' });
-    const results = page.locator('.analytics-results');
-    const cell = (panel, label, value) => panel.locator('.info-cell')
-      .filter({ has: page.getByText(label, { exact: true }) })
-      .getByText(String(value), { exact: true });
-    await cell(archive, 'Пригодные MAD-матчи', 5).waitFor();
-    await cell(archive, 'Неизвестный исход', 1).waitFor();
+  const archiveMetrics = archive.locator('.archive-summary__grid');
+  const results = page.getByRole('region', { name: 'Статистика игрока' });
+  const cell = (panel, label, value) => panel.locator('dt.info-cell__label')
+      .filter({ hasText: new RegExp(`^${label}$`) })
+      .locator('xpath=..')
+      .locator('.info-cell__value')
+      .filter({ hasText: new RegExp(`^${String(value)}$`) });
+    await cell(archiveMetrics, 'Пригодные MAD-матчи', 5).waitFor();
+    await cell(archiveMetrics, 'Неизвестный исход', 1).waitFor();
     await archive.getByLabel('Период архива').selectOption('custom');
     await archive.getByLabel('С даты (включительно)').fill('2026-12-01');
     await archive.getByLabel('По дату (не включая)').fill('2026-12-03');
-    await cell(archive, 'Пригодные MAD-матчи', 3).waitFor();
+    await cell(archiveMetrics, 'Пригодные MAD-матчи', 3).waitFor();
 
     await page.getByLabel('Игрок A', { exact: true }).selectOption({ label: 'CurrentNickA' });
     await page.getByRole('button', { name: 'Показать статистику' }).click();
@@ -39,8 +42,9 @@ try {
     }), true);
     await page.getByLabel('Игрок B', { exact: true }).selectOption({ label: 'CurrentNickB' });
     await page.getByRole('button', { name: 'Сравнить', exact: true }).click();
-    await cell(results, 'Убийства · CurrentNickA', 42).waitFor();
-    await cell(results, 'Матчи · CurrentNickA', 4).waitFor();
+    const comparison = page.getByRole('region', { name: 'Сравнение игроков' });
+    await cell(comparison, 'Убийства · CurrentNickA', 42).waitFor();
+    await cell(comparison, 'Матчи · CurrentNickA', 4).waitFor();
 
     demo.fixture.setGrant({ active: false, revision: 'access-r2' });
     await page.getByText('Ростер недоступен.', { exact: true }).waitFor();

@@ -485,25 +485,30 @@ export class MatchReadApplication {
         if (record.outcome === 'draw') draws++;
         if (record.outcome === 'loss') losses++;
 
+        const gameStatisticsAvailable = record.statistics === 'eligible' || record.statistics === 'partial';
         // F06: calculate from current canonical per-match contributions. If identity or
         // statistics are not granted for a visible eligible card, do not infer a maximum.
-        if (!fields.includes('playerStatistics') || !fields.includes('currentMadNickname')) {
-          maximumKillFieldsAvailable = false;
-        } else {
-          const matchKillRows = new Map<string, { kills: number; nickname: string }>();
-          const conflictingPeople = new Set<string>();
-          for (const participant of record.participants) {
-            if (participant.identityStatus !== 'confirmed' || participant.membershipAtMatch !== 'confirmed'
-              || participant.teamAssignment !== 'confirmed' || !participant.personId) continue;
-            const kills = participant.statistics?.kills;
-            const nickname = participant.currentMadNickname?.status === 'confirmed' ? participant.currentMadNickname.value.trim().slice(0, 80) : '';
-            if (!Number.isSafeInteger(kills) || kills! < 0 || !nickname) { maximumKillFieldsAvailable = false; continue; }
-            const previous = matchKillRows.get(participant.personId);
-            if (previous && (previous.kills !== kills || previous.nickname !== nickname)) conflictingPeople.add(participant.personId);
-            else matchKillRows.set(participant.personId, { kills: kills!, nickname });
+        // Unknown outcomes remain in the archive's unknown bucket, but cannot supply
+        // gameplay records such as a maximum-kills value.
+        if (gameStatisticsAvailable) {
+          if (!fields.includes('playerStatistics') || !fields.includes('currentMadNickname')) {
+            maximumKillFieldsAvailable = false;
+          } else {
+            const matchKillRows = new Map<string, { kills: number; nickname: string }>();
+            const conflictingPeople = new Set<string>();
+            for (const participant of record.participants) {
+              if (participant.identityStatus !== 'confirmed' || participant.membershipAtMatch !== 'confirmed'
+                || participant.teamAssignment !== 'confirmed' || !participant.personId) continue;
+              const kills = participant.statistics?.kills;
+              const nickname = participant.currentMadNickname?.status === 'confirmed' ? participant.currentMadNickname.value.trim().slice(0, 80) : '';
+              if (!Number.isSafeInteger(kills) || kills! < 0 || !nickname) { maximumKillFieldsAvailable = false; continue; }
+              const previous = matchKillRows.get(participant.personId);
+              if (previous && (previous.kills !== kills || previous.nickname !== nickname)) conflictingPeople.add(participant.personId);
+              else matchKillRows.set(participant.personId, { kills: kills!, nickname });
+            }
+            if (conflictingPeople.size > 0) maximumKillFieldsAvailable = false;
+            for (const [personId, value] of matchKillRows) if (!conflictingPeople.has(personId)) maximumKillCandidates.push({ personId, ...value });
           }
-          if (conflictingPeople.size > 0) maximumKillFieldsAvailable = false;
-          for (const [personId, value] of matchKillRows) if (!conflictingPeople.has(personId)) maximumKillCandidates.push({ personId, ...value });
         }
 
         // F21: use the canonical eligible decision and only current, explicitly granted
@@ -724,8 +729,10 @@ export class MatchReadApplication {
       const rows: StatisticMatchInput[] = authorized.map(({ record }) => {
         const participant = record.participants.find(row => row.personId === personId && row.identityStatus === 'confirmed' && row.membershipAtMatch === 'confirmed'
           && hasConfirmedMembershipForDate(record.matchDate, row.membershipPeriods))!;
-        const eligible = record.statisticalScope === 'eligible';
         const contributionAvailable = record.statistics === 'eligible' || record.statistics === 'partial';
+        // Scope membership is separate from game-statistics eligibility. An unknown
+        // outcome remains in archive coverage, but contributes no profile match or metrics.
+        const eligible = record.statisticalScope === 'eligible' && contributionAvailable;
         return { canonicalMatchId: record.matchId, revision: record.revision, outcome: record.outcome, eligible, completeness: contributionAvailable ? record.completeness : 'incomplete', statistics: contributionAvailable ? participant.statistics ?? {} : {} };
       });
       const aggregate = aggregateMatchStatistics(rows);

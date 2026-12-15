@@ -19,6 +19,10 @@ const assertNoStore = response => {
   assert.match(response.headers['content-type'], /^application\/json/);
 };
 
+const archiveSummaryCore = ({ period, dateUncertainMatches, eligibleMatches, knownOutcomeMatches, unknownOutcomeMatches, confirmedOutcomes, winPercent, metrics, coverage }) => ({
+  period, dateUncertainMatches, eligibleMatches, knownOutcomeMatches, unknownOutcomeMatches, confirmedOutcomes, winPercent, metrics, coverage,
+});
+
 test('localhost HTTP validates method, query multiplicity, limits, and rejects client-supplied privilege hints', async () => {
   const fixture = createSyntheticMatchesHttpHarness();
   const baseUrl = await fixture.start();
@@ -113,7 +117,7 @@ test('archive summary uses unique current canonical snapshot, existing Access, a
     assert.equal(summary.status, 200);
     assertNoStore(summary);
     assertMatchesOpenApiResponse('/api/matches/summary', 'GET', summary.status, summary.body);
-    assert.deepEqual(summary.body, { period: 'all', dateUncertainMatches: 0, eligibleMatches: 5, knownOutcomeMatches: 4, unknownOutcomeMatches: 1, confirmedOutcomes: { wins: 2, draws: 1, losses: 1 }, winPercent: 50, metrics: { kd: 'unknown', adr: 'unknown', headshotPercent: 'unknown', rating: 'unknown' }, coverage: 'unknown' });
+    assert.deepEqual(archiveSummaryCore(summary.body), { period: 'all', dateUncertainMatches: 0, eligibleMatches: 5, knownOutcomeMatches: 4, unknownOutcomeMatches: 1, confirmedOutcomes: { wins: 2, draws: 1, losses: 1 }, winPercent: 50, metrics: { kd: 'unknown', adr: 'unknown', headshotPercent: 'unknown', rating: 'unknown' }, coverage: 'unknown' });
     for (const secret of ['canonical-match-private', 'person-private', 'team-private', 'evidence-private', 'source-private', 'diagnostic', 'revision']) {
       assert.equal(summary.raw.includes(secret), false, `summary leaked ${secret}`);
     }
@@ -122,7 +126,7 @@ test('archive summary uses unique current canonical snapshot, existing Access, a
     fixture.setMatchVisible('canonical-match-private-a', false);
     const visibleOnly = await requestHttp(baseUrl, '/api/matches/summary');
     assert.equal(visibleOnly.status, 200);
-    assert.deepEqual(visibleOnly.body, { period: 'all', dateUncertainMatches: 0, eligibleMatches: 4, knownOutcomeMatches: 3, unknownOutcomeMatches: 1, confirmedOutcomes: { wins: 1, draws: 1, losses: 1 }, winPercent: 100 / 3, metrics: { kd: 'unknown', adr: 'unknown', headshotPercent: 'unknown', rating: 'unknown' }, coverage: 'unknown' });
+    assert.deepEqual(archiveSummaryCore(visibleOnly.body), { period: 'all', dateUncertainMatches: 0, eligibleMatches: 4, knownOutcomeMatches: 3, unknownOutcomeMatches: 1, confirmedOutcomes: { wins: 1, draws: 1, losses: 1 }, winPercent: 100 / 3, metrics: { kd: 'unknown', adr: 'unknown', headshotPercent: 'unknown', rating: 'unknown' }, coverage: 'unknown' });
     const period = await requestHttp(baseUrl, '/api/matches/summary?period=current-month');
     assert.equal(period.status, 200);
     assertNoStore(period);
@@ -225,13 +229,13 @@ test('archive summary is identical after synthetic SQLite restart and follows re
       const freshPath = join(folder, `${importCase}.sqlite`);
       const firstFixture = await createUnifiedImportHttpFixture({ importCase, sqlitePath: freshPath });
       const beforeRestart = await readSummary(firstFixture);
-      assert.deepEqual(beforeRestart.summary, { period: 'all', dateUncertainMatches: 0, eligibleMatches: 1, knownOutcomeMatches: 1, unknownOutcomeMatches: 0, confirmedOutcomes: { wins: 1, draws: 0, losses: 0 }, winPercent: 100, metrics: { kd: 'unknown', adr: 'unknown', headshotPercent: 'unknown', rating: 'unknown' }, coverage: 'unknown' }, importCase);
+      assert.deepEqual(archiveSummaryCore(beforeRestart.summary), { period: 'all', dateUncertainMatches: 0, eligibleMatches: 1, knownOutcomeMatches: 1, unknownOutcomeMatches: 0, confirmedOutcomes: { wins: 1, draws: 0, losses: 0 }, winPercent: 100, metrics: { kd: 'unknown', adr: 'unknown', headshotPercent: 'unknown', rating: 'unknown' }, coverage: 'unknown' }, importCase);
       const reopenedFixture = await createUnifiedImportHttpFixture({ importCase, sqlitePath: freshPath });
       assert.deepEqual(await readSummary(reopenedFixture), beforeRestart, `${importCase} summary survives reopen`);
     }
     const unknownFixture = await createUnifiedImportHttpFixture({ importCase: 'unknown', sqlitePath });
     const unknown = await readSummary(unknownFixture);
-    assert.deepEqual(unknown.summary, { period: 'all', dateUncertainMatches: 0, eligibleMatches: 1, knownOutcomeMatches: 0, unknownOutcomeMatches: 1, confirmedOutcomes: { wins: 0, draws: 0, losses: 0 }, winPercent: null, metrics: { kd: 'unknown', adr: 'unknown', headshotPercent: 'unknown', rating: 'unknown' }, coverage: 'unknown' });
+    assert.deepEqual(archiveSummaryCore(unknown.summary), { period: 'all', dateUncertainMatches: 0, eligibleMatches: 1, knownOutcomeMatches: 0, unknownOutcomeMatches: 1, confirmedOutcomes: { wins: 0, draws: 0, losses: 0 }, winPercent: null, metrics: { kd: 'unknown', adr: 'unknown', headshotPercent: 'unknown', rating: 'unknown' }, coverage: 'unknown' });
     assert.equal(unknown.archive[0]?.result, 'unknown');
     assert.equal(unknown.profile.statistics.matches, 0);
     assert.deepEqual(unknown.profile.statistics.winPercent, { status: 'unknown' });

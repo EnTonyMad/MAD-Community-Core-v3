@@ -35,7 +35,9 @@ test('archive summary contract separates eligible scope from unknown outcomes an
   assert.equal(body.properties.winPercent.type.includes('null'), true);
   assert.deepEqual(body.properties.metrics.required, ['kd', 'adr', 'headshotPercent', 'rating']);
   for (const metric of Object.values(body.properties.metrics.properties)) assert.equal(metric.const, 'unknown');
-  for (const unsupported of ['personId', 'profileRef', 'kills', 'accessRevision', 'matchId', 'hiddenMatches', 'coverageCount']) {
+  assert.ok(body.properties.maximumKills, 'approved max-kills field is part of the archive summary');
+  assert.ok(body.properties.chemistry, 'approved chemistry field is part of the archive summary');
+  for (const unsupported of ['personId', 'profileRef', 'accessRevision', 'matchId', 'hiddenMatches', 'coverageCount']) {
     assert.equal(JSON.stringify(body).includes(unsupported), false);
   }
   assert.equal(operation.responses['200'].headers['Cache-Control'].$ref, '#/components/headers/CacheControlNoStore');

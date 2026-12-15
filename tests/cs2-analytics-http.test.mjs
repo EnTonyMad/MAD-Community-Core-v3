@@ -45,13 +45,13 @@ test('analytics filters on authorized dates and omits restricted period projecti
   const secondPlayer = roster.items.find(item => item.nickname === 'CurrentNickB');
   assert.ok(secondPlayer?.profileRef);
   const personalSecond = await read('/api/roster/profiles/' + encodeURIComponent(secondPlayer.profileRef) + '?period=all');
-  assert.equal(personal.statistics.matches, archive.eligibleMatches);
-  assert.equal(personalSecond.statistics.matches, archive.eligibleMatches);
+  assert.equal(personal.statistics.matches, archive.knownOutcomeMatches);
+  assert.equal(personalSecond.statistics.matches, archive.knownOutcomeMatches);
   assert.equal(personal.statistics.wins + personal.statistics.draws + personal.statistics.losses, archive.knownOutcomeMatches);
-  assert.equal(personal.statistics.matches - personal.statistics.wins - personal.statistics.draws - personal.statistics.losses, archive.unknownOutcomeMatches);
+  assert.equal(archive.unknownOutcomeMatches, 1); // Unknown outcome stays in the archive bucket, outside profile game statistics.
   assert.equal(personal.statistics.winPercent.status, 'confirmed');
   assert.equal(personal.statistics.winPercent.numerator / personal.statistics.winPercent.denominator * 100, archive.winPercent);
-  assert.equal(personal.statistics.matches + personalSecond.statistics.matches, 10);
+  assert.equal(personal.statistics.matches + personalSecond.statistics.matches, 8);
   assert.equal(archive.eligibleMatches, 5); // Community Wrapped reads canonical matches once; it is not a sum of profiles.
 
   // A current correction can create a tie; every record holder is included without exposing person IDs.
