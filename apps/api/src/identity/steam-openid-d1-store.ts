@@ -2,6 +2,9 @@ import type {
   ActiveMembership,
   ConfirmedSteamLink,
   PendingSteamSignIn,
+  SteamAccessScope,
+  SteamOrganizationalRole,
+  SteamSessionPrincipal,
   SteamAccessSessionPort,
   SteamAccountLinkResolver,
   SteamMembershipReader,
@@ -11,6 +14,10 @@ import type {
 const SESSION_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000;
 const DIGEST_PATTERN = /^[0-9a-f]{64}$/;
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+const ORGANIZATIONAL_ROLES = new Set<SteamOrganizationalRole>([
+  'MAD DAD', 'President', 'Vice-President', 'Main Warden', 'Warden', 'Game Warden',
+  'Ancient', 'Legend', 'Member', 'MAD Junior', 'Candidate', 'MAD VISA', 'Guest',
+]);
 
 type D1WriteResult = { success?: unknown; meta?: { changes?: unknown } };
 type SessionRow = {
@@ -32,12 +39,14 @@ export type SessionAuthorizationDecision =
   | Readonly<{ status: 'allowed'; principalId: string; accessRevision: string }>
   | Readonly<{ status: 'denied' | 'unknown' }>;
 
-/** Read-only bridge to the existing Access policy and principal owner. It contains no role/grant rules. */
+/** Existing Access/policy bridge; it receives trusted current role scope, while action grants stay in Access. */
 export interface SteamSessionAuthorizationPort {
   authorizeNewSession(input: {
     personRef: string;
     identityRevision: string;
     communityRevision: string;
+    organizationalRole: Readonly<{ status: 'confirmed'; value: SteamOrganizationalRole }>;
+    accessScope: SteamAccessScope;
     at: number;
   }): Promise<SessionAuthorizationDecision>;
   authorizeCurrentSession(input: {
@@ -48,6 +57,8 @@ export interface SteamSessionAuthorizationPort {
     authenticationMethod: 'steam-openid-2.0';
     identityRevision: string;
     communityRevision: string;
+    organizationalRole: Readonly<{ status: 'confirmed'; value: SteamOrganizationalRole }>;
+    accessScope: SteamAccessScope;
     issuedAccessRevision: string;
     at: number;
   }): Promise<SessionAuthorizationDecision>;
@@ -61,6 +72,25 @@ export type D1SteamIdentityStoreOptions = Readonly<{
   now?: () => number;
 }>;
 
+/** High-level scopes are the approved role boundary; action-specific Charter checks stay separate. */
+function accessScopeForConfirmedRole(role: SteamOrganizationalRole): SteamAccessScope {
+  if (role === 'MAD DAD' || role === 'President') return Object.freeze({
+    system: 'full', technical: 'full', organizationalProcedures: 'separate', privateTelegram: 'policy-managed',
+  });
+  if (role === 'MAD Junior') return Object.freeze({
+    system: 'member', technical: 'policy-managed', organizationalProcedures: 'separate', privateTelegram: 'denied-dp-08',
+  });
+  if (role === 'Member' || role === 'Ancient' || role === 'Legend') return Object.freeze({
+    system: 'member', technical: 'policy-managed', organizationalProcedures: 'separate', privateTelegram: 'policy-managed',
+  });
+  if (role === 'Candidate' || role === 'MAD VISA' || role === 'Guest') return Object.freeze({
+    system: 'public-card', technical: 'none', organizationalProcedures: 'separate', privateTelegram: 'policy-managed',
+  });
+  return Object.freeze({
+    system: 'policy-managed', technical: 'policy-managed', organizationalProcedures: 'separate', privateTelegram: 'policy-managed',
+  });
+}
+
 function isConfirmedLink(value: ConfirmedSteamLink | { status: 'unknown' | 'conflicted' }): value is ConfirmedSteamLink {
   return value.status === 'confirmed'
     && typeof value.personRef === 'string' && value.personRef.length > 0
@@ -68,8 +98,23 @@ function isConfirmedLink(value: ConfirmedSteamLink | { status: 'unknown' | 'conf
     && typeof value.identityRevision === 'string' && value.identityRevision.length > 0;
 }
 
-function isActiveMembership(value: ActiveMembership | { status: 'inactive' | 'unknown' | 'conflicted' }): value is ActiveMembership {
-  return value.status === 'active' && typeof value.communityRevision === 'string' && value.communityRevision.length > 0;
+type MembershipResult = ActiveMembership | { status: 'inactive' } | { status: 'unknown' } | { status: 'conflicted' };
+type ConfirmedActiveMembership = Omit<ActiveMembership, 'organizationalRole'> & {
+  organizationalRole: Readonly<{ status: 'confirmed'; value: SteamOrganizationalRole }>;
+};
+function hasUnknownRole(value: MembershipResult): boolean {
+  return value.status === 'active' && value.organizationalRole.status === 'unknown';
+}
+
+function isActiveMembership(value: MembershipResult): value is ConfirmedActiveMembership {
+  return value.status === 'active' && typeof value.communityRevision === 'string' && value.communityRevision.length > 0
+    && value.organizationalRole?.status === 'confirmed' && ORGANIZATIONAL_ROLES.has(value.organizationalRole.value);
+}
+
+function sameCurrentMembership(a: ConfirmedActiveMembership, b: MembershipResult): b is ConfirmedActiveMembership {
+  return isActiveMembership(b)
+    && a.communityRevision === b.communityRevision
+    && a.organizationalRole.value === b.organizationalRole.value;
 }
 
 function isAllowed(value: SessionAuthorizationDecision): value is Extract<SessionAuthorizationDecision, { status: 'allowed' }> {
@@ -228,16 +273,28 @@ export class D1SteamIdentityStore implements SteamSignInStateRepository, SteamAc
     const link = await this.accountLinks.resolveConfirmed({ provider: 'steam', subject: input.subject, at: issuedAt });
     if (!isConfirmedLink(link) || link.personRef !== input.personRef || link.identityRevision !== input.identityRevision) return { status: 'denied' };
     const membership = await this.memberships.currentMembership(input.personRef);
-    if (!isActiveMembership(membership)) return membership.status === 'unknown' ? { status: 'unavailable' } : { status: 'denied' };
+    if (!isActiveMembership(membership)) return membership.status === 'unknown' || hasUnknownRole(membership)
+      ? { status: 'unavailable' } : { status: 'denied' };
     if (membership.communityRevision !== input.expectedCommunityRevision) return { status: 'conflict' };
+    const accessScope = accessScopeForConfirmedRole(membership.organizationalRole.value);
     const authorization = await this.authorization.authorizeNewSession({
       personRef: input.personRef,
       identityRevision: link.identityRevision,
       communityRevision: membership.communityRevision,
+      organizationalRole: membership.organizationalRole,
+      accessScope,
       at: issuedAt,
     });
     if (authorization.status === 'unknown') return { status: 'unavailable' };
     if (!isAllowed(authorization)) return { status: 'denied' };
+
+    const currentLink = await this.accountLinks.resolveConfirmed({ provider: 'steam', subject: input.subject, at: this.now() });
+    const currentMembership = await this.memberships.currentMembership(input.personRef);
+    if (!isConfirmedLink(currentLink) || currentLink.personRef !== link.personRef
+      || currentLink.identityRevision !== link.identityRevision) return { status: 'denied' };
+    if (!isActiveMembership(currentMembership)) return currentMembership.status === 'unknown' || hasUnknownRole(currentMembership)
+      ? { status: 'unavailable' } : { status: 'denied' };
+    if (!sameCurrentMembership(membership, currentMembership)) return { status: 'conflict' };
 
     const token = newSessionToken();
     const tokenDigest = await sha256Hex(token);
@@ -274,7 +331,7 @@ export class D1SteamIdentityStore implements SteamSignInStateRepository, SteamAc
     `, at, personRef);
   }
 
-  async resolveCurrentSession(token: string, now: number): Promise<Readonly<{ principalId: string; sessionId: string; accessRevision: string }> | null> {
+  async resolveCurrentSession(token: string, now: number): Promise<SteamSessionPrincipal | null> {
     if (!TOKEN_PATTERN.test(token) || !Number.isSafeInteger(now)) return null;
     try {
       const row = await this.findByDigest(await sha256Hex(token));
@@ -291,9 +348,10 @@ export class D1SteamIdentityStore implements SteamSignInStateRepository, SteamAc
       }
       const membership = await this.memberships.currentMembership(row.person_ref);
       if (!isActiveMembership(membership)) {
-        if (membership.status !== 'unknown') await this.markRevoked(row.session_id, now);
+        if (membership.status !== 'unknown' && !hasUnknownRole(membership)) await this.markRevoked(row.session_id, now);
         return null;
       }
+      const accessScope = accessScopeForConfirmedRole(membership.organizationalRole.value);
       const latestRow = await this.findBySessionId(row.session_id);
       if (!latestRow || latestRow.revoked_at !== null || latestRow.expires_at <= now
         || latestRow.token_digest !== row.token_digest || latestRow.person_ref !== row.person_ref
@@ -307,6 +365,8 @@ export class D1SteamIdentityStore implements SteamSignInStateRepository, SteamAc
         authenticationMethod: 'steam-openid-2.0',
         identityRevision: link.identityRevision,
         communityRevision: membership.communityRevision,
+        organizationalRole: membership.organizationalRole,
+        accessScope,
         issuedAccessRevision: row.access_revision,
         at: now,
       });
@@ -315,10 +375,27 @@ export class D1SteamIdentityStore implements SteamSignInStateRepository, SteamAc
         await this.markRevoked(row.session_id, now);
         return null;
       }
+
+      const finalLink = await this.accountLinks.resolveConfirmed({ provider: 'steam', subject: row.provider_subject, at: now });
+      if (!isConfirmedLink(finalLink) || finalLink.personRef !== link.personRef || finalLink.identityRevision !== link.identityRevision) {
+        await this.markRevoked(row.session_id, now);
+        return null;
+      }
+      const finalMembership = await this.memberships.currentMembership(row.person_ref);
+      if (!isActiveMembership(finalMembership)) {
+        if (finalMembership.status !== 'unknown' && !hasUnknownRole(finalMembership)) await this.markRevoked(row.session_id, now);
+        return null;
+      }
+      if (!sameCurrentMembership(membership, finalMembership)) return null;
+      const finalRow = await this.findBySessionId(row.session_id);
+      if (!finalRow || finalRow.revoked_at !== null || finalRow.expires_at <= now
+        || finalRow.token_digest !== row.token_digest || finalRow.person_ref !== row.person_ref
+        || finalRow.identity_revision !== row.identity_revision) return null;
       return Object.freeze({
         principalId: authorization.principalId,
         sessionId: row.session_id,
         accessRevision: authorization.accessRevision,
+        accessScope,
       });
     } catch { return null; }
   }
