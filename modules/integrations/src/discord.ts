@@ -8,6 +8,14 @@ export interface VoicePort {
   current(): Promise<VoiceSnapshot>;
 }
 
+export interface CompactVoiceMessagePort {
+  assignedTarget(): Promise<Readonly<{ messageId: string; channelId: string }> | null>;
+  allowedChannels(): Promise<ReadonlySet<string>>;
+  editAssigned(target: string, snapshot: Extract<VoiceSnapshot, { status: "current" }>): Promise<"updated" | "retryable" | "permanent" | "unknown">;
+}
+
+export type CompactVoiceUpdate = "updated" | "unchanged" | "blocked" | "stale" | "retryable" | "permanent" | "unknown";
+
 /** IF-09 / DP-04. Read only the current snapshot and apply current channel access. */
 export async function readDiscordOnline(
   transport: VoicePort,
@@ -27,6 +35,31 @@ export async function readDiscordOnline(
     };
   } catch {
     return { status: "unavailable" };
+  }
+}
+
+/** IF-09 / IF-AC06. Edit only the current assigned message. This port has no create operation. */
+export async function updateAssignedVoiceMessage(
+  voice: VoicePort,
+  message: CompactVoiceMessagePort,
+): Promise<CompactVoiceUpdate> {
+  try {
+    const target = await message.assignedTarget();
+    if (!target) return "blocked";
+    const before = await message.allowedChannels();
+    if (!before.has(target.channelId)) return "blocked";
+    const snapshot = await voice.current();
+    if (snapshot.status !== "current") return "stale";
+    const current = await message.allowedChannels();
+    if (!current.has(target.channelId)) return "blocked";
+    const channels = snapshot.channels.filter(row => current.has(row.channel));
+    if (channels.length === 0) return "blocked";
+    const assignedAgain = await message.assignedTarget();
+    const finalScope = await message.allowedChannels();
+    if (!assignedAgain || assignedAgain.messageId !== target.messageId || assignedAgain.channelId !== target.channelId || !finalScope.has(target.channelId) || !channels.every(row => finalScope.has(row.channel))) return "blocked";
+    return await message.editAssigned(target.messageId, { status: "current", channels });
+  } catch {
+    return "unknown";
   }
 }
 
