@@ -1,26 +1,78 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createUnifiedApplicationComposition } from '../apps/api/src/application-composition.ts';
-import productionEntry, { createApiEntrypoint } from '../apps/api/src/index.ts';
+import productionEntry, { createApiEntrypoint, createCloudflareApiWorker } from '../apps/api/src/index.ts';
 import { startConnectedMatchesDemo } from '../tools/demo-connected-matches.mjs';
 import { SYNTHETIC_IDENTITY_HTTP_PATHS } from '../tools/identity-admin/local-http-contract.mjs';
 import { createSyntheticMatchesHttpHarness } from './support/matches-http-harness.mjs';
 
-test('production Worker entry stays health-only when trusted Access and persistence are not injected', async () => {
+test('public Worker exposes liveness, reports not-ready, and fails closed without real composition dependencies', async () => {
   assert.throws(() => createApiEntrypoint({ fetch: async () => new Response() }), /explicitly composed application/);
   const health = await productionEntry.fetch(new Request('https://worker.invalid/health'));
   assert.equal(health.status, 200);
   assert.deepEqual(await health.json(), { status: 'ok' });
+  assert.match(health.headers.get('cache-control') ?? '', /no-store/);
+
+  const readiness = await productionEntry.fetch(new Request('https://worker.invalid/ready'));
+  assert.equal(readiness.status, 503);
+  assert.deepEqual(await readiness.json(), { status: 'not_ready' });
+  assert.match(readiness.headers.get('cache-control') ?? '', /no-store/);
 
   const matches = await productionEntry.fetch(new Request('https://worker.invalid/api/matches?limit=10'));
-  assert.equal(matches.status, 404);
-  assert.deepEqual(await matches.json(), { error: 'not_found' });
+  assert.equal(matches.status, 503);
+  assert.deepEqual(await matches.json(), { error: 'service_unavailable' });
   assert.match(matches.headers.get('cache-control') ?? '', /no-store/);
 
   const syntheticSignIn = await productionEntry.fetch(new Request(`https://worker.invalid${SYNTHETIC_IDENTITY_HTTP_PATHS.session}`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ fixtureId: 'member' }),
   }));
-  assert.equal(syntheticSignIn.status, 404, 'public Worker does not mount the synthetic sign-in adapter');
+  assert.equal(syntheticSignIn.status, 404, 'public Worker has no synthetic sign-in route');
+});
+
+test('Cloudflare composition accepts only a valid server D1 binding and reuses the authorized Application factory', async () => {
+  const fixture = createSyntheticMatchesHttpHarness({ scenario: 'archive' });
+  let factoryCalls = 0;
+  let readinessQueries = 0;
+  const db = {
+    prepare(sql) {
+      assert.equal(sql, 'SELECT 1 AS ready');
+      return { async first() { readinessQueries++; return { ready: 1 }; } };
+    },
+    async batch() { return []; },
+  };
+  const worker = createCloudflareApiWorker(bindings => {
+    factoryCalls++;
+    assert.equal(bindings.DB, db);
+    return fixture.compositionDependencies;
+  });
+
+  const missingBinding = await worker.fetch(new Request('https://worker.invalid/api/matches'), {});
+  assert.equal(missingBinding.status, 503);
+  assert.equal(factoryCalls, 0, 'no D1 binding means dependencies are not composed');
+
+  const bindings = { DB: db };
+  const ready = await worker.fetch(new Request('https://worker.invalid/ready'), bindings);
+  assert.equal(ready.status, 200);
+  assert.deepEqual(await ready.json(), { status: 'ready' });
+  assert.equal(factoryCalls, 1, 'the environment is composed once per Worker isolate');
+  assert.equal(readinessQueries, 1);
+
+  const list = await worker.fetch(new Request('https://worker.invalid/api/matches?limit=1', {
+    headers: { 'x-mad-role': 'Administrator', 'x-mad-principal': 'forged' },
+  }), bindings);
+  assert.equal(list.status, 200);
+  assert.match(list.headers.get('cache-control') ?? '', /no-store/);
+  assert.equal((await list.json()).items.length, 1);
+
+  fixture.setPrincipal('guest');
+  const denied = await worker.fetch(new Request('https://worker.invalid/api/matches?limit=1'), bindings);
+  assert.equal(denied.status, 403);
+  assert.deepEqual(await denied.json(), { error: 'restricted' });
+  assert.match(denied.headers.get('cache-control') ?? '', /no-store/);
+
+  const invalidDb = await worker.fetch(new Request('https://worker.invalid/ready'), { DB: { prepare() {} } });
+  assert.equal(invalidDb.status, 503);
+  assert.equal(factoryCalls, 1, 'malformed D1 bindings cannot invoke the composition factory');
 });
 
 test('shared composition refuses to mount without its protected match Application and trusted resolver', () => {

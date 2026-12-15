@@ -184,13 +184,14 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
     : accessState.principal === 'guest'
       ? { principalId: 'test-guest', sessionId: 'test-session-guest' }
       : null;
-  const worker = createUnifiedApplicationComposition({
+  const compositionDependencies = {
     reads: {
       matches: { application: reads, resolvePrincipal: testPrincipalResolver },
       roster: { application: rosterReads, resolvePrincipal: testPrincipalResolver },
       communityLife: { application: communityLifeReads, resolvePrincipal: testPrincipalResolver },
     },
-  });
+  };
+  const worker = createUnifiedApplicationComposition(compositionDependencies);
 
   const server = http.createServer(async (incoming, outgoing) => {
     try {
@@ -223,6 +224,7 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
 
   return {
     composition: worker,
+    compositionDependencies,
     accessState,
     repository,
     rosterDirectory,

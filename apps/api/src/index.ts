@@ -1,31 +1,145 @@
+import { createUnifiedApplicationComposition, type UnifiedApplicationCompositionDependencies } from './application-composition.ts';
 import { createUnifiedApplicationRouter } from './application-router.ts';
 import type { createUnifiedApplicationComposition as composeUnifiedApplication } from './application-composition.ts';
 
 /** A server-owned runtime created by the approved shared composition factory. */
 export type AuthorizedApiRuntime = ReturnType<typeof composeUnifiedApplication>;
 
+/** Cloudflare bindings available to the production composition root. */
+export type ApiWorkerBindings<AdditionalBindings extends object = object> = AdditionalBindings & {
+  /** Bound by Wrangler/D1; never derived from a request value. */
+  DB?: D1Database;
+};
+
 /**
- * Ordinary Worker entrypoint. Callers may inject an already-authorized runtime
- * created by createUnifiedApplicationComposition; the deployed default below
- * receives none and remains health-only.
+ * Builds only server-owned Application dependencies. The request is deliberately
+ * not passed to this factory, so it cannot be used to select a principal/grant.
  */
-export function createApiEntrypoint(runtime?: AuthorizedApiRuntime) {
-  if (runtime !== undefined && (!runtime.app || typeof runtime.app.fetch !== 'function' || typeof runtime.fetch !== 'function')) {
-    throw new TypeError('API runtime must be an explicitly composed application');
+export type ApiApplicationDependenciesFactory<AdditionalBindings extends object = object> = (
+  bindings: Readonly<ApiWorkerBindings<AdditionalBindings>>,
+) => UnifiedApplicationCompositionDependencies | null | Promise<UnifiedApplicationCompositionDependencies | null>;
+
+const noStoreHeaders = {
+  'cache-control': 'private, no-store, no-cache, max-age=0, must-revalidate',
+  pragma: 'no-cache',
+  expires: '0',
+  'content-type': 'application/json; charset=utf-8',
+  'x-content-type-options': 'nosniff',
+};
+
+function json(status: number, body: Readonly<Record<string, string>>): Response {
+  return new Response(JSON.stringify(body), { status, headers: noStoreHeaders });
+}
+
+function isD1Database(value: unknown): value is D1Database {
+  if (typeof value !== 'object' || value === null) return false;
+  const candidate = value as { prepare?: unknown; batch?: unknown };
+  return typeof candidate.prepare === 'function' && typeof candidate.batch === 'function';
+}
+
+function isApiPath(pathname: string): boolean {
+  return pathname === '/api' || pathname.startsWith('/api/');
+}
+
+function unavailable(): Response {
+  return json(503, { error: 'service_unavailable' });
+}
+
+function health(): Response {
+  return json(200, { status: 'ok' });
+}
+
+function notReady(): Response {
+  return json(503, { status: 'not_ready' });
+}
+
+function ready(): Response {
+  return json(200, { status: 'ready' });
+}
+
+function isAuthorizedApiRuntime(value: AuthorizedApiRuntime): boolean {
+  return Boolean(value?.app && typeof value.app.fetch === 'function' && typeof value.fetch === 'function');
+}
+
+/**
+ * Cloudflare Worker composition root. It accepts a typed, server-side factory
+ * that consumes real Worker bindings and mounts the resulting dependencies
+ * through createUnifiedApplicationComposition. Without a factory, a D1 binding,
+ * or a valid composition, protected features remain unavailable.
+ */
+export function createCloudflareApiWorker<AdditionalBindings extends object = object>(
+  createDependencies?: ApiApplicationDependenciesFactory<AdditionalBindings>,
+) {
+  const healthOnly = createUnifiedApplicationRouter();
+  const runtimes = new WeakMap<object, Promise<AuthorizedApiRuntime | null>>();
+
+  async function runtimeFor(bindings: ApiWorkerBindings<AdditionalBindings> | undefined): Promise<AuthorizedApiRuntime | null> {
+    if (!createDependencies || typeof bindings !== 'object' || bindings === null || !isD1Database(bindings.DB)) return null;
+    const key = bindings as object;
+    const existing = runtimes.get(key);
+    if (existing) return existing;
+
+    const pending = Promise.resolve()
+      .then(() => createDependencies(bindings))
+      .then(dependencies => dependencies ? createUnifiedApplicationComposition(dependencies) : null)
+      .then(runtime => runtime && isAuthorizedApiRuntime(runtime) ? runtime : null)
+      .catch(() => {
+        runtimes.delete(key);
+        return null;
+      });
+    runtimes.set(key, pending);
+    return pending;
   }
-  const healthOnly = runtime ? null : createUnifiedApplicationRouter();
+
   return Object.freeze({
-    async fetch(request: Request): Promise<Response> {
-      return runtime ? await runtime.fetch(request) : await healthOnly!.fetch(request);
+    async fetch(
+      request: Request,
+      bindings?: ApiWorkerBindings<AdditionalBindings>,
+      _executionContext?: ExecutionContext,
+    ): Promise<Response> {
+      const url = new URL(request.url);
+      if (request.method === 'GET' && url.pathname === '/health') return health();
+
+      if (request.method === 'GET' && url.pathname === '/ready') {
+        const runtime = await runtimeFor(bindings);
+        if (!runtime || !bindings || !isD1Database(bindings.DB)) return notReady();
+        try {
+          const result = await bindings.DB.prepare('SELECT 1 AS ready').first<{ ready: number }>();
+          return result?.ready === 1 ? ready() : notReady();
+        } catch {
+          return notReady();
+        }
+      }
+
+      if (isApiPath(url.pathname)) {
+        const runtime = await runtimeFor(bindings);
+        return runtime ? runtime.fetch(request) : unavailable();
+      }
+
+      return healthOnly.fetch(request);
     },
   });
 }
 
-/**
- * Production entry stays health-only until real, approved Access and persistence
- * dependencies are bound by the deployment composition. Local/test compositions
- * use the same router factory with explicit server-owned dependencies.
- */
+/** Explicit local/test entry for an already-authorized composed runtime. */
+export function createApiEntrypoint(runtime?: AuthorizedApiRuntime) {
+  if (runtime !== undefined && !isAuthorizedApiRuntime(runtime)) {
+    throw new TypeError('API runtime must be an explicitly composed application');
+  }
+  const healthOnly = createUnifiedApplicationRouter();
+  return Object.freeze({
+    async fetch(request: Request): Promise<Response> {
+      const url = new URL(request.url);
+      if (request.method === 'GET' && url.pathname === '/health') return health();
+      if (request.method === 'GET' && url.pathname === '/ready') return runtime ? ready() : notReady();
+      if (isApiPath(url.pathname)) return runtime ? runtime.fetch(request) : unavailable();
+      return healthOnly.fetch(request);
+    },
+  });
+}
+
 export { createUnifiedApplicationRouter } from './application-router.ts';
 export { createUnifiedApplicationComposition } from './application-composition.ts';
-export default createApiEntrypoint();
+
+/** Public Worker has no test principal or read adapter until real dependencies are composed. */
+export default createCloudflareApiWorker();
