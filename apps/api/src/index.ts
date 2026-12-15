@@ -6,4 +6,5 @@ import { createUnifiedApplicationRouter } from './application-router.ts';
  * use the same router factory with explicit server-owned dependencies.
  */
 export { createUnifiedApplicationRouter } from './application-router.ts';
+export { createUnifiedApplicationComposition } from './application-composition.ts';
 export default createUnifiedApplicationRouter();

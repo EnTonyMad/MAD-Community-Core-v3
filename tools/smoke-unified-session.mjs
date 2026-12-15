@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createUnifiedApplicationRouter } from '../apps/api/src/index.ts';
+import { createUnifiedApplicationComposition } from '../apps/api/src/application-composition.ts';
 import { MatchReadApplication } from '../modules/matches/src/application.ts';
 import { createUnifiedImportHttpFixture } from '../tests/support/persistence/unified-import-http-fixture.mjs';
 import { SqlitePersistenceTestAdapter } from '../tests/support/persistence/sqlite-reference-adapter.mjs';
@@ -45,9 +45,11 @@ try {
   assert.equal(source.persistence, persistenceAdapter);
   assert.deepEqual(source.importResultTrace, ['accepted', 'replay']);
   const repository = source.repository;
-  const worker = createUnifiedApplicationRouter({
-    matches: { application: new MatchReadApplication(access, repository), resolvePrincipal },
-    roster: { application: identity.rosterReads, resolvePrincipal },
+  const worker = createUnifiedApplicationComposition({
+    reads: {
+      matches: { application: new MatchReadApplication(access, repository), resolvePrincipal },
+      roster: { application: identity.rosterReads, resolvePrincipal },
+    },
   });
   demo = await startConnectedMatchesDemo({ port: 0, fixture: { fetch: worker.fetch, close() {} } });
 

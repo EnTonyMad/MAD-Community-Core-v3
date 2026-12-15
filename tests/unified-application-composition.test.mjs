@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createUnifiedApplicationComposition } from '../apps/api/src/application-composition.ts';
 import productionEntry from '../apps/api/src/index.ts';
 import { startConnectedMatchesDemo } from '../tools/demo-connected-matches.mjs';
 import { createSyntheticMatchesHttpHarness } from './support/matches-http-harness.mjs';
@@ -13,6 +14,11 @@ test('production Worker entry stays health-only when trusted Access and persiste
   assert.equal(matches.status, 404);
   assert.deepEqual(await matches.json(), { error: 'not_found' });
   assert.match(matches.headers.get('cache-control') ?? '', /no-store/);
+});
+
+test('shared composition refuses to mount without its protected match Application and trusted resolver', () => {
+  assert.throws(() => createUnifiedApplicationComposition({ reads: {} }), /requires a match Application and trusted principal resolver/);
+  assert.throws(() => createUnifiedApplicationComposition({ reads: { matches: { application: {}, resolvePrincipal: null } } }), /requires a match Application and trusted principal resolver/);
 });
 
 test('the injected unified local composition serves protected match, roster, and community reads over loopback', async () => {

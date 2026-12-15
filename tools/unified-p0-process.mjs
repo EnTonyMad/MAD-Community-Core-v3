@@ -4,7 +4,7 @@ import { RosterReadApplication } from '../modules/community/src/roster-applicati
 import { openSyntheticCalendarStore } from '../modules/community/src/testing/synthetic-calendar-store.mjs';
 import { openSyntheticIdentityState } from './identity-admin/local-state-store.mjs';
 import { createStubIdentityTransport, createSyntheticSignIn } from './identity-admin/local-sign-in.mjs';
-import { createUnifiedApplicationRouter } from '../apps/api/src/index.ts';
+import { createUnifiedApplicationComposition } from '../apps/api/src/application-composition.ts';
 import { composeCommunityLifeReadApplication } from '../modules/community/src/community-life-application.ts';
 import { CommunityLifeFreshnessFence } from '../modules/community/src/community-life-freshness.ts';
 import { createSyntheticCommunityLifeContent } from '../modules/community/src/community-life-synthetic-content.ts';
@@ -99,41 +99,44 @@ const calendar = openSyntheticCalendarStore(databasePath, {
   },
 });
 
-await publish();
-const router = createUnifiedApplicationRouter({
-  matches: { application: matchReads, resolvePrincipal },
-  roster: { application: identity.rosterReads, resolvePrincipal },
-  communityLife: {
-    application: composeCommunityLifeReadApplication({
-      access: {
-        async authorize(context, area) {
-          const { allowed, accessRevision } = await authorize(context);
-          const fields = communityFields.get(area);
-          return allowed && fields ? { allowed: true, accessRevision, fields } : { allowed: false, accessRevision };
-        },
-      },
-      // This fixture category is visible to every currently authorized Community reader.
-      content: calendar.contentFor(createSyntheticCommunityLifeContent(), audience => audience === calendarAudience),
-      freshness: new CommunityLifeFreshnessFence(),
-    }),
-    resolvePrincipal,
-  },
-});
-router.route('/api', createCommunityLifeCalendarCommandAdapter({
-  application: composeCommunityLifeCalendarCommandApplication({
-    access: { authorizeEventOrganization: async (context, event) => authorizeCalendar(context, event) },
-    commands: calendar,
-  }),
-  resolveContext: resolvePrincipal,
-}));
 const privatePaths = Object.values(paths);
+await publish();
+const application = createUnifiedApplicationComposition({
+  reads: {
+    matches: { application: matchReads, resolvePrincipal },
+    roster: { application: identity.rosterReads, resolvePrincipal },
+    communityLife: {
+      application: composeCommunityLifeReadApplication({
+        access: {
+          async authorize(context, area) {
+            const { allowed, accessRevision } = await authorize(context);
+            const fields = communityFields.get(area);
+            return allowed && fields ? { allowed: true, accessRevision, fields } : { allowed: false, accessRevision };
+          },
+        },
+        // This fixture category is visible to every currently authorized Community reader.
+        content: calendar.contentFor(createSyntheticCommunityLifeContent(), audience => audience === calendarAudience),
+        freshness: new CommunityLifeFreshnessFence(),
+      }),
+      resolvePrincipal,
+    },
+  },
+  routeMounts: [{
+    basePath: '/api',
+    application: createCommunityLifeCalendarCommandAdapter({
+      application: composeCommunityLifeCalendarCommandApplication({
+        access: { authorizeEventOrganization: async (context, event) => authorizeCalendar(context, event) },
+        commands: calendar,
+      }),
+      resolveContext: resolvePrincipal,
+    }),
+  }],
+  privateRoutes: { paths: privatePaths, fetch: request => identityHttp.fetch(request) },
+});
 const demo = await startConnectedMatchesDemo({
   port: 0,
   privatePaths,
-  fixture: {
-    fetch: request => privatePaths.includes(new URL(request.url).pathname) ? identityHttp.fetch(request) : router.fetch(request),
-    close() {},
-  },
+  fixture: { fetch: request => application.fetch(request), close() {} },
 });
 
 // Package G ports are wired only into this already-synthetic, process-private
