@@ -297,7 +297,7 @@ select, input {
   *, *::before, *::after { scroll-behavior: auto !important; animation: none !important; transition: none !important; }
 }
 
-.member-removal-admin { border-inline-start: 2px solid var(--accent); }
+.member-removal-admin, .member-admission-admin { border-inline-start: 2px solid var(--accent); }
 .member-removal-scope { max-width: 72ch; color: var(--muted); line-height: 1.5; }
 .member-removal-target { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 2px var(--space-sm); align-items: baseline; margin-block: var(--space-sm); }
 .member-removal-target span { color: var(--muted); font-size: var(--type-caption); }

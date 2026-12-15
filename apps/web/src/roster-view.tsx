@@ -3,6 +3,7 @@ import React, { useLayoutEffect, useRef, useState } from 'react';
 import type { RosterMemberDto, RosterProfileResponseDto } from '../../../packages/contracts/src/roster-http.js';
 import { MatchProfileDisplay, ActiveMemberRoster } from './roster-profile';
 import { MemberRemovalAdmin } from './member-removal-admin';
+import { MemberAdmissionAdmin } from './member-admission-admin';
 
 type Locale = 'ru' | 'uk' | 'en';
 type Period = 'all' | 'current-month' | 'current-year' | 'custom';
@@ -41,8 +42,8 @@ export function RosterView({ locale }: { locale: Locale }) {
   useLayoutEffect(() => { if (selectedRef) headingRef.current?.focus(); }, [selectedRef]);
   const pendingFocusIndex = useRef<number | null>(null);
 
-  const loadRoster = async (): Promise<boolean> => {
-    if (rosterUnavailable()) { setState('unavailable'); return false; }
+  const loadRoster = async (): Promise<number | null> => {
+    if (rosterUnavailable()) { setState('unavailable'); return null; }
     const sequence = ++listSequence.current;
     listAbort.current?.abort();
     profileSequence.current += 1; profileAbort.current?.abort(); profileAbort.current = null;
@@ -50,18 +51,18 @@ export function RosterView({ locale }: { locale: Locale }) {
     setMembers([]); setSelected(null); setProfile(null); setProfileState('idle'); setState('loading');
     try {
       const response = await fetch('/api/roster', { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal: controller.signal });
-      if (sequence !== listSequence.current || controller.signal.aborted) return false;
-      if (response.status === 401 || response.status === 403) { setState('restricted'); return false; }
+      if (sequence !== listSequence.current || controller.signal.aborted) return null;
+      if (response.status === 401 || response.status === 403) { setState('restricted'); return null; }
       const body: unknown = await response.json();
-      if (sequence !== listSequence.current || controller.signal.aborted) return false;
+      if (sequence !== listSequence.current || controller.signal.aborted) return null;
       if (!response.ok || !isRosterList(body)) throw new Error('invalid-roster-response');
       setMembers(body.items); setState(body.items.length ? 'ready' : 'empty');
-      return true;
+      return body.items.length;
     } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') return false;
-      if (sequence !== listSequence.current || controller.signal.aborted) return false;
+      if (error instanceof DOMException && error.name === 'AbortError') return null;
+      if (sequence !== listSequence.current || controller.signal.aborted) return null;
       setMembers([]); setSelected(null); setProfile(null); setState('error');
-      return false;
+      return null;
     }
   };
 
@@ -114,6 +115,7 @@ export function RosterView({ locale }: { locale: Locale }) {
   }[locale];
   return <section className="roster-connected" aria-labelledby="roster-heading">
     <div className="page-heading"><div><p className="eyebrow">{text.eyebrow}</p><h1 id="roster-heading">{selected ? profileName : text.title}</h1></div><div className="heading-meta"><span className="demo-badge"><span className="demo-dot" />{text.mock}</span></div></div>
+    {!selected && !['restricted', 'error', 'unavailable'].includes(state) && <MemberAdmissionAdmin locale={locale} rosterCount={members.length} rosterReady={state === 'ready' || state === 'empty'} onRefreshRoster={loadRoster} />}
     {!selected && <MemberRemovalAdmin locale={locale} onRefreshRoster={loadRoster} />}
     {!selected && <section className="matches-panel" aria-labelledby="roster-list-heading">
       <div className="panel-head"><div><h2 id="roster-list-heading">{text.list}</h2><span className="panel-note">MAD Community</span></div>{(state === 'ready' || state === 'empty') && <span className="panel-counter">{String(members.length).padStart(2, '0')}</span>}</div>

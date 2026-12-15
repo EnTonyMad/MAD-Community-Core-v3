@@ -58,7 +58,7 @@ async function readReadiness(signal?: AbortSignal): Promise<boolean> {
   return isReadiness(await response.json());
 }
 
-export function MemberRemovalAdmin({ locale, onRefreshRoster }: { locale: Locale; onRefreshRoster: () => Promise<boolean> }) {
+export function MemberRemovalAdmin({ locale, onRefreshRoster }: { locale: Locale; onRefreshRoster: () => Promise<number | null> }) {
   const t = copy[locale];
   const [state, setState] = useState<PanelState>('checking');
   const actionRef = useRef<HTMLButtonElement>(null);
@@ -105,7 +105,7 @@ export function MemberRemovalAdmin({ locale, onRefreshRoster }: { locale: Locale
       const result = body as Record<string, unknown>;
       if (Object.keys(result).length !== 2 || result.status !== 'committed' || result.operation !== 'memberRemove') { clear(); return; }
       setState('submitting');
-      if (!await onRefreshRoster()) { setState('sync-error'); return; }
+      if (await onRefreshRoster() === null) { setState('sync-error'); return; }
       setState('complete');
     } catch { clear(); }
     finally { inFlight.current = false; }
@@ -115,7 +115,7 @@ export function MemberRemovalAdmin({ locale, onRefreshRoster }: { locale: Locale
     if (inFlight.current || state !== 'sync-error') return;
     inFlight.current = true;
     setState('submitting');
-    try { setState(await onRefreshRoster() ? 'complete' : 'sync-error'); }
+    try { setState(await onRefreshRoster() === null ? 'sync-error' : 'complete'); }
     catch { setState('sync-error'); }
     finally { inFlight.current = false; }
   };
