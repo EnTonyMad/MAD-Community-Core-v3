@@ -45,6 +45,11 @@ async function visitProfiles(page, mobile) {
   await page.locator('[data-roster-profile-trigger="0"]').click();
   await page.locator('#roster-profile-heading').filter({ hasText: 'CurrentNickA' }).waitFor();
   await page.locator('.profile-stats-grid').waitFor();
+  await page.getByLabel('Период статистики').selectOption('current-month');
+  await page.locator('.profile-wrapped').waitFor();
+  await page.getByRole('heading', { name: 'Личный MAD Wrapped' }).waitFor();
+  assert.ok(await page.locator('.profile-wrapped').getByText('Данные из разрешённого профиля; охват доступной истории неизвестен.').count() === 1,
+    'profile Wrapped uses the authorized profile projection and discloses unknown history coverage');
   await capture(page, `${mobile ? 'mobile' : 'desktop'}-04-profile-with-match.png`);
   await page.getByRole('button', { name: 'Вернуться к ростеру' }).click();
   await page.locator('[data-roster-profile-trigger="0"]').waitFor();
@@ -84,6 +89,13 @@ try {
   await localePage.getByRole('button', { name: 'EN' }).click();
   await localePage.getByLabel('Statistics period').waitFor();
   await localePage.getByRole('button', { name: 'Return to roster' }).waitFor();
+  await localePage.getByLabel('Statistics period').selectOption('current-month');
+  await localePage.locator('.profile-wrapped').waitFor();
+  await localePage.getByRole('heading', { name: 'Personal MAD Wrapped' }).waitFor();
+  await localePage.route('**/api/roster/profiles/**', route => route.fulfill({ status: 403, contentType: 'application/json', body: '{"error":"forbidden"}' }), { times: 1 });
+  await localePage.getByLabel('Statistics period').selectOption('current-year');
+  await localePage.getByText('Roster unavailable', { exact: true }).waitFor();
+  assert.equal(await localePage.locator('.profile-wrapped').count(), 0, 'revoking profile access removes personal Wrapped and protected values');
   await localePage.close();
   assert.deepEqual(failures, [], `browser errors: ${failures.join('; ')}`);
   assert.ok(traces.length > 0 && traces.every(trace => trace.cache?.includes('no-store')), 'all browser API responses must be no-store');
