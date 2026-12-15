@@ -58,6 +58,23 @@ test('IF-09 edits one assigned compact message and blocks unavailable, unknown, 
   snapshot = { status: 'current', channels: [{ channel: 'voice-a', active: 1 }] };
   assert.equal(await updateAssignedVoiceMessage(voice, message), 'blocked');
   assert.equal(edits.length, beforeRevocation);
+
+  target = { messageId: 'synthetic-assigned-message', channelId: 'voice-a' };
+  permitted = new Set(['voice-a']);
+  const reassigned = {
+    ...message,
+    assignedTarget: async () => target,
+  };
+  let assignments = 0;
+  reassigned.assignedTarget = async () => ++assignments === 1
+    ? { messageId: 'synthetic-assigned-message', channelId: 'voice-a' }
+    : { messageId: 'different-message', channelId: 'voice-a' };
+  assert.equal(await updateAssignedVoiceMessage(voice, reassigned), 'blocked');
+  assert.equal(edits.length, beforeRevocation);
+
+  permitted = new Set(['another-channel']);
+  assert.equal(await updateAssignedVoiceMessage(voice, message), 'blocked');
+  assert.equal(edits.length, beforeRevocation);
 });
 
 for (const flow of ['IF-03', 'IF-04', 'IF-05', 'IF-06']) {
