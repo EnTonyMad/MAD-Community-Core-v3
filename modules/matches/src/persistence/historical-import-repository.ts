@@ -12,6 +12,7 @@ import {
   type StableId,
   type PlayerMatchStatistics,
 } from '../domain.ts';
+import type { CanonicalMatchReadRecord } from '../application.ts';
 
 export type SourceAdmission = {
   sourceId: string;
@@ -58,6 +59,8 @@ export type ImportCommitInput = {
   identity: SourceReceiptIdentity;
   versions: ProcessingVersions;
   observed: HistoricalMatchObservation;
+  /** Full approved read record from canonicalization; D1 canonical commit fails closed when absent. */
+  canonicalReadRecord?: CanonicalMatchReadRecord;
   /** An explicit accepted association supplied by the existing match resolution decision. */
   association: { status: 'accepted'; canonicalMatchId: string; expectedRevision: string | null; evidenceRef: string } | { status: 'quarantine'; reason: 'insufficient-match-evidence' | 'source-association-conflict' };
   canonicalRevision: string;
