@@ -348,7 +348,7 @@ export class D1SteamIdentityStore implements SteamSignInStateRepository, SteamAc
       }
       const membership = await this.memberships.currentMembership(row.person_ref);
       if (!isActiveMembership(membership)) {
-        if (membership.status !== 'unknown' && !hasUnknownRole(membership)) await this.markRevoked(row.session_id, now);
+        await this.markRevoked(row.session_id, now);
         return null;
       }
       const accessScope = accessScopeForConfirmedRole(membership.organizationalRole.value);
@@ -383,7 +383,7 @@ export class D1SteamIdentityStore implements SteamSignInStateRepository, SteamAc
       }
       const finalMembership = await this.memberships.currentMembership(row.person_ref);
       if (!isActiveMembership(finalMembership)) {
-        if (finalMembership.status !== 'unknown' && !hasUnknownRole(finalMembership)) await this.markRevoked(row.session_id, now);
+        await this.markRevoked(row.session_id, now);
         return null;
       }
       if (!sameCurrentMembership(membership, finalMembership)) return null;

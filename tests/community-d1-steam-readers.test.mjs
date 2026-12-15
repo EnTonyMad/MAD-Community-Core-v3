@@ -1,0 +1,176 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { readFile } from 'node:fs/promises';
+import { createD1SteamCommunityReaders } from '../modules/community/src/persistence/d1-steam-readers.ts';
+import { D1SteamIdentityStore } from '../apps/api/src/identity/steam-openid-d1-store.ts';
+
+const NOW = Date.parse('2026-12-15T19:42:00.000Z');
+const SUBJECT = '76561198000000000';
+const PERSON = 'person:controlled-fixture-01';
+
+function d1Adapter(db) {
+  return {
+    prepare(query) {
+      let values = [];
+      const statement = {
+        bind(...next) { values = next; return statement; },
+        async first() { return db.prepare(query).get(...values) ?? null; },
+        async all() { return { success: true, results: db.prepare(query).all(...values) }; },
+        async run() {
+          const result = db.prepare(query).run(...values);
+          return { success: true, meta: { changes: Number(result.changes) } };
+        },
+      };
+      return statement;
+    },
+  };
+}
+
+async function openDatabase() {
+  const db = new DatabaseSync(':memory:');
+  db.exec(await readFile(new URL('../migrations/0004_identity_sessions.sql', import.meta.url), 'utf8'));
+  db.exec(await readFile(new URL('../migrations/0005_community_identity_reads.sql', import.meta.url), 'utf8'));
+  return db;
+}
+
+function insertAccount(db, overrides = {}) {
+  const row = {
+    id: 'link:synthetic-01', provider: 'steam', subject: SUBJECT, person: PERSON,
+    status: 'confirmed', evidence: 'evidence:controlled-fixture-01', confirmedBy: 'person:synthetic-confirming-admin',
+    validFrom: '2026-12-01T00:00:00.000Z', validUntil: null,
+    ...overrides,
+  };
+  db.prepare(`INSERT INTO community_external_account_links (
+    account_link_id, provider, subject, person_ref, status, evidence_ref, confirmed_by, valid_from, valid_until
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    row.id, row.provider, row.subject, row.person, row.status, row.evidence, row.confirmedBy, row.validFrom, row.validUntil,
+  );
+}
+
+function insertRoster(db, overrides = {}) {
+  const row = {
+    person: PERSON, revision: 'community-r1', identityStatus: 'confirmed', membershipStatus: 'active',
+    roleStatus: 'confirmed', role: 'Member', ...overrides,
+  };
+  db.prepare(`INSERT INTO community_roster_members (
+    person_ref, revision, identity_status, membership_status, role_status, role_value
+  ) VALUES (?, ?, ?, ?, ?, ?)`).run(
+    row.person, row.revision, row.identityStatus, row.membershipStatus, row.roleStatus, row.roleStatus === 'confirmed' ? row.role : null,
+  );
+}
+
+test('D1 Steam identity reader uses only confirmed in-period links and signals conflicting assignments', async () => {
+  const db = await openDatabase();
+  try {
+    const { accountLinks } = createD1SteamCommunityReaders(d1Adapter(db));
+    assert.deepEqual(await accountLinks.resolveConfirmed({ provider: 'steam', subject: SUBJECT, at: NOW }), { status: 'unknown' });
+
+    insertAccount(db);
+    const confirmed = await accountLinks.resolveConfirmed({ provider: 'steam', subject: SUBJECT, at: NOW });
+    assert.equal(confirmed.status, 'confirmed');
+    assert.equal(confirmed.personRef, PERSON);
+    assert.equal(confirmed.evidenceRef, 'evidence:controlled-fixture-01');
+    assert.match(confirmed.identityRevision, /^identity-[0-9a-f]{64}$/);
+    assert.deepEqual(await accountLinks.resolveConfirmed({ provider: 'steam', subject: SUBJECT, at: NOW }), confirmed);
+
+    db.prepare('UPDATE community_external_account_links SET valid_from = ? WHERE account_link_id = ?')
+      .run(new Date(NOW).toISOString(), 'link:synthetic-01');
+    assert.equal((await accountLinks.resolveConfirmed({ provider: 'steam', subject: SUBJECT, at: NOW })).status, 'confirmed');
+    db.prepare('UPDATE community_external_account_links SET valid_from = ? WHERE account_link_id = ?')
+      .run('2026-12-16T00:00:00.000Z', 'link:synthetic-01');
+    assert.deepEqual(await accountLinks.resolveConfirmed({ provider: 'steam', subject: SUBJECT, at: NOW }), { status: 'unknown' });
+    db.prepare('UPDATE community_external_account_links SET valid_from = ?, valid_until = ? WHERE account_link_id = ?')
+      .run('2026-12-01T00:00:00.000Z', new Date(NOW).toISOString(), 'link:synthetic-01');
+    assert.deepEqual(await accountLinks.resolveConfirmed({ provider: 'steam', subject: SUBJECT, at: NOW }), { status: 'unknown' });
+
+    db.prepare('UPDATE community_external_account_links SET valid_until = NULL WHERE account_link_id = ?').run('link:synthetic-01');
+    insertAccount(db, { id: 'link:synthetic-02', person: 'person:controlled-fixture-02', evidence: 'evidence:controlled-fixture-02' });
+    assert.deepEqual(await accountLinks.resolveConfirmed({ provider: 'steam', subject: SUBJECT, at: NOW }), { status: 'conflicted' });
+
+    db.prepare('DELETE FROM community_external_account_links WHERE account_link_id = ?').run('link:synthetic-02');
+    db.prepare('UPDATE community_external_account_links SET status = ?, evidence_ref = NULL, confirmed_by = NULL WHERE account_link_id = ?')
+      .run('disputed', 'link:synthetic-01');
+    assert.deepEqual(await accountLinks.resolveConfirmed({ provider: 'steam', subject: SUBJECT, at: NOW }), { status: 'unknown' });
+  } finally { db.close(); }
+});
+
+test('D1 membership reader preserves current role/revision and keeps former, unknown, and conflicted states distinct', async () => {
+  const db = await openDatabase();
+  try {
+    const { memberships } = createD1SteamCommunityReaders(d1Adapter(db));
+    assert.deepEqual(await memberships.currentMembership(PERSON), { status: 'unknown' });
+
+    insertRoster(db, { revision: 'community-r7', role: 'President' });
+    assert.deepEqual(await memberships.currentMembership(PERSON), {
+      status: 'active', communityRevision: 'community-r7', organizationalRole: { status: 'confirmed', value: 'President' },
+    });
+    db.prepare('UPDATE community_roster_members SET role_status = ?, role_value = NULL WHERE person_ref = ?').run('unknown', PERSON);
+    assert.deepEqual(await memberships.currentMembership(PERSON), {
+      status: 'active', communityRevision: 'community-r7', organizationalRole: { status: 'unknown' },
+    });
+    db.prepare('UPDATE community_roster_members SET membership_status = ? WHERE person_ref = ?').run('former', PERSON);
+    assert.deepEqual(await memberships.currentMembership(PERSON), { status: 'inactive' });
+    db.prepare('UPDATE community_roster_members SET membership_status = ?, identity_status = ? WHERE person_ref = ?')
+      .run('unknown', 'unknown', PERSON);
+    assert.deepEqual(await memberships.currentMembership(PERSON), { status: 'unknown' });
+    db.prepare('UPDATE community_roster_members SET identity_status = ? WHERE person_ref = ?').run('conflicted', PERSON);
+    assert.deepEqual(await memberships.currentMembership(PERSON), { status: 'conflicted' });
+  } finally { db.close(); }
+});
+
+test('D1 session store revalidates through the same Community readers and durably revokes after unknown or former membership', async () => {
+  const db = await openDatabase();
+  try {
+    insertAccount(db);
+    insertRoster(db, { revision: 'community-r1', role: 'MAD DAD' });
+    const d1 = d1Adapter(db);
+    const ports = createD1SteamCommunityReaders(d1);
+    const authorizationCalls = [];
+    const authorization = {
+      async authorizeNewSession(input) {
+        authorizationCalls.push(input);
+        return { status: 'allowed', principalId: PERSON, accessRevision: 'access-r1' };
+      },
+      async authorizeCurrentSession(input) {
+        authorizationCalls.push(input);
+        return { status: 'allowed', principalId: PERSON, accessRevision: 'access-r1' };
+      },
+    };
+    const store = new D1SteamIdentityStore({ db: d1, ...ports, authorization, now: () => NOW });
+    const issued = await store.issueSession({
+      personRef: PERSON, provider: 'steam', subject: SUBJECT, authenticationMethod: 'steam-openid-2.0',
+      identityRevision: (await ports.accountLinks.resolveConfirmed({ provider: 'steam', subject: SUBJECT, at: NOW })).identityRevision,
+      expectedCommunityRevision: 'community-r1', notAfter: NOW + 60_000,
+    });
+    assert.equal(issued.status, 'issued');
+    assert.deepEqual(await store.resolveCurrentSession(issued.token, NOW + 1), {
+      principalId: PERSON,
+      sessionId: db.prepare('SELECT session_id FROM access_sessions').get().session_id,
+      accessRevision: 'access-r1',
+      accessScope: { system: 'full', technical: 'full', organizationalProcedures: 'separate', privateTelegram: 'policy-managed' },
+    });
+    assert.equal(authorizationCalls.at(-1).organizationalRole.value, 'MAD DAD');
+
+    const sessionId = db.prepare('SELECT session_id FROM access_sessions').get().session_id;
+    db.prepare('UPDATE community_roster_members SET membership_status = ?, revision = ? WHERE person_ref = ?')
+      .run('unknown', 'community-r2', PERSON);
+    assert.equal(await store.resolveCurrentSession(issued.token, NOW + 2), null);
+    assert.equal(db.prepare('SELECT revoked_at FROM access_sessions WHERE session_id = ?').get(sessionId).revoked_at, NOW + 2);
+    assert.equal(await store.resolveCurrentSession(issued.token, NOW + 3), null);
+
+    db.prepare('UPDATE community_roster_members SET membership_status = ?, revision = ?, role_status = ?, role_value = ? WHERE person_ref = ?')
+      .run('active', 'community-r3', 'confirmed', 'President', PERSON);
+    const reissued = await store.issueSession({
+      personRef: PERSON, provider: 'steam', subject: SUBJECT, authenticationMethod: 'steam-openid-2.0',
+      identityRevision: (await ports.accountLinks.resolveConfirmed({ provider: 'steam', subject: SUBJECT, at: NOW })).identityRevision,
+      expectedCommunityRevision: 'community-r3', notAfter: NOW + 60_000,
+    });
+    assert.equal(reissued.status, 'issued');
+    const secondSessionId = db.prepare('SELECT session_id FROM access_sessions WHERE revoked_at IS NULL').get().session_id;
+    db.prepare('UPDATE community_roster_members SET role_status = ?, role_value = NULL, revision = ? WHERE person_ref = ?')
+      .run('unknown', 'community-r4', PERSON);
+    assert.equal(await store.resolveCurrentSession(reissued.token, NOW + 4), null);
+    assert.equal(db.prepare('SELECT revoked_at FROM access_sessions WHERE session_id = ?').get(secondSessionId).revoked_at, NOW + 4);
+  } finally { db.close(); }
+});

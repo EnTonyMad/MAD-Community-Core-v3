@@ -3,5 +3,5 @@
   "version": "0.1.0",
   "dependencies": [],
   "contractDependencies": ["contracts"],
-  "ownsTables": []
+  "ownsTables": ["community_external_account_links", "community_roster_members"]
 }
