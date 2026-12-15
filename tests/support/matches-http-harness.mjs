@@ -222,6 +222,7 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
   });
 
   return {
+    composition: worker,
     accessState,
     repository,
     rosterDirectory,

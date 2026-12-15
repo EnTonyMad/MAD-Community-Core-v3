@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createUnifiedApplicationComposition } from '../apps/api/src/application-composition.ts';
-import productionEntry from '../apps/api/src/index.ts';
+import productionEntry, { createApiEntrypoint } from '../apps/api/src/index.ts';
 import { startConnectedMatchesDemo } from '../tools/demo-connected-matches.mjs';
+import { SYNTHETIC_IDENTITY_HTTP_PATHS } from '../tools/identity-admin/local-http-contract.mjs';
 import { createSyntheticMatchesHttpHarness } from './support/matches-http-harness.mjs';
 
 test('production Worker entry stays health-only when trusted Access and persistence are not injected', async () => {
+  assert.throws(() => createApiEntrypoint({ fetch: async () => new Response() }), /explicitly composed application/);
   const health = await productionEntry.fetch(new Request('https://worker.invalid/health'));
   assert.equal(health.status, 200);
   assert.deepEqual(await health.json(), { status: 'ok' });
@@ -14,6 +16,11 @@ test('production Worker entry stays health-only when trusted Access and persiste
   assert.equal(matches.status, 404);
   assert.deepEqual(await matches.json(), { error: 'not_found' });
   assert.match(matches.headers.get('cache-control') ?? '', /no-store/);
+
+  const syntheticSignIn = await productionEntry.fetch(new Request(`https://worker.invalid${SYNTHETIC_IDENTITY_HTTP_PATHS.session}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ fixtureId: 'member' }),
+  }));
+  assert.equal(syntheticSignIn.status, 404, 'public Worker does not mount the synthetic sign-in adapter');
 });
 
 test('shared composition refuses to mount without its protected match Application and trusted resolver', () => {
@@ -61,6 +68,48 @@ test('the injected unified local composition serves protected match, roster, and
     assert.equal(demo.fixture.accessState.active, true, 'client headers did not mutate trusted access state');
     const writeAttempt = await fetch(new URL('/api/matches', demo.url), { method: 'POST', body: '{}' });
     assert.equal(writeAttempt.status, 405, 'the unified composition mounts approved reads only');
+  } finally {
+    await demo.close();
+  }
+});
+
+test('the ordinary API entry accepts only an explicitly injected composed runtime for local HTTP reads', async () => {
+  const fixture = createSyntheticMatchesHttpHarness({ scenario: 'archive' });
+  const entrypoint = createApiEntrypoint(fixture.composition);
+  const demo = await startConnectedMatchesDemo({
+    port: 0,
+    privatePaths: ['/health', SYNTHETIC_IDENTITY_HTTP_PATHS.session],
+    fixture: {
+      fetch: request => entrypoint.fetch(request),
+      close: () => fixture.close(),
+    },
+  });
+  try {
+    const health = await fetch(new URL('/health', demo.url));
+    assert.equal(health.status, 200);
+    assert.deepEqual(await health.json(), { status: 'ok' });
+
+    const allowed = await fetch(new URL('/api/matches?limit=1', demo.url));
+    assert.equal(allowed.status, 200);
+    assert.match(allowed.headers.get('cache-control') ?? '', /no-store/);
+    const list = await allowed.json();
+    assert.equal(list.items.length, 1);
+    assert.equal(typeof list.items[0].cardRef, 'string');
+
+    fixture.setPrincipal('guest');
+    const denied = await fetch(new URL('/api/matches?limit=1', demo.url));
+    assert.equal(denied.status, 403);
+    assert.deepEqual(await denied.json(), { error: 'restricted' });
+    assert.match(denied.headers.get('cache-control') ?? '', /no-store/);
+
+    fixture.setPrincipal('anonymous');
+    const unauthenticated = await fetch(new URL('/api/matches?limit=1', demo.url));
+    assert.equal(unauthenticated.status, 403);
+    assert.deepEqual(await unauthenticated.json(), { error: 'restricted' });
+    assert.match(unauthenticated.headers.get('cache-control') ?? '', /no-store/);
+
+    const noSyntheticLogin = await fetch(new URL(SYNTHETIC_IDENTITY_HTTP_PATHS.session, demo.url), { method: 'POST' });
+    assert.equal(noSyntheticLogin.status, 404, 'the injected read runtime still does not mount synthetic sign-in');
   } finally {
     await demo.close();
   }
