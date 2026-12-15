@@ -84,6 +84,10 @@ async function assertPractice(server, cookie, eventId) {
   const feed = await (await server.request('/api/community-life/home', 200, { cookie })).json();
   assert.deepEqual(feed.calendar.items.filter(item => item.key === eventId).map(item => item.title.en), [practice.title]);
 }
+async function assertCalendarEvent(server, cookie, event) {
+  const feed = await (await server.request('/api/community-life/home', 200, { cookie })).json();
+  assert.deepEqual(feed.calendar.items.filter(item => item.key === event.id).map(item => item.title.en), [event.title]);
+}
 
 async function readMatch(server, cookie) {
   const { items } = await (await server.request(listPath, 200, { cookie })).json();
@@ -144,6 +148,8 @@ test('authorized loopback import and administration, then recovery in another pr
     const { event } = await (await server.request(calendarPath, 201, { cookie: president, body: practice, headers: calendarHeaders })).json();
     await assertPractice(server, member, event.id);
     await browserProof?.connected(server.url, president, 'before-restart');
+    const browserCalendarEvent = await browserProof?.createdCalendarEvent();
+    if (browserCalendarEvent) await assertCalendarEvent(server, president, browserCalendarEvent);
     const community = await (await server.request('/api/community-life/home', 200, { cookie: member })).json();
     for (const area of ['chronicle', 'calendar', 'assembly']) assert.equal(community[area].status, 'ready');
     assert.equal(community.lobby.status, 'unavailable');
@@ -169,8 +175,9 @@ test('authorized loopback import and administration, then recovery in another pr
     assert.equal(committed.outbox[0].state, 'delivered');
     assert.equal(committed.contributions.length, 10);
     assert.equal(committed.audit.length, 1);
-    assert.equal(committed.calendarAudit.length, 1);
+    assert.equal(committed.calendarAudit.length, browserCalendarEvent ? 2 : 1);
     assert.equal(committed.calendarAudit[0].eventId, event.id);
+    if (browserCalendarEvent) assert.ok(committed.calendarAudit.some(row => row.eventId === browserCalendarEvent.id));
     assert.ok(!(await roster(server, president)).some(item => item.nickname === 'Synthetic Removal Target'));
     assert.equal(committed.audit[0].action, 'memberRemove');
     assert.equal(committed.audit[0].decision, 'committed');
@@ -187,6 +194,7 @@ test('authorized loopback import and administration, then recovery in another pr
     assert.ok(!(await roster(server, fresh)).some(item => item.nickname === 'Synthetic Removal Target'));
     assert.equal((await presidentProfile(server, fresh)).statistics.kills, 18, 'the roster profile re-resolves authorized match statistics after restart');
     await assertPractice(server, fresh, event.id);
+    if (browserCalendarEvent) await assertCalendarEvent(server, fresh, browserCalendarEvent);
     const calendarReplay = await (await server.request(calendarPath, 200, { cookie: fresh, body: practice, headers: calendarHeaders })).json();
     assert.deepEqual(calendarReplay, { status: 'replayed', event });
     await browserProof?.connected(server.url, fresh, 'after-restart');
@@ -226,6 +234,8 @@ async function startBrowserProof(directory) {
   }
   const desktop = { width: 1440, height: 900 };
   const mobile = { width: 390, height: 844 };
+  let browserCalendarEvent = null;
+  const browserCalendarTitle = 'Browser connected synthetic event';
   const statsValue = (root, label, value) => root.locator('.info-cell')
     .filter({ hasText: label }).getByText(String(value), { exact: true });
   return {
@@ -262,13 +272,30 @@ async function startBrowserProof(directory) {
           await capture('analytics');
 
           await page.goto(url + '/#calendar');
+          if (phase === 'before-restart' && viewport === desktop) {
+            await page.getByLabel('Название', { exact: true }).fill(browserCalendarTitle);
+            await page.getByLabel('Описание', { exact: true }).fill('Created through the connected Calendar form');
+            await page.getByLabel('Дата и время', { exact: true }).fill('2026-12-22T18:15');
+            const created = page.waitForResponse(response => new URL(response.url()).pathname === calendarPath && response.request().method() === 'POST');
+            await page.getByRole('button', { name: 'Сохранить событие', exact: true }).click();
+            const response = await created;
+            assert.equal(response.status(), 201);
+            assert.match(response.headers()['cache-control'] ?? '', /no-store/i);
+            const payload = await response.json();
+            assert.equal(payload.status, 'created');
+            assert.equal(payload.event.title, browserCalendarTitle);
+            browserCalendarEvent = payload.event;
+          }
           await page.getByRole('button', { name: 'Повестка' }).click();
+          await page.getByRole('button', { name: new RegExp(browserCalendarTitle) }).waitFor();
+          if (phase === 'after-restart') await page.getByRole('button', { name: new RegExp(browserCalendarTitle) }).waitFor();
           await page.getByRole('button', { name: new RegExp(practice.title) }).click();
           await page.getByText(practice.description, { exact: true }).waitFor();
           await capture('calendar');
         });
       }
     },
+    async createdCalendarEvent() { return browserCalendarEvent; },
     close: () => browser.close(),
   };
 }

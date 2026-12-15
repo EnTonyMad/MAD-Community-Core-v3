@@ -122,7 +122,7 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
     event.preventDefault();
     if (!onCreate || submitState === "sending") return;
     setSubmitState("sending");
-    try { await onCreate({ title: title.trim(), description: description.trim(), time: new Date(time).toISOString() }); setSubmitState("saved"); setTitle(""); setDescription(""); setTime(""); }
+    try { await onCreate({ title: title.trim(), description: description.trim(), time: new Date(time).toISOString().replace(/\.000Z$/, "Z") }); setSubmitState("saved"); setTitle(""); setDescription(""); setTime(""); }
     catch (error) { setSubmitState(error instanceof Error && error.message === "conflict" ? "conflict" : error instanceof Error && error.message === "denied" ? "denied" : "error"); }
   }
   const [requested, setRequested] = useState<CalendarPeriod | null>(null);
@@ -282,9 +282,10 @@ type FeedWidgetProps = {
   locale: Locale;
   feed: CommunityLifeHomeFeed;
   area: "chronicle" | "calendar" | "upcoming" | "assembly" | "lobby";
+  onCreate?: CalendarProps["onCreate"];
 };
 
-export function CommunityLifeHomeWidgets({ locale, feed, area }: FeedWidgetProps) {
+export function CommunityLifeHomeWidgets({ locale, feed, area, onCreate }: FeedWidgetProps) {
   switch (area) {
     case "chronicle": {
       const entries = (feed.chronicle.items ?? []).map(item => ({
@@ -305,8 +306,8 @@ export function CommunityLifeHomeWidgets({ locale, feed, area }: FeedWidgetProps
       const events = (feed.calendar.items ?? []).map(item => ({
         id: item.key, date: item.date, title: item.title, description: item.description, time: item.time,
       })).sort((a, b) => a.date.localeCompare(b.date));
-      const View = area === "upcoming" ? UpcomingEvents : CalendarWidget;
-      return <View locale={locale} events={events} loadState={feed.calendar.status} />;
+      if (area === "upcoming") return <UpcomingEvents locale={locale} events={events} loadState={feed.calendar.status} />;
+      return <CalendarWidget locale={locale} events={events} loadState={feed.calendar.status} {...(onCreate ? { onCreate } : {})} />;
     }
   }
 }

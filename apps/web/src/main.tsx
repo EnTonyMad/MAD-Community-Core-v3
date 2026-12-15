@@ -11,6 +11,7 @@ import { RosterView } from "./roster-view";
 import { HomeView, RadioControl } from "./home";
 import { Cs2AnalyticsView } from "./cs2-analytics-view";
 import { CommunityLifeHomeWidgets, type CommunityLifeHomeFeed } from "./community-life/community-life";
+import { createCalendarEvent as submitCalendarEvent } from "./community-life/community-life-calendar-client";
 import { PRIMARY_NAVIGATION, isCs2Section, productNestedView, sectionFromHash } from "./navigation";
 import { ProductSubnavigation, ProductUnavailable } from "./product-subsections";
 import "./style.css";
@@ -192,7 +193,16 @@ function HomeConnectedView({ locale }: { locale: Locale }) {
 }
 function CommunityLifeFeedView({ locale, area }: { locale: Locale; area: "chronicle" | "calendar" | "assembly" }) {
   const { feed, retry } = useCommunityLifeFeed();
-  return <><CommunityLifeHomeWidgets locale={locale} feed={feed} area={area} /><CommunityLifeRetry feed={feed} locale={locale} onRetry={retry} /></>;
+  const pageCreateCalendarEvent = area === "calendar" ? async (input: { title: string; description: string; time: string }) => {
+    const result = await submitCalendarEvent({ ...input, audience: "synthetic-event-audience" });
+    // Revalidate the same authorized read projection after every command result.
+    // The server owns the decision; a denied submit never implies a client grant.
+    retry();
+    if (result.status === "denied" || result.status === "unauthenticated") throw new Error("denied");
+    if (result.status === "conflict") throw new Error("conflict");
+    if (result.status !== "created" && result.status !== "replayed") throw new Error("unavailable");
+  } : undefined;
+  return <><CommunityLifeHomeWidgets locale={locale} feed={feed} area={area} {...(pageCreateCalendarEvent ? { onCreate: pageCreateCalendarEvent } : {})} /><CommunityLifeRetry feed={feed} locale={locale} onRetry={retry} /></>;
 }
 
 function App() {
