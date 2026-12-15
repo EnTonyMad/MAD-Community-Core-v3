@@ -9,6 +9,24 @@ import {
   type D1SteamOpenIdBindingOptions,
   type SteamPrivateRouteBinding,
 } from './identity/steam-openid-binding.ts';
+import { createD1SteamCommunityReaders } from '../../../modules/community/src/persistence/d1-steam-readers.ts';
+import {
+  composeCommunityLifeCalendarCommandApplication,
+  type CommunityLifeCalendarCommandAccessPort,
+  type CommunityLifeCalendarEventInput,
+  type CommunityLifeCommandContext,
+} from '../../../modules/community/src/community-life-calendar-command.ts';
+import {
+  composeCommunityLifeReadApplication,
+  type CommunityLifeAccessPort,
+  type CommunityLifeContentPort,
+  type CommunityLifeReadContext,
+} from '../../../modules/community/src/community-life-application.ts';
+import { CommunityLifeFreshnessFence } from '../../../modules/community/src/community-life-freshness.ts';
+import { createCommunityLifeCalendarCommandAdapter } from './community-life-calendar-command-adapter.ts';
+import { createCommunityLifeReadHttpAdapter } from './community-life-read-adapter.ts';
+import { createCommunityLifeCalendarD1Store } from './community-life-calendar-d1-store.ts';
+import { Hono } from 'hono';
 
 /** A server-owned runtime created by the approved shared composition factory. */
 export type AuthorizedApiRuntime = ReturnType<typeof composeUnifiedApplication>;
@@ -85,9 +103,24 @@ export function createD1MatchReadFeature(
   };
 }
 
-/** Explicit server-owned dependencies to bind C's OpenID session store to B's D1 match reads. */
-export type D1SteamMatchCompositionOptions = Omit<D1SteamOpenIdBindingOptions, 'db'> & Readonly<{
+/** Explicit trusted Access/configuration dependencies; account links, membership, sessions and reads share one D1 binding. */
+export type D1CommunityLifeCompositionOptions = Readonly<{
+  /** Existing Chronicle/Calendar/Assembly source; D1 calendar rows are appended to this source. */
+  content: CommunityLifeContentPort;
+  /** Current server-owned read grants. No client-supplied fields are accepted. */
+  access: CommunityLifeAccessPort;
+  /** Current server-owned organizer and audience-category command policy. */
+  calendarCommandAccess: CommunityLifeCalendarCommandAccessPort;
+  /** Only audiences explicitly safe for every authorized calendar reader may pass this filter. */
+  canReadAudience(audience: string): boolean | Promise<boolean>;
+  now?: () => number;
+  createId?: () => string;
+}>;
+
+export type D1SteamMatchCompositionOptions = Omit<D1SteamOpenIdBindingOptions, 'db' | 'accountLinks' | 'memberships'> & Readonly<{
   matchAccess: MatchReadAccessPort;
+  /** Optional and fail-closed: routes are not mounted until all trusted Calendar ports exist. */
+  communityLife?: D1CommunityLifeCompositionOptions;
 }>;
 
 export type D1SteamMatchComposition = Readonly<{
@@ -98,21 +131,21 @@ export type D1SteamMatchComposition = Readonly<{
 
 /**
  * Creates the protected match read dependencies for an injected Worker factory.
- * The default Worker deliberately does not call this without real Identity,
- * Community and Access adapters.
+ * Community Identity/Membership reads and OpenID sessions share the same D1
+ * binding. The default Worker deliberately has no Access adapter and remains closed.
  */
 export function createD1SteamMatchComposition(
   database: D1Database,
   options: D1SteamMatchCompositionOptions,
 ): D1SteamMatchComposition {
-  if (!isD1Database(database) || !options?.accountLinks || !options?.memberships
-    || !options?.authorization || !options?.matchAccess) {
-    throw new TypeError('D1 protected reads require explicit Identity, Community and Access ports');
+  if (!isD1Database(database) || !options?.authorization || !options?.matchAccess) {
+    throw new TypeError('D1 protected reads require explicit trusted Access and match-read policy ports');
   }
+  const community = createD1SteamCommunityReaders(database);
   const binding = createD1SteamOpenIdBinding({
     db: database,
-    accountLinks: options.accountLinks,
-    memberships: options.memberships,
+    accountLinks: community.accountLinks,
+    memberships: community.memberships,
     authorization: options.authorization,
     publicOrigin: options.publicOrigin,
     startPath: options.startPath,
@@ -121,12 +154,62 @@ export function createD1SteamMatchComposition(
     sessionCookieName: options.sessionCookieName,
     ...(options.now ? { now: options.now } : {}),
   });
+  const reads: UnifiedApplicationCompositionDependencies['reads'] = {
+    matches: createD1MatchReadFeature(database, options.matchAccess, binding.resolvePrincipal),
+  };
+  const routeMounts: NonNullable<UnifiedApplicationCompositionDependencies['routeMounts']>[number][] = [];
+  if (options.communityLife) {
+    const calendarOptions = options.communityLife;
+    if (!calendarOptions.content?.readSnapshot
+      || typeof calendarOptions.access?.authorize !== 'function'
+      || typeof calendarOptions.calendarCommandAccess?.authorizeEventOrganization !== 'function'
+      || typeof calendarOptions.canReadAudience !== 'function') {
+      throw new TypeError('D1 Community Life composition requires trusted content, read, command and audience policy ports');
+    }
+    const calendarStore = createCommunityLifeCalendarD1Store({
+      db: database,
+      baseContent: calendarOptions.content,
+      canReadAudience: calendarOptions.canReadAudience,
+      ...(calendarOptions.now ? { now: calendarOptions.now } : {}),
+      ...(calendarOptions.createId ? { createId: calendarOptions.createId } : {}),
+      async canCommit(command) {
+        let decision;
+        try {
+          decision = await calendarOptions.calendarCommandAccess.authorizeEventOrganization(
+            { principalId: command.actorId, sessionId: command.sessionId } satisfies CommunityLifeCommandContext,
+            command.event satisfies CommunityLifeCalendarEventInput,
+          );
+        } catch {
+          return false;
+        }
+        return decision.allowed === true && decision.accessRevision === command.accessRevision;
+      },
+    });
+    const lifeApplication = composeCommunityLifeReadApplication({
+      access: calendarOptions.access,
+      content: calendarStore,
+      freshness: new CommunityLifeFreshnessFence(),
+    });
+    const lifeRouter = new Hono();
+    lifeRouter.route('/', createCommunityLifeCalendarCommandAdapter({
+      application: composeCommunityLifeCalendarCommandApplication({
+        access: calendarOptions.calendarCommandAccess,
+        commands: calendarStore,
+      }),
+      resolveContext: binding.resolvePrincipal as (request: Request) => Promise<CommunityLifeCommandContext | null>,
+    }));
+    reads.communityLife = {
+      application: lifeApplication,
+      resolvePrincipal: binding.resolvePrincipal as (request: Request) => Promise<CommunityLifeReadContext | null>,
+    };
+    // Preserve the existing Community Life content port and mount only the approved Calendar command.
+    routeMounts.push({ basePath: '/api', application: lifeRouter });
+  }
   return Object.freeze({
     binding,
     dependencies: {
-      reads: {
-        matches: createD1MatchReadFeature(database, options.matchAccess, binding.resolvePrincipal),
-      },
+      reads,
+      ...(routeMounts.length ? { routeMounts } : {}),
       privateRoutes: binding.privateRoutes,
     },
   });

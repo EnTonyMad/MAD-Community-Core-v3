@@ -5,6 +5,7 @@ import {
   type ProcessingKey,
   type SourceReceiptIdentity,
 } from '../domain.ts';
+import { canonicalMatchRecencyKey, type CanonicalMatchReadRecord } from '../application.ts';
 import type {
   HistoricalImportTransactionBoundaryPort,
   HistoricalImportTransactionPort,
@@ -23,7 +24,7 @@ type PositionRow = { receipt_key: string; result_json: string; disposition: stri
 
 type StagedMutation = {
   statements: D1PreparedStatement[];
-  kind: 'disposition' | 'replay-position';
+  kind: 'disposition' | 'replay-position' | 'canonical-write';
   receiptKey: string;
   sourcePosition?: { sourceId: string; sequence: number };
 };
@@ -34,8 +35,8 @@ const savedSourceKey = (identity: SourceReceiptIdentity): string => String(sourc
 
 /**
  * D1 implementation of the existing historical-import transaction port.
- * Terminal dispositions and replay positions are one batch; canonical commit fails closed until
- * Application supplies its canonical read record as part of the import contract.
+ * Receipt, source-position, canonical revision/read row, association, participation index and
+ * statistics rebuild task are committed together through the existing D1 batch boundary.
  */
 export class D1HistoricalImportTransactionBoundary implements HistoricalImportTransactionBoundaryPort {
   private readonly database: D1Database;
@@ -162,8 +163,99 @@ export class D1HistoricalImportTransactionBoundary implements HistoricalImportTr
         staged.push({ statements, kind: 'replay-position', receiptKey: key, sourcePosition: input.sourcePosition });
         return input.result;
       },
-      commitImport: async (_input: ImportCommitInput & { receiptId: string; observationId: string; processingKey: ProcessingKey }) => {
-        throw new Error('D1 canonical import is not enabled: ImportCommitInput lacks canonicalReadRecord required by match_canonical_records and match_participations');
+      commitImport: async input => {
+        ensureNoMutation();
+        if (input.association.status === 'quarantine') {
+          return transaction.recordDisposition({ identity: input.identity, receiptId: input.receiptId, processingKey: input.processingKey,
+            result: { status: 'quarantined', receiptId: input.receiptId, processingKey: input.processingKey, reason: input.association.reason }, sourcePosition: input.sourcePosition });
+        }
+        const record = input.canonicalReadRecord;
+        if (!record) throw new Error('D1 canonical write is not enabled: ImportCommitInput lacks canonicalReadRecord required by match_canonical_records and match_participations');
+        const matchId = input.association.canonicalMatchId;
+        if (record.matchId !== matchId || record.revision !== input.canonicalRevision) {
+          throw new Error('canonical read record must match the approved match association and revision');
+        }
+        const associations = record.sourceAssociations.filter(item => item.sourceId === input.identity.sourceId && item.sourceRecordId === input.identity.sourceRecordId);
+        const sourceAssociation = associations[0];
+        if (associations.length !== 1 || !sourceAssociation || sourceAssociation.sourceRecordVersion !== input.identity.sourceRecordVersion || sourceAssociation.payloadDigest !== input.identity.payloadDigest) {
+          throw new Error('canonical read record must contain the exact imported source association');
+        }
+        const confirmedPeople = record.participants
+          .filter(item => item.identityStatus === 'confirmed' && item.personId !== null)
+          .map(item => item.personId!);
+        if (new Set(confirmedPeople).size !== confirmedPeople.length) throw new Error('canonical read record contains duplicate confirmed participation identities');
+
+        const key = savedReceiptKey(input.identity);
+        const association = await this.database.prepare(`
+          SELECT match_id FROM match_source_associations WHERE source_id = ? AND source_record_id = ?`)
+          .bind(input.identity.sourceId, input.identity.sourceRecordId)
+          .first<{ match_id: string }>();
+        if (association && association.match_id !== matchId) {
+          return transaction.recordDisposition({ identity: input.identity, receiptId: input.receiptId, processingKey: input.processingKey,
+            result: { status: 'quarantined', receiptId: input.receiptId, processingKey: input.processingKey, reason: 'source-association-conflict' }, sourcePosition: input.sourcePosition });
+        }
+        const current = await this.database.prepare('SELECT revision FROM match_canonical_records WHERE match_id = ?')
+          .bind(matchId).first<{ revision: string }>();
+        const actualRevision = current?.revision ?? null;
+        if (actualRevision !== input.association.expectedRevision) {
+          return transaction.recordDisposition({ identity: input.identity, receiptId: input.receiptId, processingKey: input.processingKey,
+            result: { status: 'quarantined', receiptId: input.receiptId, processingKey: input.processingKey, reason: 'revision-conflict' }, sourcePosition: input.sourcePosition });
+        }
+
+        const disposition = input.observed.map.status !== 'confirmed' || input.observed.playedAt.status !== 'confirmed'
+          || input.observed.outcome.status !== 'confirmed' || input.observed.participants.some(person => person.identity !== 'confirmed')
+          ? 'incomplete' : 'accepted';
+        const result: ImportDisposition = {
+          status: disposition, observationId: input.observationId, receiptId: input.receiptId,
+          processingKey: input.processingKey, canonicalMatchId: matchId, canonicalRevision: input.canonicalRevision,
+        };
+        // These private archive fields are repository data and are stripped by Application projection.
+        const persistedRecord: CanonicalMatchReadRecord = {
+          ...record,
+          _archive: input.archiveReference === null ? null : { reference: input.archiveReference, digest: input.archiveDigest },
+        };
+        const json = JSON.stringify(persistedRecord);
+        const dateSortKey = canonicalMatchRecencyKey(record);
+        const statements: D1PreparedStatement[] = [
+          this.database.prepare(`INSERT INTO match_canonical_revisions(match_id, revision, expected_revision, record_json, evidence_ref)
+            VALUES(?, ?, ?, ?, ?)`).bind(matchId, input.canonicalRevision, input.association.expectedRevision, json, input.association.evidenceRef),
+        ];
+        if (actualRevision === null) {
+          statements.push(this.database.prepare(`INSERT INTO match_canonical_records(match_id, revision, date_sort_key, record_json) VALUES(?, ?, ?, ?)`)
+            .bind(matchId, input.canonicalRevision, dateSortKey, json));
+        } else {
+          statements.push(this.database.prepare(`UPDATE match_canonical_records SET revision = ?, date_sort_key = ?, record_json = ?
+            WHERE match_id = ? AND revision = ?`)
+            .bind(input.canonicalRevision, dateSortKey, json, matchId, actualRevision));
+          // D1 treats a zero-row UPDATE as success. Force the entire batch to fail if a concurrent
+          // writer won between the preflight read and this CAS update.
+          statements.push(this.database.prepare(`INSERT INTO match_read_state(view_id, revision)
+            SELECT 'canonical-match-list-v1', 0 WHERE NOT EXISTS
+              (SELECT 1 FROM match_canonical_records WHERE match_id = ? AND revision = ?)`)
+            .bind(matchId, input.canonicalRevision));
+        }
+        statements.push(this.database.prepare(`INSERT INTO match_source_associations(source_id, source_record_id, match_id, source_record_version, payload_digest)
+          VALUES(?, ?, ?, ?, ?) ON CONFLICT(source_id, source_record_id) DO UPDATE SET
+            match_id = CASE WHEN match_source_associations.match_id = excluded.match_id THEN excluded.match_id ELSE NULL END,
+            source_record_version = excluded.source_record_version, payload_digest = excluded.payload_digest`)
+          .bind(input.identity.sourceId, input.identity.sourceRecordId, matchId, input.identity.sourceRecordVersion, input.identity.payloadDigest));
+        statements.push(this.database.prepare('DELETE FROM match_participations WHERE match_id = ?').bind(matchId));
+        for (const personId of confirmedPeople) {
+          statements.push(this.database.prepare('INSERT INTO match_participations(match_id, person_id) VALUES(?, ?)').bind(matchId, personId));
+        }
+        statements.push(this.database.prepare(`INSERT INTO match_outbox(task_key, match_id, revision, payload_json, state)
+          VALUES(?, ?, ?, ?, 'pending')`)
+          .bind(`statistics-rebuild:${matchId}:${input.canonicalRevision}`, matchId, input.canonicalRevision, JSON.stringify({ matchId, revision: input.canonicalRevision })));
+        statements.push(this.database.prepare(`INSERT INTO match_import_receipts(
+          receipt_key, source_key, receipt_id, source_id, source_record_id, source_record_version,
+          reliable_version, payload_digest, processing_key, disposition, result_json, source_position
+        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+          .bind(key, savedSourceKey(input.identity), input.receiptId, input.identity.sourceId, input.identity.sourceRecordId,
+            input.identity.sourceRecordVersion, input.identity.reliableVersion ? 1 : 0, input.identity.payloadDigest,
+            input.processingKey, disposition, JSON.stringify(result), input.sourcePosition?.sequence ?? null));
+        await stagePosition(statements, input.identity, result, input.sourcePosition);
+        staged.push({ statements, kind: 'canonical-write', receiptKey: key, ...(input.sourcePosition ? { sourcePosition: input.sourcePosition } : {}) });
+        return result;
       },
     };
 
