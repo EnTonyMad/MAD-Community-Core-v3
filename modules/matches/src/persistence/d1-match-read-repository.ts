@@ -30,20 +30,20 @@ LEFT JOIN match_canonical_records AS match ON (
     context.cursor_id IS NOT NULL AND context.cursor_view_revision = context.view_revision AND (
       (context.last_date_sort_key IS NOT NULL AND (
         match.date_sort_key IS NULL OR match.date_sort_key < context.last_date_sort_key
-        OR (match.date_sort_key = context.last_date_sort_key AND match.match_id > context.last_match_id)
+        OR (match.date_sort_key = context.last_date_sort_key AND match.match_id COLLATE BINARY > context.last_match_id COLLATE BINARY)
       ))
-      OR (context.last_date_sort_key IS NULL AND match.date_sort_key IS NULL AND match.match_id > context.last_match_id)
+      OR (context.last_date_sort_key IS NULL AND match.date_sort_key IS NULL AND match.match_id COLLATE BINARY > context.last_match_id COLLATE BINARY)
     )
   )
 )
-ORDER BY match.date_sort_key DESC, match.match_id ASC
+ORDER BY match.date_sort_key DESC, match.match_id COLLATE BINARY ASC
 LIMIT ?`;
 
 const SNAPSHOT_SQL = `
 WITH state AS (SELECT revision AS view_revision FROM match_read_state WHERE view_id = ?)
 SELECT state.view_revision, match.match_id, match.revision, match.record_json
 FROM state LEFT JOIN match_canonical_records AS match ON 1 = 1
-ORDER BY match.date_sort_key DESC, match.match_id ASC`;
+ORDER BY match.date_sort_key DESC, match.match_id COLLATE BINARY ASC`;
 
 type ReadRow = {
   view_revision: number;
@@ -139,7 +139,7 @@ export class D1MatchReadRepository implements MatchReadRepositoryPort {
       FROM match_participations AS participation
       JOIN match_canonical_records AS match ON match.match_id = participation.match_id
       WHERE participation.person_id = ?
-      ORDER BY match.date_sort_key DESC, match.match_id ASC`)
+      ORDER BY match.date_sort_key DESC, match.match_id COLLATE BINARY ASC`)
       .bind(personId)
       .all<Pick<ReadRow, 'record_json'>>();
     return result.results.map(decodeRecord);
@@ -153,6 +153,15 @@ export class D1MatchReadRepository implements MatchReadRepositoryPort {
       viewRevision: viewRevision(first.view_revision),
       items: result.results.filter(row => row.match_id !== null).map(decodeRecord),
     };
+  }
+
+  /** Lightweight current read-view token for callers that do not need to materialize the snapshot. */
+  async readCanonicalViewRevision(): Promise<string> {
+    const row = await this.database.prepare('SELECT revision FROM match_read_state WHERE view_id = ?')
+      .bind(VIEW)
+      .first<{ revision: number }>();
+    if (!row) throw new Error('Canonical match read state is missing');
+    return viewRevision(row.revision);
   }
 
   async #reference(kind: 'match' | 'profile', entityId: string): Promise<string> {
