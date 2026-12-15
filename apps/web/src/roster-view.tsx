@@ -2,6 +2,7 @@ import { isRosterList, isRosterProfile, rosterPeriodQuery, rosterUnavailable, ro
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import type { RosterMemberDto, RosterProfileResponseDto } from '../../../packages/contracts/src/roster-http.js';
 import { MatchProfileDisplay, ActiveMemberRoster } from './roster-profile';
+import { MemberRemovalAdmin } from './member-removal-admin';
 
 type Locale = 'ru' | 'uk' | 'en';
 type Period = 'all' | 'current-month' | 'current-year' | 'custom';
@@ -111,6 +112,7 @@ export function RosterView({ locale }: { locale: Locale }) {
   }[locale];
   return <section className="roster-connected" aria-labelledby="roster-heading">
     <div className="page-heading"><div><p className="eyebrow">{text.eyebrow}</p><h1 id="roster-heading">{selected ? profileName : text.title}</h1></div><div className="heading-meta"><span className="demo-badge"><span className="demo-dot" />{text.mock}</span></div></div>
+    {!selected && <MemberRemovalAdmin locale={locale} />}
     {!selected && <section className="matches-panel" aria-labelledby="roster-list-heading">
       <div className="panel-head"><div><h2 id="roster-list-heading">{text.list}</h2><span className="panel-note">MAD Community</span></div>{(state === 'ready' || state === 'empty') && <span className="panel-counter">{String(members.length).padStart(2, '0')}</span>}</div>
       {state === 'loading' && <p role="status">{text.loading}</p>}
