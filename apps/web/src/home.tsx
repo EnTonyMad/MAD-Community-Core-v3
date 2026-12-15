@@ -28,7 +28,8 @@ function useHomeList<T extends { items: readonly unknown[] }>(
     if (!url) return;
     let controller: AbortController | undefined;
     let wasHidden = document.visibilityState !== "visible";
-    const load = async () => {
+    let hasConfirmedResult = false;
+    const load = async (background = false) => {
       if (document.visibilityState !== "visible") return;
       controller?.abort();
       controller = new AbortController();
@@ -37,25 +38,31 @@ function useHomeList<T extends { items: readonly unknown[] }>(
         const response = await fetch(url, { credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" }, signal });
         if (signal.aborted) return;
         if (!response.ok) {
-          setResult({ state: response.status === 401 || response.status === 403 ? "restricted" : "error" });
+          if (response.status === 401 || response.status === 403) {
+            hasConfirmedResult = false;
+            setResult({ state: "restricted" });
+          } else if (!background || !hasConfirmedResult || !(response.status === 408 || response.status === 429 || response.status >= 500)) {
+            hasConfirmedResult = false;
+            setResult({ state: "error" });
+          }
           return;
         }
         const body: unknown = await response.json();
         if (signal.aborted) return;
-        if (!valid(body)) { setResult({ state: "error" }); return; }
+        if (!valid(body)) { hasConfirmedResult = false; setResult({ state: "error" }); return; }
+        hasConfirmedResult = true;
         setResult(body.items.length ? { state: "ready", value: body } : { state: "empty" });
       } catch {
-        if (!signal.aborted) setResult({ state: "error" });
+        if (!signal.aborted && (!background || !hasConfirmedResult)) { hasConfirmedResult = false; setResult({ state: "error" }); }
       }
     };
     const onHidden = () => {
       if (document.visibilityState === "hidden") {
         wasHidden = true;
         controller?.abort();
-        setResult({ state: "loading" });
-      } else if (wasHidden) { wasHidden = false; void load(); }
+      } else if (wasHidden) { wasHidden = false; void load(true); }
     };
-    const onFocus = () => { if (document.visibilityState === "visible" && wasHidden) { wasHidden = false; void load(); } };
+    const onFocus = () => { if (document.visibilityState === "visible" && wasHidden) { wasHidden = false; void load(true); } };
     if (!wasHidden) void load();
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onHidden);
