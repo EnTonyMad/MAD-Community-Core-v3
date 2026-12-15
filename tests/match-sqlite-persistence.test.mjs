@@ -156,6 +156,15 @@ test('portable restore retains a suppressed contribution and rejects a source co
   assert.deepEqual(await deliver(restored), [], 'delivered outbox task is not replayed after restore');
   assert.equal(restored.allContributions('match-stable-opaque-unified').length, 9);
   assert.equal(restored.allContributions('match-stable-opaque-unified').some(row => row.personId === 'person-a'), false);
+  const canonical = (await restored.snapshot()).canonical.get('match-stable-opaque-unified');
+  const repeatedProjection = await restored.run(async transaction => transaction.replaceContributionsForMatch(
+    'match-stable-opaque-unified', canonical.revision,
+    contributionsForCanonical('match-stable-opaque-unified', canonical),
+  ));
+  assert.equal(repeatedProjection, 'replaced', 'a repeated projection attempt uses the existing transaction contract');
+  assert.equal(restored.allContributions('match-stable-opaque-unified').length, 9);
+  assert.equal(restored.allContributions('match-stable-opaque-unified').some(row => row.personId === 'person-a'), false,
+    'reprojection after restore does not revive suppressed contributions');
   assert.equal((await restored.snapshot()).canonical.get('match-stable-opaque-unified').revision, first.canonicalRevision);
   restored.close();
 });
