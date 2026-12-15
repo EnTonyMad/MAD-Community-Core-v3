@@ -121,8 +121,11 @@ export type D1CommunityLifeCompositionOptions = Readonly<{
   createId?: () => string;
 }>;
 
-export type D1SteamMatchCompositionOptions = Omit<D1SteamOpenIdBindingOptions, 'db' | 'accountLinks' | 'memberships'> & Readonly<{
-  matchAccess: MatchReadAccessPort;
+type D1SteamMatchAccessOption =
+  | Readonly<{ matchAccess: MatchReadAccessPort; matchAccessFactory?: never }>
+  | Readonly<{ matchAccess?: never; matchAccessFactory(binding: SteamPrivateRouteBinding): MatchReadAccessPort }>;
+
+export type D1SteamMatchCompositionOptions = Omit<D1SteamOpenIdBindingOptions, 'db' | 'accountLinks' | 'memberships'> & D1SteamMatchAccessOption & Readonly<{
   /** Optional and fail-closed: routes are not mounted until all trusted Calendar ports exist. */
   communityLife?: D1CommunityLifeCompositionOptions;
 }>;
@@ -171,7 +174,7 @@ export function createD1SteamMatchComposition(
   database: D1Database,
   options: D1SteamMatchCompositionOptions,
 ): D1SteamMatchComposition {
-  if (!isD1Database(database) || !options?.authorization || !options?.matchAccess) {
+  if (!isD1Database(database) || !options?.authorization) {
     throw new TypeError('D1 protected reads require explicit trusted Access and match-read policy ports');
   }
   const community = createD1SteamCommunityReaders(database);
@@ -186,9 +189,14 @@ export function createD1SteamMatchComposition(
     successPath: options.successPath,
     sessionCookieName: options.sessionCookieName,
     ...(options.now ? { now: options.now } : {}),
+    ...(options.fetchProvider ? { fetchProvider: options.fetchProvider } : {}),
   });
+  const matchAccess = options.matchAccessFactory ? options.matchAccessFactory(binding) : options.matchAccess;
+  if (!matchAccess || typeof matchAccess.authorizeList !== 'function' || typeof matchAccess.authorizeCard !== 'function') {
+    throw new TypeError('D1 protected reads require an explicit trusted match Access port');
+  }
   const reads: UnifiedApplicationCompositionDependencies['reads'] = {
-    matches: createD1MatchReadFeature(database, options.matchAccess, binding.resolvePrincipal),
+    matches: createD1MatchReadFeature(database, matchAccess, binding.resolvePrincipal),
   };
   const routeMounts: NonNullable<UnifiedApplicationCompositionDependencies['routeMounts']>[number][] = [];
   if (options.communityLife) {

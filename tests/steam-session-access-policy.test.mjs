@@ -4,7 +4,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFile } from 'node:fs/promises';
 import { createD1SteamCommunityReaders } from '../modules/community/src/persistence/d1-steam-readers.ts';
 import { canonicalMatchRecencyKey } from '../modules/matches/src/application.ts';
-import { createCloudflareApiWorker, createD1SteamAccessComposition } from '../apps/api/src/index.ts';
+import { createCloudflareApiWorker, createD1SteamAccessComposition, createD1SteamMatchComposition } from '../apps/api/src/index.ts';
+import { OPENID_2_NAMESPACE, STEAM_OPENID_ENDPOINT } from '../apps/api/src/steam-openid-adapter.ts';
 import { D1SteamIdentityStore } from '../apps/api/src/identity/steam-openid-d1-store.ts';
 import {
   ApprovedSteamSessionAuthorization,
@@ -273,5 +274,126 @@ test('C binding composes through the existing Worker entry with D1 session reads
     assert.equal(revoked.status, 403);
     assert.deepEqual(await revoked.json(), { error: 'restricted' });
     assert.match(revoked.headers.get('cache-control') ?? '', /no-store/);
+  } finally { db.close(); }
+});
+
+test('ordinary Worker entry completes controlled OpenID callback, issues a D1 session, and authorizes then revokes match reads', async () => {
+  const db = await databaseWithMember();
+  try {
+    const database = d1Adapter(db);
+    const sessionCookieName = '__Host-mad_session';
+    const providerCalls = [];
+    let composition;
+    const worker = createCloudflareApiWorker(bindings => {
+      composition = createD1SteamMatchComposition(bindings.DB, {
+        authorization: new ApprovedSteamSessionAuthorization(),
+        matchAccessFactory: binding => new SteamInternalMatchReadAccess(binding.sessions, () => NOW),
+        publicOrigin: 'https://mad.example',
+        startPath: '/auth/steam/start',
+        callbackPath: '/auth/steam/callback',
+        successPath: '/matches',
+        sessionCookieName,
+        now: () => NOW,
+        fetchProvider: async (url, init) => {
+          providerCalls.push({ url, mode: new URLSearchParams(init.body).get('openid.mode') });
+          assert.equal(url, STEAM_OPENID_ENDPOINT);
+          assert.equal(init.method, 'POST');
+          assert.equal(init.redirect, 'error');
+          return new Response(`ns:${OPENID_2_NAMESPACE}\nis_valid:true\n`, {
+            status: 200, headers: { 'content-type': 'text/plain' },
+          });
+        },
+      });
+      return composition.dependencies;
+    });
+    const bindings = { DB: database };
+
+    const record = {
+      matchId: 'match:synthetic-openid-read', revision: 'match-openid-r1', statisticalScope: 'eligible',
+      playedAt: { status: 'confirmed', value: { instant: '2026-12-01T18:30:00Z', precision: 'date-time' }, evidenceRef: 'private-time-evidence' },
+      matchDate: { status: 'confirmed', precision: 'date-time', instant: '2026-12-01T18:30:00Z', evidenceRef: 'private-date-evidence' },
+      format: { status: 'confirmed', value: 'CS2', evidenceRef: 'private-format-evidence' },
+      map: { status: 'confirmed', value: 'Synthetic Map', evidenceRef: 'private-map-evidence' },
+      outcome: 'win', completeness: 'complete', statistics: 'eligible', teams: { status: 'unknown' },
+      participants: [{ personId: PERSON, identityStatus: 'confirmed', teamId: null, teamAssignment: 'unknown', membershipAtMatch: 'confirmed' }],
+      sourceAssociations: [],
+    };
+    db.prepare('INSERT INTO match_canonical_revisions(match_id, revision, expected_revision, record_json, evidence_ref) VALUES(?, ?, NULL, ?, ?)')
+      .run(record.matchId, record.revision, JSON.stringify(record), 'private-revision-evidence');
+    db.prepare('INSERT INTO match_canonical_records(match_id, revision, date_sort_key, record_json) VALUES(?, ?, ?, ?)')
+      .run(record.matchId, record.revision, canonicalMatchRecencyKey(record), JSON.stringify(record));
+    db.prepare('INSERT INTO match_participations(match_id, person_id) VALUES(?, ?)').run(record.matchId, PERSON);
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM access_sessions').get().count, 0, 'no session is pre-seeded');
+
+    const health = await worker.fetch(new Request('https://worker.invalid/health'), bindings);
+    assert.equal(health.status, 200);
+    const ready = await worker.fetch(new Request('https://worker.invalid/ready'), bindings);
+    assert.equal(ready.status, 200);
+    assert.deepEqual(await ready.json(), { status: 'ready' });
+    assert.deepEqual(composition.binding.privateRoutes.paths, ['/auth/steam/start', '/auth/steam/callback']);
+
+    const beforeLogin = await worker.fetch(new Request('https://mad.example/api/matches?limit=10', {
+      headers: { 'x-mad-principal': PERSON, 'x-mad-role': 'President' },
+    }), bindings);
+    assert.equal(beforeLogin.status, 403, 'client identity claims do not create a principal');
+
+    const start = await worker.fetch(new Request('https://mad.example/auth/steam/start'), bindings);
+    assert.equal(start.status, 303);
+    const providerRedirect = new URL(start.headers.get('location'));
+    assert.equal(providerRedirect.origin, 'https://steamcommunity.com');
+    assert.equal(providerRedirect.searchParams.get('openid.mode'), 'checkid_setup');
+    const returnTo = providerRedirect.searchParams.get('openid.return_to');
+    assert.ok(returnTo);
+    const stateCookie = (start.headers.get('set-cookie') ?? '').split(';', 1)[0];
+    assert.match(stateCookie, /^__Host-mad_steam_state=[A-Za-z0-9_-]{43}$/);
+
+    const callback = new URL(returnTo);
+    const openIdAssertion = {
+      'openid.ns': OPENID_2_NAMESPACE,
+      'openid.mode': 'id_res',
+      'openid.op_endpoint': STEAM_OPENID_ENDPOINT,
+      'openid.claimed_id': `https://steamcommunity.com/openid/id/${SUBJECT}`,
+      'openid.identity': `https://steamcommunity.com/openid/id/${SUBJECT}`,
+      'openid.return_to': returnTo,
+      'openid.response_nonce': `${new Date(NOW).toISOString().replace(/\.\d{3}Z$/, 'Z')}nonce-worker-callback`,
+      'openid.assoc_handle': 'synthetic-association',
+      'openid.signed': 'op_endpoint,claimed_id,identity,return_to,response_nonce',
+      'openid.sig': 'synthetic-provider-assertion',
+    };
+    for (const [key, value] of Object.entries(openIdAssertion)) callback.searchParams.set(key, value);
+    const finish = await worker.fetch(new Request(callback, { headers: { cookie: stateCookie } }), bindings);
+    assert.equal(finish.status, 303);
+    assert.equal(finish.headers.get('location'), 'https://mad.example/matches');
+    const responseCookies = finish.headers.getSetCookie?.() ?? [finish.headers.get('set-cookie') ?? ''];
+    const sessionCookie = responseCookies.find(cookie => cookie.startsWith(`${sessionCookieName}=`))?.split(';', 1)[0];
+    assert.ok(sessionCookie, 'ordinary callback issued the Secure HttpOnly D1 session cookie');
+    assert.ok((finish.headers.get('set-cookie') ?? '').includes('__Host-mad_steam_state=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0'));
+    const savedSession = db.prepare('SELECT token_digest, revoked_at FROM access_sessions').get();
+    assert.equal(typeof savedSession.token_digest, 'string');
+    assert.equal(savedSession.revoked_at, null);
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM access_sessions').get().count, 1);
+    assert.deepEqual(providerCalls, [{ url: STEAM_OPENID_ENDPOINT, mode: 'check_authentication' }]);
+
+    const listWithCookie = () => worker.fetch(new Request('https://worker.invalid/api/matches?limit=10', {
+      headers: { cookie: sessionCookie },
+    }), bindings);
+    const allowed = await listWithCookie();
+    assert.equal(allowed.status, 200);
+    assert.match(allowed.headers.get('cache-control') ?? '', /no-store/);
+    const body = await allowed.json();
+    assert.equal(body.items.length, 1);
+    assert.equal(body.items[0].result, 'win');
+    const deniedWrite = await worker.fetch(new Request('https://worker.invalid/api/matches', {
+      method: 'POST', headers: { cookie: sessionCookie, 'content-type': 'application/json' }, body: '{}',
+    }), bindings);
+    assert.equal(deniedWrite.status, 405, 'composition remains read-only');
+
+    db.prepare('UPDATE community_roster_members SET membership_status = ?, revision = ? WHERE person_ref = ?')
+      .run('former', 'community-policy-r2', PERSON);
+    const revoked = await listWithCookie();
+    assert.equal(revoked.status, 403);
+    assert.deepEqual(await revoked.json(), { error: 'restricted' });
+    assert.match(revoked.headers.get('cache-control') ?? '', /no-store/);
+    assert.notEqual(db.prepare('SELECT revoked_at FROM access_sessions').get().revoked_at, null);
   } finally { db.close(); }
 });

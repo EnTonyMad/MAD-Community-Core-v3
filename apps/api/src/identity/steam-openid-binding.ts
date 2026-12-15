@@ -18,6 +18,8 @@ export type D1SteamOpenIdBindingOptions = Readonly<{
   successPath: string;
   sessionCookieName: string;
   now?: () => number;
+  /** Trusted provider transport override for isolated callback tests; never request-controlled. */
+  fetchProvider?: typeof fetch;
 }>;
 
 export type SteamPrivateRouteBinding = Readonly<{
@@ -73,6 +75,7 @@ export function createD1SteamOpenIdBinding(options: D1SteamOpenIdBindingOptions)
     memberships: options.memberships,
     access: sessions,
     now,
+    ...(options.fetchProvider ? { fetchProvider: options.fetchProvider } : {}),
   });
   const privateRoutes = Object.freeze({
     paths: Object.freeze([options.startPath, options.callbackPath]),
