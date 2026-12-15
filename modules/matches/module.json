@@ -2,5 +2,16 @@
   "id": "matches",
   "version": "0.1.0",
   "dependencies": [],
-  "ownsTables": []
+  "ownsTables": [
+    "match_import_receipts",
+    "match_source_positions",
+    "match_source_associations",
+    "match_canonical_revisions",
+    "match_canonical_records",
+    "match_participations",
+    "match_outbox",
+    "match_read_state",
+    "match_read_cursors",
+    "match_opaque_references"
+  ]
 }

@@ -1,0 +1,107 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
+import { compareCanonicalMatchRecency, canonicalMatchRecencyKey } from '../modules/matches/src/application.ts';
+import { D1MatchReadRepository } from '../modules/matches/src/persistence/d1-match-read-repository.ts';
+
+const fixture = (matchId, matchDate, personId = 'person-d1-synthetic') => ({
+  matchId,
+  revision: `revision-${matchId}`,
+  playedAt: matchDate.status === 'confirmed' && matchDate.precision === 'date-time'
+    ? { status: 'confirmed', value: { instant: matchDate.instant, precision: 'date-time' }, evidenceRef: 'evidence-d1-synthetic-time' }
+    : { status: 'unknown' },
+  matchDate,
+  format: { status: 'confirmed', value: 'CS2', evidenceRef: 'evidence-d1-synthetic-format' },
+  outcome: 'unknown',
+  completeness: 'incomplete',
+  statisticalScope: 'eligible',
+  statistics: 'unknown',
+  teams: { status: 'unknown' },
+  participants: [{ personId, identityStatus: 'confirmed', teamId: 'team-d1-synthetic', teamAssignment: 'confirmed', membershipAtMatch: 'confirmed' }],
+  sourceAssociations: [],
+});
+
+async function openD1(path) {
+  const miniflare = new Miniflare(convertV4MiniflareOptions({
+    workers: [{
+      name: 'mad-d1-contract-test',
+      modules: true,
+      script: 'export default { fetch() { return new Response("synthetic-d1-test"); } };',
+      d1Databases: { MATCHES_DB: 'mad-matches-d1-synthetic-id' },
+    }],
+    resourcePersistencePath: path,
+  }));
+  return { miniflare, database: await miniflare.getD1Database('MATCHES_DB') };
+}
+
+async function applyMigration(database, source) {
+  const statements = source.trim().split(/;(?=\s*(?:CREATE|INSERT)\b)/i).map(statement => statement.trim()).filter(Boolean);
+  for (const statement of statements) await database.prepare(statement).run();
+}
+
+test('D1 indexed canonical pages and profile reads share the comparator across a local process restart', async t => {
+  const path = await mkdtemp(join(tmpdir(), 'mad-d1-read-contract-'));
+  t.after(() => rm(path, { recursive: true, force: true }));
+  let miniflare;
+  t.after(async () => { await miniflare?.dispose(); });
+  const foundation = await readFile(new URL('../migrations/0001_foundation_event_receipts.sql', import.meta.url), 'utf8');
+  const matches = await readFile(new URL('../migrations/0002_matches_d1_core.sql', import.meta.url), 'utf8');
+  const records = [
+    fixture('match-d1-z-exact', { status: 'confirmed', precision: 'date-time', instant: '2026-03-29T00:30:00Z', evidenceRef: 'evidence-exact' }),
+    fixture('match-d1-a-tie', { status: 'confirmed', precision: 'date-time', instant: '2026-03-29T00:30:00Z', evidenceRef: 'evidence-exact-tie' }),
+    fixture('match-d1-a-coarse', { status: 'confirmed', precision: 'month', month: '2026-03', evidenceRef: 'evidence-month' }),
+    fixture('match-d1-newest', { status: 'confirmed', precision: 'date-time', instant: '2026-04-01T00:00:00Z', evidenceRef: 'evidence-newest' }),
+    fixture('match-d1-unknown', { status: 'unknown' }),
+  ];
+  let opened = await openD1(path);
+  miniflare = opened.miniflare;
+  let database = opened.database;
+  await applyMigration(database, foundation);
+  await applyMigration(database, matches);
+  const statements = records.flatMap(record => [
+    database.prepare('INSERT INTO match_canonical_revisions(match_id, revision, expected_revision, record_json, evidence_ref) VALUES(?, ?, NULL, ?, ?)')
+      .bind(record.matchId, record.revision, JSON.stringify(record), 'evidence-d1-synthetic-revision'),
+    database.prepare('INSERT INTO match_canonical_records(match_id, revision, date_sort_key, record_json) VALUES(?, ?, ?, ?)')
+      .bind(record.matchId, record.revision, canonicalMatchRecencyKey(record), JSON.stringify(record)),
+    ...record.participants.filter(participant => participant.personId).map(participant => database.prepare('INSERT INTO match_participations(match_id, person_id) VALUES(?, ?)').bind(record.matchId, participant.personId)),
+  ]);
+  await database.batch(statements);
+  const repository = new D1MatchReadRepository(database);
+  const reference = await repository.referenceFor('match-d1-newest');
+  const first = await repository.list({ view: 'canonical-match-list-v1', limit: 2, cursor: null });
+  assert.equal(first.status, 'ok');
+  if (first.status !== 'ok') return;
+  assert.ok(first.nextCursor);
+
+  await miniflare.dispose();
+  opened = await openD1(path);
+  miniflare = opened.miniflare;
+  database = opened.database;
+  const restored = new D1MatchReadRepository(database);
+  const second = await restored.list({ view: 'canonical-match-list-v1', limit: 2, cursor: first.nextCursor });
+  assert.equal(second.status, 'ok');
+  if (second.status !== 'ok') return;
+  assert.ok(second.nextCursor);
+  const third = await restored.list({ view: 'canonical-match-list-v1', limit: 2, cursor: second.nextCursor });
+  assert.equal(third.status, 'ok');
+  if (third.status !== 'ok') return;
+  const actualIds = [...first.items, ...second.items, ...third.items].map(record => record.matchId);
+  const expectedIds = [...records].sort(compareCanonicalMatchRecency).map(record => record.matchId);
+  assert.deepEqual(actualIds, expectedIds);
+  assert.equal(new Set(actualIds).size, records.length, 'keyset pages have no duplicate or skipped canonical match');
+  assert.equal(third.items.at(-1).matchDate.status, 'unknown', 'unknown date remains unknown and sorts last');
+
+  const profileRows = await restored.recordsForPerson('person-d1-synthetic');
+  const archiveRows = (await restored.readCanonicalSnapshot()).items;
+  assert.deepEqual(profileRows.map(record => record.matchId), archiveRows.map(record => record.matchId));
+  assert.deepEqual(await restored.resolveReference(reference), 'match-d1-newest', 'opaque reference survives adapter process restart');
+
+  await database.prepare("UPDATE match_canonical_records SET revision = revision || '-corrected' WHERE match_id = ?")
+    .bind('match-d1-newest').run();
+  assert.deepEqual(await restored.list({ view: 'canonical-match-list-v1', limit: 2, cursor: first.nextCursor }), { status: 'stale-cursor' });
+  await miniflare.dispose();
+  miniflare = undefined;
+});
