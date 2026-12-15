@@ -11,6 +11,10 @@ import {
 } from './identity/steam-openid-binding.ts';
 import { createD1SteamCommunityReaders } from '../../../modules/community/src/persistence/d1-steam-readers.ts';
 import {
+  createD1SteamAccessBinding,
+  type D1SteamAccessBindingOptions,
+} from './identity/steam-session-access-policy.ts';
+import {
   composeCommunityLifeCalendarCommandApplication,
   type CommunityLifeCalendarCommandAccessPort,
   type CommunityLifeCalendarEventInput,
@@ -128,6 +132,35 @@ export type D1SteamMatchComposition = Readonly<{
   /** Internal seam for trusted composition code and synthetic integration tests only. */
   binding: SteamPrivateRouteBinding;
 }>;
+
+export type D1SteamAccessComposition = Readonly<{
+  /** One server-owned D1 identity/session binding supplies both principal resolution and match Access. */
+  access: ReturnType<typeof createD1SteamAccessBinding>;
+  dependencies: UnifiedApplicationCompositionDependencies;
+}>;
+
+export type D1SteamAccessCompositionOptions = Omit<D1SteamAccessBindingOptions, 'db'>;
+
+/**
+ * Adapts the approved Steam Access binding into the existing unified Worker
+ * composition. Identity/session resolution, match Access, and exact private
+ * OpenID paths all share one D1 binding; options are trusted server config and
+ * never read from a Request.
+ */
+export function createD1SteamAccessComposition(
+  database: D1Database,
+  options: D1SteamAccessCompositionOptions,
+): D1SteamAccessComposition {
+  if (!isD1Database(database)) throw new TypeError('Steam Access composition requires one Cloudflare D1 binding');
+  const access = createD1SteamAccessBinding({ db: database, ...options });
+  const dependencies: UnifiedApplicationCompositionDependencies = {
+    reads: {
+      matches: createD1MatchReadFeature(database, access.matchAccess, access.binding.resolvePrincipal),
+    },
+    privateRoutes: access.binding.privateRoutes,
+  };
+  return Object.freeze({ access, dependencies });
+}
 
 /**
  * Creates the protected match read dependencies for an injected Worker factory.
