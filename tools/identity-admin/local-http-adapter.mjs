@@ -164,7 +164,10 @@ export function createSyntheticIdentityAdminLocalHttpAdapter(composition, { enab
       && target.role?.status === 'confirmed'
       && target.role.value === 'Candidate'
       && target.membershipStatus === 'former';
-    const targetRevision = (target.membershipStatus === 'former' && body.operation === 'memberRemove') || appliedMemberAdmit || appliedCandidateAppoint
+    const appliedSiteAdminAppoint = body.operation === 'siteAdminAppoint'
+      && target.siteAdminEligible === true
+      && target.siteAdministrator === true;
+    const targetRevision = (target.membershipStatus === 'former' && body.operation === 'memberRemove') || appliedMemberAdmit || appliedCandidateAppoint || appliedSiteAdminAppoint
       ? Math.max(1, Number(revisionMatch[1]) - 1)
       : Number(revisionMatch[1]);
     const commandId = `synthetic-command:${session.fixtureId}:${body.operation}:${target.personId}:person-r${targetRevision}`;
