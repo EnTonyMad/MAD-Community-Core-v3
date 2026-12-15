@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { MatchArchiveSummaryDto } from '../../../packages/contracts/src/matches-http.js';
 import { InfoCell, InfoGrid } from './info-cell';
 
@@ -74,6 +74,7 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { local
   const [period, setPeriod] = useState<Period>('all');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
+  const lastConfirmedKey = useRef<string | null>(null);
   const key = `${period}:${from}:${to}`;
   useEffect(() => {
     let disposed = false;
@@ -82,6 +83,7 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { local
     let controller: AbortController | null = null;
     let accessDenied = false;
     let wasHidden = document.visibilityState !== 'visible';
+    if (lastConfirmedKey.current !== key) lastConfirmedKey.current = null;
     const refresh = async () => {
       if (disposed || document.visibilityState !== 'visible') return;
       if (period === 'custom' && (!from || !to || from >= to)) {
@@ -103,15 +105,25 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { local
         if (disposed || request.signal.aborted || current !== sequence) return;
         if (!response.ok) {
           accessDenied = response.status === 401 || response.status === 403;
-          setState({ status: accessDenied ? 'restricted' : 'error' });
+          if (accessDenied) { lastConfirmedKey.current = null; setState({ status: 'restricted' }); }
+          else if (!(response.status === 408 || response.status === 429 || response.status >= 500) || lastConfirmedKey.current !== key) {
+            lastConfirmedKey.current = null;
+            setState({ status: 'error' });
+          }
           return;
         }
         const body: unknown = await response.json();
         // A late body cannot restore a projection after a newer revalidation or unmount.
         if (disposed || request.signal.aborted || current !== sequence) return;
-        setState(isSummary(body, period, from, to) ? { status: 'ready', value: body, key } : { status: 'error' });
+        if (isSummary(body, period, from, to)) {
+          lastConfirmedKey.current = key;
+          setState({ status: 'ready', value: body, key });
+        } else {
+          lastConfirmedKey.current = null;
+          setState({ status: 'error' });
+        }
       } catch {
-        if (!disposed && !request.signal.aborted && current === sequence) setState({ status: 'error' });
+        if (!disposed && !request.signal.aborted && current === sequence && lastConfirmedKey.current !== key) setState({ status: 'error' });
       } finally {
         if (!disposed && current === sequence && !accessDenied && document.visibilityState === 'visible') timer = window.setTimeout(() => { void refresh(); }, 5000);
       }
@@ -123,7 +135,6 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { local
         timer = undefined;
         sequence++;
         controller?.abort();
-        setState({ status: 'loading' });
       } else if (wasHidden) { wasHidden = false; void refresh(); }
     };
     const onFocus = () => { if (document.visibilityState === 'visible' && wasHidden) { wasHidden = false; void refresh(); } };
