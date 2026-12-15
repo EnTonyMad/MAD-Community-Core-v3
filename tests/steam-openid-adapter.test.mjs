@@ -1,0 +1,271 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  createSteamOpenIdAdapter,
+  OPENID_2_NAMESPACE,
+  STEAM_OPENID_ENDPOINT,
+  resolveSteamSessionPrincipal,
+} from '../apps/api/src/steam-openid-adapter.ts';
+
+const ORIGIN = 'https://mad.example';
+const START = '/auth/steam/start';
+const CALLBACK = '/auth/steam/callback';
+const SESSION_COOKIE = '__Host-mad_session';
+const STEAM_ID = '76561198000000000';
+const NOW = Date.parse('2026-12-16T16:00:00.000Z');
+
+function fixture({
+  linkStatus = 'confirmed', membershipStatus = 'active', providerValid = true, accessStatus = 'issued',
+  linkRevisionChangeOnRecheck = false, membershipChangeOnRecheck = false,
+} = {}) {
+  let currentTime = NOW;
+  let revoked = false;
+  const states = new Map();
+  const calls = { link: [], membership: [], issue: [], verify: [] };
+  const statePort = {
+    async createIfAbsent(key, value) {
+      if (states.has(key)) return false;
+      states.set(key, value);
+      return true;
+    },
+    async consume(key, now) {
+      const state = states.get(key);
+      states.delete(key);
+      return state && state.expiresAt > now ? state : null;
+    },
+  };
+  const accountLinks = {
+    async resolveConfirmed(input) {
+      calls.link.push(input);
+      if (linkStatus !== 'confirmed') return { status: linkStatus };
+      return {
+        status: 'confirmed', personRef: 'person:canonical-1', evidenceRef: 'evidence:admin-confirmed-link',
+        identityRevision: linkRevisionChangeOnRecheck && calls.link.length > 1 ? 'identity-r5' : 'identity-r4',
+      };
+    },
+  };
+  const memberships = {
+    async currentMembership(personRef) {
+      calls.membership.push(personRef);
+      if (membershipChangeOnRecheck && calls.membership.length > 1) return { status: 'inactive' };
+      return membershipStatus === 'active'
+        ? { status: 'active', communityRevision: 'community-r9' }
+        : { status: membershipStatus };
+    },
+  };
+  const access = {
+    async issueSession(input) {
+      calls.issue.push(input);
+      return accessStatus === 'issued'
+        ? { status: 'issued', token: 's'.repeat(43), expiresAt: input.notAfter }
+        : { status: accessStatus };
+    },
+    async resolveCurrentSession(token, now) {
+      if (revoked || token !== 's'.repeat(43) || now >= NOW + 90 * 24 * 60 * 60 * 1000) return null;
+      return { principalId: 'principal:canonical-1', sessionId: 'session:durable-1', accessRevision: 'access-r9' };
+    },
+  };
+  const fetchProvider = async (url, init) => {
+    calls.verify.push({ url, init });
+    assert.equal(url, STEAM_OPENID_ENDPOINT);
+    assert.equal(init.method, 'POST');
+    assert.equal(init.redirect, 'error');
+    assert.equal(new URLSearchParams(init.body).get('openid.mode'), 'check_authentication');
+    return new Response(providerValid === 'oversized'
+      ? 'x'.repeat(4097)
+      : providerValid
+        ? `ns:${OPENID_2_NAMESPACE}\nis_valid:true\n`
+        : `ns:${OPENID_2_NAMESPACE}\nis_valid:false\n`,
+    { status: 200, headers: { 'content-type': 'text/plain' } });
+  };
+  const app = createSteamOpenIdAdapter({
+    publicOrigin: ORIGIN,
+    startPath: START,
+    callbackPath: CALLBACK,
+    sessionCookieName: SESSION_COOKIE,
+    states: statePort,
+    accountLinks,
+    memberships,
+    access,
+    now: () => currentTime,
+    fetchProvider,
+  });
+  return { app, access, calls, states, setNow(value) { currentTime = value; }, revoke() { revoked = true; } };
+}
+
+async function begin(app) {
+  const response = await app.request(`${ORIGIN}${START}`);
+  assert.equal(response.status, 303);
+  assert.match(response.headers.get('cache-control') ?? '', /no-store/);
+  const redirect = new URL(response.headers.get('location'));
+  assert.equal(redirect.origin, 'https://steamcommunity.com');
+  assert.equal(redirect.pathname, '/openid/login');
+  assert.equal(redirect.searchParams.get('openid.ns'), OPENID_2_NAMESPACE);
+  assert.equal(redirect.searchParams.get('openid.mode'), 'checkid_setup');
+  const returnTo = redirect.searchParams.get('openid.return_to');
+  const state = new URL(returnTo).searchParams.get('state');
+  const setCookie = response.headers.get('set-cookie') ?? '';
+  assert.match(setCookie, /__Host-mad_steam_state=[A-Za-z0-9_-]{43}; Path=\/; HttpOnly; Secure; SameSite=Lax; Max-Age=300/);
+  const stateCookie = setCookie.split(';', 1)[0];
+  return { returnTo, state, stateCookie };
+}
+
+function callbackUrl(returnTo, now = NOW, extras = {}) {
+  const url = new URL(returnTo);
+  const values = {
+    'openid.ns': OPENID_2_NAMESPACE,
+    'openid.mode': 'id_res',
+    'openid.op_endpoint': STEAM_OPENID_ENDPOINT,
+    'openid.claimed_id': `https://steamcommunity.com/openid/id/${STEAM_ID}`,
+    'openid.identity': `https://steamcommunity.com/openid/id/${STEAM_ID}`,
+    'openid.return_to': returnTo,
+    'openid.response_nonce': `${new Date(now).toISOString().replace(/\.\d{3}Z$/, 'Z')}nonce-1`,
+    'openid.assoc_handle': 'steam-association-1',
+    'openid.signed': 'op_endpoint,claimed_id,identity,return_to,response_nonce',
+    'openid.sig': 'synthetic-provider-signature',
+    ...extras,
+  };
+  for (const [key, value] of Object.entries(values)) url.searchParams.set(key, value);
+  return url.toString();
+}
+
+test('Steam OpenID callback verifies provider assertion, confirmed account link, active membership, then asks Access for a bounded session', async () => {
+  const f = fixture();
+  const challenge = await begin(f.app);
+  const response = await f.app.request(callbackUrl(challenge.returnTo), { headers: { cookie: challenge.stateCookie } });
+  assert.equal(response.status, 303);
+  assert.equal(response.headers.get('location'), `${ORIGIN}/`);
+  assert.equal(await response.text(), '');
+  assert.match(response.headers.get('cache-control') ?? '', /no-store/);
+  const cookie = response.headers.get('set-cookie') ?? '';
+  assert.match(cookie, new RegExp(`${SESSION_COOKIE}=s{43}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${90 * 24 * 60 * 60}`));
+  assert.match(cookie, /__Host-mad_steam_state=; Path=\/; HttpOnly; Secure; SameSite=Lax; Max-Age=0/);
+  assert.deepEqual(f.calls.link, [
+    { provider: 'steam', subject: STEAM_ID, at: NOW },
+    { provider: 'steam', subject: STEAM_ID, at: NOW },
+  ]);
+  assert.deepEqual(f.calls.membership, ['person:canonical-1', 'person:canonical-1']);
+  assert.equal(f.calls.issue.length, 1);
+  assert.deepEqual(f.calls.issue[0], {
+    personRef: 'person:canonical-1', provider: 'steam', subject: STEAM_ID,
+    authenticationMethod: 'steam-openid-2.0', identityRevision: 'identity-r4',
+    expectedCommunityRevision: 'community-r9', notAfter: NOW + 90 * 24 * 60 * 60 * 1000,
+  });
+
+  const sessionRequest = new Request(`${ORIGIN}/protected`, { headers: { cookie: `${SESSION_COOKIE}=${'s'.repeat(43)}` } });
+  assert.deepEqual(await resolveSteamSessionPrincipal(sessionRequest, f.access, SESSION_COOKIE, NOW), {
+    principalId: 'principal:canonical-1', sessionId: 'session:durable-1', accessRevision: 'access-r9',
+  });
+  f.revoke();
+  assert.equal(await resolveSteamSessionPrincipal(sessionRequest, f.access, SESSION_COOKIE, NOW), null);
+});
+
+test('Steam OpenID state is one-time and blocks callback replay before identity or Access calls repeat', async () => {
+  const f = fixture();
+  const challenge = await begin(f.app);
+  const pending = [...f.states.values()][0];
+  assert.equal(pending.callbackUri, `${ORIGIN}${CALLBACK}`);
+  assert.equal(Object.hasOwn(pending, 'returnTo'), false);
+  const url = callbackUrl(challenge.returnTo);
+  const first = await f.app.request(url, { headers: { cookie: challenge.stateCookie } });
+  assert.equal(first.status, 303);
+  const replay = await f.app.request(url, { headers: { cookie: challenge.stateCookie } });
+  assert.equal(replay.status, 401);
+  assert.deepEqual(f.calls.issue.length, 1);
+  assert.deepEqual(f.calls.link.length, 2);
+  assert.equal(f.calls.verify.length, 1);
+});
+
+test('concurrent callbacks can consume one server-owned state only once', async () => {
+  const f = fixture();
+  const challenge = await begin(f.app);
+  const url = callbackUrl(challenge.returnTo);
+  const replies = await Promise.all([
+    f.app.request(url, { headers: { cookie: challenge.stateCookie } }),
+    f.app.request(url, { headers: { cookie: challenge.stateCookie } }),
+  ]);
+  assert.deepEqual(replies.map(reply => reply.status).sort(), [303, 401]);
+  assert.equal(f.calls.issue.length, 1);
+});
+
+test('Steam OpenID rejects origin, cookie-state, endpoint, nonce, and signature mismatches fail-closed', async () => {
+  const wrongOrigin = fixture();
+  const challenge = await begin(wrongOrigin.app);
+  const evilOrigin = callbackUrl(challenge.returnTo).replace(ORIGIN, 'https://attacker.example');
+  assert.equal((await wrongOrigin.app.request(evilOrigin, { headers: { cookie: challenge.stateCookie } })).status, 400);
+  assert.equal(wrongOrigin.calls.verify.length, 0);
+
+  const wrongCookie = fixture();
+  const second = await begin(wrongCookie.app);
+  assert.equal((await wrongCookie.app.request(callbackUrl(second.returnTo), { headers: { cookie: '__Host-mad_steam_state=wrong' } })).status, 401);
+  assert.equal(wrongCookie.calls.verify.length, 0);
+
+  const badEndpoint = fixture();
+  const third = await begin(badEndpoint.app);
+  assert.equal((await badEndpoint.app.request(callbackUrl(third.returnTo, NOW, { 'openid.op_endpoint': 'https://attacker.example/openid' }), { headers: { cookie: third.stateCookie } })).status, 401);
+  assert.equal(badEndpoint.calls.verify.length, 0);
+
+  const badNonce = fixture();
+  const fourth = await begin(badNonce.app);
+  assert.equal((await badNonce.app.request(callbackUrl(fourth.returnTo, NOW - 6 * 60 * 1000), { headers: { cookie: fourth.stateCookie } })).status, 401);
+  assert.equal(badNonce.calls.verify.length, 0);
+
+  const badSignature = fixture({ providerValid: false });
+  const fifth = await begin(badSignature.app);
+  assert.equal((await badSignature.app.request(callbackUrl(fifth.returnTo), { headers: { cookie: fifth.stateCookie } })).status, 401);
+  assert.equal(badSignature.calls.link.length, 0);
+  assert.equal(badSignature.calls.issue.length, 0);
+
+  const oversized = fixture({ providerValid: 'oversized' });
+  const sixth = await begin(oversized.app);
+  assert.equal((await oversized.app.request(callbackUrl(sixth.returnTo), { headers: { cookie: sixth.stateCookie } })).status, 401);
+  assert.equal(oversized.calls.link.length, 0);
+});
+
+test('unconfirmed identity links, non-member accounts, expired state, and Access revision conflict cannot create sessions', async () => {
+  const unlinked = fixture({ linkStatus: 'unknown' });
+  const a = await begin(unlinked.app);
+  assert.equal((await unlinked.app.request(callbackUrl(a.returnTo), { headers: { cookie: a.stateCookie } })).status, 401);
+  assert.equal(unlinked.calls.issue.length, 0);
+
+  const former = fixture({ membershipStatus: 'inactive' });
+  const b = await begin(former.app);
+  assert.equal((await former.app.request(callbackUrl(b.returnTo), { headers: { cookie: b.stateCookie } })).status, 401);
+  assert.equal(former.calls.issue.length, 0);
+
+  const expired = fixture();
+  const c = await begin(expired.app);
+  expired.setNow(NOW + 6 * 60 * 1000);
+  assert.equal((await expired.app.request(callbackUrl(c.returnTo, NOW + 6 * 60 * 1000), { headers: { cookie: c.stateCookie } })).status, 401);
+  assert.equal(expired.calls.issue.length, 0);
+
+  const staleAccess = fixture({ accessStatus: 'conflict' });
+  const d = await begin(staleAccess.app);
+  const rejected = await staleAccess.app.request(callbackUrl(d.returnTo), { headers: { cookie: d.stateCookie } });
+  assert.equal(rejected.status, 401);
+  assert.equal(staleAccess.calls.issue.length, 1);
+  assert.equal(rejected.headers.get('set-cookie')?.includes(`${SESSION_COOKIE}=`) ?? false, false);
+});
+
+test('identity-link and membership changes during login fail closed before Access creates a session', async () => {
+  const changedLink = fixture({ linkRevisionChangeOnRecheck: true });
+  const a = await begin(changedLink.app);
+  assert.equal((await changedLink.app.request(callbackUrl(a.returnTo), { headers: { cookie: a.stateCookie } })).status, 401);
+  assert.equal(changedLink.calls.issue.length, 0);
+
+  const changedMembership = fixture({ membershipChangeOnRecheck: true });
+  const b = await begin(changedMembership.app);
+  assert.equal((await changedMembership.app.request(callbackUrl(b.returnTo), { headers: { cookie: b.stateCookie } })).status, 401);
+  assert.equal(changedMembership.calls.issue.length, 0);
+});
+
+test('adapter requires trusted HTTPS configuration and durable server ports; it provides no in-memory production fallback', () => {
+  assert.throws(() => createSteamOpenIdAdapter({
+    publicOrigin: 'http://mad.example', startPath: START, callbackPath: CALLBACK,
+    sessionCookieName: SESSION_COOKIE, states: {}, accountLinks: {}, memberships: {}, access: {},
+  }), /HTTPS origin/);
+  assert.throws(() => createSteamOpenIdAdapter({
+    publicOrigin: ORIGIN, startPath: START, callbackPath: CALLBACK,
+    sessionCookieName: SESSION_COOKIE, states: {}, accountLinks: {}, memberships: {}, access: {},
+  }), /existing Identity, Community and Access ports/);
+});
