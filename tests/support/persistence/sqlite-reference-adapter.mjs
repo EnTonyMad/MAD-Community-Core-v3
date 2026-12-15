@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { sourceRecordKey } from '../../../modules/matches/src/domain.ts';
 
@@ -299,12 +299,13 @@ export class SqlitePersistenceTestAdapter {
       canonical: this.db.prepare('SELECT COUNT(*) AS count FROM canonical_matches').get().count,
       outbox: this.db.prepare('SELECT COUNT(*) AS count FROM outbox').get().count,
       contributions: this.db.prepare('SELECT COUNT(*) AS count FROM contributions').get().count,
+      suppressedContributions: this.db.prepare('SELECT COUNT(*) AS count FROM suppressed_contributions').get().count,
       revisions: this.db.prepare('SELECT match_id, revision FROM canonical_matches ORDER BY match_id').all(),
     };
   }
 
   backupTo(destination) {
-    if (existsSync(destination)) rmSync(destination);
+    if (existsSync(destination)) throw new Error('backup destination already exists');
     this.db.prepare('VACUUM INTO ?').run(destination);
     const fileHash = createHash('sha256').update(readFileSync(destination)).digest('hex');
     const reopened = new SqlitePersistenceTestAdapter(destination);
@@ -317,8 +318,10 @@ export class SqlitePersistenceTestAdapter {
     const digest = createHash('sha256').update(readFileSync(path)).digest('hex');
     if (digest !== expected.sha256) return { status: 'invalid', reason: 'checksum-mismatch' };
     const reopened = new SqlitePersistenceTestAdapter(path);
+    const integrity = reopened.db.prepare('PRAGMA integrity_check').all().map(row => row.integrity_check);
     const actual = reopened.manifest();
     reopened.close();
+    if (integrity.length !== 1 || integrity[0] !== 'ok') return { status: 'invalid', reason: 'integrity-check-failed' };
     return json(actual) === json(expected.manifest)
       ? { status: 'verified', manifest: actual }
       : { status: 'invalid', reason: 'manifest-mismatch' };
