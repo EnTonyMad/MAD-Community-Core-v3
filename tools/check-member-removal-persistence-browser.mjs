@@ -1,83 +1,90 @@
 import assert from 'node:assert/strict';
-import { fork } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
-import { createSyntheticMatchesHttpHarness } from '../tests/support/matches-http-harness.mjs';
+import { openSyntheticIdentityState } from './identity-admin/local-state-store.mjs';
 import { SYNTHETIC_IDENTITY_HTTP_PATHS as paths } from './identity-admin/local-http-contract.mjs';
-import { startConnectedMatchesDemo } from './demo-connected-matches.mjs';
 
+const repoRoot = fileURLToPath(new URL('../', import.meta.url));
+const runtime = fileURLToPath(new URL('./demo-connected-matches.mjs', import.meta.url));
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? 'playwright');
 const folder = await mkdtemp(join(tmpdir(), 'mad-f-wave2-persistence-'));
 const filename = join(folder, 'owner.sqlite');
-let run;
 let demo;
-let matches;
 let browser;
 
-async function startIdentityProcess() {
-  const child = fork(new URL('../tests/support/identity-admin-process.mjs', import.meta.url), [filename]);
-  const [baseUrl] = await Promise.race([
-    once(child, 'message'),
-    once(child, 'exit').then(([code]) => { throw new Error(`identity process exited before ready: ${code}`); }),
-  ]);
-  async function request(path, { body, cookie } = {}) {
-    const response = await fetch(baseUrl + path, {
-      method: body ? 'POST' : 'GET',
-      headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...(cookie ? { cookie } : {}) },
-      ...(body ? { body: JSON.stringify(body) } : {}),
-    });
-    assert.match(response.headers.get('cache-control') ?? '', /no-store/);
-    return { status: response.status, cookie: response.headers.get('set-cookie')?.split(';', 1)[0], body: await response.json() };
-  }
-  async function audit() {
-    const reply = once(child, 'message');
-    child.send('audit');
-    const [events] = await reply;
-    return events;
-  }
-  async function stop() {
-    if (!child || child.exitCode !== null || child.signalCode !== null) return;
-    const stopped = once(child, 'exit');
-    child.kill('SIGKILL');
-    await stopped;
-  }
-  return { baseUrl, child, request, audit, stop };
+async function startDemo() {
+  const child = spawn(process.execPath, [runtime, '--synthetic-identity-admin', '--identity-sqlite', filename], {
+    cwd: repoRoot,
+    env: { ...process.env, MAD_MATCH_DEMO_PORT: '0' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let output = '';
+  let errors = '';
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stdout.on('data', chunk => { output += chunk; });
+  child.stderr.on('data', chunk => { errors += chunk; });
+  const url = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`demo did not become ready: ${output}\n${errors}`)), 10_000);
+    const inspect = () => {
+      const match = output.match(/Synthetic connected matches demo: (http:\/\/127\.0\.0\.1:\d+)/);
+      if (match) { clearTimeout(timer); resolve(match[1]); }
+      if (child.exitCode !== null || child.signalCode !== null) {
+        clearTimeout(timer);
+        reject(new Error(`demo exited before ready: ${output}\n${errors}`));
+      }
+    };
+    child.stdout.on('data', inspect);
+    child.once('exit', inspect);
+  });
+  return {
+    child, url,
+    async stop() {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      const exited = once(child, 'exit');
+      child.kill('SIGTERM');
+      await exited;
+    },
+  };
+}
+
+async function request(baseUrl, path, { body, cookie } = {}) {
+  const response = await fetch(`${baseUrl}${path}`, {
+    method: body ? 'POST' : 'GET',
+    headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...(cookie ? { cookie } : {}) },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  assert.match(response.headers.get('cache-control') ?? '', /no-store/);
+  return { status: response.status, cookie: response.headers.get('set-cookie')?.split(';', 1)[0], body: await response.json() };
+}
+
+function persistedAudit() {
+  const store = openSyntheticIdentityState(filename);
+  try {
+    return store.loadOrInitialize({ people: [], communityRevision: 1, accessRevision: 1, auditEvents: [], commandReceipts: [] }).state.auditEvents;
+  } finally { store.close(); }
 }
 
 try {
-  run = await startIdentityProcess();
-  matches = createSyntheticMatchesHttpHarness({ scenario: 'archive' });
-  const pathsSet = new Set([paths.session, paths.roster, paths.operations, paths.memberRemoveReadiness]);
-  const combinedFixture = {
-    async fetch(request) {
-      const url = new URL(request.url);
-      if (pathsSet.has(url.pathname)) {
-        const body = ['GET', 'HEAD'].includes(request.method) ? undefined : await request.arrayBuffer();
-        return fetch(new URL(`${url.pathname}${url.search}`, run.baseUrl), {
-          method: request.method, headers: request.headers, ...(body ? { body } : {}),
-        });
-      }
-      return matches.fetch(request);
-    },
-    async close() { await matches.close(); },
-  };
-  demo = await startConnectedMatchesDemo({ fixture: combinedFixture, privatePaths: [...pathsSet] });
+  demo = await startDemo();
+  assert.match(new URL(demo.url).hostname, /^127\.0\.0\.1$/);
   browser = await chromium.launch({ headless: true, ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}) });
 
-  const signin = await run.request(paths.session, { body: { provider: 'steam', assertion: 'stub-president' } });
+  const signin = await request(demo.url, paths.session, { body: { provider: 'steam', assertion: 'stub-president' } });
   assert.equal(signin.status, 200);
-  const initialCookie = signin.cookie;
+  const firstCookie = signin.cookie;
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-  const cookieName = initialCookie.slice(0, initialCookie.indexOf('='));
-  const cookieValue = initialCookie.slice(initialCookie.indexOf('=') + 1);
-  await context.addCookies([{ name: cookieName, value: cookieValue, url: demo.url, httpOnly: true, sameSite: 'Strict' }]);
+  const cookieName = firstCookie.slice(0, firstCookie.indexOf('='));
   const page = await context.newPage();
   const mutationRequests = [];
   page.on('request', request => {
     if (new URL(request.url()).pathname === paths.operations && request.method() === 'POST') mutationRequests.push(request.postDataJSON());
   });
+  await context.addCookies([{ name: cookieName, value: firstCookie.slice(firstCookie.indexOf('=') + 1), url: demo.url, httpOnly: true, sameSite: 'Strict' }]);
   await page.goto(`${demo.url}/#roster`, { waitUntil: 'domcontentloaded' });
   const panel = page.getByTestId('member-removal-admin');
   await panel.waitFor();
@@ -86,53 +93,49 @@ try {
   await panel.getByRole('button', { name: 'Подтвердить' }).click();
   await panel.getByRole('status').filter({ hasText: 'Синтетический ростер обновлён' }).waitFor();
   assert.deepEqual(mutationRequests, [{ operation: 'memberRemove' }]);
-  const beforeRestart = await run.request(paths.roster, { cookie: initialCookie });
+  const beforeRestart = await request(demo.url, paths.roster, { cookie: firstCookie });
   assert.equal(beforeRestart.status, 200);
   assert.equal(beforeRestart.body.items.some(item => item.nickname === 'Synthetic Removal Target'), false);
-  const auditBeforeRestart = await run.audit();
-  assert.equal(auditBeforeRestart.length, 1);
+  await context.close();
 
-  // Kill the loopback identity process, preserving only the established SQLite owner store.
-  await run.stop();
-  run = await startIdentityProcess();
-  assert.equal((await run.request(paths.roster, { cookie: initialCookie })).status, 401, 'process-local session is invalid after restart');
+  // Stop the exact CLI process and relaunch the same command with the same file.
+  await demo.stop();
+  demo = null;
+  const auditBeforeRestart = persistedAudit();
+  assert.equal(auditBeforeRestart.length, 1, 'one audit event is committed before restart');
 
-  const reauthenticated = await run.request(paths.session, { body: { provider: 'steam', assertion: 'stub-president' } });
+  demo = await startDemo();
+  assert.equal((await request(demo.url, paths.roster, { cookie: firstCookie })).status, 401, 'process-local session is invalid after restart');
+  const reauthenticated = await request(demo.url, paths.session, { body: { provider: 'steam', assertion: 'stub-president' } });
   assert.equal(reauthenticated.status, 200);
-  const restartedRoster = await run.request(paths.roster, { cookie: reauthenticated.cookie });
+  const restartedRoster = await request(demo.url, paths.roster, { cookie: reauthenticated.cookie });
   assert.equal(restartedRoster.status, 200);
   assert.equal(restartedRoster.body.items.some(item => item.nickname === 'Synthetic Removal Target'), false, 'SQLite state survives process death');
-  const auditAfterRestart = await run.audit();
-  assert.deepEqual(auditAfterRestart, auditBeforeRestart, 'the same single audit event survives restart');
 
-  await context.addCookies([{
-    name: cookieName,
-    value: reauthenticated.cookie.slice(reauthenticated.cookie.indexOf('=') + 1),
-    url: demo.url, httpOnly: true, sameSite: 'Strict',
-  }]);
-  await page.reload({ waitUntil: 'domcontentloaded' });
-  const restartedPanel = page.getByTestId('member-removal-admin');
+  const restartedContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await restartedContext.addCookies([{ name: cookieName, value: reauthenticated.cookie.slice(reauthenticated.cookie.indexOf('=') + 1), url: demo.url, httpOnly: true, sameSite: 'Strict' }]);
+  const restartedPage = await restartedContext.newPage();
+  await restartedPage.goto(`${demo.url}/#roster`, { waitUntil: 'domcontentloaded' });
+  const restartedPanel = restartedPage.getByTestId('member-removal-admin');
   await restartedPanel.waitFor();
   await restartedPanel.getByRole('status').filter({ hasText: 'Синтетической цели нет' }).waitFor();
-  assert.equal(await restartedPanel.getByRole('button', { name: 'Удалить синтетическую цель' }).count(), 0, 'UI reflects persisted absence and offers no repeat action');
+  assert.equal(await restartedPanel.getByRole('button', { name: 'Удалить синтетическую цель' }).count(), 0, 'UI shows persisted absence and offers no repeat action');
 
-  const duplicate = await run.request(paths.operations, { cookie: reauthenticated.cookie, body: { operation: 'memberRemove' } });
+  const duplicate = await request(demo.url, paths.operations, { cookie: reauthenticated.cookie, body: { operation: 'memberRemove' } });
   assert.equal(duplicate.status, 200, 'the server accepts an idempotent retry');
-  assert.deepEqual(await run.audit(), auditBeforeRestart, 'retry adds no second audit event');
-  const finalRoster = await run.request(paths.roster, { cookie: reauthenticated.cookie });
-  assert.equal(finalRoster.body.items.some(item => item.nickname === 'Synthetic Removal Target'), false);
-  assert.equal(mutationRequests.length, 1, 'the UI issued exactly one mutation');
-
+  const auditAfterRestart = persistedAudit();
+  assert.deepEqual(auditAfterRestart, auditBeforeRestart, 'the same single audit event survives restart and retry');
+  assert.equal((await request(demo.url, paths.roster, { cookie: reauthenticated.cookie })).body.items.some(item => item.nickname === 'Synthetic Removal Target'), false);
+  assert.deepEqual(mutationRequests, [{ operation: 'memberRemove' }], 'browser submitted only the fixed operation once');
   console.log(JSON.stringify({
-    result: 'PASS', browser: 'Chromium', persistence: 'SQLite openSyntheticIdentityState from identity-admin-restart.test.mjs',
-    processRestart: true, sameDatabaseFile: true,
-    checks: ['UI readiness and confirmation', 'UI mutation body is operation-only', 'server roster updated before restart', 'identity adapter process killed and restarted', 'old process session rejected', 'reauthenticated server roster remains updated', 'UI shows target absent and hides action', 'one audit event survives restart', 'idempotent retry does not add audit event'],
+    result: 'PASS', browser: 'Chromium', runtime: 'tools/demo-connected-matches.mjs --synthetic-identity-admin --identity-sqlite <same-file>',
+    loopback: '127.0.0.1', processRestart: true, sameDatabaseFile: true,
+    checks: ['explicit synthetic sign-in; no automatic session', 'UI confirmation removed synthetic target', 'same CLI restarted with same SQLite file', 'old session rejected after restart', 'reauthenticated UI shows target absent and action hidden', 'one audit event persisted unchanged after restart and idempotent retry'],
     uiMutationRequests: mutationRequests.length, auditEventsAfterRestart: auditAfterRestart.length,
   }, null, 2));
-  await context.close();
+  await restartedContext.close();
 } finally {
   await browser?.close();
-  await demo?.close();
-  await run?.stop();
+  await demo?.stop();
   await rm(folder, { recursive: true, force: true });
 }
