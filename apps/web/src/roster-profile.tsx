@@ -66,7 +66,7 @@ export function MatchParticipantTable({ participants, labels, onOpenProfile, tri
   </div>;
 }
 
-export function MatchProfileDisplay({ profile, locale, labels }: { profile: MatchProfileResponseDto; locale: "ru" | "uk" | "en"; labels: { noData: string; incomplete: string; matches: string; wins: string; draws: string; losses: string; kills: string; deaths: string; assists: string; plusMinus: string; kd: string; adr: string; hs: string; winRate: string; kast: string; rating: string; accuracy: string; history: string; membershipHistory: string; present: string; win: string; draw: string; loss: string } }) {
+export function MatchProfileDisplay({ profile, locale, period, labels }: { profile: MatchProfileResponseDto; locale: "ru" | "uk" | "en"; period: "all" | "current-month" | "current-year" | "custom"; labels: { noData: string; incomplete: string; matches: string; wins: string; draws: string; losses: string; kills: string; deaths: string; assists: string; plusMinus: string; kd: string; adr: string; hs: string; winRate: string; kast: string; rating: string; accuracy: string; history: string; membershipHistory: string; present: string; win: string; draw: string; loss: string } }) {
   const stats = profile.statistics;
   const fraction = (value: NonNullable<NonNullable<MatchProfileResponseDto["statistics"]>["kd"]>, scale: number, digits: number) => value.status === "confirmed" && value.denominator > 0
     ? `${((value.numerator / value.denominator) * scale).toFixed(digits)}${scale === 100 ? "%" : ""}${value.coverage === "incomplete" ? ` · ${labels.incomplete}` : ""}` : "—";
@@ -83,8 +83,29 @@ export function MatchProfileDisplay({ profile, locale, labels }: { profile: Matc
     { label: labels.rating, value: stats.rating.status === "confirmed" ? `${stats.rating.value.toFixed(2)}${stats.rating.coverage === "incomplete" ? ` · ${labels.incomplete}` : ""}` : "—", unknown: stats.rating.status === "unknown" },
     { label: labels.accuracy, value: fraction(stats.accuracy, 100, 1), unknown: stats.accuracy.status === "unknown" },
   ] : [];
+  const wrappedText = {
+    ru: { title: "Личный MAD Wrapped", unknown: "Неизвестный исход", complete: "Полная по доступным данным", incomplete: "Неполная по доступным данным", scope: "Данные из разрешённого профиля; охват доступной истории неизвестен." },
+    uk: { title: "Особистий MAD Wrapped", unknown: "Невідомий результат", complete: "Повна за доступними даними", incomplete: "Неповна за доступними даними", scope: "Дані з дозволеного профілю; охоплення доступної історії невідоме." },
+    en: { title: "Personal MAD Wrapped", unknown: "Unknown outcome", complete: "Complete in available data", incomplete: "Incomplete in available data", scope: "Values come from the authorized profile; available history coverage is unknown." },
+  }[locale];
+  const showWrapped = period === "current-month" || period === "current-year";
+  const outcomesUnknown = stats ? Math.max(0, stats.matches - stats.wins - stats.draws - stats.losses) : 0;
+  const winValue = stats?.winPercent.status === "confirmed" && stats.winPercent.denominator > 0
+    ? `${((stats.winPercent.numerator / stats.winPercent.denominator) * 100).toFixed(1)}%${stats.winPercent.coverage === "incomplete" ? ` · ${labels.incomplete}` : ""}` : "—";
   return <section className="profile-statistics" aria-label={labels.history}>
     {stats && <><InfoGrid columns={4} className="profile-stats-grid">{cells.map(cell => <InfoCell key={cell.label} label={cell.label} value={cell.value} unknown={cell.unknown ?? cell.value === "—"} unknownLabel={labels.noData} numeric />)}</InfoGrid>{stats.completeness === "incomplete" && <p className="panel-note">{labels.incomplete}</p>}</>}
+    {showWrapped && <section className="matches-panel profile-wrapped" aria-label={wrappedText.title}>
+      <div className="panel-head"><h3>{wrappedText.title}</h3><span className="panel-note">{period === "current-month" ? (locale === "en" ? "Current month · Europe/Kyiv" : locale === "uk" ? "Поточний місяць · Europe/Kyiv" : "Текущий месяц · Europe/Kyiv") : (locale === "en" ? "Current year · Europe/Kyiv" : locale === "uk" ? "Поточний рік · Europe/Kyiv" : "Текущий год · Europe/Kyiv")}</span></div>
+      {stats ? <><InfoGrid columns={2}>
+        <InfoCell label={labels.matches} value={String(stats.matches)} numeric unknownLabel={labels.noData} />
+        <InfoCell label={wrappedText.unknown} value={String(outcomesUnknown)} numeric unknownLabel={labels.noData} />
+        <InfoCell label={labels.wins} value={String(stats.wins)} numeric unknownLabel={labels.noData} />
+        <InfoCell label={labels.draws} value={String(stats.draws)} numeric unknownLabel={labels.noData} />
+        <InfoCell label={labels.losses} value={String(stats.losses)} numeric unknownLabel={labels.noData} />
+        <InfoCell label={labels.winRate} value={winValue} unknown={winValue === "—"} numeric unknownLabel={labels.noData} />
+        <InfoCell label={locale === "en" ? "Data completeness" : locale === "uk" ? "Повнота даних" : "Полнота данных"} value={stats.completeness === "complete" ? wrappedText.complete : wrappedText.incomplete} unknownLabel={wrappedText.scope} />
+      </InfoGrid><p className="archive-summary__note">{wrappedText.scope}</p></> : <p className="analytics-state" role="status">— · {labels.noData}</p>}
+    </section>}
     <h3>{labels.history}</h3>
     {profile.history?.length ? <ul>{profile.history.map((row, index) => <li key={index}>{row.date ? formatMatchDate(row.date, locale) : "—"} · {row.result === "win" ? labels.win : row.result === "draw" ? labels.draw : row.result === "loss" ? labels.loss : "—"} · {row.map?.status === "confirmed" ? row.map.name : "—"}</li>)}</ul> : <p>— · {labels.noData}</p>}
     <h3>{labels.membershipHistory}</h3>
