@@ -59,6 +59,7 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
   const communityLifeFreshness = new CommunityLifeFreshnessFence();
   const repository = matchRepository ?? new InMemoryMatchReadRepository(records, viewRevision);
   const matchReadMetrics = { listChecks: 0, cardChecks: 0, snapshotReads: 0, snapshotRecords: 0, snapshotBytes: 0 };
+  const profileReadMetrics = { personReads: 0, personRows: 0, profileReferenceReads: 0 };
   const repositoryPort = {
     async list(input) {
       if (failNext.list) { failNext.list = false; throw new Error('synthetic repository unavailable'); }
@@ -74,14 +75,19 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
     },
     async recordsForPerson(personId) {
       if (failNext.profile) { failNext.profile = false; throw new Error('synthetic profile repository unavailable'); }
+      profileReadMetrics.personReads++;
       const result = await repository.recordsForPerson(personId);
+      profileReadMetrics.personRows += result.length;
       if (accessState.revokeAfter === 'profile') revoke();
       return result;
     },
     referenceFor: matchId => repository.referenceFor(matchId),
     resolveReference: reference => repository.resolveReference(reference),
     profileReferenceFor: personId => repository.profileReferenceFor(personId),
-    resolveProfileReference: reference => repository.resolveProfileReference(reference),
+    resolveProfileReference: reference => {
+      profileReadMetrics.profileReferenceReads++;
+      return repository.resolveProfileReference(reference);
+    },
     readCanonicalSnapshot: () => {
       if (typeof repository.readCanonicalSnapshot !== 'function') throw new Error('Canonical repository snapshot is unavailable');
       return Promise.resolve(repository.readCanonicalSnapshot()).then(snapshot => {
@@ -227,6 +233,11 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
     repository,
     rosterDirectory,
     async rosterProfileReference(personId) { return rosterDirectory.profileReferenceFor(personId); },
+    async readProfileService(reference, range) {
+      const principal = await testPrincipalResolver(new Request('http://127.0.0.1/'));
+      return principal ? reads.profile(principal, reference, range) : { status: 'not-found' };
+    },
+    readProfileReadMetrics() { return { ...profileReadMetrics }; },
     async fetch(request) { return worker.fetch(request); },
     get records() { return records; },
     async start() {

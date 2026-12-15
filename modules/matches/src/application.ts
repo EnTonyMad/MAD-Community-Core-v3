@@ -177,7 +177,53 @@ export type MatchProfileProjection = {
   membershipHistory?: 'unknown' | readonly { from: NonNullable<MatchReadProjection['matchDate']>; to: NonNullable<MatchReadProjection['matchDate']> | null }[];
   statistics?: MatchProfileStatistics;
 };
-export type MatchProfileResult = { status: 'found'; projectionContext: string; fields: MatchProfileProjection } | { status: 'not-found' | 'invalid-period' | 'internal-error' };
+/** Internal F22 result. Public profile DTOs continue to serialize only `fields`. */
+export type PersonalWrapped = {
+  period: MatchProfilePeriod;
+  from?: string;
+  to?: string;
+  eligibleMatches: number;
+  confirmedOutcomes: { wins: number; draws: number; losses: number };
+  unknownOutcomeMatches: number;
+  winPercent: number | null;
+  /** Observed incompleteness in the authorized slice, or unknown archive coverage. */
+  coverage: 'partial' | 'unknown';
+};
+export type MatchProfileResult =
+  | { status: 'found'; projectionContext: string; fields: MatchProfileProjection; personalWrapped?: PersonalWrapped }
+  | { status: 'not-found' | 'invalid-period' | 'internal-error' };
+
+type ProfileReadPeriod = { period: MatchProfilePeriod; from?: string; to?: string; now?: string };
+const profileAccessBatchSize = 32;
+
+function summarizePersonalWrapped(records: readonly { record: CanonicalMatchReadRecord }[], input: ProfileReadPeriod): PersonalWrapped {
+  const confirmedOutcomes = { wins: 0, draws: 0, losses: 0 };
+  let eligibleMatches = 0;
+  let unknownOutcomeMatches = 0;
+  let partial = false;
+  for (const { record } of records) {
+    if (record.statisticalScope !== 'eligible') {
+      if (record.statisticalScope !== 'excluded') partial = true;
+      continue;
+    }
+    eligibleMatches++;
+    partial ||= record.completeness !== 'complete' || record.outcome === 'unknown' || record.outcome === 'conflicted';
+    if (record.outcome === 'win') confirmedOutcomes.wins++;
+    else if (record.outcome === 'draw') confirmedOutcomes.draws++;
+    else if (record.outcome === 'loss') confirmedOutcomes.losses++;
+    else if (record.outcome === 'unknown') unknownOutcomeMatches++;
+  }
+  const known = confirmedOutcomes.wins + confirmedOutcomes.draws + confirmedOutcomes.losses;
+  return {
+    period: input.period,
+    ...(input.period === 'custom' ? { from: input.from!, to: input.to! } : {}),
+    eligibleMatches,
+    confirmedOutcomes,
+    unknownOutcomeMatches,
+    winPercent: known > 0 ? 100 * confirmedOutcomes.wins / known : null,
+    coverage: partial ? 'partial' : 'unknown',
+  };
+}
 
 const selectableFields: readonly MatchReadField[] = ['result', 'completeness', 'map', 'composition', 'matchDate', 'matchFormat', 'teamDisplayNames', 'score', 'concession', 'historicalPlayerNickname', 'currentMadNickname', 'organizationRole', 'playerStatistics', 'memberProfile', 'profileNickname', 'profileRole', 'profileAvatar', 'membershipHistory', 'matchHistory', 'profileStatistics'];
 const projectionContexts = new Map<string, string>();
@@ -662,39 +708,53 @@ export class MatchReadApplication {
   }
 
   /** Profile views resolve only opaque references and repeat Access checks for every contributing match. */
-  async profile(context: MatchReadContext, reference: OpaqueProfileReference, input: { period: MatchProfilePeriod; from?: string; to?: string; now?: string }): Promise<MatchProfileResult> {
-    if (!['all', 'current-month', 'current-year', 'custom'].includes(input.period)) return { status: 'invalid-period' };
-    if (periodBounds(input) === 'invalid') return { status: 'invalid-period' };
+  async profile(context: MatchReadContext, reference: OpaqueProfileReference, input: ProfileReadPeriod): Promise<MatchProfileResult> {
+    const bounds = periodBounds(input);
+    if (bounds === 'invalid') return { status: 'invalid-period' };
     let personId: string | null;
     let records: readonly CanonicalMatchReadRecord[];
     try { personId = await this.matches.resolveProfileReference(reference); } catch { return { status: 'not-found' }; }
     if (!personId) return { status: 'not-found' };
     try { records = await this.matches.recordsForPerson(personId); } catch { return { status: 'internal-error' }; }
-    const bounds = periodBounds(input);
-    if (bounds === 'invalid') return { status: 'invalid-period' };
-    // Resolve profile-level Access independently from the selected period, but only through
-    // server-authorized member matches. The opaque reference alone never grants profile existence.
-    const candidates = records.filter(record => record.participants.some(row => row.personId === personId
-      && row.identityStatus === 'confirmed' && row.membershipAtMatch === 'confirmed'));
+    const isMember = (row: CanonicalMatchReadRecord['participants'][number]) =>
+      row.personId === personId && row.identityStatus === 'confirmed' && row.membershipAtMatch === 'confirmed';
+    const byMatch = new Map<string, CanonicalMatchReadRecord[]>();
+    for (const record of records) {
+      const versions = byMatch.get(record.matchId);
+      if (versions) versions.push(record);
+      else byMatch.set(record.matchId, [record]);
+    }
+    const candidates = [...byMatch.values()].filter(versions => versions.some(record => record.participants.some(isMember)));
     const profileAccess: { record: CanonicalMatchReadRecord; decision: { accessRevision: string; fields: readonly MatchReadField[] } }[] = [];
-    for (const record of candidates) {
-      const decision = await this.authorize(() => this.access.authorizeCard(context, record.matchId));
-      if (!decision || !decision.fields.includes('memberProfile')) continue;
-      profileAccess.push({ record, decision });
+    for (let offset = 0; offset < candidates.length; offset += profileAccessBatchSize) {
+      const batch = await Promise.all(candidates.slice(offset, offset + profileAccessBatchSize).map(async versions => {
+        const record = versions[0]!;
+        const decision = await this.authorize(() => this.access.authorizeCard(context, record.matchId));
+        return { versions, record, decision };
+      }));
+      for (const { versions, record, decision } of batch) {
+        if (!decision || !decision.fields.includes('memberProfile')) continue;
+        if (!record.matchId || !record.revision || versions.slice(1).some(other =>
+          other.revision !== record.revision || JSON.stringify(other) !== JSON.stringify(record))) return { status: 'internal-error' };
+        profileAccess.push({ record, decision });
+      }
     }
     if (!profileAccess.length) return { status: 'not-found' };
     const baseline = profileAccess[0]!.decision;
     if (profileAccess.some(row => row.decision.accessRevision !== baseline.accessRevision || !sameFields(row.decision.fields, baseline.fields))) return { status: 'not-found' };
-    // Only contributing reads are restricted by the period and fully proven membership interval.
     const canUsePeriod = !bounds || baseline.fields.includes('matchDate');
-    const authorized = profileAccess.filter(({ record }) => {
-      if (!canUsePeriod) return false;
-      const participant = record.participants.find(row => row.personId === personId && row.identityStatus === 'confirmed' && row.membershipAtMatch === 'confirmed'
-        && hasConfirmedMembershipForDate(record.matchDate, row.membershipPeriods));
-      return !!participant && dateWithinRange(record.matchDate, bounds);
-    });
+    // Both views consume the same current, authorized, period-scoped canonical input.
+    const authorized = canUsePeriod ? profileAccess.flatMap(({ record }) => {
+      if (!dateWithinRange(record.matchDate, bounds)) return [];
+      const participant = record.participants.find(row => isMember(row) && hasConfirmedMembershipForDate(record.matchDate, row.membershipPeriods));
+      return participant ? [{ record, participant }] : [];
+    }) : [];
+    const personalWrapped = canUsePeriod && baseline.fields.includes('profileStatistics')
+      && baseline.fields.includes('result') && baseline.fields.includes('completeness')
+      ? summarizePersonalWrapped(authorized, input)
+      : undefined;
     const projection: MatchProfileProjection = {};
-    const participants = profileAccess.flatMap(row => row.record.participants).filter(row => row.personId === personId && row.identityStatus === 'confirmed' && row.membershipAtMatch === 'confirmed');
+    const participants = profileAccess.flatMap(row => row.record.participants.filter(isMember));
     if (baseline.fields.includes('profileNickname')) {
       const current = participants.find(row => row.currentMadNickname?.status === 'confirmed')?.currentMadNickname;
       projection.nickname = current?.status === 'confirmed' ? current.value.trim().slice(0, 80) || null : null;
@@ -726,9 +786,7 @@ export class MatchReadApplication {
       projection.membershipHistory = safePeriods.length > 0 ? safePeriods : 'unknown';
     }
     if (baseline.fields.includes('profileStatistics') && authorized.length > 0) {
-      const rows: StatisticMatchInput[] = authorized.map(({ record }) => {
-        const participant = record.participants.find(row => row.personId === personId && row.identityStatus === 'confirmed' && row.membershipAtMatch === 'confirmed'
-          && hasConfirmedMembershipForDate(record.matchDate, row.membershipPeriods))!;
+      const rows: StatisticMatchInput[] = authorized.map(({ record, participant }) => {
         const contributionAvailable = record.statistics === 'eligible' || record.statistics === 'partial';
         // Scope membership is separate from game-statistics eligibility. An unknown
         // outcome remains in archive coverage, but contributes no profile match or metrics.
@@ -741,9 +799,18 @@ export class MatchReadApplication {
         : { status: 'unknown' as const };
       projection.statistics = { ...aggregate, rating };
     }
-    const current = await Promise.all(profileAccess.map(({ record }) => this.authorize(() => this.access.authorizeCard(context, record.matchId))));
-    if (current.some(decision => !decision || decision.accessRevision !== baseline.accessRevision || !sameFields(decision.fields, baseline.fields))) return { status: 'not-found' };
-    return { status: 'found', projectionContext: projectionContext(context, baseline.accessRevision, baseline.fields), fields: projection };
+    for (let offset = 0; offset < profileAccess.length; offset += profileAccessBatchSize) {
+      const current = await Promise.all(profileAccess.slice(offset, offset + profileAccessBatchSize)
+        .map(({ record }) => this.authorize(() => this.access.authorizeCard(context, record.matchId))));
+      if (current.some(decision => !decision || decision.accessRevision !== baseline.accessRevision
+        || !sameFields(decision.fields, baseline.fields))) return { status: 'not-found' };
+    }
+    return {
+      status: 'found',
+      projectionContext: projectionContext(context, baseline.accessRevision, baseline.fields),
+      fields: projection,
+      ...(personalWrapped ? { personalWrapped } : {}),
+    };
   }
 
   private async authorize(check: () => Promise<MatchReadDecision>): Promise<{ accessRevision: string; fields: readonly MatchReadField[] } | null> {

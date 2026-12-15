@@ -102,3 +102,97 @@ test('analytics filters on authorized dates and omits restricted period projecti
   assert.match(revokedProfile.headers.get('cache-control') ?? '', /\bno-store\b/);
   assert.deepEqual(await revokedProfile.json(), { error: 'not_found' });
 });
+
+
+test('personal Wrapped shares the authorized profile read and stays internal', async t => {
+  const fixture = createSyntheticMatchesHttpHarness({ scenario: 'archive' });
+  t.after(() => fixture.close());
+  const base = await fixture.start();
+  const reference = await fixture.repository.profileReferenceFor('person-private-a');
+  const profilePath = '/api/matches/profiles/' + encodeURIComponent(reference);
+  const readProfileService = input => fixture.readProfileService(reference, input);
+  const all = { period: 'all' };
+  const readRows = fixture.repository.recordsForPerson.bind(fixture.repository);
+  fixture.repository.recordsForPerson = async personId => {
+    const rows = await readRows(personId);
+    return [...rows, structuredClone(rows[0])]; // Equivalent replay of one canonical row.
+  };
+  const result = await readProfileService(all);
+  assert.equal(result.status, 'found');
+  assert.equal(result.fields.statistics.matches, 4);
+  assert.deepEqual(result.personalWrapped, {
+    period: 'all', eligibleMatches: 5, confirmedOutcomes: { wins: 2, draws: 1, losses: 1 },
+    unknownOutcomeMatches: 1, winPercent: 50, coverage: 'partial',
+  });
+  assert.deepEqual(fixture.readProfileReadMetrics(), { profileReferenceReads: 1, personReads: 1, personRows: 7 });
+  const metrics = fixture.readMatchReadMetrics();
+  assert.equal(metrics.snapshotReads, 0);
+  assert.equal(metrics.cardChecks, 12);
+  t.diagnostic('one reference lookup, one person read (7 rows including a replay), zero archive snapshots, 12 card checks for six distinct matches');
+
+  const period = { period: 'custom', from: '2026-12-01', to: '2026-12-03' };
+  const bounded = await readProfileService(period);
+  assert.deepEqual(bounded.personalWrapped, {
+    ...period, eligibleMatches: 3, confirmedOutcomes: { wins: 1, draws: 0, losses: 1 },
+    unknownOutcomeMatches: 1, winPercent: 50, coverage: 'partial',
+  });
+
+  assert.equal(fixture.acceptSyntheticCorrection({
+    matchId: 'canonical-match-private-a', expectedRevision: 'match-r1', revision: 'wrapped-r2',
+    personId: 'person-private-a', statistics: { kills: 12, deaths: 4, assists: 4 },
+  }), true);
+  const corrected = await readProfileService(all);
+  assert.equal(corrected.fields.statistics.kills, 42);
+  assert.deepEqual(corrected.personalWrapped, result.personalWrapped);
+
+  const revised = fixture.records.map(record => record.matchId === 'canonical-match-private-f'
+    ? { ...record, revision: 'wrapped-outcome-r2', outcome: 'draw', statistics: 'eligible' }
+    : record);
+  fixture.repository.replaceSnapshot(revised, 'wrapped-view-r3');
+  const outcomeConfirmed = await readProfileService(all);
+  assert.deepEqual(outcomeConfirmed.personalWrapped, {
+    ...result.personalWrapped, confirmedOutcomes: { wins: 2, draws: 2, losses: 1 },
+    unknownOutcomeMatches: 0, winPercent: 40,
+  });
+  fixture.setMatchVisible('canonical-match-private-f', false);
+  const hidden = await readProfileService(all);
+  assert.deepEqual(hidden.personalWrapped, {
+    ...result.personalWrapped, eligibleMatches: 4, unknownOutcomeMatches: 0,
+  });
+
+  const wireProfile = await fetch(base + profilePath);
+  assert.equal(wireProfile.status, 200);
+  assert.equal('personalWrapped' in await wireProfile.json(), false);
+  const rosterProfile = await fixture.rosterProfileReference('person-private-a');
+  const wireAnalytics = await fetch(base + '/api/roster/profiles/' + encodeURIComponent(rosterProfile));
+  assert.equal(wireAnalytics.status, 200);
+  assert.equal('personalWrapped' in await wireAnalytics.json(), false);
+
+  fixture.setGrant({ revision: 'access-r2', fields: ['memberProfile', 'profileStatistics'] });
+  const withoutOutcomeGrant = await readProfileService(all);
+  assert.equal(withoutOutcomeGrant.status, 'found');
+  assert.equal('personalWrapped' in withoutOutcomeGrant, false);
+
+  fixture.setGrant({ revision: 'access-r3', fields: ['memberProfile', 'profileStatistics', 'result', 'completeness'] });
+  assert.equal('personalWrapped' in await readProfileService(period), false);
+  fixture.revokeAfterRead('profile');
+  assert.deepEqual(await readProfileService(all), { status: 'not-found' });
+  const denied = await fetch(base + profilePath);
+  assert.equal(denied.status, 404); // Existing profile contract conceals presence.
+  assert.deepEqual(await denied.json(), { error: 'not_found' });
+  const deniedArchive = await fetch(base + '/api/matches/summary');
+  assert.equal(deniedArchive.status, 403);
+  assert.deepEqual(await deniedArchive.json(), { error: 'restricted' });
+});
+
+test('personal Wrapped leaves WIN% unknown when the authorized sample has no confirmed outcome', async () => {
+  const fixture = createSyntheticMatchesHttpHarness({ scenario: 'archive' });
+  const reference = await fixture.repository.profileReferenceFor('person-private-a');
+  fixture.repository.replaceSnapshot(fixture.records.filter(row => row.matchId === 'canonical-match-private-f'), 'wrapped-only-unknown');
+  const result = await fixture.readProfileService(reference, { period: 'all' });
+  assert.equal(result.fields.statistics.matches, 0);
+  assert.deepEqual(result.personalWrapped, {
+    period: 'all', eligibleMatches: 1, confirmedOutcomes: { wins: 0, draws: 0, losses: 0 },
+    unknownOutcomeMatches: 1, winPercent: null, coverage: 'partial',
+  });
+});

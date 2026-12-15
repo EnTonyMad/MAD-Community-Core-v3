@@ -76,7 +76,7 @@ test('profile periods require date containment in exactly one confirmed membersh
     make('match-unknown-date', { status: 'unknown' }),
     make('match-gap', timestamp('2026-12-04T00:00:00Z')),
   ]);
-  const fields = ['memberProfile', 'profileStatistics', 'profileNickname', 'matchHistory', 'matchDate', 'result', 'map'];
+  const fields = ['memberProfile', 'profileStatistics', 'profileNickname', 'matchHistory', 'matchDate', 'result', 'map', 'completeness'];
   const access = {
     async authorizeList() { return { allowed: true, accessRevision: 'access-current', fields }; },
     async authorizeCard() { return { allowed: true, accessRevision: 'access-current', fields }; },
@@ -88,6 +88,8 @@ test('profile periods require date containment in exactly one confirmed membersh
   if (profile.status !== 'found') return;
   assert.equal(profile.fields.statistics.matches, 3);
   assert.equal(profile.fields.statistics.wins, 3);
+  assert.equal(profile.personalWrapped.eligibleMatches, 3);
+  assert.equal(profile.personalWrapped.winPercent, 100);
   const all = await app.profile(allowedContext, profileRef, { period: 'all' });
   assert.equal(all.status, 'found');
   if (all.status === 'found') assert.equal(all.fields.statistics.matches, 3);
@@ -98,6 +100,45 @@ test('profile periods require date containment in exactly one confirmed membersh
     assert.equal(Object.hasOwn(empty.fields, 'statistics'), false);
     assert.equal(empty.fields.nickname, null);
   }
+});
+
+test('personal Wrapped checks Access again with a bounded card fan-out', async () => {
+  const timestamp = instant => ({ status: 'confirmed', precision: 'date-time', instant });
+  const records = Array.from({ length: 65 }, (_, index) => {
+    const row = record('wrapped-' + index, 'r1', 'win');
+    row.matchDate = timestamp('2026-12-31T22:00:00Z'); // January 1 in Kyiv.
+    row.participants[0].membershipPeriods = [{ startsAt: timestamp('2026-01-01T00:00:00Z'), endsAt: null }];
+    return row;
+  });
+  const repository = new InMemoryMatchReadRepository(records);
+  const reference = await repository.profileReferenceFor('private-person-a');
+  const fields = ['memberProfile', 'profileStatistics', 'matchDate', 'result', 'completeness'];
+  let calls = 0;
+  let inFlight = 0;
+  let peak = 0;
+  let revokeOnFinalPass = false;
+  const app = new MatchReadApplication({
+    async authorizeCard() {
+      const call = ++calls;
+      peak = Math.max(peak, ++inFlight);
+      await Promise.resolve();
+      inFlight--;
+      return revokeOnFinalPass && call > records.length
+        ? { allowed: false, accessRevision: 'access-r2' }
+        : { allowed: true, accessRevision: 'access-r1', fields };
+    },
+  }, repository);
+  for (const period of ['current-month', 'current-year']) {
+    calls = 0;
+    const result = await app.profile(allowedContext, reference, { period, now: '2026-12-31T22:00:00Z' });
+    assert.equal(result.personalWrapped.eligibleMatches, records.length);
+    assert.equal(calls, 2 * records.length);
+  }
+  assert.equal(peak, 32);
+  revokeOnFinalPass = true;
+  calls = 0;
+  assert.deepEqual(await app.profile(allowedContext, reference, { period: 'all' }), { status: 'not-found' });
+  assert.equal(calls, records.length + 32);
 });
 
 test('correct continuation uses opaque cursor and deterministic order in the same view', async () => {
