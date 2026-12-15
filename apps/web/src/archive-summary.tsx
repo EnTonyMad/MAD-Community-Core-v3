@@ -4,6 +4,11 @@ import { InfoCell, InfoGrid } from './info-cell';
 
 type Locale = 'ru' | 'uk' | 'en';
 type Period = 'all' | 'current-month' | 'current-year' | 'custom';
+// Route changes unmount these panels. Keep only the user's filter in this module's
+// in-memory UI state; archive projections and responses remain component-local.
+let rememberedPeriod: Period = 'all';
+let rememberedFrom = '';
+let rememberedTo = '';
 type SummaryState = { status: 'loading' | 'restricted' | 'error' | 'invalid' } | { status: 'ready'; value: MatchArchiveSummaryDto; key: string };
 const text = {
   ru: { title: 'MAD Wrapped · сводка доступного архива', loading: 'Загружаем сводку…', restricted: 'Сводка недоступна для текущего доступа.', error: 'Не удалось подтвердить доступную сводку.', invalid: 'Укажите обе даты: начало включительно, конец не включительно.', retry: 'Повторить', period: 'Период архива', all: 'Вся доступная история', month: 'Текущий месяц · Europe/Kyiv', year: 'Текущий год · Europe/Kyiv', custom: 'Произвольный диапазон', from: 'С даты (включительно)', to: 'По дату (не включая)', matches: 'Пригодные MAD-матчи', known: 'Известный исход', unknownOutcomes: 'Неизвестный исход', dateUncertain: 'Дата не подтверждена в периоде', wins: 'Победы', draws: 'Ничьи', losses: 'Поражения', winPercent: 'WIN%', kd: 'K/D', adr: 'ADR', hs: 'HS%', rating: 'Rating', coverage: 'Счётчики учитывают только текущие доступные канонические записи; полный охват архива неизвестен. Это не официальный итог MAD.', unknownNote: 'Неизвестный исход не считается поражением или нулём.', dateNote: 'Эти записи видимы, но их дата неизвестна или её точность не позволяет целиком отнести матч к выбранному диапазону.', metricsNote: 'K/D, ADR, HS% и Rating не агрегируются: не утверждены межигроковая выборка и грант на такой агрегат; для Rating также нет правила объединения методик.' },
@@ -71,9 +76,12 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { local
   const t = text[locale];
   const [state, setState] = useState<SummaryState>({ status: 'loading' });
   const [attempt, setAttempt] = useState(0);
-  const [period, setPeriod] = useState<Period>('all');
-  const [from, setFrom] = useState('');
-  const [to, setTo] = useState('');
+  const [period, setPeriodState] = useState<Period>(() => rememberedPeriod);
+  const [from, setFromState] = useState(() => rememberedFrom);
+  const [to, setToState] = useState(() => rememberedTo);
+  const setPeriod = (value: Period) => { rememberedPeriod = value; setPeriodState(value); };
+  const setFrom = (value: string) => { rememberedFrom = value; setFromState(value); };
+  const setTo = (value: string) => { rememberedTo = value; setToState(value); };
   const lastConfirmedKey = useRef<string | null>(null);
   const key = `${period}:${from}:${to}`;
   useEffect(() => {
