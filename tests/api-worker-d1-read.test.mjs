@@ -54,7 +54,7 @@ test('Cloudflare Worker composes an authorized D1 match read with the server ses
   const database = await miniflare.getD1Database('DB');
   const foundationMigration = await readFile(new URL('../migrations/0001_foundation_event_receipts.sql', import.meta.url), 'utf8');
   const matchesMigration = await readFile(new URL('../migrations/0002_matches_d1_core.sql', import.meta.url), 'utf8');
-  const identityMigration = await readFile(new URL('../migrations/0003_identity_sessions.sql', import.meta.url), 'utf8');
+  const identityMigration = await readFile(new URL('../migrations/0004_identity_sessions.sql', import.meta.url), 'utf8');
   await applyMigration(database, foundationMigration);
   await applyMigration(database, matchesMigration);
   await applyMigration(database, identityMigration);

@@ -49,6 +49,7 @@ test('D1 indexed canonical pages and profile reads share the comparator across a
   t.after(async () => { await miniflare?.dispose(); });
   const foundation = await readFile(new URL('../migrations/0001_foundation_event_receipts.sql', import.meta.url), 'utf8');
   const matches = await readFile(new URL('../migrations/0002_matches_d1_core.sql', import.meta.url), 'utf8');
+  const readRevision = await readFile(new URL('../migrations/0003_matches_read_view_revision.sql', import.meta.url), 'utf8');
   const records = [
     fixture('match-d1-z-exact', { status: 'confirmed', precision: 'date-time', instant: '2026-03-29T00:30:00Z', evidenceRef: 'evidence-exact' }),
     fixture('match-d1-a-tie', { status: 'confirmed', precision: 'date-time', instant: '2026-03-29T00:30:00Z', evidenceRef: 'evidence-exact-tie' }),
@@ -61,6 +62,7 @@ test('D1 indexed canonical pages and profile reads share the comparator across a
   let database = opened.database;
   await applyMigration(database, foundation);
   await applyMigration(database, matches);
+  await applyMigration(database, readRevision);
   const statements = records.flatMap(record => [
     database.prepare('INSERT INTO match_canonical_revisions(match_id, revision, expected_revision, record_json, evidence_ref) VALUES(?, ?, NULL, ?, ?)')
       .bind(record.matchId, record.revision, JSON.stringify(record), 'evidence-d1-synthetic-revision'),
@@ -95,12 +97,27 @@ test('D1 indexed canonical pages and profile reads share the comparator across a
   assert.equal(third.items.at(-1).matchDate.status, 'unknown', 'unknown date remains unknown and sorts last');
 
   const profileRows = await restored.recordsForPerson('person-d1-synthetic');
-  const archiveRows = (await restored.readCanonicalSnapshot()).items;
+  const archiveSnapshot = await restored.readCanonicalSnapshot();
+  const archiveRows = archiveSnapshot.items;
   assert.deepEqual(profileRows.map(record => record.matchId), archiveRows.map(record => record.matchId));
+  assert.equal(await restored.readCanonicalViewRevision(), archiveSnapshot.viewRevision);
   assert.deepEqual(await restored.resolveReference(reference), 'match-d1-newest', 'opaque reference survives adapter process restart');
 
-  await database.prepare("UPDATE match_canonical_records SET revision = revision || '-corrected' WHERE match_id = ?")
-    .bind('match-d1-newest').run();
+  const updatedRecord = { ...records.find(record => record.matchId === 'match-d1-newest'), revision: 'revision-match-d1-newest-v2' };
+  updatedRecord.participants = [...updatedRecord.participants, {
+    personId: 'person-d1-added-synthetic', identityStatus: 'confirmed', teamId: 'team-d1-synthetic',
+    teamAssignment: 'confirmed', membershipAtMatch: 'confirmed',
+  }];
+  await database.batch([
+    database.prepare('UPDATE match_canonical_records SET revision = ?, record_json = ? WHERE match_id = ?')
+      .bind(updatedRecord.revision, JSON.stringify(updatedRecord), updatedRecord.matchId),
+    database.prepare('INSERT INTO match_participations(match_id, person_id) VALUES(?, ?)')
+      .bind(updatedRecord.matchId, 'person-d1-added-synthetic'),
+  ]);
+  assert.notEqual(await restored.readCanonicalViewRevision(), archiveSnapshot.viewRevision, 'participation read-view changes advance the canonical view token');
+  const changedSnapshot = await restored.readCanonicalSnapshot();
+  assert.equal(changedSnapshot.items.find(record => record.matchId === updatedRecord.matchId).revision, updatedRecord.revision);
+  assert.equal(changedSnapshot.viewRevision, await restored.readCanonicalViewRevision());
   assert.deepEqual(await restored.list({ view: 'canonical-match-list-v1', limit: 2, cursor: first.nextCursor }), { status: 'stale-cursor' });
   await miniflare.dispose();
   miniflare = undefined;
