@@ -4,8 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
+import { HistoricalImportRepository } from '../modules/matches/src/persistence/historical-import-repository.ts';
 import { compareCanonicalMatchRecency, canonicalMatchRecencyKey } from '../modules/matches/src/application.ts';
+import { D1HistoricalImportTransactionBoundary } from '../modules/matches/src/persistence/d1-historical-import-transaction.ts';
 import { D1MatchReadRepository } from '../modules/matches/src/persistence/d1-match-read-repository.ts';
+import { importInput } from './support/persistence/historical-import-fixtures.mjs';
 
 const fixture = (matchId, matchDate, personId = 'person-d1-synthetic') => ({
   matchId,
@@ -119,6 +122,110 @@ test('D1 indexed canonical pages and profile reads share the comparator across a
   assert.equal(changedSnapshot.items.find(record => record.matchId === updatedRecord.matchId).revision, updatedRecord.revision);
   assert.equal(changedSnapshot.viewRevision, await restored.readCanonicalViewRevision());
   assert.deepEqual(await restored.list({ view: 'canonical-match-list-v1', limit: 2, cursor: first.nextCursor }), { status: 'stale-cursor' });
+  await miniflare.dispose();
+  miniflare = undefined;
+});
+
+test('D1 atomically stores terminal import receipts and source positions, replays after restart, and rolls back a failed batch', async t => {
+  const path = await mkdtemp(join(tmpdir(), 'mad-d1-import-contract-'));
+  t.after(() => rm(path, { recursive: true, force: true }));
+  let miniflare;
+  t.after(async () => { await miniflare?.dispose(); });
+  const migrationNames = [
+    '0001_foundation_event_receipts.sql',
+    '0002_matches_d1_core.sql',
+    '0003_matches_read_view_revision.sql',
+    '0004_identity_sessions.sql',
+  ];
+  let opened = await openD1(path);
+  miniflare = opened.miniflare;
+  let database = opened.database;
+  for (const name of migrationNames) {
+    await applyMigration(database, await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
+  }
+
+  let nextId = 0;
+  const createRepository = () => new HistoricalImportRepository(
+    new D1HistoricalImportTransactionBoundary(database),
+    () => `d1-synthetic-receipt-${++nextId}`,
+  );
+  let repository = createRepository();
+  const denied = importInput({
+    admission: { ...importInput().admission, allowed: false },
+    sourcePosition: { sourceId: 'source-synthetic-a', sequence: 1 },
+  });
+  const first = await repository.ingest(denied);
+  assert.equal(first.status, 'rejected');
+  if (first.status !== 'rejected') return;
+  assert.equal(first.reason, 'source-not-admitted');
+  assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_import_receipts').first()).count, 1);
+  assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_source_positions').first()).count, 1);
+  assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_canonical_records').first()).count, 0);
+  assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_outbox').first()).count, 0);
+
+  await miniflare.dispose();
+  opened = await openD1(path);
+  miniflare = opened.miniflare;
+  database = opened.database;
+  repository = createRepository();
+  const replay = await repository.ingest({ ...denied, sourcePosition: { sourceId: 'source-synthetic-a', sequence: 2 } });
+  assert.equal(replay.status, 'replay');
+  if (replay.status === 'replay') assert.equal(replay.prior.status, 'rejected');
+  assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_import_receipts').first()).count, 1);
+  assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_source_positions').first()).count, 2);
+
+  const conflictingDigest = importInput({
+    identity: { ...denied.identity, payloadDigest: 'sha256:changed-same-source-version' },
+    observed: { ...denied.observed },
+    admission: denied.admission,
+    archiveDigest: 'sha256:changed-same-source-version',
+    sourcePosition: { sourceId: 'source-synthetic-a', sequence: 3 },
+  });
+  const conflict = await repository.ingest(conflictingDigest);
+  assert.equal(conflict.status, 'receipt-conflict');
+  if (conflict.status === 'receipt-conflict') {
+    assert.equal(conflict.acceptedDigest, 'sha256:bytes-a');
+    assert.equal(conflict.incomingDigest, 'sha256:changed-same-source-version');
+  }
+  assert.equal((await database.prepare('SELECT payload_digest FROM match_import_receipts').first()).payload_digest, 'sha256:bytes-a', 'conflicting delivery does not replace the accepted digest');
+  assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_source_positions').first()).count, 3);
+
+  const otherRecord = importInput({
+    identity: { ...denied.identity, sourceRecordId: 'another-record', payloadDigest: 'sha256:another-record' },
+    observed: { ...denied.observed, source: { sourceId: denied.identity.sourceId, sourceRecordId: 'another-record' } },
+    admission: denied.admission,
+    sourcePosition: { sourceId: 'source-synthetic-a', sequence: 1 },
+  });
+  await assert.rejects(repository.ingest(otherRecord), /source position already has a different receipt/);
+  assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_import_receipts').first()).count, 1, 'position conflict leaves no new receipt');
+
+  await database.prepare(`CREATE TRIGGER reject_synthetic_position BEFORE INSERT ON match_source_positions
+    WHEN NEW.sequence = 4 BEGIN SELECT RAISE(ABORT, 'synthetic D1 batch rollback'); END`).run();
+  const retryAfterRollback = importInput({
+    identity: { ...denied.identity, sourceRecordId: 'rollback-record', payloadDigest: 'sha256:rollback-record' },
+    observed: { ...denied.observed, source: { sourceId: denied.identity.sourceId, sourceRecordId: 'rollback-record' } },
+    admission: denied.admission,
+    sourcePosition: { sourceId: 'source-synthetic-a', sequence: 4 },
+  });
+  await assert.rejects(repository.ingest(retryAfterRollback), /synthetic D1 batch rollback/);
+  assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_import_receipts').first()).count, 1, 'failed second statement rolled back the receipt insert');
+  assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_source_positions').first()).count, 3);
+  await database.prepare('DROP TRIGGER reject_synthetic_position').run();
+  const retried = await repository.ingest(retryAfterRollback);
+  assert.equal(retried.status, 'rejected');
+  assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_import_receipts').first()).count, 2);
+  assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_source_positions').first()).count, 4);
+
+  const canonicalImport = importInput({
+    identity: { ...denied.identity, sourceRecordId: 'canonical-blocked', payloadDigest: 'sha256:canonical-blocked' },
+    observed: { ...denied.observed, source: { sourceId: denied.identity.sourceId, sourceRecordId: 'canonical-blocked' } },
+    admission: { ...denied.admission, allowed: true },
+    sourcePosition: { sourceId: 'source-synthetic-a', sequence: 5 },
+  });
+  await assert.rejects(repository.ingest(canonicalImport), /lacks canonicalReadRecord/);
+  assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_import_receipts').first()).count, 2, 'blocked canonical import is not acknowledged by a receipt');
+  assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_source_positions').first()).count, 4, 'blocked canonical import leaves source position untouched');
+  assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_outbox').first()).count, 0);
   await miniflare.dispose();
   miniflare = undefined;
 });
