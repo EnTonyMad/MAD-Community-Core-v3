@@ -52,7 +52,11 @@ test('D1 indexed canonical pages and profile reads share the comparator across a
   const readRevision = await readFile(new URL('../migrations/0003_matches_read_view_revision.sql', import.meta.url), 'utf8');
   const records = [
     fixture('match-d1-z-exact', { status: 'confirmed', precision: 'date-time', instant: '2026-03-29T00:30:00Z', evidenceRef: 'evidence-exact' }),
-    fixture('match-d1-a-tie', { status: 'confirmed', precision: 'date-time', instant: '2026-03-29T00:30:00Z', evidenceRef: 'evidence-exact-tie' }),
+    fixture('match-d1-tie-A', { status: 'confirmed', precision: 'date-time', instant: '2026-03-29T00:30:00Z', evidenceRef: 'evidence-exact-tie-A' }),
+    fixture('match-d1-tie-a', { status: 'confirmed', precision: 'date-time', instant: '2026-03-29T00:30:00Z', evidenceRef: 'evidence-exact-tie-a' }),
+    fixture('match-d1-tie-\uE000', { status: 'confirmed', precision: 'date-time', instant: '2026-03-29T00:30:00Z', evidenceRef: 'evidence-exact-tie-bmp' }),
+    fixture('match-d1-tie-\u{10000}', { status: 'confirmed', precision: 'date-time', instant: '2026-03-29T00:30:00Z', evidenceRef: 'evidence-exact-tie-astral' }),
+    fixture('match-d1-tie-z', { status: 'confirmed', precision: 'date-time', instant: '2026-03-29T00:30:00Z', evidenceRef: 'evidence-exact-tie-z' }),
     fixture('match-d1-a-coarse', { status: 'confirmed', precision: 'month', month: '2026-03', evidenceRef: 'evidence-month' }),
     fixture('match-d1-newest', { status: 'confirmed', precision: 'date-time', instant: '2026-04-01T00:00:00Z', evidenceRef: 'evidence-newest' }),
     fixture('match-d1-unknown', { status: 'unknown' }),
@@ -87,14 +91,23 @@ test('D1 indexed canonical pages and profile reads share the comparator across a
   assert.equal(second.status, 'ok');
   if (second.status !== 'ok') return;
   assert.ok(second.nextCursor);
-  const third = await restored.list({ view: 'canonical-match-list-v1', limit: 2, cursor: second.nextCursor });
-  assert.equal(third.status, 'ok');
-  if (third.status !== 'ok') return;
-  const actualIds = [...first.items, ...second.items, ...third.items].map(record => record.matchId);
+  const pages = [first, second];
+  while (pages.at(-1).nextCursor) {
+    const page = await restored.list({ view: 'canonical-match-list-v1', limit: 2, cursor: pages.at(-1).nextCursor });
+    assert.equal(page.status, 'ok');
+    if (page.status !== 'ok') return;
+    pages.push(page);
+  }
+  const actualIds = pages.flatMap(page => page.items).map(record => record.matchId);
   const expectedIds = [...records].sort(compareCanonicalMatchRecency).map(record => record.matchId);
+  assert.deepEqual(expectedIds, [
+    'match-d1-newest', 'match-d1-tie-A', 'match-d1-tie-a', 'match-d1-tie-z',
+    'match-d1-tie-\uE000', 'match-d1-tie-\u{10000}', 'match-d1-z-exact', 'match-d1-a-coarse', 'match-d1-unknown',
+  ], 'confirmed recency descends, equal and unknown dates use UTF-8 BINARY ID order');
+  assert.deepEqual(pages.slice(0, 2).flatMap(page => page.items).map(record => record.matchId), expectedIds.slice(0, 4), 'the first two keyset pages agree with UTF-8 BINARY order across mixed-case and Unicode ties');
   assert.deepEqual(actualIds, expectedIds);
   assert.equal(new Set(actualIds).size, records.length, 'keyset pages have no duplicate or skipped canonical match');
-  assert.equal(third.items.at(-1).matchDate.status, 'unknown', 'unknown date remains unknown and sorts last');
+  assert.equal(pages.at(-1).items.at(-1).matchDate.status, 'unknown', 'unknown date remains unknown and sorts last');
 
   const profileRows = await restored.recordsForPerson('person-d1-synthetic');
   const archiveSnapshot = await restored.readCanonicalSnapshot();
