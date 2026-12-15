@@ -1,6 +1,9 @@
 import { createUnifiedApplicationComposition, type UnifiedApplicationCompositionDependencies } from './application-composition.ts';
 import { createUnifiedApplicationRouter } from './application-router.ts';
+import type { MatchReadFeature } from './application-router.ts';
 import type { createUnifiedApplicationComposition as composeUnifiedApplication } from './application-composition.ts';
+import { MatchReadApplication, type MatchReadAccessPort, type MatchReadContext } from '../../../modules/matches/src/application.ts';
+import { D1MatchReadRepository } from '../../../modules/matches/src/persistence/d1-match-read-repository.ts';
 
 /** A server-owned runtime created by the approved shared composition factory. */
 export type AuthorizedApiRuntime = ReturnType<typeof composeUnifiedApplication>;
@@ -59,6 +62,22 @@ function ready(): Response {
 
 function isAuthorizedApiRuntime(value: AuthorizedApiRuntime): boolean {
   return Boolean(value?.app && typeof value.app.fetch === 'function' && typeof value.fetch === 'function');
+}
+
+/**
+ * Production matches read wiring. Identity/session resolution and current Access
+ * grants remain explicit server-owned dependencies supplied by their modules.
+ */
+export function createD1MatchReadFeature(
+  database: D1Database,
+  access: MatchReadAccessPort,
+  resolvePrincipal: (request: Request) => Promise<MatchReadContext | null>,
+): MatchReadFeature {
+  if (!isD1Database(database)) throw new TypeError('Match reads require a Cloudflare D1 binding');
+  return {
+    application: new MatchReadApplication(access, new D1MatchReadRepository(database)),
+    resolvePrincipal,
+  };
 }
 
 /**
