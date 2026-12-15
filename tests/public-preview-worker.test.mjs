@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import test from 'node:test';
 import { fetchPublicPreview } from '../apps/api/src/preview-worker.ts';
 import { previewMatchReadRepository } from '../apps/api/src/preview-fixtures.ts';
+import { fileURLToPath } from 'node:url';
 import {
   assertCandidatePreviewUrl,
   assertBootstrapBindings,
@@ -59,10 +61,10 @@ test('public Preview serves only the explicit synthetic match projection regardl
 });
 
 test('public Preview paginates synthetic canonical matches newest first without cursor gaps', async () => {
-  const assets = fixtureAssets();
-  const fetchPage = cursor => fetchPublicPreview(new Request(`https://preview.invalid/api/matches?limit=1${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`), { ASSETS: assets });
-  const firstResponse = await fetchPage(null);
-  const first = await firstResponse.json();
+  const worker = fileURLToPath(new URL('./support/persistence/public-preview-read-page-worker.mjs', import.meta.url));
+  const fetchPageFromFreshProcess = cursor => JSON.parse(execFileSync(process.execPath, [worker, cursor ?? ''], { encoding: 'utf8' }));
+  const firstResponse = fetchPageFromFreshProcess(null);
+  const first = firstResponse.body;
   assert.equal(firstResponse.status, 200);
   assert.equal(first.items.length, 1);
   assert.equal(first.items[0].cardRef, 'preview-match-2', 'later confirmed match time is first regardless of fixture ID');
@@ -71,8 +73,8 @@ test('public Preview paginates synthetic canonical matches newest first without 
 
   // The adapter cursor is bound to its immutable view and carries the offset, so a fresh
   // request/worker invocation resumes the same page without in-process cursor state.
-  const secondResponse = await fetchPage(first.nextCursor);
-  const second = await secondResponse.json();
+  const secondResponse = fetchPageFromFreshProcess(first.nextCursor);
+  const second = secondResponse.body;
   assert.equal(secondResponse.status, 200);
   assert.equal(second.items.length, 1);
   assert.equal(second.items[0].cardRef, 'preview-match-1');
