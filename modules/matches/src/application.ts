@@ -255,6 +255,19 @@ export function canonicalMatchRecencyKey(record: CanonicalMatchReadRecord): numb
   return dateWindow(matchDateForOrdering(record))?.from ?? null;
 }
 
+const utf8Encoder = new TextEncoder();
+
+/** SQLite COLLATE BINARY compares the UTF-8 bytes of text; locale ordering differs for IDs. */
+function compareUtf8Binary(leftValue: string, rightValue: string): number {
+  const left = utf8Encoder.encode(leftValue);
+  const right = utf8Encoder.encode(rightValue);
+  const sharedLength = Math.min(left.length, right.length);
+  for (let index = 0; index < sharedLength; index++) {
+    if (left[index] !== right[index]) return left[index]! - right[index]!;
+  }
+  return left.length - right.length;
+}
+
 /** Orders by the lower boundary of the confirmed date interval; the projection keeps its original precision. */
 export function compareCanonicalMatchRecency(a: CanonicalMatchReadRecord, b: CanonicalMatchReadRecord): number {
   const left = canonicalMatchRecencyKey(a);
@@ -262,7 +275,7 @@ export function compareCanonicalMatchRecency(a: CanonicalMatchReadRecord, b: Can
   if (left !== null && right === null) return -1;
   if (left === null && right !== null) return 1;
   if (left !== null && right !== null && left !== right) return right - left;
-  return a.matchId.localeCompare(b.matchId);
+  return compareUtf8Binary(a.matchId, b.matchId);
 }
 
 /** Match dates count only when their whole known interval is inside one confirmed membership period. */
