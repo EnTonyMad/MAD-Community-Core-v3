@@ -45,9 +45,10 @@ export function RosterView({ locale }: { locale: Locale }) {
   const profileSequence = useRef(0);
   const profileAbort = useRef<AbortController | null>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const rosterHeadingRef = useRef<HTMLHeadingElement>(null);
   const selectedRef = selected?.member.profileRef;
   useLayoutEffect(() => { if (selectedRef) headingRef.current?.focus(); }, [selectedRef]);
-  const pendingFocusIndex = useRef<number | null>(null);
+  const pendingRosterFocus = useRef<{ profileRef: string | undefined } | null>(null);
 
   const loadRoster = async (): Promise<number | null> => {
     if (rosterUnavailable()) { setState('unavailable'); return null; }
@@ -111,16 +112,10 @@ export function RosterView({ locale }: { locale: Locale }) {
   };
 
   const backToRoster = () => {
-    pendingFocusIndex.current = selected?.index ?? null;
+    pendingRosterFocus.current = { profileRef: selected?.member.profileRef };
     profileSequence.current += 1; profileAbort.current?.abort(); profileAbort.current = null;
-    setSelected(null); setProfile(null); setProfileState('idle');
+    void loadRoster();
   };
-  useLayoutEffect(() => {
-    const index = pendingFocusIndex.current;
-    if (selected || index === null) return;
-    pendingFocusIndex.current = null;
-    document.querySelector<HTMLButtonElement>(`[data-roster-profile-trigger="${index}"]`)?.focus();
-  }, [selected]);
   React.useEffect(() => () => { listSequence.current += 1; listAbort.current?.abort(); profileSequence.current += 1; profileAbort.current?.abort(); }, []);
   React.useEffect(() => { void loadRoster(); }, []);
 
@@ -129,6 +124,21 @@ export function RosterView({ locale }: { locale: Locale }) {
     : state === 'worker-unavailable' ? 'worker-unavailable' : state === 'error' || state === 'unavailable' ? 'error' : 'checking';
   const foldedSearch = search.trim().toLocaleLowerCase(locale === 'ru' ? 'ru-RU' : locale === 'uk' ? 'uk-UA' : 'en-GB');
   const filteredMembers = members.filter(member => !foldedSearch || (member.nickname ?? '').toLocaleLowerCase(locale === 'ru' ? 'ru-RU' : locale === 'uk' ? 'uk-UA' : 'en-GB').includes(foldedSearch));
+  useLayoutEffect(() => {
+    const pending = pendingRosterFocus.current;
+    if (!pending || selected || state === 'loading') return;
+    pendingRosterFocus.current = null;
+    const matches = pending.profileRef
+      ? filteredMembers.filter(member => member.profileRef === pending.profileRef)
+      : [];
+    const matchedMember = matches.length === 1 ? matches[0] : undefined;
+    if (matchedMember) {
+      const index = filteredMembers.indexOf(matchedMember);
+      const trigger = document.querySelector<HTMLButtonElement>(`[data-roster-profile-trigger="${index}"]`);
+      if (trigger) { trigger.focus(); return; }
+    }
+    rosterHeadingRef.current?.focus();
+  }, [filteredMembers, selected, state]);
   const rangeHint = {
     ru: 'Выберите две даты. Конечная дата должна быть позже начальной.',
     uk: 'Оберіть дві дати. Кінцева дата має бути пізнішою за початкову.',
@@ -140,7 +150,7 @@ export function RosterView({ locale }: { locale: Locale }) {
     {!selected && !['restricted', 'error', 'unavailable'].includes(state) && <MemberAdmissionAdmin locale={locale} rosterCount={members.length} rosterReady={state === 'ready' || state === 'empty'} onRefreshRoster={loadRoster} />}
     {!selected && <MemberRemovalAdmin locale={locale} onRefreshRoster={loadRoster} />}
     {!selected && <section className="matches-panel" aria-labelledby="roster-list-heading">
-      <div className="panel-head"><div><h2 id="roster-list-heading">{text.list}</h2><span className="panel-note">MAD Community</span></div>{(state === 'ready' || state === 'empty') && <span className="panel-counter">{String(members.length).padStart(2, '0')}</span>}</div>
+      <div className="panel-head"><div><h2 id="roster-list-heading" tabIndex={-1} ref={rosterHeadingRef}>{text.list}</h2><span className="panel-note">MAD Community</span></div>{(state === 'ready' || state === 'empty') && <span className="panel-counter">{String(members.length).padStart(2, '0')}</span>}</div>
       {!selected && state === 'ready' && <div className="community-life__filter" role="search">
         <label htmlFor="roster-nickname-search">{searchCopy[locale].label}</label>
         <input id="roster-nickname-search" type="search" autoComplete="off" value={search} onChange={event => setSearch(event.target.value)} />

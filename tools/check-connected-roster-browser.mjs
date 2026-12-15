@@ -117,9 +117,16 @@ async function visitProfiles(page, mobile) {
   await page.getByLabel('Период статистики').selectOption('current-year');
   await page.locator('.profile-wrapped .panel-note').getByText('Текущий год · Europe/Kyiv', { exact: true }).waitFor();
   await capture(page, `${mobile ? 'mobile' : 'desktop'}-04-profile-with-match.png`);
+  await page.route('**/api/roster', async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.items.reverse();
+    await route.fulfill({ response, body: JSON.stringify(body) });
+  }, { times: 1 });
   await page.getByRole('button', { name: 'Вернуться к ростеру' }).click();
-  await page.locator('[data-roster-profile-trigger="0"]').waitFor();
-  await page.waitForFunction(() => document.activeElement?.getAttribute('data-roster-profile-trigger') === '0');
+  await page.locator('[data-roster-profile-trigger="2"]').waitFor();
+  await page.waitForFunction(() => document.activeElement?.getAttribute('data-roster-profile-trigger') === '2');
+  assert.match(await page.locator('[data-roster-profile-trigger="2"]').locator('xpath=ancestor::article[1]').innerText(), /CurrentNickA/, 'focus follows the same profileRef after the fresh roster changes its order');
   const search = page.getByRole('searchbox', { name: 'Поиск по текущему нику' });
   await search.fill('currentnickb');
   assert.deepEqual(await page.locator('.roster-connected .match-title').allTextContents(), ['CurrentNickB']);
@@ -129,13 +136,35 @@ async function visitProfiles(page, mobile) {
   await page.waitForFunction(() => document.activeElement?.getAttribute('data-roster-profile-trigger') === '0');
   assert.equal(await search.inputValue(), 'currentnickb', 'search remains in memory while opening and returning from profile');
   assert.deepEqual(await page.locator('.roster-connected .match-title').allTextContents(), ['CurrentNickB']);
+
+  await page.locator('[data-roster-profile-trigger="0"]').click();
+  await page.locator('#roster-profile-heading').filter({ hasText: 'CurrentNickB' }).waitFor();
+  await page.route('**/api/roster', async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.items = body.items.filter(member => member.nickname !== 'CurrentNickB');
+    await route.fulfill({ response, body: JSON.stringify(body) });
+  }, { times: 1 });
+  await page.getByRole('button', { name: 'Вернуться к ростеру' }).click();
+  await page.getByText('Участников с таким ником не найдено.', { exact: true }).waitFor();
+  assert.equal(await search.inputValue(), 'currentnickb', 'authorized refresh preserves only the in-memory nickname filter');
+  assert.equal(await page.locator('.roster-connected .match-title').count(), 0, 'a member removed from the fresh roster is not shown after Back');
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'roster-list-heading', 'focus falls back to the list heading when the previous participant is no longer in the filtered authorized roster');
+
   await page.getByRole('button', { name: 'Очистить', exact: true }).click();
+  assert.deepEqual(await page.locator('.roster-connected .match-title').allTextContents(), ['CurrentNickA', 'NoMatchMember']);
   await page.locator('.match-card').filter({ hasText: 'NoMatchMember' }).getByRole('button').click();
   await page.locator('#roster-profile-heading').filter({ hasText: 'NoMatchMember' }).waitFor();
   await page.locator('.roster-member-profile .profile-statistics').waitFor();
   assert.equal(await page.locator('.profile-stats-grid').count(), 0, 'no-match member metrics remain unknown/absent, never fabricated as zero');
   assert.equal(await page.locator('.roster-member-profile .profile-statistics').count(), 1);
   await capture(page, `${mobile ? 'mobile' : 'desktop'}-05-profile-without-matches.png`);
+  await page.route('**/api/roster', route => route.fulfill({ status: 403, contentType: 'application/json', headers: { 'cache-control': 'private, no-store' }, body: '{"error":"restricted"}' }), { times: 1 });
+  await page.getByRole('button', { name: 'Вернуться к ростеру' }).click();
+  await page.getByText('Ростер недоступен', { exact: true }).waitFor();
+  assert.equal(await page.locator('.roster-connected .match-title').count(), 0, 'a denied fresh roster response does not restore stale protected members');
+  assert.equal(await page.getByRole('searchbox').count(), 0, 'a denied fresh roster response clears the previous search');
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'roster-list-heading', 'denied return places focus on the safe roster heading');
 }
 
 try {
