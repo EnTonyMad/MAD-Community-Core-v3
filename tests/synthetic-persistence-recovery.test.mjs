@@ -44,5 +44,18 @@ test('recovery command verifies an independent synthetic copy and preserves cano
   ));
   assert.equal(recovered.allContributions(accepted.canonicalMatchId).length, 9);
   assert.equal(recovered.allContributions(accepted.canonicalMatchId).some(row => row.personId === 'person-a'), false);
+  const correction = unifiedInput({ version: 'upstream-r2', digest: 'sha256:synthetic-content-r2', revision: 'match-r2', expectedRevision: accepted.canonicalRevision, kills: 21, associationEvidence: 'evidence:confirmed-correction' });
+  const corrected = await recoveredScenario.ingest(correction);
+  assert.equal(corrected.status, 'accepted');
+  await recovered.drainOutbox('synthetic-recovery-handler', contributionsForCanonical);
+  assert.equal((await recovered.snapshot()).canonical.get(accepted.canonicalMatchId).revision, 'match-r2');
+  const afterCorrection = recovered.allContributions(accepted.canonicalMatchId);
+  assert.equal(afterCorrection.length, 9);
+  assert.equal(afterCorrection.some(row => row.personId === 'person-a'), false, 'a newer canonical revision cannot revive a suppressed contribution');
+  assert.equal(afterCorrection.find(row => row.personId === 'person-b')?.revision, 'match-r2', 'the remaining contribution references the corrected canonical revision');
+  const conflictingDelivery = await recoveredScenario.ingest(unifiedInput({ version: 'upstream-r2', digest: 'sha256:synthetic-content-conflict', revision: 'match-conflict', expectedRevision: 'match-r2', kills: 99, associationEvidence: 'evidence:confirmed-correction' }));
+  assert.equal(conflictingDelivery.status, 'receipt-conflict');
+  assert.equal((await recovered.snapshot()).canonical.get(accepted.canonicalMatchId).revision, 'match-r2', 'a conflicting delivery cannot change the restored canonical revision');
+  assert.equal(recovered.allContributions(accepted.canonicalMatchId).find(row => row.personId === 'person-a'), undefined);
   recovered.close();
 });

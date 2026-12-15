@@ -1,5 +1,5 @@
 /** Synthetic-only adapter for examples and repository-port contract tests. Not durable storage. */
-import type { CanonicalMatchReadRecord, MatchListCursor, MatchReadRepositoryPort, OpaqueMatchReference, OpaqueProfileReference, RepositoryMatchListPage } from '../application.ts';
+import { compareCanonicalMatchRecency, type CanonicalMatchReadRecord, type MatchListCursor, type MatchReadRepositoryPort, type OpaqueMatchReference, type OpaqueProfileReference, type RepositoryMatchListPage } from '../application.ts';
 
 type CursorPosition = { view: string; revision: string; nextIndex: number };
 
@@ -27,7 +27,7 @@ export class InMemoryMatchReadRepository implements MatchReadRepositoryPort {
 
   async list(input: { view: string; limit: number; cursor: MatchListCursor | null }): Promise<RepositoryMatchListPage | { status: 'invalid-cursor' | 'stale-cursor' }> {
     this.calls.list += 1;
-    const ordered = [...this.records].sort((a, b) => a.matchId.localeCompare(b.matchId));
+    const ordered = [...this.records].sort(compareCanonicalMatchRecency);
     let start = 0;
     if (input.cursor !== null) {
       const position = this.cursors.get(input.cursor);
@@ -80,7 +80,7 @@ export class InMemoryMatchReadRepository implements MatchReadRepositoryPort {
   }
 
   async recordsForPerson(personId: string): Promise<readonly CanonicalMatchReadRecord[]> {
-    return this.records.filter(record => record.participants.some(participant => participant.personId === personId));
+    return this.records.filter(record => record.participants.some(participant => participant.personId === personId)).sort(compareCanonicalMatchRecency);
   }
 
   async readCanonicalSnapshot() {

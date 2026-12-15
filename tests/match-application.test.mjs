@@ -121,6 +121,59 @@ test('correct continuation uses opaque cursor and deterministic order in the sam
   assert.notEqual(second.nextCursor, first.nextCursor);
 });
 
+test('canonical recency uses confirmed match time across pages and profile, with Kyiv-safe coarse-date periods', async () => {
+  const makeDated = (id, date, outcome = 'win') => {
+    const value = record(id, 'canonical-current', outcome);
+    value.matchDate = date;
+    value.statisticalScope = 'eligible';
+    value.statistics = 'eligible';
+    value.participants = value.participants.map(participant => ({
+      ...participant,
+      membershipPeriods: [{ startsAt: { status: 'confirmed', precision: 'date-time', instant: '2026-01-01T00:00:00Z', evidenceRef: 'synthetic-membership-start' }, endsAt: null }],
+      statistics: { kills: 9, deaths: 4, assists: 3, damage: 800, roundsPlayed: 20, headshotKills: 2 },
+      currentMadNickname: { status: 'confirmed', value: 'Synthetic Player', evidenceRef: 'synthetic-current-name' },
+    }));
+    return value;
+  };
+  const rows = [
+    makeDated('match-z-exact', { status: 'confirmed', precision: 'date-time', instant: '2026-03-29T00:30:00Z', evidenceRef: 'synthetic-exact-date' }, 'unknown'),
+    makeDated('match-a-coarse', { status: 'confirmed', precision: 'month', month: '2026-03', evidenceRef: 'synthetic-coarse-date' }, 'draw'),
+    makeDated('match-newest', { status: 'confirmed', precision: 'date-time', instant: '2026-04-01T00:00:00Z', evidenceRef: 'synthetic-newest-date' }, 'win'),
+    makeDated('match-unknown', { status: 'unknown' }, 'unknown'),
+  ];
+  const fields = ['result', 'completeness', 'playerStatistics', 'currentMadNickname', 'matchDate', 'memberProfile', 'matchHistory', 'profileStatistics'];
+  const access = { async authorizeList() { return { allowed: true, accessRevision: 'access-synthetic-current', fields }; }, async authorizeCard() { return { allowed: true, accessRevision: 'access-synthetic-current', fields }; } };
+  const repository = new InMemoryMatchReadRepository(rows, 'view-synthetic-current');
+  const app = new MatchReadApplication(access, repository);
+  const first = await app.list(allowedContext, { limit: 2 });
+  assert.equal(first.status, 'ok');
+  if (first.status !== 'ok') return;
+  assert.deepEqual(first.items.map(item => item.revision), ['canonical-current', 'canonical-current']);
+  assert.deepEqual(first.items.map(item => item.fields.matchDate?.status === 'confirmed' ? item.fields.matchDate.precision : 'unknown'), ['date-time', 'date-time']);
+  assert.ok(first.nextCursor);
+  const second = await app.list(allowedContext, { limit: 2, cursor: first.nextCursor });
+  assert.equal(second.status, 'ok');
+  if (second.status !== 'ok') return;
+  assert.deepEqual(second.items.map(item => item.fields.matchDate?.status === 'confirmed' ? item.fields.matchDate.precision : 'unknown'), ['month', 'unknown']);
+  assert.equal(second.items[1]?.fields.matchDate?.status, 'unknown');
+
+  const profileRef = await repository.profileReferenceFor('private-person-a');
+  const profile = await app.profile(allowedContext, profileRef, { period: 'all' });
+  assert.equal(profile.status, 'found');
+  if (profile.status !== 'found') return;
+  assert.deepEqual(profile.fields.history?.map(item => item.date?.status === 'confirmed' ? item.date.precision : 'unknown'), ['date-time', 'date-time', 'month']);
+  assert.equal(profile.fields.statistics?.matches, 3, 'unknown match date is excluded while unknown outcome preserves its eligible statistic row');
+
+  const march = await app.archiveSummary(allowedContext, { period: 'current-month', now: '2026-03-29T00:30:00Z' });
+  assert.equal(march.status, 'ok');
+  if (march.status !== 'ok') return;
+  assert.deepEqual({ eligible: march.value.eligibleMatches, uncertain: march.value.dateUncertainMatches, unknown: march.value.unknownOutcomeMatches }, { eligible: 2, uncertain: 1, unknown: 1 });
+  const custom = await app.archiveSummary(allowedContext, { period: 'custom', from: '2026-03-01', to: '2026-04-01' });
+  assert.equal(custom.status, 'ok');
+  if (custom.status !== 'ok') return;
+  assert.deepEqual({ eligible: custom.value.eligibleMatches, uncertain: custom.value.dateUncertainMatches, unknown: custom.value.unknownOutcomeMatches }, { eligible: 2, uncertain: 1, unknown: 1 });
+});
+
 test('archive summary requires a stable repository snapshot and never substitutes a cursor page', async () => {
   const canonical = new InMemoryMatchReadRepository([record('match-private-a', 'current-r1', 'win')]);
   let pagedReads = 0;
