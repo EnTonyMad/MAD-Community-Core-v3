@@ -7,6 +7,7 @@ import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { createCloudflareApiWorker, createD1SteamMatchComposition } from '../apps/api/src/index.ts';
 import { canonicalMatchRecencyKey } from '../modules/matches/src/application.ts';
 import { createD1SteamCommunityReaders } from '../modules/community/src/persistence/d1-steam-readers.ts';
+import { createSyntheticCommunityLifeContent } from '../modules/community/src/community-life-synthetic-content.ts';
 
 const NOW = Date.parse('2026-12-15T10:00:00Z');
 const SESSION_COOKIE = '__Host-mad_session';
@@ -57,10 +58,12 @@ test('Cloudflare Worker composes an authorized D1 match read with the server ses
   const matchesMigration = await readFile(new URL('../migrations/0002_matches_d1_core.sql', import.meta.url), 'utf8');
   const identityMigration = await readFile(new URL('../migrations/0004_identity_sessions.sql', import.meta.url), 'utf8');
   const communityMigration = await readFile(new URL('../migrations/0005_community_identity_reads.sql', import.meta.url), 'utf8');
+  const calendarMigration = await readFile(new URL('../migrations/0007_community_calendar_creations.sql', import.meta.url), 'utf8');
   await applyMigration(database, foundationMigration);
   await applyMigration(database, matchesMigration);
   await applyMigration(database, identityMigration);
   await applyMigration(database, communityMigration);
+  await applyMigration(database, calendarMigration);
   await database.prepare(`INSERT INTO community_external_account_links (
     account_link_id, provider, subject, person_ref, status, evidence_ref, confirmed_by, valid_from, valid_until
   ) VALUES (?, 'steam', ?, ?, 'confirmed', ?, ?, ?, NULL)`)
@@ -100,6 +103,10 @@ test('Cloudflare Worker composes an authorized D1 match read with the server ses
     },
   };
   let matchAllowed = true;
+  let calendarReadAllowed = true;
+  let calendarCommandAllowed = true;
+  let calendarAudienceAllowed = true;
+  const calendarAudience = 'synthetic-event-audience';
   const access = {
     async authorizeList(context) {
       assert.equal(context.principalId, 'server-resolved-person');
@@ -128,6 +135,30 @@ test('Cloudflare Worker composes an authorized D1 match read with the server ses
       successPath: '/',
       sessionCookieName: SESSION_COOKIE,
       now: () => NOW,
+      communityLife: {
+        content: createSyntheticCommunityLifeContent(),
+        access: {
+          async authorize(context, area) {
+            const allowed = context.principalId === 'server-resolved-person'
+              && area === 'calendar' && calendarReadAllowed;
+            return allowed
+              ? { allowed: true, accessRevision: 'calendar-access-r1', fields: ['date', 'title', 'description', 'time'] }
+              : { allowed: false, accessRevision: 'calendar-access-r2' };
+          },
+        },
+        calendarCommandAccess: {
+          async authorizeEventOrganization(context, event) {
+            const allowed = context.principalId === 'server-resolved-person'
+              && sessionAllowed && calendarCommandAllowed && event.audience === calendarAudience;
+            return { allowed, accessRevision: allowed ? 'calendar-access-r1' : 'calendar-access-r2' };
+          },
+        },
+        canReadAudience(audience) {
+          return calendarAudienceAllowed && audience === calendarAudience;
+        },
+        now: () => NOW,
+        createId: () => 'synthetic-calendar-api-worker-event',
+      },
     });
     return composition.dependencies;
   });
@@ -184,17 +215,98 @@ test('Cloudflare Worker composes an authorized D1 match read with the server ses
   assert.match(cardResponse.headers.get('cache-control') ?? '', /no-store/);
   assert.equal((await cardResponse.json()).result, 'unknown');
 
+  const calendarInput = {
+    title: 'Synthetic API composition event',
+    time: '2026-12-20T23:30:00+02:00',
+    description: 'Synthetic Worker composition check',
+    audience: calendarAudience,
+  };
+  const unauthenticatedCalendarWrite = await worker.fetch(new Request('https://worker.invalid/api/community-life/calendar/events', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'idempotency-key': 'calendar-anonymous' }, body: JSON.stringify(calendarInput),
+  }), bindings);
+  assert.equal(unauthenticatedCalendarWrite.status, 401);
+  assert.match(unauthenticatedCalendarWrite.headers.get('cache-control') ?? '', /no-store/);
+  const forgedCalendarWrite = await worker.fetch(new Request('https://worker.invalid/api/community-life/calendar/events', {
+    method: 'POST', headers: {
+      'content-type': 'application/json', 'idempotency-key': 'calendar-forged',
+      'x-mad-role': 'President', 'x-mad-principal': 'server-resolved-person',
+    }, body: JSON.stringify(calendarInput),
+  }), bindings);
+  assert.equal(forgedCalendarWrite.status, 401, 'client role/principal headers cannot create a server session');
+  const createdCalendar = await worker.fetch(new Request('https://worker.invalid/api/community-life/calendar/events', {
+    method: 'POST', headers: { cookie, 'content-type': 'application/json', 'idempotency-key': 'calendar-worker-create' },
+    body: JSON.stringify(calendarInput),
+  }), bindings);
+  assert.equal(createdCalendar.status, 201, await createdCalendar.clone().text());
+  assert.match(createdCalendar.headers.get('cache-control') ?? '', /no-store/);
+  const calendarEvent = (await createdCalendar.json()).event;
+  assert.equal(calendarEvent.id, 'synthetic-calendar-api-worker-event');
+  const replayedCalendar = await worker.fetch(new Request('https://worker.invalid/api/community-life/calendar/events', {
+    method: 'POST', headers: { cookie, 'content-type': 'application/json', 'idempotency-key': 'calendar-worker-create' },
+    body: JSON.stringify(calendarInput),
+  }), bindings);
+  assert.equal(replayedCalendar.status, 200);
+  assert.equal((await replayedCalendar.json()).event.id, calendarEvent.id);
+  const home = await worker.fetch(new Request('https://worker.invalid/api/community-life/home', { headers: { cookie } }), bindings);
+  assert.equal(home.status, 200);
+  assert.match(home.headers.get('cache-control') ?? '', /no-store/);
+  const homeBody = await home.json();
+  assert.equal(homeBody.calendar.status, 'ready');
+  assert.equal(homeBody.calendar.items.some(item => item.key === calendarEvent.id && item.date === '2026-12-20'), true);
+  assert.equal(homeBody.calendar.items.some(item => item.key === 'synthetic-calendar-2026-a'), true,
+    'D1-created rows are appended to, not substituted for, the existing calendar source');
+
+  const withoutCalendarPolicy = createCloudflareApiWorker(noCalendarBindings => createD1SteamMatchComposition(noCalendarBindings.DB, {
+    authorization: sessionAuthorization,
+    matchAccess: access,
+    publicOrigin: 'https://mad.example',
+    startPath: '/auth/steam/start',
+    callbackPath: '/auth/steam/callback',
+    successPath: '/',
+    sessionCookieName: SESSION_COOKIE,
+    now: () => NOW,
+  }).dependencies);
+  const uncomposedCalendarRead = await withoutCalendarPolicy.fetch(new Request('https://worker.invalid/api/community-life/home', { headers: { cookie } }), bindings);
+  assert.equal(uncomposedCalendarRead.status, 404, 'the Calendar route is absent without explicit trusted read/write/audience policy');
+  const uncomposedCalendarWrite = await withoutCalendarPolicy.fetch(new Request('https://worker.invalid/api/community-life/calendar/events', {
+    method: 'POST', headers: { cookie, 'content-type': 'application/json', 'idempotency-key': 'calendar-no-policy' }, body: JSON.stringify(calendarInput),
+  }), bindings);
+  assert.equal(uncomposedCalendarWrite.status, 404);
+
+  calendarAudienceAllowed = false;
+  const audienceFiltered = await worker.fetch(new Request('https://worker.invalid/api/community-life/home', { headers: { cookie } }), bindings);
+  const audienceBody = await audienceFiltered.json();
+  assert.equal(audienceBody.calendar.items.some(item => item.key === calendarEvent.id), false);
+  assert.equal(audienceBody.calendar.items.some(item => item.key === 'synthetic-calendar-2026-a'), true);
+  calendarAudienceAllowed = true;
+  calendarCommandAllowed = false;
+  const deniedCalendarWrite = await worker.fetch(new Request('https://worker.invalid/api/community-life/calendar/events', {
+    method: 'POST', headers: { cookie, 'content-type': 'application/json', 'idempotency-key': 'calendar-denied' },
+    body: JSON.stringify({ ...calendarInput, title: 'Denied synthetic event' }),
+  }), bindings);
+  assert.equal(deniedCalendarWrite.status, 403);
+  calendarCommandAllowed = true;
+
   matchAllowed = false;
   const forbidden = await worker.fetch(new Request('https://worker.invalid/api/matches?limit=1', { headers: { cookie } }), bindings);
   assert.equal(forbidden.status, 403);
   assert.deepEqual(await forbidden.json(), { error: 'restricted' });
   assert.match(forbidden.headers.get('cache-control') ?? '', /no-store/);
 
+  calendarReadAllowed = false;
+  const restrictedHome = await worker.fetch(new Request('https://worker.invalid/api/community-life/home', { headers: { cookie } }), bindings);
+  assert.equal(restrictedHome.status, 200);
+  assert.deepEqual((await restrictedHome.json()).calendar, { status: 'restricted' });
+  calendarReadAllowed = true;
+
   matchAllowed = true;
   sessionAllowed = false;
   const revoked = await worker.fetch(new Request('https://worker.invalid/api/matches?limit=1', { headers: { cookie } }), bindings);
   assert.equal(revoked.status, 403);
   assert.match(revoked.headers.get('cache-control') ?? '', /no-store/);
+  const revokedCommunityLife = await worker.fetch(new Request('https://worker.invalid/api/community-life/home', { headers: { cookie } }), bindings);
+  assert.equal(revokedCommunityLife.status, 403);
+  assert.deepEqual(await revokedCommunityLife.json(), { error: 'restricted' });
   sessionAllowed = true;
   await database.prepare(`UPDATE community_roster_members SET membership_status = 'former' WHERE person_ref = ?`).bind(PERSON_REF).run();
   const removedMember = await worker.fetch(new Request('https://worker.invalid/api/matches?limit=1', { headers: { cookie } }), bindings);
