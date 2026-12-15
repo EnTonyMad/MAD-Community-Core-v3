@@ -66,6 +66,23 @@ test('Discord effect rechecks authorization after transport reconciliation', asy
   }, async () => permitted), 'blocked');
 });
 
+test('Discord delivery classifies permanent failures and bounds retryable attempts', async () => {
+  const effect = { id: 'bounded-op', flow: 'IF-04', target: 'synthetic-scope', revision: 'r2' };
+  let permanentAttempts = 0;
+  assert.equal(await deliverDiscordEffect(effect, {
+    reconcile: async () => 'absent',
+    deliver: async () => { permanentAttempts++; return 'permanent'; },
+  }, async () => true), 'permanent');
+  assert.equal(permanentAttempts, 1);
+
+  let retryableAttempts = 0;
+  assert.equal(await deliverDiscordEffect(effect, {
+    reconcile: async () => 'absent',
+    deliver: async () => { retryableAttempts++; return 'retryable'; },
+  }, async () => true, 8), 'retryable');
+  assert.equal(retryableAttempts, 3);
+});
+
 test('synthetic collector isolates source failure and retries unresolved input at the same cursor', async () => {
   const cursors = new Map();
   const receipts = new Map();

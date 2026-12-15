@@ -40,24 +40,40 @@ export type DiscordEffect = Readonly<{
 
 export interface DiscordEffectPort {
   reconcile(effect: DiscordEffect): Promise<"confirmed" | "absent" | "unknown">;
-  deliver(effect: DiscordEffect): Promise<void>;
+  deliver(effect: DiscordEffect): Promise<void | "retryable" | "permanent">;
 }
+
+export type DiscordDeliveryResult = "confirmed" | "blocked" | "retryable" | "permanent" | "unknown";
 
 /** MAC-17/20 and CR-04. Check actual state before every attempt, including retry. */
 export async function deliverDiscordEffect(
   effect: DiscordEffect,
   transport: DiscordEffectPort,
   authorize: (effect: DiscordEffect) => Promise<boolean>,
-): Promise<"confirmed" | "blocked" | "unknown"> {
-  if (!await authorize(effect)) return "blocked";
-  try {
-    const state = await transport.reconcile(effect);
-    if (state === "confirmed") return "confirmed";
-    if (state !== "absent") return "unknown";
+  maxAttempts = 2,
+): Promise<DiscordDeliveryResult> {
+  const attempts = Number.isInteger(maxAttempts) ? Math.max(1, Math.min(maxAttempts, 3)) : 1;
+  for (let attempt = 0; attempt < attempts; attempt++) {
     if (!await authorize(effect)) return "blocked";
-    await transport.deliver(effect);
-    return await transport.reconcile(effect) === "confirmed" ? "confirmed" : "unknown";
-  } catch {
-    return "unknown";
+    try {
+      const state = await transport.reconcile(effect);
+      if (state === "confirmed") return "confirmed";
+      if (state === "unknown") return "unknown";
+      if (!await authorize(effect)) return "blocked";
+      const delivery = await transport.deliver(effect);
+      if (delivery === "permanent") return "permanent";
+      if (delivery === "retryable") {
+        if (attempt + 1 === attempts) return "retryable";
+        continue;
+      }
+      const reconciled = await transport.reconcile(effect);
+      if (reconciled === "confirmed") return "confirmed";
+      if (reconciled === "unknown") return "unknown";
+      if (attempt + 1 === attempts) return "retryable";
+    } catch {
+      // The next invocation first reconciles the same operation ID before any retry.
+      if (attempt + 1 === attempts) return "retryable";
+    }
   }
+  return "retryable";
 }
