@@ -9,7 +9,7 @@ type Period = 'all' | 'current-month' | 'current-year' | 'custom';
 let rememberedPeriod: Period = 'all';
 let rememberedFrom = '';
 let rememberedTo = '';
-type SummaryState = { status: 'loading' | 'restricted' | 'error' | 'invalid' } | { status: 'ready'; value: MatchArchiveSummaryDto; key: string };
+type SummaryState = { status: 'loading' | 'restricted' | 'error' | 'worker-unavailable' | 'invalid' } | { status: 'ready'; value: MatchArchiveSummaryDto; key: string };
 const text = {
   ru: { title: 'MAD Wrapped · сводка доступного архива', loading: 'Загружаем сводку…', restricted: 'Сводка недоступна для текущего доступа.', error: 'Не удалось подтвердить доступную сводку.', invalid: 'Укажите обе даты: начало включительно, конец не включительно.', retry: 'Повторить', refresh: 'Обновить', period: 'Период архива', all: 'Вся доступная история', month: 'Текущий месяц · Europe/Kyiv', year: 'Текущий год · Europe/Kyiv', custom: 'Произвольный диапазон', from: 'С даты (включительно)', to: 'По дату (не включая)', matches: 'Пригодные MAD-матчи', known: 'Известный исход', unknownOutcomes: 'Неизвестный исход', dateUncertain: 'Дата не подтверждена в периоде', wins: 'Победы', draws: 'Ничьи', losses: 'Поражения', winPercent: 'WIN%', kd: 'K/D', adr: 'ADR', hs: 'HS%', rating: 'Rating', coverage: 'Счётчики учитывают только текущие доступные канонические записи; полный охват архива неизвестен. Это не официальный итог MAD.', unknownNote: 'Неизвестный исход не считается поражением или нулём.', dateNote: 'Эти записи видимы, но их дата неизвестна или её точность не позволяет целиком отнести матч к выбранному диапазону.', metricsNote: 'K/D, ADR, HS% и Rating не агрегируются: не утверждены межигроковая выборка и грант на такой агрегат; для Rating также нет правила объединения методик.' },
   uk: { title: 'MAD Wrapped · зведення доступного архіву', loading: 'Завантажуємо зведення…', restricted: 'Зведення недоступне для поточного доступу.', error: 'Не вдалося підтвердити доступне зведення.', invalid: 'Укажіть обидві дати: початок включно, кінець не включно.', retry: 'Повторити', refresh: 'Оновити', period: 'Період архіву', all: 'Уся доступна історія', month: 'Поточний місяць · Europe/Kyiv', year: 'Поточний рік · Europe/Kyiv', custom: 'Довільний діапазон', from: 'Від дати (включно)', to: 'До дати (не включаючи)', matches: 'Придатні MAD-матчі', known: 'Відомий результат', unknownOutcomes: 'Невідомий результат', dateUncertain: 'Дата не підтверджена в періоді', wins: 'Перемоги', draws: 'Нічиї', losses: 'Поразки', winPercent: 'WIN%', kd: 'K/D', adr: 'ADR', hs: 'HS%', rating: 'Rating', coverage: 'Лічильники враховують лише поточні доступні канонічні записи; повне охоплення невідоме. Це не офіційний підсумок MAD.', unknownNote: 'Невідомий результат не є поразкою або нулем.', dateNote: 'Ці записи видимі, але дата невідома або її точності недостатньо, щоб повністю віднести матч до діапазону.', metricsNote: 'K/D, ADR, HS% і Rating не агрегуються: не затверджено вибірку між гравцями та грант на такий агрегат; для Rating також немає правила поєднання методик.' },
@@ -90,7 +90,7 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { local
     let disposed = false;
     let sequence = 0;
     let timer: number | undefined;
-    let pollAccessDenied = false;
+    let stopPolling = false;
     let controller: AbortController | null = null;
     let wasHidden = document.visibilityState !== 'visible';
     if (lastConfirmedKey.current !== key) lastConfirmedKey.current = null;
@@ -107,7 +107,7 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { local
       const request = new AbortController();
       controller = request;
       const current = ++sequence;
-      pollAccessDenied = false;
+      stopPolling = false;
       refreshingRef.current = true;
       setRefreshing(true);
       setState(previous => previous.status === 'ready' && previous.key === key ? previous : { status: 'loading' });
@@ -118,7 +118,12 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { local
         if (disposed || request.signal.aborted || current !== sequence) return;
         if (!response.ok) {
           const denied = response.status === 401 || response.status === 403;
-          if (denied) { pollAccessDenied = true; lastConfirmedKey.current = null; setState({ status: 'restricted' }); }
+          if (denied) { stopPolling = true; lastConfirmedKey.current = null; setState({ status: 'restricted' }); }
+          else if (response.status === 503 && await response.clone().json().then((body: unknown) => !!body && typeof body === 'object' && (body as Record<string, unknown>).error === 'service_unavailable').catch(() => false)) {
+            stopPolling = true;
+            lastConfirmedKey.current = null;
+            setState({ status: 'worker-unavailable' });
+          }
           else if (!(response.status === 408 || response.status === 429 || response.status >= 500) || lastConfirmedKey.current !== key) {
             lastConfirmedKey.current = null;
             setState({ status: 'error' });
@@ -141,7 +146,7 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { local
         if (!disposed && current === sequence) {
           refreshingRef.current = false;
           setRefreshing(false);
-          if (!pollAccessDenied && document.visibilityState === 'visible') timer = window.setTimeout(() => { void refresh(); }, 5000);
+          if (!stopPolling && document.visibilityState === 'visible') timer = window.setTimeout(() => { void refresh(); }, 5000);
         }
       }
     };
@@ -188,6 +193,7 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { local
       {(state.status === 'loading' || (state.status === 'ready' && state.key !== key)) && <p className="analytics-state" role="status">{t.loading}</p>}
       {state.status === 'invalid' && <p className="analytics-state" role="status">{t.invalid}</p>}
       {state.status === 'restricted' && <p className="analytics-state" role="status">{t.restricted}</p>}
+      {state.status === 'worker-unavailable' && <p className="analytics-state" role="status">{locale === 'ru' ? 'Worker недоступен или не сконфигурирован для чтения (503 service_unavailable). Защищённые данные очищены.' : locale === 'uk' ? 'Worker недоступний або не сконфігурований для читання (503 service_unavailable). Захищені дані очищено.' : 'The Worker is unavailable or not configured for reads (503 service_unavailable). Protected data was cleared.'}</p>}
       {state.status === 'error' && <p className="analytics-state" role="alert">{t.error}</p>}
       {state.status === 'ready' && state.key === key && <>
         {mode === 'summary' && <InfoGrid columns={2} className="archive-summary__grid">

@@ -35,6 +35,7 @@ async function visitRoster(page, mobile) {
   }
   await page.getByRole('link', { name: 'Ростер' }).click();
   await page.locator('.roster-connected .match-card').first().waitFor();
+  assert.match(await page.locator('.steam-journey-entry__state').innerText(), /Сервер вернул разрешённые данные/, 'a valid protected response is described as server-authorized without claiming its storage source');
   assert.deepEqual(await page.locator('.roster-connected .match-title').allTextContents(),
     ['CurrentNickA', 'CurrentNickB', 'NoMatchMember'], 'both archive members and the active no-match member appear');
   assert.doesNotMatch(await page.locator('.roster-connected').innerText(), /FormerMember/);
@@ -139,6 +140,7 @@ try {
   await localePage.route('**/api/roster/profiles/**', route => route.fulfill({ status: 403, contentType: 'application/json', body: '{"error":"forbidden"}' }), { times: 1 });
   await localePage.getByLabel('Statistics period').selectOption('current-year');
   await localePage.getByText('Roster unavailable', { exact: true }).waitFor();
+  assert.match(await localePage.locator('.steam-journey-entry__state').innerText(), /server denied access \(401\/403\)/i, 'confirmed server denial is distinct from Worker unavailability');
   assert.equal(await localePage.locator('.profile-wrapped').count(), 0, 'revoking profile access removes personal Wrapped and protected values');
   assert.equal(await localePage.getByRole('searchbox').count(), 0, 'profile access denial clears the in-memory roster search');
   assert.equal(await localePage.locator('.roster-connected .match-card').count(), 0, 'profile access denial clears roster rows');
@@ -154,9 +156,48 @@ try {
   await englishSearchPage.getByRole('button', { name: 'Clear', exact: true }).click();
   assert.equal(await englishSearchPage.locator('.roster-connected .match-title').count(), 3);
   await englishSearchPage.close();
+
+  // Existing browser scenario: exact Worker sentinel 503 is distinct from a
+  // permission denial and clears protected archive/profile projections.
+  const unavailableArchivePage = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  await unavailableArchivePage.route('**/api/matches**', async route => {
+    if (new URL(route.request().url()).pathname !== '/api/matches') return route.continue();
+    return route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"service_unavailable"}' });
+  });
+  await unavailableArchivePage.goto(`${demo.url}/#matches`, { waitUntil: 'networkidle' });
+  await unavailableArchivePage.getByText(/Worker недоступен или не сконфигурирован для чтения \(503 service_unavailable\)/).waitFor();
+  assert.equal(await unavailableArchivePage.locator('.match-card').count(), 0, 'Worker service_unavailable clears the archive list');
+  assert.equal(await unavailableArchivePage.getByRole('button', { name: 'Войти через Steam' }).isDisabled(), true, 'Steam entry remains inert without a mounted, ready auth route');
+  await unavailableArchivePage.getByRole('button', { name: 'UK', exact: true }).click();
+  await unavailableArchivePage.getByText(/Worker недоступний або не сконфігурований для читання/).waitFor();
+  await unavailableArchivePage.getByRole('button', { name: 'EN', exact: true }).click();
+  await unavailableArchivePage.getByText(/Worker is unavailable or not configured for reads/).waitFor();
+  await capture(unavailableArchivePage, 'mobile-06-worker-unavailable.png');
+  await unavailableArchivePage.close();
+
+  const unavailableSummaryPage = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  await unavailableSummaryPage.route('**/api/matches/summary**', route => route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"service_unavailable"}' }));
+  await unavailableSummaryPage.goto(`${demo.url}/#achievements`, { waitUntil: 'networkidle' });
+  await unavailableSummaryPage.getByText(/503 service_unavailable/).first().waitFor();
+  assert.equal(await unavailableSummaryPage.locator('.archive-summary__grid').count(), 0, 'Worker service_unavailable does not leave a protected summary visible');
+  await capture(unavailableSummaryPage, 'mobile-07-summary-unavailable.png');
+  await unavailableSummaryPage.close();
+
+  const unavailableProfilePage = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  await unavailableProfilePage.goto(`${demo.url}/#roster`, { waitUntil: 'networkidle' });
+  await unavailableProfilePage.locator('[data-roster-profile-trigger="0"]').waitFor();
+  await unavailableProfilePage.route('**/api/roster/profiles/**', route => route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"service_unavailable"}' }));
+  await unavailableProfilePage.locator('[data-roster-profile-trigger="0"]').click();
+  await unavailableProfilePage.getByText(/503 service_unavailable/).first().waitFor();
+  assert.equal(await unavailableProfilePage.locator('.roster-connected .match-card').count(), 0, 'Worker service_unavailable clears the roster after a profile read fails');
+  assert.equal(await unavailableProfilePage.getByRole('searchbox').count(), 0, 'profile Worker failure clears the in-memory protected search');
+  assert.equal(await unavailableProfilePage.locator('.steam-journey-entry__state').innerText(), 'Worker недоступен или не сконфигурирован для чтения (503 service_unavailable). Защищённые данные очищены.');
+  await capture(unavailableProfilePage, 'mobile-08-profile-unavailable.png');
+  await unavailableProfilePage.close();
+
   assert.deepEqual(failures, [], `browser errors: ${failures.join('; ')}`);
   assert.ok(traces.length > 0 && traces.every(trace => trace.cache?.includes('no-store')), 'all browser API responses must be no-store');
-  console.log(JSON.stringify({ url: demo.url, output, frames: 10, traces, failures }, null, 2));
+  console.log(JSON.stringify({ url: demo.url, output, frames: 13, traces, failures }, null, 2));
 } finally {
   await browser.close();
   await demo.close();

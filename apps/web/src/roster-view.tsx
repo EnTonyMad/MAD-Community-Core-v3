@@ -4,6 +4,7 @@ import type { RosterMemberDto, RosterProfileResponseDto } from '../../../package
 import { MatchProfileDisplay, ActiveMemberRoster } from './roster-profile';
 import { MemberRemovalAdmin } from './member-removal-admin';
 import { MemberAdmissionAdmin } from './member-admission-admin';
+import { SteamJourneyEntry, type SteamJourneyState } from './steam-journey-entry';
 
 type Locale = 'ru' | 'uk' | 'en';
 type Period = 'all' | 'current-month' | 'current-year' | 'custom';
@@ -30,7 +31,7 @@ const searchCopy: Record<Locale, { label: string; clear: string; noMatches: stri
 
 export function RosterView({ locale }: { locale: Locale }) {
   const text = copy[locale];
-  const [state, setState] = useState<'loading' | 'ready' | 'empty' | 'error' | 'restricted' | 'unavailable'>('loading');
+  const [state, setState] = useState<'loading' | 'ready' | 'empty' | 'error' | 'restricted' | 'unavailable' | 'worker-unavailable'>('loading');
   const [members, setMembers] = useState<readonly RosterMemberDto[]>([]);
   const [selected, setSelected] = useState<SelectedMember | null>(null);
   const [profile, setProfile] = useState<RosterProfileResponseDto | null>(null);
@@ -59,6 +60,11 @@ export function RosterView({ locale }: { locale: Locale }) {
       const response = await fetch('/api/roster', { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal: controller.signal });
       if (sequence !== listSequence.current || controller.signal.aborted) return null;
       if (response.status === 401 || response.status === 403) { setMembers([]); setSelected(null); setProfile(null); setSearch(''); setState('restricted'); return null; }
+      if (response.status === 503) {
+        const body = await response.clone().json().catch(() => null) as Record<string, unknown> | null;
+        if (sequence !== listSequence.current || controller.signal.aborted) return null;
+        if (body?.error === 'service_unavailable') { setMembers([]); setSelected(null); setProfile(null); setSearch(''); setState('worker-unavailable'); return null; }
+      }
       const body: unknown = await response.json();
       if (sequence !== listSequence.current || controller.signal.aborted) return null;
       if (!response.ok || !isRosterList(body)) throw new Error('invalid-roster-response');
@@ -88,6 +94,11 @@ export function RosterView({ locale }: { locale: Locale }) {
         setMembers([]); setSelected(null); setProfile(null); setSearch(''); setState('restricted'); return;
       }
       if (response.status === 404) { setProfileState('restricted'); return; }
+      if (response.status === 503) {
+        const body = await response.clone().json().catch(() => null) as Record<string, unknown> | null;
+        if (sequence !== profileSequence.current || controller.signal.aborted) return;
+        if (body?.error === 'service_unavailable') { setMembers([]); setSelected(null); setProfile(null); setSearch(''); setState('worker-unavailable'); setProfileState('idle'); return; }
+      }
       const body: unknown = await response.json();
       if (sequence !== profileSequence.current || controller.signal.aborted) return;
       if (!response.ok || !isRosterProfile(body)) throw new Error('invalid-profile-response');
@@ -114,6 +125,8 @@ export function RosterView({ locale }: { locale: Locale }) {
   React.useEffect(() => { void loadRoster(); }, []);
 
   const profileName = profileState === 'restricted' ? text.profileUnavailable : (profile?.nickname ?? text.title);
+  const journeyState: SteamJourneyState = state === 'ready' || state === 'empty' ? 'authorized' : state === 'restricted' ? 'denied'
+    : state === 'worker-unavailable' ? 'worker-unavailable' : state === 'error' || state === 'unavailable' ? 'error' : 'checking';
   const foldedSearch = search.trim().toLocaleLowerCase(locale === 'ru' ? 'ru-RU' : locale === 'uk' ? 'uk-UA' : 'en-GB');
   const filteredMembers = members.filter(member => !foldedSearch || (member.nickname ?? '').toLocaleLowerCase(locale === 'ru' ? 'ru-RU' : locale === 'uk' ? 'uk-UA' : 'en-GB').includes(foldedSearch));
   const rangeHint = {
@@ -123,6 +136,7 @@ export function RosterView({ locale }: { locale: Locale }) {
   }[locale];
   return <section className="roster-connected" aria-labelledby="roster-heading">
     <div className="page-heading"><div><p className="eyebrow">{text.eyebrow}</p><h1 id="roster-heading">{selected ? profileName : text.title}</h1></div><div className="heading-meta"><span className="demo-badge"><span className="demo-dot" />{text.mock}</span></div></div>
+    {!rosterUnavailable() && <SteamJourneyEntry locale={locale} state={journeyState} />}
     {!selected && !['restricted', 'error', 'unavailable'].includes(state) && <MemberAdmissionAdmin locale={locale} rosterCount={members.length} rosterReady={state === 'ready' || state === 'empty'} onRefreshRoster={loadRoster} />}
     {!selected && <MemberRemovalAdmin locale={locale} onRefreshRoster={loadRoster} />}
     {!selected && <section className="matches-panel" aria-labelledby="roster-list-heading">
@@ -135,6 +149,7 @@ export function RosterView({ locale }: { locale: Locale }) {
       {state === 'loading' && <p role="status">{text.loading}</p>}
       {state === 'error' && <div className="state-card" role="alert"><p>{text.error}</p><button className="button primary" onClick={() => void loadRoster()}>{text.retry}</button></div>}
       {state === 'restricted' && <div className="state-card" role="status"><p>{text.restricted}</p><button className="button primary" onClick={() => void loadRoster()}>{text.retry}</button></div>}
+      {state === 'worker-unavailable' && <div className="state-card" role="status"><p>{locale === 'ru' ? 'Worker недоступен (503 service_unavailable).' : locale === 'uk' ? 'Worker недоступний (503 service_unavailable).' : 'Worker unavailable (503 service_unavailable).'}</p><button className="button primary" onClick={() => void loadRoster()}>{text.retry}</button></div>}
       {state === 'unavailable' && <p className="analytics-state" role="status">{rosterUnavailableText[locale]}</p>}
       {state === 'empty' && <div className="state-card"><h3>{text.empty}</h3><p>{text.emptyBody}</p></div>}
       {state === 'ready' && filteredMembers.length === 0 && foldedSearch && <p className="community-life__empty" role="status">{searchCopy[locale].noMatches}</p>}
