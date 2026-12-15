@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { composeCommunityLifeReadApplication } from '../modules/community/src/community-life-application.ts';
 import { composeSyntheticCommunityLifeReadApplication } from '../modules/community/src/community-life-synthetic-content.ts';
 import { CommunityLifeFreshnessFence } from '../modules/community/src/community-life-freshness.ts';
+import { composeCommunityLifeLobbyIntentApplication } from '../modules/community/src/community-life-lobby-intent.ts';
 
 const txt = (ru, uk, en) => ({ ru, uk, en });
 const syntheticSnapshot = () => ({
@@ -179,4 +180,108 @@ test('repository errors become safe error states without exposing implementation
   assert.equal(result.calendar.status, 'error');
   assert.equal(result.assembly.status, 'error');
   assert.equal(JSON.stringify(result).includes('private storage detail'), false);
+});
+
+test('F20 play intent is member-authorized, unique while active, withdrawable and expires after two hours', async () => {
+  let now = '2026-12-15T17:00:00.000Z';
+  let accessRevision = 'synthetic-member-r1';
+  let memberActive = true;
+  let record = null;
+  let storedWrites = 0;
+  let allocated = 0;
+  const repository = {
+    async activate(input) {
+      if (input.accessRevision !== accessRevision) return { status: 'denied' };
+      if (record && Date.parse(record.expiresAt) > Date.parse(input.now)) return { status: 'active', intent: record };
+      record = { intentId: input.intentId, memberId: input.memberId, createdAt: input.createdAt, expiresAt: input.expiresAt };
+      storedWrites += 1;
+      return { status: 'created', intent: record };
+    },
+    async withdraw(input) {
+      if (input.accessRevision !== accessRevision) return 'denied';
+      if (!record || Date.parse(record.expiresAt) <= Date.parse(input.now)) return 'no-active';
+      record = null;
+      storedWrites += 1;
+      return 'withdrawn';
+    },
+  };
+  const app = composeCommunityLifeLobbyIntentApplication({
+    access: { async authorize(who, area) {
+      assert.equal(area, 'lobby');
+      const allowed = memberActive && who.principalId === context.principalId && who.sessionId === context.sessionId;
+      return allowed ? { allowed: true, accessRevision, fields: [] } : { allowed: false, accessRevision };
+    } },
+    repository,
+    clock: { now: () => now },
+    allocateIntentId: () => `synthetic-lobby-intent-${++allocated}`,
+  });
+
+  const guest = { principalId: 'synthetic-guest', sessionId: 'synthetic-guest-session' };
+  assert.deepEqual(await app.expressIntent(guest), { status: 'denied' });
+  assert.equal(storedWrites, 0, 'guest denial happens before repository access');
+
+  const [first, repeated] = await Promise.all([app.expressIntent(context), app.expressIntent(context)]);
+  assert.equal(first.status, 'created');
+  assert.equal(repeated.status, 'already-active');
+  assert.deepEqual(first.intent, repeated.intent);
+  assert.equal(first.intent.expiresAt, '2026-12-15T19:00:00.000Z');
+  assert.equal('memberId' in first.intent, false, 'internal member identity is not in the application projection');
+  assert.equal(storedWrites, 1, 'duplicates leave one active intent');
+
+  now = '2026-12-15T18:59:59.999Z';
+  assert.equal((await app.expressIntent(context)).status, 'already-active');
+  now = '2026-12-15T19:00:00.000Z';
+  const renewed = await app.expressIntent(context);
+  assert.equal(renewed.status, 'created', 'expiresAt is exclusive; an expired intent no longer occupies the active slot');
+  assert.equal(renewed.intent.intentId, 'synthetic-lobby-intent-4');
+  assert.equal(renewed.intent.expiresAt, '2026-12-15T21:00:00.000Z');
+
+  assert.deepEqual(await app.withdrawIntent(context), { status: 'withdrawn' });
+  assert.deepEqual(await app.withdrawIntent(context), { status: 'no-active' });
+  assert.equal(record, null);
+
+  memberActive = false;
+  accessRevision = 'synthetic-member-r2';
+  assert.deepEqual(await app.expressIntent(context), { status: 'denied' });
+  assert.equal(record, null, 'revocation cannot create or retain a current intent through this command');
+});
+
+test('F20 refuses an Access revision change before the transactional repository boundary', async () => {
+  let reads = 0;
+  let writes = 0;
+  const app = composeCommunityLifeLobbyIntentApplication({
+    access: { async authorize() {
+      reads += 1;
+      return reads === 1
+        ? { allowed: true, accessRevision: 'synthetic-member-r1', fields: [] }
+        : { allowed: false, accessRevision: 'synthetic-member-r2' };
+    } },
+    repository: {
+      async activate() { writes += 1; return { status: 'denied' }; },
+      async withdraw() { writes += 1; return 'denied'; },
+    },
+    clock: { now: () => '2026-12-15T17:00:00.000Z' },
+    allocateIntentId: () => 'synthetic-lobby-intent-stale',
+  });
+  assert.deepEqual(await app.expressIntent(context), { status: 'denied' });
+  assert.equal(writes, 0);
+});
+
+test('F20 repository rejects a stale access revision at the atomic write boundary', async () => {
+  let writes = 0;
+  const app = composeCommunityLifeLobbyIntentApplication({
+    access: { async authorize() { return { allowed: true, accessRevision: 'synthetic-member-r1', fields: [] }; } },
+    repository: {
+      async activate(input) {
+        writes += 1;
+        assert.equal(input.accessRevision, 'synthetic-member-r1');
+        return { status: 'denied' };
+      },
+      async withdraw() { writes += 1; return 'denied'; },
+    },
+    clock: { now: () => '2026-12-15T17:00:00.000Z' },
+    allocateIntentId: () => 'synthetic-lobby-intent-race',
+  });
+  assert.deepEqual(await app.expressIntent(context), { status: 'denied' });
+  assert.equal(writes, 1, 'the repository denial is propagated without acknowledging an intent');
 });

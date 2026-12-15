@@ -3,6 +3,14 @@
 export type PersonId = string & { readonly __personId: unique symbol };
 export type UtcInstant = string & { readonly __utcInstant: unique symbol };
 
+/** F20 play intent stays current for exactly two hours from confirmed creation. */
+export function lobbyPlayIntentExpiresAt(createdAt: string): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(createdAt)) return null;
+  const instant = Date.parse(createdAt);
+  if (!Number.isFinite(instant) || new Date(instant).toISOString() !== createdAt) return null;
+  return new Date(instant + 2 * 60 * 60 * 1000).toISOString();
+}
+
 export type ExternalAccount = {
   provider: string;
   subject: string;
