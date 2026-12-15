@@ -84,12 +84,11 @@ export function MatchProfileDisplay({ profile, locale, period, labels }: { profi
     { label: labels.accuracy, value: fraction(stats.accuracy, 100, 1), unknown: stats.accuracy.status === "unknown" },
   ] : [];
   const wrappedText = {
-    ru: { title: "Личный MAD Wrapped", unknown: "Неизвестный исход", complete: "Полная по доступным данным", incomplete: "Неполная по доступным данным", scope: "Данные из разрешённого профиля; охват доступной истории неизвестен." },
-    uk: { title: "Особистий MAD Wrapped", unknown: "Невідомий результат", complete: "Повна за доступними даними", incomplete: "Неповна за доступними даними", scope: "Дані з дозволеного профілю; охоплення доступної історії невідоме." },
-    en: { title: "Personal MAD Wrapped", unknown: "Unknown outcome", complete: "Complete in available data", incomplete: "Incomplete in available data", scope: "Values come from the authorized profile; available history coverage is unknown." },
+    ru: { title: "Личный MAD Wrapped", unknown: "Неизвестный исход", unknownCount: "Число неизвестных исходов профиль не возвращает.", complete: "Полная по доступным данным", incomplete: "Неполная по доступным данным", scope: "Данные из разрешённого профиля; охват доступной истории неизвестен." },
+    uk: { title: "Особистий MAD Wrapped", unknown: "Невідомий результат", unknownCount: "Профіль не повертає кількість невідомих результатів.", complete: "Повна за доступними даними", incomplete: "Неповна за доступними даними", scope: "Дані з дозволеного профілю; охоплення доступної історії невідоме." },
+    en: { title: "Personal MAD Wrapped", unknown: "Unknown outcome", unknownCount: "The profile does not provide an unknown-outcome count.", complete: "Complete in available data", incomplete: "Incomplete in available data", scope: "Values come from the authorized profile; available history coverage is unknown." },
   }[locale];
   const showWrapped = period === "current-month" || period === "current-year";
-  const outcomesUnknown = stats ? Math.max(0, stats.matches - stats.wins - stats.draws - stats.losses) : 0;
   const winValue = stats?.winPercent.status === "confirmed" && stats.winPercent.denominator > 0
     ? `${((stats.winPercent.numerator / stats.winPercent.denominator) * 100).toFixed(1)}%${stats.winPercent.coverage === "incomplete" ? ` · ${labels.incomplete}` : ""}` : "—";
   return <section className="profile-statistics" aria-label={labels.history}>
@@ -98,7 +97,7 @@ export function MatchProfileDisplay({ profile, locale, period, labels }: { profi
       <div className="panel-head"><h3>{wrappedText.title}</h3><span className="panel-note">{period === "current-month" ? (locale === "en" ? "Current month · Europe/Kyiv" : locale === "uk" ? "Поточний місяць · Europe/Kyiv" : "Текущий месяц · Europe/Kyiv") : (locale === "en" ? "Current year · Europe/Kyiv" : locale === "uk" ? "Поточний рік · Europe/Kyiv" : "Текущий год · Europe/Kyiv")}</span></div>
       {stats ? <><InfoGrid columns={2}>
         <InfoCell label={labels.matches} value={String(stats.matches)} numeric unknownLabel={labels.noData} />
-        <InfoCell label={wrappedText.unknown} value={String(outcomesUnknown)} numeric unknownLabel={labels.noData} />
+        <InfoCell label={wrappedText.unknown} value="—" unknown numeric unknownLabel={wrappedText.unknownCount} />
         <InfoCell label={labels.wins} value={String(stats.wins)} numeric unknownLabel={labels.noData} />
         <InfoCell label={labels.draws} value={String(stats.draws)} numeric unknownLabel={labels.noData} />
         <InfoCell label={labels.losses} value={String(stats.losses)} numeric unknownLabel={labels.noData} />

@@ -45,11 +45,32 @@ async function visitProfiles(page, mobile) {
   await page.locator('[data-roster-profile-trigger="0"]').click();
   await page.locator('#roster-profile-heading').filter({ hasText: 'CurrentNickA' }).waitFor();
   await page.locator('.profile-stats-grid').waitFor();
+  await page.route('**/api/roster/profiles/**', async route => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.get('period') !== 'current-month') return route.continue();
+    const response = await route.fetch();
+    const body = await response.json();
+    body.statistics = { ...body.statistics, matches: 5, wins: 2, draws: 1, losses: 1,
+      winPercent: { status: 'confirmed', numerator: 2, denominator: 4, coverage: 'incomplete' }, completeness: 'incomplete' };
+    await route.fulfill({ response, body: JSON.stringify(body) });
+  });
   await page.getByLabel('Период статистики').selectOption('current-month');
   await page.locator('.profile-wrapped').waitFor();
   await page.getByRole('heading', { name: 'Личный MAD Wrapped' }).waitFor();
   assert.ok(await page.locator('.profile-wrapped').getByText('Данные из разрешённого профиля; охват доступной истории неизвестен.').count() === 1,
     'profile Wrapped uses the authorized profile projection and discloses unknown history coverage');
+  const wrappedCells = await page.locator('.profile-wrapped .info-cell').evaluateAll(cells => cells.map(cell => ({
+    label: cell.querySelector('dt')?.textContent?.trim(), value: cell.querySelector('dd > [aria-hidden="true"]')?.textContent?.trim() ?? cell.querySelector('dd')?.innerText?.trim(),
+    explanation: cell.querySelector('.sr-only')?.textContent?.trim(),
+  })));
+  assert.deepEqual(wrappedCells.slice(0, 5).map(cell => cell.value), ['5', '—', '2', '1', '1'],
+    'W/D/L/WIN% stay as returned while unknown outcome count is not derived from the incomplete profile');
+  assert.match(wrappedCells[5]?.value ?? '', /^50\.0% · неполные$/, 'WIN% keeps the server-provided incomplete-coverage marker');
+  assert.match(wrappedCells[1]?.explanation ?? '', /Число неизвестных исходов профиль не возвращает/,
+    'unknown outcome count has an accessible explanation instead of a fabricated zero or difference');
+  await page.unroute('**/api/roster/profiles/**');
+  await page.getByLabel('Период статистики').selectOption('current-year');
+  await page.locator('.profile-wrapped .panel-note').getByText('Текущий год · Europe/Kyiv', { exact: true }).waitFor();
   await capture(page, `${mobile ? 'mobile' : 'desktop'}-04-profile-with-match.png`);
   await page.getByRole('button', { name: 'Вернуться к ростеру' }).click();
   await page.locator('[data-roster-profile-trigger="0"]').waitFor();
