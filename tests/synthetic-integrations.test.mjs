@@ -81,6 +81,54 @@ test('IF-09 edits one assigned compact message and blocks unavailable, unknown, 
   assert.equal(edits.length, beforeRevocation + 2);
 });
 
+test('IF-09 clears stale displayed activity on source failure, preserves empty current, and leaves uncertain writes untouched', async () => {
+  const target = { messageId: 'shown-message', channelId: 'voice-a' };
+  let permitted = new Set(['voice-a']);
+  let state = { status: 'current', channels: [{ channel: 'voice-a', active: 7 }] };
+  const displayed = { value: { status: 'current', channels: [{ channel: 'voice-a', active: 7 }] } };
+  const edits = [];
+  let writeResult = 'updated';
+  const message = {
+    assignedTarget: async () => target,
+    allowedChannels: async () => permitted,
+    editAssigned: async (id, snapshot) => {
+      edits.push([id, snapshot]);
+      if (writeResult instanceof Error) throw writeResult;
+      if (writeResult === 'unknown') return 'unknown';
+      displayed.value = snapshot;
+      return 'updated';
+    },
+  };
+
+  assert.equal(await updateAssignedVoiceMessage({ current: async () => state }, message), 'updated');
+  assert.equal(displayed.value.channels[0].active, 7);
+  state = new Error('synthetic source timeout');
+  assert.equal(await updateAssignedVoiceMessage({ current: async () => { throw state; } }, message), 'updated');
+  assert.deepEqual(displayed.value, { status: 'unavailable' });
+  assert.deepEqual(edits.at(-1), [target.messageId, { status: 'unavailable' }]);
+
+  state = { status: 'current', channels: [] };
+  assert.equal(await updateAssignedVoiceMessage({ current: async () => state }, message), 'updated');
+  assert.deepEqual(displayed.value, { status: 'current', channels: [] });
+
+  state = new Error('synthetic source timeout');
+  permitted = new Set();
+  const countBeforeRevocation = edits.length;
+  assert.equal(await updateAssignedVoiceMessage({ current: async () => { throw state; } }, message), 'blocked');
+  assert.equal(edits.length, countBeforeRevocation);
+  assert.deepEqual(displayed.value, { status: 'current', channels: [] });
+
+  permitted = new Set(['voice-a']);
+  writeResult = 'unknown';
+  assert.equal(await updateAssignedVoiceMessage({ current: async () => { throw new Error('synthetic source timeout'); } }, message), 'unknown');
+  assert.deepEqual(displayed.value, { status: 'current', channels: [] });
+  const writesBeforeFailure = edits.length;
+  writeResult = new Error('synthetic write failure');
+  assert.equal(await updateAssignedVoiceMessage({ current: async () => { throw new Error('synthetic source timeout'); } }, message), 'unknown');
+  assert.equal(edits.length, writesBeforeFailure + 1);
+  assert.deepEqual(displayed.value, { status: 'current', channels: [] });
+});
+
 for (const flow of ['IF-03', 'IF-04', 'IF-05', 'IF-06']) {
   test(`${flow}: reconcile an ambiguous delivery without duplicating the external effect`, async () => {
     const effects = new Set();
