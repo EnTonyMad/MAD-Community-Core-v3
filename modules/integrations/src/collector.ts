@@ -12,6 +12,42 @@ export interface IngestionPort<T> {
     Promise<"recorded" | "unknown">;
 }
 
+export type CollectorSourcePosition = Readonly<{ sourceId: string; sequence: number }>;
+export type PositionedCollectorInput<T> = T & { sourcePosition: CollectorSourcePosition };
+
+/** Internal bridge to the match import transaction; position reads must come from its contiguous dispositions. */
+export interface PositionedImportPort<T extends { identity: { sourceId: string } }> {
+  readContiguousPosition(sourceId: string): Promise<number>;
+  ingest(input: PositionedCollectorInput<T>): Promise<{ status: string }>;
+}
+
+/** Adapts B's transactional position/result contract without keeping a Collector-owned cursor. */
+export function positionedCollectorIngestion<T extends { identity: { sourceId: string } }>(
+  imports: PositionedImportPort<T>,
+  allowed: (sourceId: string) => Promise<boolean>,
+): IngestionPort<T> {
+  return {
+    allowed,
+    async checkpoint(sourceId) {
+      const sequence = await imports.readContiguousPosition(sourceId);
+      if (!Number.isSafeInteger(sequence) || sequence < 0) throw new TypeError("invalid contiguous source position");
+      return sequence === 0 ? null : String(sequence);
+    },
+    async submit(sourceId, _previous, next, input) {
+      const sequence = Number(next);
+      if (input.identity.sourceId !== sourceId || !Number.isSafeInteger(sequence) || sequence < 1 || String(sequence) !== next) return "unknown";
+      try {
+        const result = await imports.ingest({ ...input, sourcePosition: { sourceId, sequence } });
+        return ["accepted", "incomplete", "rejected", "quarantined", "receipt-conflict", "replay"].includes(result.status)
+          ? "recorded"
+          : "unknown";
+      } catch {
+        return "unknown";
+      }
+    },
+  };
+}
+
 export type SourceRun = { sourceId: string; status: "complete" | "blocked" | "pending" };
 
 /** One explicit run. A source failure cannot advance its cursor or stop another source. */
