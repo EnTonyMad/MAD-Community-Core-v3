@@ -4,8 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
-import { D1SteamIdentityStore } from '../apps/api/src/identity/steam-openid-d1-store.ts';
-import { createCloudflareApiWorker, createD1SteamMatchReadDependencies } from '../apps/api/src/index.ts';
+import { createCloudflareApiWorker, createD1SteamMatchComposition } from '../apps/api/src/index.ts';
 import { canonicalMatchRecencyKey } from '../modules/matches/src/application.ts';
 
 const NOW = Date.parse('2026-12-15T10:00:00Z');
@@ -118,9 +117,42 @@ test('Cloudflare Worker composes an authorized D1 match read with the server ses
         : { allowed: false, accessRevision: 'access-r2' };
     },
   };
-  const identityStoreOptions = { db: database, accountLinks, memberships, authorization: sessionAuthorization, now: () => NOW };
-  const sessionIssuer = new D1SteamIdentityStore(identityStoreOptions);
-  const issued = await sessionIssuer.issueSession({
+  let composition;
+  let compositionCalls = 0;
+  const worker = createCloudflareApiWorker(bindings => {
+    compositionCalls++;
+    composition = createD1SteamMatchComposition(bindings.DB, {
+      accountLinks,
+      memberships,
+      authorization: sessionAuthorization,
+      matchAccess: access,
+      publicOrigin: 'https://mad.example',
+      startPath: '/auth/steam/start',
+      callbackPath: '/auth/steam/callback',
+      successPath: '/',
+      sessionCookieName: SESSION_COOKIE,
+      now: () => NOW,
+    });
+    return composition.dependencies;
+  });
+  const bindings = { DB: database };
+
+  const health = await worker.fetch(new Request('https://worker.invalid/health'));
+  assert.equal(health.status, 200);
+  const ready = await worker.fetch(new Request('https://worker.invalid/ready'), bindings);
+  assert.equal(ready.status, 200);
+  assert.equal(compositionCalls, 1);
+  assert.ok(composition);
+
+  const begin = await worker.fetch(new Request('https://mad.example/auth/steam/start'), bindings);
+  assert.equal(begin.status, 303, await begin.clone().text());
+  assert.match(begin.headers.get('cache-control') ?? '', /no-store/);
+  assert.match(begin.headers.get('location') ?? '', /^https:\/\/steamcommunity\.com\/openid\/login\?/);
+  assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM steam_sign_in_states').first()).count, 1);
+  const wrongCallbackMethod = await worker.fetch(new Request('https://mad.example/auth/steam/callback', { method: 'POST' }), bindings);
+  assert.equal(wrongCallbackMethod.status, 405);
+
+  const issued = await composition.binding.sessions.issueSession({
     personRef: 'server-resolved-person',
     provider: 'steam',
     subject: STEAM_SUBJECT,
@@ -130,26 +162,7 @@ test('Cloudflare Worker composes an authorized D1 match read with the server ses
     notAfter: NOW + 60_000,
   });
   assert.equal(issued.status, 'issued');
-  let compositionCalls = 0;
-  const worker = createCloudflareApiWorker(bindings => {
-    compositionCalls++;
-    return createD1SteamMatchReadDependencies(bindings.DB, {
-      accountLinks,
-      memberships,
-      sessionAuthorization,
-      matchAccess: access,
-      sessionCookieName: SESSION_COOKIE,
-      now: () => NOW,
-    });
-  });
-  const bindings = { DB: database };
   const cookie = `${SESSION_COOKIE}=${issued.token}`;
-
-  const health = await worker.fetch(new Request('https://worker.invalid/health'));
-  assert.equal(health.status, 200);
-  const ready = await worker.fetch(new Request('https://worker.invalid/ready'), bindings);
-  assert.equal(ready.status, 200);
-  assert.equal(compositionCalls, 1);
 
   const anonymous = await worker.fetch(new Request('https://worker.invalid/api/matches?limit=1'), bindings);
   assert.equal(anonymous.status, 403);

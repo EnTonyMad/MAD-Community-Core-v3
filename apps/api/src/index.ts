@@ -5,11 +5,10 @@ import type { createUnifiedApplicationComposition as composeUnifiedApplication }
 import { MatchReadApplication, type MatchReadAccessPort, type MatchReadContext } from '../../../modules/matches/src/application.ts';
 import { D1MatchReadRepository } from '../../../modules/matches/src/persistence/d1-match-read-repository.ts';
 import {
-  D1SteamIdentityStore,
-  type SteamSessionAuthorizationPort,
-} from './identity/steam-openid-d1-store.ts';
-import type { SteamAccountLinkResolver, SteamMembershipReader } from './steam-openid-adapter.ts';
-import { resolveSteamSessionPrincipal } from './steam-openid-adapter.ts';
+  createD1SteamOpenIdBinding,
+  type D1SteamOpenIdBindingOptions,
+  type SteamPrivateRouteBinding,
+} from './identity/steam-openid-binding.ts';
 
 /** A server-owned runtime created by the approved shared composition factory. */
 export type AuthorizedApiRuntime = ReturnType<typeof composeUnifiedApplication>;
@@ -86,14 +85,15 @@ export function createD1MatchReadFeature(
   };
 }
 
-/** Explicit server-owned ports needed to bind C's durable session store to B's D1 match reads. */
-export type D1SteamMatchReadPorts = Readonly<{
-  accountLinks: SteamAccountLinkResolver;
-  memberships: SteamMembershipReader;
-  sessionAuthorization: SteamSessionAuthorizationPort;
+/** Explicit server-owned dependencies to bind C's OpenID session store to B's D1 match reads. */
+export type D1SteamMatchCompositionOptions = Omit<D1SteamOpenIdBindingOptions, 'db'> & Readonly<{
   matchAccess: MatchReadAccessPort;
-  sessionCookieName?: string;
-  now?: () => number;
+}>;
+
+export type D1SteamMatchComposition = Readonly<{
+  dependencies: UnifiedApplicationCompositionDependencies;
+  /** Internal seam for trusted composition code and synthetic integration tests only. */
+  binding: SteamPrivateRouteBinding;
 }>;
 
 /**
@@ -101,33 +101,35 @@ export type D1SteamMatchReadPorts = Readonly<{
  * The default Worker deliberately does not call this without real Identity,
  * Community and Access adapters.
  */
-export function createD1SteamMatchReadDependencies(
+export function createD1SteamMatchComposition(
   database: D1Database,
-  ports: D1SteamMatchReadPorts,
-): UnifiedApplicationCompositionDependencies {
-  if (!isD1Database(database) || !ports?.accountLinks || !ports?.memberships
-    || !ports?.sessionAuthorization || !ports?.matchAccess) {
+  options: D1SteamMatchCompositionOptions,
+): D1SteamMatchComposition {
+  if (!isD1Database(database) || !options?.accountLinks || !options?.memberships
+    || !options?.authorization || !options?.matchAccess) {
     throw new TypeError('D1 protected reads require explicit Identity, Community and Access ports');
   }
-  const now = ports.now ?? Date.now;
-  const sessions = new D1SteamIdentityStore({
+  const binding = createD1SteamOpenIdBinding({
     db: database,
-    accountLinks: ports.accountLinks,
-    memberships: ports.memberships,
-    authorization: ports.sessionAuthorization,
-    now,
+    accountLinks: options.accountLinks,
+    memberships: options.memberships,
+    authorization: options.authorization,
+    publicOrigin: options.publicOrigin,
+    startPath: options.startPath,
+    callbackPath: options.callbackPath,
+    successPath: options.successPath,
+    sessionCookieName: options.sessionCookieName,
+    ...(options.now ? { now: options.now } : {}),
   });
-  const resolvePrincipal = (request: Request) => resolveSteamSessionPrincipal(
-    request,
-    sessions,
-    ports.sessionCookieName ?? '__Host-mad_session',
-    now(),
-  );
-  return {
-    reads: {
-      matches: createD1MatchReadFeature(database, ports.matchAccess, resolvePrincipal),
+  return Object.freeze({
+    binding,
+    dependencies: {
+      reads: {
+        matches: createD1MatchReadFeature(database, options.matchAccess, binding.resolvePrincipal),
+      },
+      privateRoutes: binding.privateRoutes,
     },
-  };
+  });
 }
 
 /**
@@ -185,6 +187,11 @@ export function createCloudflareApiWorker<AdditionalBindings extends object = ob
         return runtime ? runtime.fetch(request) : unavailable();
       }
 
+      if (createDependencies && bindings && isD1Database(bindings.DB)) {
+        const runtime = await runtimeFor(bindings);
+        if (runtime?.privatePaths.includes(url.pathname)) return runtime.fetch(request);
+      }
+
       return healthOnly.fetch(request);
     },
   });
@@ -202,6 +209,7 @@ export function createApiEntrypoint(runtime?: AuthorizedApiRuntime) {
       if (request.method === 'GET' && url.pathname === '/health') return health();
       if (request.method === 'GET' && url.pathname === '/ready') return runtime ? ready() : notReady();
       if (isApiPath(url.pathname)) return runtime ? runtime.fetch(request) : unavailable();
+      if (runtime?.privatePaths.includes(url.pathname)) return runtime.fetch(request);
       return healthOnly.fetch(request);
     },
   });

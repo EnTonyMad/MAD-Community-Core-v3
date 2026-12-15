@@ -57,6 +57,7 @@ export function createUnifiedApplicationComposition(dependencies: UnifiedApplica
 
   return Object.freeze({
     app,
+    privatePaths: Object.freeze([...privateRouteMap.keys()]),
     async fetch(request: Request): Promise<Response> {
       const privateFetch = privateRouteMap.get(new URL(request.url).pathname);
       return privateFetch ? privateFetch(request) : app.fetch(request);
