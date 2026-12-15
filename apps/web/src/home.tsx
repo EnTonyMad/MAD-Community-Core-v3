@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import type { MatchListResponseDto, RosterListResponseDto } from "../../../packages/contracts/src/index.js";
 import { ArchiveSummaryPanel } from "./archive-summary";
 import { Icon } from "./mad-icon";
-import { newestFirst } from "./match-date";
 import { MatchSummary } from "./match-summary";
 import { isMatchPage } from "./match-projection";
 import { isRosterList, rosterUnavailable, rosterUnavailableText } from "./roster-projection";
@@ -91,7 +90,7 @@ function LatestMatches({ locale, onOpenMatch }: { locale: Locale; onOpenMatch: (
   return <HomePanel title={t.matches} action={<a className="home-text-link" href="#matches">{t.openMatches}</a>}>
     {result.state === "ready" ? <>
       <ul className="home-match-list">
-        {newestFirst(result.value.items).slice(0, 4).map(match => <li className="home-match" key={match.cardRef}>
+        {result.value.items.slice(0, 4).map(match => <li className="home-match" key={match.cardRef}>
           <a className="home-match-link" href="#matches" onClick={() => onOpenMatch(match.cardRef)}>
             <MatchSummary match={match} locale={locale} compact />
             <span className="sr-only">{locale === "ru" ? "Открыть карточку матча" : locale === "uk" ? "Відкрити картку матчу" : "Open match card"}</span>
