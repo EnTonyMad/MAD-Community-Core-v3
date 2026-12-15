@@ -15,13 +15,15 @@ import { CommunityLifeHomeWidgets, type CommunityLifeHomeFeed } from "./communit
 import { createCalendarEvent as submitCalendarEvent } from "./community-life/community-life-calendar-client";
 import { PRIMARY_NAVIGATION, isCs2Section, productNestedView, sectionFromHash } from "./navigation";
 import { ProductSubnavigation, ProductUnavailable } from "./product-subsections";
+import { SteamJourneyEntry, type SteamJourneyState } from "./steam-journey-entry";
+import { rosterUnavailable } from "./roster-projection";
 import "./style.css";
 
 type Locale = "ru" | "uk" | "en";
 type Projection = MatchProjectionDto;
 type MatchListItem = MatchListItemDto;
 type MatchCard = MatchCardResponseDto;
-type ListStatus = "loading" | "ready" | "empty" | "error" | "restricted" | "stale";
+type ListStatus = "loading" | "ready" | "empty" | "error" | "restricted" | "worker-unavailable" | "stale";
 type DetailLoad = { status: "loading" | "error" | "ready"; value?: MatchCard };
 type ProfileLoad = { status: "loading" | "error" | "ready"; value?: MatchProfileResponseDto };
 type ProfileSelection = { cardRef: string; profileRef: string; participantIndex: number; period: "all" | "current-month" | "current-year" | "custom"; from: string; to: string };
@@ -320,6 +322,7 @@ function App() {
       const body = await response.json().catch(() => ({} as Record<string, unknown>)) as Record<string, unknown>;
       if (!isCurrent()) return;
       if (response.status === 401 || response.status === 403 || body?.error === "restricted") { discardProtectedData("restricted"); return; }
+      if (response.status === 503 && body?.error === "service_unavailable") { discardProtectedData("worker-unavailable"); return; }
       if ((response.status === 400 && body?.error === "invalid_cursor") || (response.status === 409 && body?.error === "stale_cursor")) {
         discardProtectedDataAfterListFailure("stale-cursor"); return;
       }
@@ -368,6 +371,7 @@ function App() {
       if (!isCurrent()) return;
       // Only these protected detail endpoints also mask a hidden resource with a 404.
       if (response.status === 401 || response.status === 403 || response.status === 404) { discardProtectedData("restricted"); return; }
+      if (response.status === 503 && body?.error === "service_unavailable") { discardProtectedData("worker-unavailable"); return; }
       if (!response.ok) throw new Error("read-failed");
       const responseProjectionContext = body.projectionContext;
       if (!isOpaqueProjectionContext(responseProjectionContext) || typeof body.revision !== "string" || body.revision.length === 0 || !isProjection(body)) throw new Error("invalid-response");
@@ -412,6 +416,7 @@ function App() {
       if (!isCurrent()) return;
       // Only these protected detail endpoints also mask a hidden resource with a 404.
       if (response.status === 401 || response.status === 403 || response.status === 404) { discardProtectedData("restricted"); return; }
+      if (response.status === 503 && body?.error === "service_unavailable") { discardProtectedData("worker-unavailable"); return; }
       if (!response.ok || !isProfileResponse(body)) throw new Error("invalid-profile-response");
       if (projectionContext.current !== body.projectionContext) { restartForChangedProjection(); return; }
       if (!isCurrent()) return;
@@ -454,6 +459,9 @@ function App() {
   }, [mobileNavOpen]);
 
   const text = (key: TextKey) => t[key];
+  const steamJourneyState: SteamJourneyState = status === "ready" || status === "empty" ? "authorized"
+    : status === "restricted" ? "denied" : status === "worker-unavailable" ? "worker-unavailable"
+      : status === "error" || status === "stale" ? "error" : "checking";
   const renderProjection = (projection: Projection | undefined, item: MatchListItem) => projection && <>
     {projection.composition?.status === "confirmed" && <MatchComposition reversed={item.score?.status === "confirmed" && item.score.madSide === 1} sides={projection.composition.sides} labels={{ composition: text("composition"), side: text("side"), participants: text("participants"), noData: text("noData") }} />}
     {projection.composition?.status === "unknown" && <InfoGrid columns={1} className="composition-info-grid"><InfoCell label={text("composition")} value="—" unknown unknownLabel={text("noData")} /></InfoGrid>}
@@ -521,6 +529,7 @@ function App() {
             <h1>{text("title")}</h1>
             <span className="demo-badge"><span className="demo-dot" />{text("mock")}</span>
           </div>
+          {!rosterUnavailable() && <SteamJourneyEntry locale={locale} state={steamJourneyState} />}
           <section className="matches-panel" aria-labelledby="list-heading">
             <div className="panel-head">
               <h2 id="list-heading">{text("all")}</h2>
@@ -531,6 +540,7 @@ function App() {
             {status === "empty" && <div className="state-card"><span className="state-icon"><Icon name="matches" /></span><h3>{text("empty")}</h3><p>{text("emptyBody")}</p></div>}
             {status === "error" && <div className="state-card"><span className="state-icon"><Icon name="error" /></span><h3 role="alert">{text("error")}</h3><button className="button primary" onClick={() => void loadList(null)}>{text("retry")}</button></div>}
             {status === "restricted" && <div className="state-card"><span className="state-icon"><Icon name="matches" /></span><h3>{text("restricted")}</h3><p>{text("restrictedBody")}</p><button className="button primary" onClick={() => void loadList(null)}>{text("retry")}</button></div>}
+            {status === "worker-unavailable" && <div className="state-card"><span className="state-icon"><Icon name="error" /></span><h3>{text("error")}</h3><button className="button primary" onClick={() => void loadList(null)}>{text("retry")}</button></div>}
             {(status === "ready" || status === "stale") && <div className="match-list">{items.map((item, index) => {
               const expandedItem = expanded === item.cardRef;
               const detail = details[item.cardRef];

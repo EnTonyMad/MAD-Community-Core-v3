@@ -9,11 +9,11 @@ type Period = 'all' | 'current-month' | 'current-year' | 'custom';
 let rememberedPeriod: Period = 'all';
 let rememberedFrom = '';
 let rememberedTo = '';
-type SummaryState = { status: 'loading' | 'restricted' | 'error' | 'invalid' } | { status: 'ready'; value: MatchArchiveSummaryDto; key: string };
+type SummaryState = { status: 'loading' | 'restricted' | 'error' | 'worker-unavailable' | 'invalid' } | { status: 'ready'; value: MatchArchiveSummaryDto; key: string };
 const text = {
-  ru: { title: 'MAD Wrapped · сводка доступного архива', loading: 'Загружаем сводку…', restricted: 'Сводка недоступна для текущего доступа.', error: 'Не удалось подтвердить доступную сводку.', invalid: 'Укажите обе даты: начало включительно, конец не включительно.', retry: 'Повторить', period: 'Период архива', all: 'Вся доступная история', month: 'Текущий месяц · Europe/Kyiv', year: 'Текущий год · Europe/Kyiv', custom: 'Произвольный диапазон', from: 'С даты (включительно)', to: 'По дату (не включая)', matches: 'Пригодные MAD-матчи', known: 'Известный исход', unknownOutcomes: 'Неизвестный исход', dateUncertain: 'Дата не подтверждена в периоде', wins: 'Победы', draws: 'Ничьи', losses: 'Поражения', winPercent: 'WIN%', kd: 'K/D', adr: 'ADR', hs: 'HS%', rating: 'Rating', coverage: 'Счётчики учитывают только текущие доступные канонические записи; полный охват архива неизвестен. Это не официальный итог MAD.', unknownNote: 'Неизвестный исход не считается поражением или нулём.', dateNote: 'Эти записи видимы, но их дата неизвестна или её точность не позволяет целиком отнести матч к выбранному диапазону.', metricsNote: 'K/D, ADR, HS% и Rating не агрегируются: не утверждены межигроковая выборка и грант на такой агрегат; для Rating также нет правила объединения методик.' },
-  uk: { title: 'MAD Wrapped · зведення доступного архіву', loading: 'Завантажуємо зведення…', restricted: 'Зведення недоступне для поточного доступу.', error: 'Не вдалося підтвердити доступне зведення.', invalid: 'Укажіть обидві дати: початок включно, кінець не включно.', retry: 'Повторити', period: 'Період архіву', all: 'Уся доступна історія', month: 'Поточний місяць · Europe/Kyiv', year: 'Поточний рік · Europe/Kyiv', custom: 'Довільний діапазон', from: 'Від дати (включно)', to: 'До дати (не включно)', matches: 'Придатні MAD-матчі', known: 'Відомий результат', unknownOutcomes: 'Невідомий результат', dateUncertain: 'Дата не підтверджена в періоді', wins: 'Перемоги', draws: 'Нічиї', losses: 'Поразки', winPercent: 'WIN%', kd: 'K/D', adr: 'ADR', hs: 'HS%', rating: 'Rating', coverage: 'Лічильники враховують лише поточні доступні канонічні записи; повне охоплення невідоме. Це не офіційний підсумок MAD.', unknownNote: 'Невідомий результат не є поразкою або нулем.', dateNote: 'Ці записи видимі, але дата невідома або її точності недостатньо, щоб повністю віднести матч до діапазону.', metricsNote: 'K/D, ADR, HS% і Rating не агрегуються: не затверджено вибірку між гравцями та грант на такий агрегат; для Rating також немає правила поєднання методик.' },
-  en: { title: 'MAD Wrapped · available archive', loading: 'Loading summary…', restricted: 'Summary is unavailable for the current access.', error: 'Could not verify the available summary.', invalid: 'Choose both dates: start inclusive, end exclusive.', retry: 'Retry', period: 'Archive period', all: 'All available history', month: 'Current month · Europe/Kyiv', year: 'Current year · Europe/Kyiv', custom: 'Custom range', from: 'From date (inclusive)', to: 'Through date (exclusive)', matches: 'Eligible MAD matches', known: 'Known outcome', unknownOutcomes: 'Unknown outcome', dateUncertain: 'Date uncertain in period', wins: 'Wins', draws: 'Draws', losses: 'Losses', winPercent: 'WIN%', kd: 'K/D', adr: 'ADR', hs: 'HS%', rating: 'Rating', coverage: 'Counts use only currently available canonical records; complete archive coverage is unknown. These are not official MAD totals.', unknownNote: 'An unknown outcome is not a loss or zero.', dateNote: 'These records are visible, but their date is unknown or too imprecise to place the whole match in the selected range.', metricsNote: 'K/D, ADR, HS%, and Rating are not aggregated: no cross-player sample or grant for that aggregate is approved; Rating also lacks a rule for combining methods.' },
+  ru: { title: 'MAD Wrapped · сводка доступного архива', loading: 'Загружаем сводку…', restricted: 'Сводка недоступна для текущего доступа.', error: 'Не удалось подтвердить доступную сводку.', invalid: 'Укажите обе даты: начало включительно, конец не включительно.', retry: 'Повторить', refresh: 'Обновить', period: 'Период архива', all: 'Вся доступная история', month: 'Текущий месяц · Europe/Kyiv', year: 'Текущий год · Europe/Kyiv', custom: 'Произвольный диапазон', from: 'С даты (включительно)', to: 'По дату (не включая)', matches: 'Пригодные MAD-матчи', known: 'Известный исход', unknownOutcomes: 'Неизвестный исход', dateUncertain: 'Дата не подтверждена в периоде', wins: 'Победы', draws: 'Ничьи', losses: 'Поражения', winPercent: 'WIN%', kd: 'K/D', adr: 'ADR', hs: 'HS%', rating: 'Rating', coverage: 'Счётчики учитывают только текущие доступные канонические записи; полный охват архива неизвестен. Это не официальный итог MAD.', unknownNote: 'Неизвестный исход не считается поражением или нулём.', dateNote: 'Эти записи видимы, но их дата неизвестна или её точность не позволяет целиком отнести матч к выбранному диапазону.', metricsNote: 'K/D, ADR, HS% и Rating не агрегируются: не утверждены межигроковая выборка и грант на такой агрегат; для Rating также нет правила объединения методик.' },
+  uk: { title: 'MAD Wrapped · зведення доступного архіву', loading: 'Завантажуємо зведення…', restricted: 'Зведення недоступне для поточного доступу.', error: 'Не вдалося підтвердити доступне зведення.', invalid: 'Укажіть обидві дати: початок включно, кінець не включно.', retry: 'Повторити', refresh: 'Оновити', period: 'Період архіву', all: 'Уся доступна історія', month: 'Поточний місяць · Europe/Kyiv', year: 'Поточний рік · Europe/Kyiv', custom: 'Довільний діапазон', from: 'Від дати (включно)', to: 'До дати (не включаючи)', matches: 'Придатні MAD-матчі', known: 'Відомий результат', unknownOutcomes: 'Невідомий результат', dateUncertain: 'Дата не підтверджена в періоді', wins: 'Перемоги', draws: 'Нічиї', losses: 'Поразки', winPercent: 'WIN%', kd: 'K/D', adr: 'ADR', hs: 'HS%', rating: 'Rating', coverage: 'Лічильники враховують лише поточні доступні канонічні записи; повне охоплення невідоме. Це не офіційний підсумок MAD.', unknownNote: 'Невідомий результат не є поразкою або нулем.', dateNote: 'Ці записи видимі, але дата невідома або її точності недостатньо, щоб повністю віднести матч до діапазону.', metricsNote: 'K/D, ADR, HS% і Rating не агрегуються: не затверджено вибірку між гравцями та грант на такий агрегат; для Rating також немає правила поєднання методик.' },
+  en: { title: 'MAD Wrapped · available archive', loading: 'Loading summary…', restricted: 'Summary is unavailable for the current access.', error: 'Could not verify the available summary.', invalid: 'Choose both dates: start inclusive, end exclusive.', retry: 'Retry', refresh: 'Refresh', period: 'Archive period', all: 'All available history', month: 'Current month · Europe/Kyiv', year: 'Current year · Europe/Kyiv', custom: 'Custom range', from: 'From date (inclusive)', to: 'Through date (exclusive)', matches: 'Eligible MAD matches', known: 'Known outcome', unknownOutcomes: 'Unknown outcome', dateUncertain: 'Date uncertain in period', wins: 'Wins', draws: 'Draws', losses: 'Losses', winPercent: 'WIN%', kd: 'K/D', adr: 'ADR', hs: 'HS%', rating: 'Rating', coverage: 'Counts use only currently available canonical records; complete archive coverage is unknown. These are not official MAD totals.', unknownNote: 'An unknown outcome is not a loss or zero.', dateNote: 'These records are visible, but their date is unknown or too imprecise to place the whole match in the selected range.', metricsNote: 'K/D, ADR, HS%, and Rating are not aggregated: no cross-player sample or grant for that aggregate is approved; Rating also lacks a rule for combining methods.' },
 } satisfies Record<Locale, Record<string, string>>;
 const featureText = {
   ru: { title: 'Достижения и рекорды · доступные данные', maximum: 'Максимум подтверждённых K за матч', holders: 'Рекордсмены', chemistry: 'MAD Chemistry', together: 'Совместные матчи', coverage: 'Охват доступной истории неизвестен.', noRecord: 'Подтверждённая запись по доступным данным не найдена; полный охват неизвестен.', recordScope: 'Это максимум среди текущих разрешённых канонических матчей; полный охват истории неизвестен. Значение не является официальным рекордом MAD.' },
@@ -75,6 +75,8 @@ function isSummary(value: unknown, period: Period, from: string, to: string): va
 export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { locale?: Locale; mode?: 'summary' | 'records' }) {
   const t = text[locale];
   const [state, setState] = useState<SummaryState>({ status: 'loading' });
+  const [refreshing, setRefreshing] = useState(false);
+  const refreshingRef = useRef(false);
   const [attempt, setAttempt] = useState(0);
   const [period, setPeriodState] = useState<Period>(() => rememberedPeriod);
   const [from, setFromState] = useState(() => rememberedFrom);
@@ -88,23 +90,26 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { local
     let disposed = false;
     let sequence = 0;
     let timer: number | undefined;
+    let stopPolling = false;
     let controller: AbortController | null = null;
-    let accessDenied = false;
     let wasHidden = document.visibilityState !== 'visible';
     if (lastConfirmedKey.current !== key) lastConfirmedKey.current = null;
     const refresh = async () => {
       if (disposed || document.visibilityState !== 'visible') return;
       if (period === 'custom' && (!from || !to || from >= to)) {
-        accessDenied = true;
+        refreshingRef.current = false;
         setState({ status: 'invalid' });
+        setRefreshing(false);
         return;
       }
-      if (timer !== undefined) window.clearTimeout(timer);
+      if (refreshingRef.current) return;
       controller?.abort();
       const request = new AbortController();
       controller = request;
-      accessDenied = false;
       const current = ++sequence;
+      stopPolling = false;
+      refreshingRef.current = true;
+      setRefreshing(true);
       setState(previous => previous.status === 'ready' && previous.key === key ? previous : { status: 'loading' });
       try {
         const query = new URLSearchParams({ period });
@@ -112,8 +117,13 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { local
         const response = await fetch(`/api/matches/summary?${query}`, { method: 'GET', credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' }, signal: AbortSignal.any([request.signal, AbortSignal.timeout(8000)]) });
         if (disposed || request.signal.aborted || current !== sequence) return;
         if (!response.ok) {
-          accessDenied = response.status === 401 || response.status === 403;
-          if (accessDenied) { lastConfirmedKey.current = null; setState({ status: 'restricted' }); }
+          const denied = response.status === 401 || response.status === 403;
+          if (denied) { stopPolling = true; lastConfirmedKey.current = null; setState({ status: 'restricted' }); }
+          else if (response.status === 503 && await response.clone().json().then((body: unknown) => !!body && typeof body === 'object' && (body as Record<string, unknown>).error === 'service_unavailable').catch(() => false)) {
+            stopPolling = true;
+            lastConfirmedKey.current = null;
+            setState({ status: 'worker-unavailable' });
+          }
           else if (!(response.status === 408 || response.status === 429 || response.status >= 500) || lastConfirmedKey.current !== key) {
             lastConfirmedKey.current = null;
             setState({ status: 'error' });
@@ -133,7 +143,11 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { local
       } catch {
         if (!disposed && !request.signal.aborted && current === sequence && lastConfirmedKey.current !== key) setState({ status: 'error' });
       } finally {
-        if (!disposed && current === sequence && !accessDenied && document.visibilityState === 'visible') timer = window.setTimeout(() => { void refresh(); }, 5000);
+        if (!disposed && current === sequence) {
+          refreshingRef.current = false;
+          setRefreshing(false);
+          if (!stopPolling && document.visibilityState === 'visible') timer = window.setTimeout(() => { void refresh(); }, 5000);
+        }
       }
     };
     const onVisibilityChange = () => {
@@ -143,6 +157,8 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { local
         timer = undefined;
         sequence++;
         controller?.abort();
+        refreshingRef.current = false;
+        setRefreshing(false);
       } else if (wasHidden) { wasHidden = false; void refresh(); }
     };
     const onFocus = () => { if (document.visibilityState === 'visible' && wasHidden) { wasHidden = false; void refresh(); } };
@@ -154,6 +170,7 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { local
       sequence++;
       if (timer !== undefined) window.clearTimeout(timer);
       controller?.abort();
+      refreshingRef.current = false;
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
@@ -161,7 +178,7 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { local
 
   const number = (value: number) => value.toLocaleString(locale === 'uk' ? 'uk-UA' : locale === 'ru' ? 'ru-RU' : 'en-GB');
   return <section className={`matches-panel archive-summary${mode === 'records' ? ' archive-summary--records' : ''}`} aria-labelledby="archive-summary-heading">
-    <div className="panel-head"><h2 id="archive-summary-heading">{mode === 'records' ? featureText[locale].title : t.title}</h2></div>
+    <div className="panel-head"><h2 id="archive-summary-heading">{mode === 'records' ? featureText[locale].title : t.title}</h2><button className="button quiet" type="button" disabled={state.status === 'loading' || refreshing} onClick={() => { if (!refreshingRef.current) setAttempt(value => value + 1); }}>{state.status === 'error' || state.status === 'restricted' ? t.retry : t.refresh}</button></div>
     <div className="archive-summary__body">
       <div className="archive-summary__period">
         <label htmlFor="archive-summary-period">{t.period}</label>
@@ -176,7 +193,8 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { local
       {(state.status === 'loading' || (state.status === 'ready' && state.key !== key)) && <p className="analytics-state" role="status">{t.loading}</p>}
       {state.status === 'invalid' && <p className="analytics-state" role="status">{t.invalid}</p>}
       {state.status === 'restricted' && <p className="analytics-state" role="status">{t.restricted}</p>}
-      {state.status === 'error' && <><p className="analytics-state" role="alert">{t.error}</p><button className="button quiet" type="button" onClick={() => setAttempt(value => value + 1)}>{t.retry}</button></>}
+      {state.status === 'worker-unavailable' && <p className="analytics-state" role="status">{locale === 'ru' ? 'Worker недоступен или не сконфигурирован для чтения (503 service_unavailable). Защищённые данные очищены.' : locale === 'uk' ? 'Worker недоступний або не сконфігурований для читання (503 service_unavailable). Захищені дані очищено.' : 'The Worker is unavailable or not configured for reads (503 service_unavailable). Protected data was cleared.'}</p>}
+      {state.status === 'error' && <p className="analytics-state" role="alert">{t.error}</p>}
       {state.status === 'ready' && state.key === key && <>
         {mode === 'summary' && <InfoGrid columns={2} className="archive-summary__grid">
           <InfoCell label={t.matches} value={number(state.value.eligibleMatches)} numeric unknownLabel={t.unknownNote} />
