@@ -32,9 +32,30 @@ export interface SteamAccountLinkResolver {
   resolveConfirmed(input: { provider: 'steam'; subject: string; at: number }): Promise<ConfirmedSteamLink | { status: 'unknown' | 'conflicted' }>;
 }
 
-export type ActiveMembership = Readonly<{ status: 'active'; communityRevision: string }>;
+export type SteamOrganizationalRole =
+  | 'MAD DAD' | 'President' | 'Vice-President' | 'Main Warden' | 'Warden' | 'Game Warden'
+  | 'Ancient' | 'Legend' | 'Member' | 'MAD Junior' | 'Candidate' | 'MAD VISA' | 'Guest';
+export type ConfirmedOrganizationalRole = Readonly<{ status: 'confirmed'; value: SteamOrganizationalRole }>;
+export type SteamAccessScope = Readonly<{
+  system: 'full' | 'member' | 'public-card' | 'policy-managed';
+  technical: 'full' | 'policy-managed' | 'none';
+  organizationalProcedures: 'separate';
+  privateTelegram: 'denied-dp-08' | 'policy-managed';
+}>;
+export type SteamSessionPrincipal = Readonly<{
+  principalId: string;
+  sessionId: string;
+  accessRevision: string;
+  /** Internal Access context only. HTTP adapters must not serialize this object. */
+  accessScope: SteamAccessScope;
+}>;
+export type ActiveMembership = Readonly<{
+  status: 'active';
+  communityRevision: string;
+  organizationalRole: ConfirmedOrganizationalRole | Readonly<{ status: 'unknown' }> | Readonly<{ status: 'conflicted' }>;
+}>;
 export interface SteamMembershipReader {
-  currentMembership(personRef: string): Promise<ActiveMembership | { status: 'inactive' | 'unknown' | 'conflicted' }>;
+  currentMembership(personRef: string): Promise<ActiveMembership | { status: 'inactive' } | { status: 'unknown' } | { status: 'conflicted' }>;
 }
 
 export type IssuedAccessSession = Readonly<{ status: 'issued'; token: string; expiresAt: number }>;
@@ -50,7 +71,8 @@ export interface SteamAccessSessionPort {
     notAfter: number;
   }): Promise<IssuedAccessSession | { status: 'denied' | 'conflict' | 'unavailable' }>;
   /** Every protected request must resolve against current membership, grants, and access revision. */
-  resolveCurrentSession(token: string, now: number): Promise<Readonly<{ principalId: string; sessionId: string; accessRevision: string }> | null>;
+  /** Server-side Access context, derived again from the current confirmed Community role. */
+  resolveCurrentSession(token: string, now: number): Promise<SteamSessionPrincipal | null>;
 }
 
 export type SteamOpenIdAdapterOptions = Readonly<{
@@ -339,7 +361,7 @@ export async function resolveSteamSessionPrincipal(
   access: SteamAccessSessionPort,
   sessionCookieName: string,
   now = Date.now(),
-): Promise<Readonly<{ principalId: string; sessionId: string; accessRevision: string }> | null> {
+): Promise<SteamSessionPrincipal | null> {
   if (!/^__Host-[A-Za-z0-9_-]{1,80}$/.test(sessionCookieName)) return null;
   const token = cookieValue(request, sessionCookieName);
   if (!token) return null;

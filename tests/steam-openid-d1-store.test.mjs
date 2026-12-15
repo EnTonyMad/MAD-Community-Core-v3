@@ -32,7 +32,7 @@ function d1Adapter(db, { unknownWrites = false } = {}) {
 function dependencies(db, options = {}) {
   let now = NOW;
   let link = { status: 'confirmed', personRef: 'person:canonical-1', evidenceRef: 'evidence:link', identityRevision: 'identity-r1' };
-  let membership = { status: 'active', communityRevision: 'community-r1' };
+  let membership = { status: 'active', communityRevision: 'community-r1', organizationalRole: { status: 'confirmed', value: 'Member' } };
   let authorization = { status: 'allowed', principalId: 'principal:canonical-1', accessRevision: 'access-r1' };
   const calls = { issue: [], resolve: [] };
   const accountLinks = { async resolveConfirmed() { return link; } };
@@ -104,6 +104,7 @@ test('D1 Access session stores only a token hash and revalidates confirmed ident
     const restartedStore = f.newStore();
     assert.deepEqual(await restartedStore.resolveCurrentSession(issued.token, NOW + 1), {
       principalId: 'principal:canonical-1', sessionId: row.session_id, accessRevision: 'access-r1',
+      accessScope: { system: 'member', technical: 'policy-managed', organizationalProcedures: 'separate', privateTelegram: 'policy-managed' },
     });
 
     f.setAuthorization({ status: 'allowed', principalId: 'principal:canonical-1', accessRevision: 'access-r2' });
@@ -131,7 +132,7 @@ test('D1 denies sessions after membership loss or Access revocation and records 
     assert.equal(await f.store.resolveCurrentSession(issued.token, NOW + 1), null);
     assert.equal(db.prepare('SELECT revoked_at FROM access_sessions WHERE session_id = ?').get(row.session_id).revoked_at, NOW + 1);
 
-    f.setMembership({ status: 'active', communityRevision: 'community-r1' });
+    f.setMembership({ status: 'active', communityRevision: 'community-r1', organizationalRole: { status: 'confirmed', value: 'Member' } });
     const again = await f.store.issueSession(issueInput());
     assert.equal(again.status, 'issued');
     f.setAuthorization({ status: 'denied' });
@@ -168,4 +169,88 @@ test('D1 unknown writes and unavailable policy fail closed without returning a s
     assert.deepEqual(await f.store.issueSession(issueInput()), { status: 'unavailable' });
     assert.equal(db2.prepare('SELECT COUNT(*) AS count FROM access_sessions').get().count, 0);
   } finally { db2.close(); }
+});
+
+test('current Access resolution receives the authoritative confirmed organizational role', async () => {
+  const db = await openDatabase();
+  try {
+    const f = dependencies(db);
+    f.setMembership({ status: 'active', communityRevision: 'community-r4', organizationalRole: { status: 'confirmed', value: 'President' } });
+    const issued = await f.store.issueSession(issueInput({ expectedCommunityRevision: 'community-r4' }));
+    assert.equal(issued.status, 'issued');
+
+    const principal = await f.store.resolveCurrentSession(issued.token, NOW + 1);
+    assert.ok(principal);
+    assert.deepEqual(f.calls.resolve.at(-1).organizationalRole, { status: 'confirmed', value: 'President' });
+    assert.equal(principal.accessScope.system, 'full');
+    assert.equal(principal.accessScope.technical, 'full');
+    assert.equal(principal.accessScope.organizationalProcedures, 'separate');
+    assert.deepEqual(f.calls.resolve.at(-1).accessScope, principal.accessScope);
+
+    f.setMembership({ status: 'active', communityRevision: 'community-r5', organizationalRole: { status: 'confirmed', value: 'Member' } });
+    const demoted = await f.store.resolveCurrentSession(issued.token, NOW + 2);
+    assert.equal(demoted.accessScope.system, 'member');
+    assert.equal(demoted.accessScope.technical, 'policy-managed');
+    assert.deepEqual(f.calls.resolve.at(-1).organizationalRole, { status: 'confirmed', value: 'Member' });
+    assert.deepEqual(f.calls.resolve.at(-1).accessScope, demoted.accessScope);
+
+    f.setMembership({ status: 'active', communityRevision: 'community-r6', organizationalRole: { status: 'confirmed', value: 'MAD Junior' } });
+    const junior = await f.store.resolveCurrentSession(issued.token, NOW + 3);
+    assert.equal(junior.accessScope.system, 'member');
+    assert.equal(junior.accessScope.privateTelegram, 'denied-dp-08');
+
+    for (const role of ['Candidate', 'MAD VISA', 'Guest']) {
+      f.setMembership({ status: 'active', communityRevision: `community-${role}`, organizationalRole: { status: 'confirmed', value: role } });
+      const scoped = await f.store.resolveCurrentSession(issued.token, NOW + 4);
+      assert.equal(scoped.accessScope.system, 'public-card');
+      assert.equal(scoped.accessScope.technical, 'none');
+    }
+
+    f.setMembership({ status: 'active', communityRevision: 'community-r7', organizationalRole: { status: 'confirmed', value: 'MAD DAD' } });
+    const dad = await f.store.resolveCurrentSession(issued.token, NOW + 5);
+    assert.equal(dad.accessScope.system, 'full');
+    assert.equal(dad.accessScope.technical, 'full');
+    assert.equal(dad.accessScope.organizationalProcedures, 'separate');
+
+    f.setMembership({ status: 'inactive' });
+    assert.equal(await f.store.resolveCurrentSession(issued.token, NOW + 6), null);
+  } finally { db.close(); }
+});
+
+test('current session fails closed when confirmed membership is revoked during asynchronous Access authorization', async () => {
+  const db = await openDatabase();
+  try {
+    const f = dependencies(db);
+    const issued = await f.store.issueSession(issueInput());
+    assert.equal(issued.status, 'issued');
+    const row = db.prepare('SELECT session_id FROM access_sessions WHERE token_digest = ?').get(createHash('sha256').update(issued.token).digest('hex'));
+    const authorize = f.policy.authorizeCurrentSession.bind(f.policy);
+    f.policy.authorizeCurrentSession = async input => {
+      const decision = await authorize(input);
+      f.setMembership({ status: 'inactive' });
+      return decision;
+    };
+
+    assert.equal(await f.store.resolveCurrentSession(issued.token, NOW + 1), null);
+    assert.equal(db.prepare('SELECT revoked_at FROM access_sessions WHERE session_id = ?').get(row.session_id).revoked_at, NOW + 1);
+  } finally { db.close(); }
+});
+
+test('unconfirmed or unrecognized current roles cannot create or resolve an Access session', async () => {
+  const db = await openDatabase();
+  try {
+    const f = dependencies(db);
+    f.setMembership({ status: 'active', communityRevision: 'community-unknown', organizationalRole: { status: 'unknown' } });
+    assert.deepEqual(await f.store.issueSession(issueInput({ expectedCommunityRevision: 'community-unknown' })), { status: 'unavailable' });
+    assert.equal(f.calls.issue.length, 0);
+
+    f.setMembership({ status: 'active', communityRevision: 'community-r1', organizationalRole: { status: 'confirmed', value: 'Member' } });
+    const issued = await f.store.issueSession(issueInput());
+    assert.equal(issued.status, 'issued');
+    assert.equal(f.calls.issue.length, 1);
+    f.setMembership({ status: 'active', communityRevision: 'community-unrecognized', organizationalRole: { status: 'confirmed', value: 'Unapproved Role' } });
+    assert.deepEqual(await f.store.issueSession(issueInput({ expectedCommunityRevision: 'community-unrecognized' })), { status: 'denied' });
+    assert.equal(f.calls.issue.length, 1);
+    assert.equal(await f.store.resolveCurrentSession(issued.token, NOW + 1), null);
+  } finally { db.close(); }
 });
