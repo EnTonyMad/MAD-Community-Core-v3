@@ -70,7 +70,7 @@ test('IF-09 reusable application scopes a trusted context and fails closed on re
 });
 
 test('IF-09 edits one assigned compact message and blocks unavailable, unknown, and revoked updates', async () => {
-  let target = { messageId: 'synthetic-assigned-message', channelId: 'voice-a' };
+  let target = { guildId: 'synthetic-guild', messageId: 'synthetic-assigned-message', channelId: 'voice-a' };
   let permitted = new Set(['voice-a']);
   let snapshot = { status: 'current', channels: [{ channel: 'voice-a', active: 1 }, { channel: 'voice-private', active: 9 }] };
   const edits = [];
@@ -108,7 +108,7 @@ test('IF-09 edits one assigned compact message and blocks unavailable, unknown, 
   assert.equal(await updateAssignedVoiceMessage(voice, message), 'blocked');
   assert.equal(edits.length, beforeRevocation + 2);
 
-  target = { messageId: 'synthetic-assigned-message', channelId: 'voice-a' };
+  target = { guildId: 'synthetic-guild', messageId: 'synthetic-assigned-message', channelId: 'voice-a' };
   permitted = new Set(['voice-a']);
   const reassigned = {
     ...message,
@@ -116,8 +116,8 @@ test('IF-09 edits one assigned compact message and blocks unavailable, unknown, 
   };
   let assignments = 0;
   reassigned.assignedTarget = async () => ++assignments === 1
-    ? { messageId: 'synthetic-assigned-message', channelId: 'voice-a' }
-    : { messageId: 'different-message', channelId: 'voice-a' };
+    ? { guildId: 'synthetic-guild', messageId: 'synthetic-assigned-message', channelId: 'voice-a' }
+    : { guildId: 'synthetic-guild', messageId: 'different-message', channelId: 'voice-a' };
   assert.equal(await updateAssignedVoiceMessage(voice, reassigned), 'blocked');
   assert.equal(edits.length, beforeRevocation + 2);
 
@@ -148,7 +148,7 @@ test('F12 reusable effect application binds delivery to trusted context and bloc
 });
 
 test('IF-09 clears stale displayed activity on source failure, preserves empty current, and leaves uncertain writes untouched', async () => {
-  const target = { messageId: 'shown-message', channelId: 'voice-a' };
+  const target = { guildId: 'synthetic-guild', messageId: 'shown-message', channelId: 'voice-a' };
   let permitted = new Set(['voice-a']);
   let state = { status: 'current', channels: [{ channel: 'voice-a', active: 7 }] };
   const displayed = { value: { status: 'current', channels: [{ channel: 'voice-a', active: 7 }] } };

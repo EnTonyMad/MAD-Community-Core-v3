@@ -22,7 +22,7 @@ export interface DiscordOnlineApplication<Context> {
 }
 
 export interface CompactVoiceMessagePort {
-  assignedTarget(): Promise<Readonly<{ messageId: string; channelId: string }> | null>;
+  assignedTarget(): Promise<Readonly<{ guildId: string; messageId: string; channelId: string }> | null>;
   allowedChannels(): Promise<ReadonlySet<string>>;
   editAssigned(target: string, snapshot: VoiceSnapshot): Promise<"updated" | "retryable" | "permanent" | "unknown">;
 }
@@ -102,7 +102,7 @@ export async function updateAssignedVoiceMessage(
       : { status: "unavailable" };
     const assignedAgain = await message.assignedTarget();
     const finalScope = await message.allowedChannels();
-    if (!assignedAgain || assignedAgain.messageId !== target.messageId || assignedAgain.channelId !== target.channelId || !finalScope.has(target.channelId) || (safeSnapshot.status === "current" && !safeSnapshot.channels.every(row => finalScope.has(row.channel)))) return "blocked";
+    if (!assignedAgain || assignedAgain.guildId !== target.guildId || assignedAgain.messageId !== target.messageId || assignedAgain.channelId !== target.channelId || !finalScope.has(target.channelId) || (safeSnapshot.status === "current" && !safeSnapshot.channels.every(row => finalScope.has(row.channel)))) return "blocked";
     return await message.editAssigned(target.messageId, safeSnapshot);
   } catch {
     return "unknown";
