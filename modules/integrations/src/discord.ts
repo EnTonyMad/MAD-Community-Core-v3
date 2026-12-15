@@ -124,12 +124,39 @@ export interface DiscordEffectPort {
 
 export type DiscordDeliveryResult = "confirmed" | "blocked" | "retryable" | "permanent" | "unknown";
 
+export interface DiscordEffectApplication<Context> {
+  deliver(context: Context, effect: DiscordEffect): Promise<DiscordDeliveryResult>;
+}
+
+/** Reusable authorized delivery application over the existing reconcile/deliver port. */
+export function createDiscordEffectApplication<Context>(
+  transport: DiscordEffectPort,
+  authorize: (context: Context, effect: DiscordEffect) => Promise<boolean>,
+  maxAttempts = 2,
+): DiscordEffectApplication<Context> {
+  return Object.freeze({
+    deliver(context: Context, effect: DiscordEffect): Promise<DiscordDeliveryResult> {
+      return deliverAuthorizedDiscordEffect(effect, transport, candidate => authorize(context, candidate), maxAttempts);
+    },
+  });
+}
+
 /** MAC-17/20 and CR-04. Check actual state before every attempt, including retry. */
 export async function deliverDiscordEffect(
   effect: DiscordEffect,
   transport: DiscordEffectPort,
   authorize: (effect: DiscordEffect) => Promise<boolean>,
   maxAttempts = 2,
+): Promise<DiscordDeliveryResult> {
+  const application = createDiscordEffectApplication(transport, async (_context, candidate) => authorize(candidate), maxAttempts);
+  return application.deliver(undefined, effect);
+}
+
+async function deliverAuthorizedDiscordEffect(
+  effect: DiscordEffect,
+  transport: DiscordEffectPort,
+  authorize: (effect: DiscordEffect) => Promise<boolean>,
+  maxAttempts: number,
 ): Promise<DiscordDeliveryResult> {
   const attempts = Number.isInteger(maxAttempts) ? Math.max(1, Math.min(maxAttempts, 3)) : 1;
   for (let attempt = 0; attempt < attempts; attempt++) {

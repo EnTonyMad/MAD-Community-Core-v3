@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runCollector } from '../modules/integrations/src/collector.ts';
-import { createDiscordOnlineApplication, deliverDiscordEffect, readDiscordOnline, updateAssignedVoiceMessage } from '../modules/integrations/src/discord.ts';
+import { createDiscordEffectApplication, createDiscordOnlineApplication, deliverDiscordEffect, readDiscordOnline, updateAssignedVoiceMessage } from '../modules/integrations/src/discord.ts';
 import { EventDispatcher, MemoryEventReceiptStore } from '../packages/kernel/src/events.ts';
 
 test('IF-09 filters current voice activity and never serves a disconnected snapshot', async () => {
@@ -124,6 +124,27 @@ test('IF-09 edits one assigned compact message and blocks unavailable, unknown, 
   permitted = new Set(['another-channel']);
   assert.equal(await updateAssignedVoiceMessage(voice, message), 'blocked');
   assert.equal(edits.length, beforeRevocation + 2);
+});
+
+test('F12 reusable effect application binds delivery to trusted context and blocks access removal', async () => {
+  const owner = Object.freeze({ principalId: 'synthetic-effect-owner', sessionId: 'synthetic-current-session' });
+  const member = Object.freeze({ principalId: 'synthetic-effect-member', sessionId: 'synthetic-current-session' });
+  const effect = Object.freeze({ id: 'synthetic-context-bound-effect', flow: 'IF-04', target: 'synthetic-scope', revision: 'r1' });
+  let currentOwner = owner;
+  let deliveries = 0;
+  const confirmedEffects = new Set();
+  const application = createDiscordEffectApplication({
+    reconcile: async candidate => confirmedEffects.has(candidate.id) ? 'confirmed' : 'absent',
+    deliver: async candidate => { deliveries++; confirmedEffects.add(candidate.id); },
+  }, async (context, candidate) => context === currentOwner && candidate.target === 'synthetic-scope');
+
+  assert.equal(await application.deliver(member, effect), 'blocked');
+  assert.equal(deliveries, 0);
+  assert.equal(await application.deliver(owner, effect), 'confirmed');
+  assert.equal(deliveries, 1);
+  currentOwner = null;
+  assert.equal(await application.deliver(owner, effect), 'blocked');
+  assert.equal(deliveries, 1);
 });
 
 test('IF-09 clears stale displayed activity on source failure, preserves empty current, and leaves uncertain writes untouched', async () => {
