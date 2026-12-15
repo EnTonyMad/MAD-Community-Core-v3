@@ -9,6 +9,7 @@ import {
   type D1SteamOpenIdBindingOptions,
   type SteamPrivateRouteBinding,
 } from './identity/steam-openid-binding.ts';
+import { createD1SteamCommunityReaders } from '../../../modules/community/src/persistence/d1-steam-readers.ts';
 
 /** A server-owned runtime created by the approved shared composition factory. */
 export type AuthorizedApiRuntime = ReturnType<typeof composeUnifiedApplication>;
@@ -85,8 +86,8 @@ export function createD1MatchReadFeature(
   };
 }
 
-/** Explicit server-owned dependencies to bind C's OpenID session store to B's D1 match reads. */
-export type D1SteamMatchCompositionOptions = Omit<D1SteamOpenIdBindingOptions, 'db'> & Readonly<{
+/** Explicit trusted Access/configuration dependencies; account links, membership, sessions and reads share one D1 binding. */
+export type D1SteamMatchCompositionOptions = Omit<D1SteamOpenIdBindingOptions, 'db' | 'accountLinks' | 'memberships'> & Readonly<{
   matchAccess: MatchReadAccessPort;
 }>;
 
@@ -98,21 +99,21 @@ export type D1SteamMatchComposition = Readonly<{
 
 /**
  * Creates the protected match read dependencies for an injected Worker factory.
- * The default Worker deliberately does not call this without real Identity,
- * Community and Access adapters.
+ * Community Identity/Membership reads and OpenID sessions share the same D1
+ * binding. The default Worker deliberately has no Access adapter and remains closed.
  */
 export function createD1SteamMatchComposition(
   database: D1Database,
   options: D1SteamMatchCompositionOptions,
 ): D1SteamMatchComposition {
-  if (!isD1Database(database) || !options?.accountLinks || !options?.memberships
-    || !options?.authorization || !options?.matchAccess) {
-    throw new TypeError('D1 protected reads require explicit Identity, Community and Access ports');
+  if (!isD1Database(database) || !options?.authorization || !options?.matchAccess) {
+    throw new TypeError('D1 protected reads require explicit trusted Access and match-read policy ports');
   }
+  const community = createD1SteamCommunityReaders(database);
   const binding = createD1SteamOpenIdBinding({
     db: database,
-    accountLinks: options.accountLinks,
-    memberships: options.memberships,
+    accountLinks: community.accountLinks,
+    memberships: community.memberships,
     authorization: options.authorization,
     publicOrigin: options.publicOrigin,
     startPath: options.startPath,
