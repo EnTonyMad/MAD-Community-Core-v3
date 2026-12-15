@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { HistoricalImportRepository } from '../modules/matches/src/persistence/historical-import-repository.ts';
-import { compareCanonicalMatchRecency, canonicalMatchRecencyKey } from '../modules/matches/src/application.ts';
+import { compareCanonicalMatchRecency, canonicalMatchRecencyKey, MatchReadApplication } from '../modules/matches/src/application.ts';
 import { D1HistoricalImportTransactionBoundary } from '../modules/matches/src/persistence/d1-historical-import-transaction.ts';
 import { D1MatchReadRepository } from '../modules/matches/src/persistence/d1-match-read-repository.ts';
 import { importInput } from './support/persistence/historical-import-fixtures.mjs';
@@ -26,34 +26,6 @@ const fixture = (matchId, matchDate, personId = 'person-d1-synthetic') => ({
   participants: [{ personId, identityStatus: 'confirmed', teamId: 'team-d1-synthetic', teamAssignment: 'confirmed', membershipAtMatch: 'confirmed' }],
   sourceAssociations: [],
 });
-
-function canonicalReadRecord(input, revision, digest = input.identity.payloadDigest) {
-  const source = {
-    sourceId: input.identity.sourceId,
-    sourceRecordId: input.identity.sourceRecordId,
-    sourceRecordVersion: input.identity.sourceRecordVersion,
-    payloadDigest: digest,
-  };
-  return {
-    matchId: input.association.canonicalMatchId,
-    revision,
-    statisticalScope: 'unknown',
-    playedAt: { status: 'unknown' },
-    matchDate: { status: 'confirmed', precision: 'day', day: '2023-04-12', evidenceRef: 'evidence:date-a' },
-    format: { status: 'unknown' },
-    map: { status: 'confirmed', value: 'de_mirage', evidenceRef: 'evidence:map-a' },
-    outcome: 'win',
-    completeness: 'incomplete',
-    statistics: 'unknown',
-    teams: { status: 'unknown' },
-    participants: [
-      { personId: 'person-mad-a', identityStatus: 'confirmed', teamId: null, teamAssignment: 'unknown', membershipAtMatch: 'unknown' },
-      { personId: 'person-mad-b', identityStatus: 'confirmed', teamId: null, teamAssignment: 'unknown', membershipAtMatch: 'unknown' },
-      { personId: null, identityStatus: 'unknown', teamId: null, teamAssignment: 'unknown', membershipAtMatch: 'unknown', matchNickname: { status: 'confirmed', value: 'SameNick', evidenceRef: 'evidence:nickname-only' } },
-    ],
-    sourceAssociations: [source],
-  };
-}
 
 async function openD1(path) {
   const miniflare = new Miniflare(convertV4MiniflareOptions({
@@ -259,44 +231,87 @@ test('D1 atomically stores terminal import receipts and source positions, replay
 
   const canonicalImport = importInput({
     identity: { ...denied.identity, sourceRecordId: 'canonical-blocked', payloadDigest: 'sha256:canonical-blocked' },
-    observed: { ...denied.observed, source: { sourceId: denied.identity.sourceId, sourceRecordId: 'canonical-blocked' } },
+    observed: { ...denied.observed, source: { sourceId: denied.identity.sourceId, sourceRecordId: 'canonical-blocked' }, outcome: { status: 'unknown' } },
     admission: { ...denied.admission, allowed: true },
     sourcePosition: { sourceId: 'source-synthetic-a', sequence: 5 },
   });
-  await assert.rejects(repository.ingest(canonicalImport), /lacks canonicalReadRecord/);
-  assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_import_receipts').first()).count, 2, 'blocked canonical import is not acknowledged by a receipt');
-  assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_source_positions').first()).count, 4, 'blocked canonical import leaves source position untouched');
-  assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_outbox').first()).count, 0);
+  await assert.rejects(new D1HistoricalImportTransactionBoundary(database).run(transaction => transaction.commitImport({
+    ...canonicalImport, receiptId: 'direct-unprojected-receipt', observationId: 'direct-unprojected-observation', processingKey: 'direct-unprojected-key',
+  })), /lacks canonicalReadRecord/, 'the persistence boundary still fails closed when Application supplies no projection');
+  assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_import_receipts').first()).count, 2);
+  assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_source_positions').first()).count, 4);
 
-  const firstCanonical = {
-    ...canonicalImport,
-    canonicalReadRecord: canonicalReadRecord(canonicalImport, canonicalImport.canonicalRevision),
-  };
-  const imported = await repository.ingest(firstCanonical);
+  const noConfirmedFacts = importInput({
+    identity: { ...canonicalImport.identity, sourceId: 'source-synthetic-empty', sourceRecordId: 'empty-record', payloadDigest: 'sha256:empty-fields' },
+    admission: { ...canonicalImport.admission, sourceId: 'source-synthetic-empty' },
+    observed: {
+      source: { sourceId: 'source-synthetic-empty', sourceRecordId: 'empty-record' },
+      map: { status: 'unknown' }, playedAt: { status: 'unknown' }, outcome: { status: 'unknown' },
+      participants: [{ personId: null, identity: 'unknown' }],
+    },
+    association: { status: 'accepted', canonicalMatchId: 'match-no-confirmed-facts', expectedRevision: null, evidenceRef: 'evidence:synthetic-reviewed-link' },
+    sourcePosition: { sourceId: 'source-synthetic-empty', sequence: 1 },
+  });
+  const emptyDisposition = await repository.ingest(noConfirmedFacts);
+  assert.equal(emptyDisposition.status, 'quarantined');
+  if (emptyDisposition.status === 'quarantined') assert.equal(emptyDisposition.reason, 'insufficient-match-evidence');
+  assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_canonical_records WHERE match_id = ?').bind('match-no-confirmed-facts').first()).count, 0);
+  assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_import_receipts WHERE source_record_id = ? AND disposition = ?').bind('empty-record', 'quarantined').first()).count, 1, 'quarantine receipt is committed with its source position');
+  assert.equal((await database.prepare('SELECT disposition FROM match_source_positions WHERE source_id = ? AND sequence = 1').bind('source-synthetic-empty').first()).disposition, 'quarantined', 'position advances only with durable quarantine disposition');
+
+  const imported = await repository.ingest(canonicalImport);
   assert.equal(imported.status, 'incomplete', 'unknown scope and partial facts are preserved without blocking canonical storage');
   assert.equal((await database.prepare('SELECT revision FROM match_canonical_records WHERE match_id = ?').bind('match-stable-opaque-1').first()).revision, 'match-revision-1');
   assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_canonical_revisions WHERE match_id = ?').bind('match-stable-opaque-1').first()).count, 1);
   assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_participations WHERE match_id = ?').bind('match-stable-opaque-1').first()).count, 2, 'unknown identity and nickname do not create profile participation links');
   assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_source_associations WHERE match_id = ?').bind('match-stable-opaque-1').first()).count, 1);
   assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_outbox WHERE task_key = ?').bind('statistics-rebuild:match-stable-opaque-1:match-revision-1').first()).count, 1);
-  const d1Read = new D1MatchReadRepository(database);
+  await miniflare.dispose();
+  opened = await openD1(path);
+  miniflare = opened.miniflare;
+  database = opened.database;
+  repository = createRepository();
+  let d1Read = new D1MatchReadRepository(database);
   const canonicalSnapshot = await d1Read.readCanonicalSnapshot();
   const canonicalStored = canonicalSnapshot.items.find(item => item.matchId === 'match-stable-opaque-1');
   assert.equal(canonicalStored.playedAt.status, 'unknown');
   assert.equal(canonicalStored.statisticalScope, 'unknown');
+  assert.equal(canonicalStored.format.status, 'unknown');
+  assert.equal(canonicalStored.teams.status, 'unknown');
+  assert.equal(canonicalStored.outcome, 'unknown', 'unknown result remains unknown');
+  assert.equal(canonicalStored.completeness, 'incomplete');
+  assert.equal(canonicalStored.statistics, 'unknown', 'unclassified matches do not enter statistical totals');
   assert.equal(canonicalStored.participants[2].personId, null);
   assert.equal(canonicalStored.participants[2].statistics, undefined, 'unknown statistics remain absent rather than zero-filled');
   assert.deepEqual((await d1Read.recordsForPerson('person-mad-a')).map(item => item.matchId), ['match-stable-opaque-1']);
   assert.deepEqual(await d1Read.recordsForPerson('SameNick'), [], 'nickname equality does not imply identity');
 
-  const replayedCanonical = await repository.ingest({ ...firstCanonical, sourcePosition: { sourceId: 'source-synthetic-a', sequence: 6 } });
+  const readFields = ['result', 'completeness', 'map', 'matchDate', 'matchFormat', 'teamDisplayNames', 'composition', 'playerStatistics', 'historicalPlayerNickname'];
+  const readApplication = new MatchReadApplication({
+    async authorizeList() { return { allowed: true, accessRevision: 'd1-synthetic-access-r1', fields: readFields }; },
+    async authorizeCard() { return { allowed: true, accessRevision: 'd1-synthetic-access-r1', fields: readFields }; },
+  }, d1Read);
+  const publicPage = await readApplication.list({ principalId: 'synthetic-principal', sessionId: 'synthetic-session' }, { limit: 10 });
+  assert.equal(publicPage.status, 'ok');
+  if (publicPage.status === 'ok') {
+    assert.equal(publicPage.items.length, 1);
+    assert.deepEqual(publicPage.items[0].fields.map, { status: 'confirmed', name: 'de_mirage' });
+    assert.deepEqual(publicPage.items[0].fields.matchDate, { status: 'confirmed', precision: 'day', day: '2023-04-12' });
+    assert.equal(publicPage.items[0].fields.result, 'unknown');
+    assert.equal(publicPage.items[0].fields.completeness, 'incomplete');
+    assert.deepEqual(publicPage.items[0].fields.composition, { status: 'unknown' });
+    assert.deepEqual(publicPage.items[0].fields.teams, { status: 'unknown' });
+    assert.equal(Object.hasOwn(publicPage.items[0].fields, 'matchFormat'), false);
+  }
+
+  const replayedCanonical = await repository.ingest({ ...canonicalImport, sourcePosition: { sourceId: 'source-synthetic-a', sequence: 6 } });
   assert.equal(replayedCanonical.status, 'replay');
   assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_canonical_revisions WHERE match_id = ?').bind('match-stable-opaque-1').first()).count, 1, 'replay adds no canonical revision');
   assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_outbox WHERE match_id = ?').bind('match-stable-opaque-1').first()).count, 1, 'replay does not double enqueue rebuild');
 
   const sourceConflict = importInput({
-    ...firstCanonical,
-    identity: { ...firstCanonical.identity, payloadDigest: 'sha256:conflicting-same-version' },
+    ...canonicalImport,
+    identity: { ...canonicalImport.identity, payloadDigest: 'sha256:conflicting-same-version' },
     archiveDigest: 'sha256:conflicting-same-version',
     sourcePosition: { sourceId: 'source-synthetic-a', sequence: 7 },
   });
@@ -306,14 +321,20 @@ test('D1 atomically stores terminal import receipts and source positions, replay
   assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_outbox WHERE match_id = ?').bind('match-stable-opaque-1').first()).count, 1);
 
   const correction = importInput({
-    identity: { ...firstCanonical.identity, sourceRecordVersion: 'upstream-revision-8', payloadDigest: 'sha256:bytes-b' },
-    observed: { ...firstCanonical.observed },
-    admission: firstCanonical.admission,
-    association: { ...firstCanonical.association, expectedRevision: 'match-revision-1' },
+    identity: { ...canonicalImport.identity, sourceRecordVersion: 'upstream-revision-8', payloadDigest: 'sha256:bytes-b' },
+    observed: { ...canonicalImport.observed },
+    admission: canonicalImport.admission,
+    association: { ...canonicalImport.association, expectedRevision: 'match-revision-1' },
     canonicalRevision: 'match-revision-2', archiveDigest: 'sha256:bytes-b',
     sourcePosition: { sourceId: 'source-synthetic-a', sequence: 8 },
   });
-  const correctionRecord = canonicalReadRecord(correction, correction.canonicalRevision, 'sha256:bytes-b');
+  const previousRecord = await d1Read.getById('match-stable-opaque-1');
+  const correctionRecord = {
+    ...previousRecord,
+    revision: correction.canonicalRevision,
+    sourceAssociations: previousRecord.sourceAssociations.map(source => ({ ...source,
+      sourceRecordVersion: correction.identity.sourceRecordVersion, payloadDigest: correction.identity.payloadDigest })),
+  };
   const viewBeforeRollback = await d1Read.readCanonicalViewRevision();
   await database.prepare(`CREATE TRIGGER reject_synthetic_correction BEFORE INSERT ON match_outbox
     WHEN NEW.revision = 'match-revision-2' BEGIN SELECT RAISE(ABORT, 'synthetic D1 canonical batch rollback'); END`).run();
@@ -342,7 +363,13 @@ test('D1 atomically stores terminal import receipts and source positions, replay
     canonicalRevision: 'match-revision-3', archiveDigest: 'sha256:bytes-c',
     sourcePosition: { sourceId: 'source-synthetic-a', sequence: 9 },
   });
-  const staleResult = await repository.ingest({ ...staleCorrection, canonicalReadRecord: canonicalReadRecord(staleCorrection, staleCorrection.canonicalRevision, 'sha256:bytes-c') });
+  const correctedRecord = await d1Read.getById('match-stable-opaque-1');
+  const staleResult = await repository.ingest({ ...staleCorrection, canonicalReadRecord: {
+    ...correctedRecord,
+    revision: staleCorrection.canonicalRevision,
+    sourceAssociations: correctedRecord.sourceAssociations.map(source => ({ ...source,
+      sourceRecordVersion: staleCorrection.identity.sourceRecordVersion, payloadDigest: staleCorrection.identity.payloadDigest })),
+  } });
   assert.equal(staleResult.status, 'quarantined');
   if (staleResult.status === 'quarantined') assert.equal(staleResult.reason, 'revision-conflict');
   assert.equal((await database.prepare('SELECT revision FROM match_canonical_records WHERE match_id = ?').bind('match-stable-opaque-1').first()).revision, 'match-revision-2', 'stale correction leaves current canonical head unchanged');
