@@ -6,6 +6,7 @@ import type {
   OpaqueProfileReference,
   RepositoryMatchListPage,
 } from '../../../modules/matches/src/application.ts';
+import { compareCanonicalMatchRecency } from '../../../modules/matches/src/application.ts';
 
 const viewRevision = 'mad-30-preview-synthetic-v1';
 const matchIds = ['preview-match-001', 'preview-match-002'] as const;
@@ -19,7 +20,7 @@ function makeMatch(index: number): CanonicalMatchReadRecord {
   const participants = Array.from({ length: 10 }, (_, personIndex) => {
     const isMadMember = personIndex < 2;
     return {
-      personId: `preview-person-${index}-${personIndex}`,
+      personId: personIndex === 0 ? 'preview-person-shared' : `preview-person-${index}-${personIndex}`,
       identityStatus: 'confirmed' as const,
       teamId: isMadMember || personIndex < 5 ? madTeamId : otherTeamId,
       teamAssignment: 'confirmed' as const,
@@ -53,7 +54,8 @@ function makeMatch(index: number): CanonicalMatchReadRecord {
   };
 }
 
-const records = [makeMatch(1), makeMatch(2)];
+// Keep repository pagination, profile records, and snapshot reads on one canonical match order.
+const records = [makeMatch(1), makeMatch(2)].sort(compareCanonicalMatchRecency);
 const recordsById = new Map<string, CanonicalMatchReadRecord>(records.map(record => [record.matchId, record]));
 
 /** Runtime-compatible, immutable synthetic adapter for the public Preview only. No durable storage. */
