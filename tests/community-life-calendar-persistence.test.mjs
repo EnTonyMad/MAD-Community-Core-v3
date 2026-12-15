@@ -21,7 +21,7 @@ const event = { title: 'Synthetic restart practice', description: 'Synthetic tra
 const homePath = '/api/community-life/home';
 const commandPath = '/api/community-life/calendar/events';
 
-test('Calendar creation survives local HTTP server and store restart with one audit fact and current authorization', async t => {
+test('Calendar creation and canonical ordering survive local HTTP server and store restart with current authorization', async t => {
   const root = await mkdtemp(join(tmpdir(), 'mad-calendar-'));
   const path = join(root, 'synthetic-calendar.sqlite');
   let server;
@@ -110,6 +110,24 @@ test('Calendar creation survives local HTTP server and store restart with one au
   });
   assert.equal(clientResult.status, 'created');
   const saved = clientResult.event;
+  // Deliberately create the later instant first. The second timestamp carries
+  // a different explicit offset but represents an earlier instant that day.
+  const later = await createCalendarEvent({ ...event, title: 'Synthetic later offset event', time: '2026-12-20T23:00:00+05:00' }, {
+    idempotencyKey: 'synthetic-later-offset',
+    fetcher: (url, init) => fetch(new URL(url, server.url), {
+      ...init,
+      headers: { ...Object.fromEntries(new Headers(init?.headers)), 'x-test-session': actor.sessionId },
+    }),
+  });
+  const earlier = await createCalendarEvent({ ...event, title: 'Synthetic earlier offset event', time: '2026-12-20T19:00:00+02:00' }, {
+    idempotencyKey: 'synthetic-earlier-offset',
+    fetcher: (url, init) => fetch(new URL(url, server.url), {
+      ...init,
+      headers: { ...Object.fromEntries(new Headers(init?.headers)), 'x-test-session': actor.sessionId },
+    }),
+  });
+  assert.equal(later.status, 'created');
+  assert.equal(earlier.status, 'created');
   const projected = (await calendar()).items.find(item => item.key === saved.id);
   assert.deepEqual(projected, {
     key: saved.id, date: '2026-12-20',
@@ -118,15 +136,20 @@ test('Calendar creation survives local HTTP server and store restart with one au
     time: { status: 'confirmed', value: event.time },
   });
   const audit = store.readAuditForTest();
-  assert.equal(audit.length, 1);
+  assert.equal(audit.length, 3);
   assert.equal(audit[0].eventId, saved.id);
   assert.equal(audit[0].actorId, actor.principalId);
   assert.equal(audit[0].accessRevision, accessRevision);
+  const ordered = (await calendar()).items;
+  assert.deepEqual(ordered.filter(item => item.date === '2026-12-20').map(item => item.key), [saved.id, earlier.event.id, later.event.id]);
+  assert.deepEqual(ordered.find(item => item.key === 'synthetic-calendar-2026-a').time, { status: 'unknown' });
 
   await server.close();
   server = undefined;
   await start();
-  assert.deepEqual((await calendar()).items.find(item => item.key === saved.id), projected);
+  const afterRestart = (await calendar()).items;
+  assert.deepEqual(afterRestart.find(item => item.key === saved.id), projected);
+  assert.deepEqual(afterRestart.filter(item => item.date === '2026-12-20').map(item => item.key), [saved.id, earlier.event.id, later.event.id]);
   const replay = await post(event);
   assert.equal(replay.status, 200);
   const replayBody = await replay.json();
