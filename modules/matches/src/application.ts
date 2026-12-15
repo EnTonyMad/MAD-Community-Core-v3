@@ -243,19 +243,25 @@ function dateWindow(value: MatchDateFact | undefined): DateWindow | null {
   return bounds ? { from: Date.parse(bounds.from), to: Date.parse(bounds.to), point: false } : null;
 }
 
+function matchDateForOrdering(record: CanonicalMatchReadRecord): MatchDateFact | undefined {
+  if (record.matchDate !== undefined) return record.matchDate;
+  return record.playedAt.status === 'confirmed'
+    ? { status: 'confirmed', precision: 'date-time', instant: record.playedAt.value.instant, evidenceRef: record.playedAt.evidenceRef }
+    : undefined;
+}
+
+/** Indexable lower boundary of a confirmed date interval; null represents unknown/conflicted/invalid. */
+export function canonicalMatchRecencyKey(record: CanonicalMatchReadRecord): number | null {
+  return dateWindow(matchDateForOrdering(record))?.from ?? null;
+}
+
 /** Orders by the lower boundary of the confirmed date interval; the projection keeps its original precision. */
 export function compareCanonicalMatchRecency(a: CanonicalMatchReadRecord, b: CanonicalMatchReadRecord): number {
-  const fact = (record: CanonicalMatchReadRecord): MatchDateFact | undefined => {
-    if (record.matchDate !== undefined) return record.matchDate;
-    return record.playedAt.status === 'confirmed'
-      ? { status: 'confirmed', precision: 'date-time', instant: record.playedAt.value.instant, evidenceRef: record.playedAt.evidenceRef }
-      : undefined;
-  };
-  const left = dateWindow(fact(a));
-  const right = dateWindow(fact(b));
-  if (left && !right) return -1;
-  if (!left && right) return 1;
-  if (left && right && left.from !== right.from) return right.from - left.from;
+  const left = canonicalMatchRecencyKey(a);
+  const right = canonicalMatchRecencyKey(b);
+  if (left !== null && right === null) return -1;
+  if (left === null && right !== null) return 1;
+  if (left !== null && right !== null && left !== right) return right - left;
   return a.matchId.localeCompare(b.matchId);
 }
 
