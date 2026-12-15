@@ -106,8 +106,10 @@ function useCommunityLifeFeed() {
     let disposed = false;
     let sequence = 0;
     let timer: number | undefined;
+    let wasHidden = document.visibilityState !== "visible";
     let controller: AbortController | null = null;
     const load = async () => {
+      if (disposed || document.visibilityState !== "visible") return;
       controller?.abort();
       const request = new AbortController();
       controller = request;
@@ -162,15 +164,33 @@ function useCommunityLifeFeed() {
           setFeed(failed);
         }
       } finally {
-        if (!disposed && current === sequence) timer = window.setTimeout(() => { void load(); }, 5000);
+        if (!disposed && current === sequence && document.visibilityState === "visible") timer = window.setTimeout(() => { void load(); }, 5000);
       }
     };
-    void load();
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        wasHidden = true;
+        if (timer !== undefined) window.clearTimeout(timer);
+        timer = undefined;
+        sequence++;
+        controller?.abort();
+        return;
+      }
+      if (wasHidden) { wasHidden = false; void load(); }
+    };
+    const onFocus = () => {
+      if (document.visibilityState === "visible" && wasHidden) { wasHidden = false; void load(); }
+    };
+    if (!wasHidden) void load();
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("focus", onFocus);
     return () => {
       disposed = true;
       sequence++;
       if (timer !== undefined) window.clearTimeout(timer);
       controller?.abort();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("focus", onFocus);
     };
   }, [attempt]);
   return { feed, retry: () => setAttempt(value => value + 1) };

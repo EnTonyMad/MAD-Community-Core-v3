@@ -81,8 +81,9 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { local
     let timer: number | undefined;
     let controller: AbortController | null = null;
     let accessDenied = false;
+    let wasHidden = document.visibilityState !== 'visible';
     const refresh = async () => {
-      if (disposed) return;
+      if (disposed || document.visibilityState !== 'visible') return;
       if (period === 'custom' && (!from || !to || from >= to)) {
         accessDenied = true;
         setState({ status: 'invalid' });
@@ -112,20 +113,30 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { local
       } catch {
         if (!disposed && !request.signal.aborted && current === sequence) setState({ status: 'error' });
       } finally {
-        if (!disposed && current === sequence && !accessDenied) timer = window.setTimeout(() => { void refresh(); }, 5000);
+        if (!disposed && current === sequence && !accessDenied && document.visibilityState === 'visible') timer = window.setTimeout(() => { void refresh(); }, 5000);
       }
     };
-    const onVisible = () => { if (document.visibilityState === 'visible') void refresh(); };
-    window.addEventListener('focus', onVisible);
-    document.addEventListener('visibilitychange', onVisible);
-    void refresh();
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        wasHidden = true;
+        if (timer !== undefined) window.clearTimeout(timer);
+        timer = undefined;
+        sequence++;
+        controller?.abort();
+        setState({ status: 'loading' });
+      } else if (wasHidden) { wasHidden = false; void refresh(); }
+    };
+    const onFocus = () => { if (document.visibilityState === 'visible' && wasHidden) { wasHidden = false; void refresh(); } };
+    if (!wasHidden) void refresh();
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       disposed = true;
       sequence++;
       if (timer !== undefined) window.clearTimeout(timer);
       controller?.abort();
-      window.removeEventListener('focus', onVisible);
-      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [attempt, period, from, to, key]);
 

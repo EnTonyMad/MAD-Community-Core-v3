@@ -13,6 +13,7 @@ import {
 } from "./community-life-model.mjs";
 import type { AssemblyThread, CalendarEvent, CalendarPeriod, ChronicleEntry, Locale } from "./community-life-model.mjs";
 import { createCalendarEvent } from "./community-life-calendar-client";
+import { rosterUnavailable } from "../roster-projection";
 import "./community-life.css";
 
 const copy = {
@@ -111,6 +112,8 @@ function UpcomingEvents({ locale, events, loadState }: CalendarProps) {
 }
 
 export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarEvents, loadState = "ready", onCreate }: Partial<CalendarProps>) {
+  // Guest Preview is explicitly read-only; keep the form available only in an authorized composition.
+  const createAllowed = !!onCreate && !rosterUnavailable();
   const t = copy[locale];
   const [createdEvents, setCreatedEvents] = useState<CalendarEvent[]>([]);
   const [submitState, setSubmitState] = useState<"idle" | "sending" | "saved" | "denied" | "conflict" | "error">("idle");
@@ -120,7 +123,7 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
   const events = [...sourceEvents, ...createdEvents];
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!onCreate || submitState === "sending") return;
+    if (!createAllowed || !onCreate || submitState === "sending") return;
     setSubmitState("sending");
     try { await onCreate({ title: title.trim(), description: description.trim(), time: new Date(time).toISOString() }); setSubmitState("saved"); setTitle(""); setDescription(""); setTime(""); }
     catch (error) { setSubmitState(error instanceof Error && error.message === "conflict" ? "conflict" : error instanceof Error && error.message === "denied" ? "denied" : "error"); }
@@ -204,7 +207,7 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
             </article>)}
         </div>
       </section>
-      {onCreate && <section className="matches-panel community-life__event-details" aria-labelledby="calendar-create-heading">
+      {createAllowed && <section className="matches-panel community-life__event-details" aria-labelledby="calendar-create-heading">
         <div className="panel-head"><h2 id="calendar-create-heading">{locale === "en" ? "Add event" : locale === "uk" ? "Додати подію" : "Добавить событие"}</h2></div>
         <form className="community-life__body community-life__create-form" onSubmit={submit}>
           <label>{locale === "en" ? "Title" : locale === "uk" ? "Назва" : "Название"}<input required maxLength={160} value={title} onChange={event => setTitle(event.target.value)} /></label>
