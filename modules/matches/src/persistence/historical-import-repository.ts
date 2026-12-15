@@ -59,7 +59,7 @@ export type ImportCommitInput = {
   identity: SourceReceiptIdentity;
   versions: ProcessingVersions;
   observed: HistoricalMatchObservation;
-  /** Full approved read record from canonicalization; D1 canonical commit fails closed when absent. */
+  /** Full approved read record from canonicalization; otherwise only the confirmed import facts are projected. */
   canonicalReadRecord?: CanonicalMatchReadRecord;
   /** An explicit accepted association supplied by the existing match resolution decision. */
   association: { status: 'accepted'; canonicalMatchId: string; expectedRevision: string | null; evidenceRef: string } | { status: 'quarantine'; reason: 'insufficient-match-evidence' | 'source-association-conflict' };
@@ -100,6 +100,83 @@ function validObservation(input: ImportCommitInput): boolean {
   if (input.archiveReference !== null && input.archiveDigest === null) return false;
   if (input.admission.retentionClass === 'permitted-match-archive' && !input.archiveReference) return false;
   return true;
+}
+
+/**
+ * Conservative revision projection from the already validated import facts. Fields not
+ * carried by HistoricalMatchObservation stay unknown; this projection cannot establish MAD/CS2
+ * statistical eligibility or completeness. A richer canonicalizer may supply the full record.
+ */
+function projectConservativeCanonicalReadRecord(input: ImportCommitInput & { association: { status: 'accepted'; canonicalMatchId: string; expectedRevision: string | null; evidenceRef: string } }): CanonicalMatchReadRecord | null {
+  const observed = input.observed;
+  const hasConfirmedMatchFact = (observed.map.status === 'confirmed' && !!observed.map.value.trim() && !!observed.map.evidenceRef.trim())
+    || (observed.playedAt.status === 'confirmed' && !!observed.playedAt.value.value.trim() && !!observed.playedAt.evidenceRef.trim())
+    || (observed.outcome.status === 'confirmed' && !!observed.outcome.evidenceRef.trim());
+  if (!hasConfirmedMatchFact) return null;
+
+  let matchDate: NonNullable<CanonicalMatchReadRecord['matchDate']>;
+  if (observed.playedAt.status === 'unknown') matchDate = { status: 'unknown' };
+  else if (observed.playedAt.status === 'conflicted') matchDate = { status: 'conflicted' };
+  else if (!observed.playedAt.value.value.trim() || !observed.playedAt.evidenceRef.trim()) matchDate = { status: 'unknown' };
+  else {
+    const fact = observed.playedAt;
+    switch (fact.value.precision) {
+      case 'instant': matchDate = { status: 'confirmed', precision: 'date-time', instant: fact.value.value, evidenceRef: fact.evidenceRef }; break;
+      case 'day': matchDate = { status: 'confirmed', precision: 'day', day: fact.value.value, evidenceRef: fact.evidenceRef }; break;
+      case 'month': matchDate = { status: 'confirmed', precision: 'month', month: fact.value.value, evidenceRef: fact.evidenceRef }; break;
+      case 'year': matchDate = { status: 'confirmed', precision: 'year', year: Number(fact.value.value), evidenceRef: fact.evidenceRef }; break;
+    }
+  }
+  const playedAt = (() => {
+    const fact = observed.playedAt;
+    return fact.status === 'confirmed' && fact.value.precision === 'instant'
+      ? { status: 'confirmed' as const, value: { instant: fact.value.value, precision: 'date-time' }, evidenceRef: fact.evidenceRef }
+      : { status: 'unknown' as const };
+  })();
+  const map: CanonicalMatchReadRecord['map'] = observed.map.status === 'confirmed' && observed.map.value.trim() && observed.map.evidenceRef.trim()
+    ? { status: 'confirmed', value: observed.map.value, evidenceRef: observed.map.evidenceRef }
+    : observed.map.status === 'conflicted' ? { status: 'conflicted' } : { status: 'unknown' };
+  const outcome: CanonicalMatchReadRecord['outcome'] = observed.outcome.status === 'confirmed' && observed.outcome.evidenceRef.trim()
+    ? observed.outcome.value : observed.outcome.status === 'conflicted' ? 'conflicted' : 'unknown';
+
+  return {
+    matchId: input.association.canonicalMatchId,
+    revision: input.canonicalRevision,
+    _conservativeObservationFallback: true,
+    statisticalScope: 'unknown',
+    playedAt,
+    matchDate,
+    format: { status: 'unknown' },
+    map,
+    outcome,
+    completeness: 'incomplete',
+    statistics: 'unknown',
+    teams: { status: 'unknown' },
+    concession: { status: 'unknown' },
+    participants: observed.participants.map(participant => {
+      const hasTeamEvidence = !!participant.teamId && !!participant.teamEvidenceRef?.trim();
+      const membershipAtMatch = participant.membershipAtMatch === 'conflicted'
+        ? 'conflicted' as const
+        : participant.membershipEvidenceRef?.trim() && participant.membershipAtMatch
+          ? participant.membershipAtMatch : 'unknown' as const;
+      return {
+        personId: participant.identity === 'confirmed' ? participant.personId : null,
+        identityStatus: participant.identity,
+        teamId: hasTeamEvidence ? participant.teamId! : null,
+        teamAssignment: hasTeamEvidence ? 'confirmed' as const : 'unknown' as const,
+        membershipAtMatch,
+        // HistoricalMatchObservation has no nickname evidence reference, so a nickname is not asserted here.
+        matchNickname: { status: 'unknown' as const },
+        ...(participant.statistics ? { statistics: participant.statistics } : {}),
+      };
+    }),
+    sourceAssociations: [{
+      sourceId: input.identity.sourceId,
+      sourceRecordId: input.identity.sourceRecordId,
+      sourceRecordVersion: input.identity.sourceRecordVersion,
+      payloadDigest: input.identity.payloadDigest,
+    }],
+  };
 }
 
 /** Persists a disposition by source identity and processing version. Digest remains a separate integrity value. */
@@ -151,10 +228,17 @@ export class HistoricalImportRepository implements HistoricalImportRepositoryPor
       if (input.observed.participants.some(item => item.identity === 'conflicted')) {
         return transaction.recordDisposition({ identity: input.identity, receiptId, processingKey: processKey, result: { status: 'quarantined', receiptId, processingKey: processKey, reason: 'identity-conflict' }, sourcePosition: input.sourcePosition });
       }
-      if (input.association.status === 'quarantine') {
-        return transaction.recordDisposition({ identity: input.identity, receiptId, processingKey: processKey, result: { status: 'quarantined', receiptId, processingKey: processKey, reason: input.association.reason }, sourcePosition: input.sourcePosition });
+      const association = input.association;
+      if (association.status !== 'accepted') {
+        return transaction.recordDisposition({ identity: input.identity, receiptId, processingKey: processKey, result: { status: 'quarantined', receiptId, processingKey: processKey, reason: association.reason }, sourcePosition: input.sourcePosition });
       }
-      return transaction.commitImport({ ...input, receiptId, observationId: this.allocateId(), processingKey: processKey });
+      const acceptedInput = { ...input, association };
+      const canonicalReadRecord = input.canonicalReadRecord ?? projectConservativeCanonicalReadRecord(acceptedInput);
+      if (!canonicalReadRecord) {
+        return transaction.recordDisposition({ identity: input.identity, receiptId, processingKey: processKey,
+          result: { status: 'quarantined', receiptId, processingKey: processKey, reason: 'insufficient-match-evidence' }, sourcePosition: input.sourcePosition });
+      }
+      return transaction.commitImport({ ...acceptedInput, canonicalReadRecord, receiptId, observationId: this.allocateId(), processingKey: processKey });
     });
   }
 }
