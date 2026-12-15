@@ -16,9 +16,9 @@ const text = {
   en: { title: 'MAD Wrapped · available archive', loading: 'Loading summary…', restricted: 'Summary is unavailable for the current access.', error: 'Could not verify the available summary.', invalid: 'Choose both dates: start inclusive, end exclusive.', retry: 'Retry', refresh: 'Refresh', period: 'Archive period', all: 'All available history', month: 'Current month · Europe/Kyiv', year: 'Current year · Europe/Kyiv', custom: 'Custom range', from: 'From date (inclusive)', to: 'Through date (exclusive)', matches: 'Eligible MAD matches', known: 'Known outcome', unknownOutcomes: 'Unknown outcome', dateUncertain: 'Date uncertain in period', wins: 'Wins', draws: 'Draws', losses: 'Losses', winPercent: 'WIN%', kd: 'K/D', adr: 'ADR', hs: 'HS%', rating: 'Rating', coverage: 'Counts use only currently available canonical records; complete archive coverage is unknown. These are not official MAD totals.', unknownNote: 'An unknown outcome is not a loss or zero.', dateNote: 'These records are visible, but their date is unknown or too imprecise to place the whole match in the selected range.', metricsNote: 'K/D, ADR, HS%, and Rating are not aggregated: no cross-player sample or grant for that aggregate is approved; Rating also lacks a rule for combining methods.' },
 } satisfies Record<Locale, Record<string, string>>;
 const featureText = {
-  ru: { title: 'Достижения и рекорды · доступные данные', maximum: 'Максимум подтверждённых K за матч', holders: 'Рекордсмены', chemistry: 'MAD Chemistry', together: 'Совместные матчи', coverage: 'Охват доступной истории неизвестен.', noRecord: 'Подтверждённая запись по доступным данным не найдена; полный охват неизвестен.', recordScope: 'Это максимум среди текущих разрешённых канонических матчей; полный охват истории неизвестен. Значение не является официальным рекордом MAD.' },
-  uk: { title: 'Досягнення та рекорди · доступні дані', maximum: 'Максимум підтверджених K за матч', holders: 'Рекордсмени', chemistry: 'MAD Chemistry', together: 'Спільні матчі', coverage: 'Охоплення доступної історії невідоме.', noRecord: 'Підтверджений запис за доступними даними не знайдено; повне охоплення невідоме.', recordScope: 'Це максимум серед поточних дозволених канонічних матчів; повне охоплення історії невідоме. Значення не є офіційним рекордом MAD.' },
-  en: { title: 'Achievements and records · available data', maximum: 'Maximum confirmed K in one match', holders: 'Record holders', chemistry: 'MAD Chemistry', together: 'Matches together', coverage: 'Coverage of available history is unknown.', noRecord: 'No confirmed record was found in the available data; full coverage is unknown.', recordScope: 'This is the maximum among currently authorized canonical matches; full history coverage is unknown. It is not an official MAD record.' },
+  ru: { title: 'Достижения и рекорды · доступные данные', maximum: 'Максимум подтверждённых K за матч', holders: 'Рекордсмены', chemistry: 'MAD Chemistry', chemistryUnavailable: 'Сервер не вернул данные MAD Chemistry для выбранного периода; причина по этому ответу неизвестна.', chemistryEmpty: 'В доступных данных за выбранный период нет пары, достигшей порога в 5 совместных матчей.', together: 'Совместные матчи', coverage: 'Охват доступной истории неизвестен.', noRecord: 'Подтверждённая запись по доступным данным не найдена; полный охват неизвестен.', recordScope: 'Это максимум среди текущих разрешённых канонических матчей; полный охват истории неизвестен. Значение не является официальным рекордом MAD.' },
+  uk: { title: 'Досягнення та рекорди · доступні дані', maximum: 'Максимум підтверджених K за матч', holders: 'Рекордсмени', chemistry: 'MAD Chemistry', chemistryUnavailable: 'Сервер не повернув дані MAD Chemistry для вибраного періоду; з цієї відповіді причина невідома.', chemistryEmpty: 'У доступних даних за вибраний період немає пари, що досягла порога у 5 спільних матчів.', together: 'Спільні матчі', coverage: 'Охоплення доступної історії невідоме.', noRecord: 'Підтверджений запис за доступними даними не знайдено; повне охоплення невідоме.', recordScope: 'Це максимум серед поточних дозволених канонічних матчів; повне охоплення історії невідоме. Значення не є офіційним рекордом MAD.' },
+  en: { title: 'Achievements and records · available data', maximum: 'Maximum confirmed K in one match', holders: 'Record holders', chemistry: 'MAD Chemistry', chemistryUnavailable: 'The server did not return MAD Chemistry data for this period; this response does not establish why.', chemistryEmpty: 'No pair in the available data for this period met the threshold of 5 shared matches.', together: 'Matches together', coverage: 'Coverage of available history is unknown.', noRecord: 'No confirmed record was found in the available data; full coverage is unknown.', recordScope: 'This is the maximum among currently authorized canonical matches; full history coverage is unknown. It is not an official MAD record.' },
 } satisfies Record<Locale, Record<string, string>>;
 
 function isSummary(value: unknown, period: Period, from: string, to: string): value is MatchArchiveSummaryDto {
@@ -119,10 +119,19 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { local
         if (!response.ok) {
           const denied = response.status === 401 || response.status === 403;
           if (denied) { stopPolling = true; lastConfirmedKey.current = null; setState({ status: 'restricted' }); }
-          else if (response.status === 503 && await response.clone().json().then((body: unknown) => !!body && typeof body === 'object' && (body as Record<string, unknown>).error === 'service_unavailable').catch(() => false)) {
-            stopPolling = true;
-            lastConfirmedKey.current = null;
-            setState({ status: 'worker-unavailable' });
+          else if (response.status === 503) {
+            const workerUnavailable = await response.clone().json()
+              .then((body: unknown) => !!body && typeof body === 'object' && (body as Record<string, unknown>).error === 'service_unavailable')
+              .catch(() => false);
+            if (disposed || request.signal.aborted || current !== sequence) return;
+            if (workerUnavailable) {
+              stopPolling = true;
+              lastConfirmedKey.current = null;
+              setState({ status: 'worker-unavailable' });
+            } else if (lastConfirmedKey.current !== key) {
+              lastConfirmedKey.current = null;
+              setState({ status: 'error' });
+            }
           }
           else if (!(response.status === 408 || response.status === 429 || response.status >= 500) || lastConfirmedKey.current !== key) {
             lastConfirmedKey.current = null;
@@ -217,9 +226,9 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { local
             <p className="archive-summary__note">{featureText[locale].coverage}</p>
           </> : <p className="analytics-state" role="status">{mode === 'records' ? featureText[locale].noRecord : `— ${featureText[locale].coverage}`}</p>}
         </section>
-        {mode === 'summary' && state.value.chemistry && <section className="archive-summary__details" aria-label={featureText[locale].chemistry}>
+        {mode === 'summary' && <section className="archive-summary__details" aria-label={featureText[locale].chemistry}>
           <h3>{featureText[locale].chemistry}</h3>
-          {state.value.chemistry.length === 0 ? <p className="analytics-state" role="status">—</p> : state.value.chemistry.map((pair, index) => <article key={`${pair.members.join('|')}-${index}`}>
+          {state.value.chemistry === undefined ? <p className="analytics-state" role="status">{featureText[locale].chemistryUnavailable}</p> : state.value.chemistry.length === 0 ? <p className="analytics-state" role="status">{featureText[locale].chemistryEmpty}</p> : state.value.chemistry.map((pair, index) => <article key={`${pair.members.join('|')}-${index}`}>
             <h4>{pair.members.join(' · ')}</h4>
             <InfoGrid columns={2}>
               <InfoCell label={featureText[locale].together} value={number(pair.eligibleMatches)} numeric unknownLabel={featureText[locale].coverage} />
