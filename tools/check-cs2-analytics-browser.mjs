@@ -22,6 +22,7 @@ try {
     };
     let failNextSummary = false;
     let delayed503Period = null;
+    let chemistryOverride = null;
     await page.addInitScript(() => {
       const originalFetch = window.fetch.bind(window);
       window.fetch = async (...args) => {
@@ -51,6 +52,12 @@ try {
       if (failNextSummary) {
         failNextSummary = false;
         await route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"temporary_unavailable"}' });
+      } else if (chemistryOverride) {
+        const response = await route.fetch();
+        const body = await response.json();
+        if (chemistryOverride === 'absent') delete body.chemistry;
+        else body.chemistry = [];
+        await route.fulfill({ response, json: body });
       } else await route.continue();
     });
     page.on('request', request => {
@@ -72,7 +79,8 @@ try {
       if (done()) finish();
     });
     await page.goto(new URL('/cs2-analytics.html', demo.url).href);
-    const archive = page.getByRole('region', { name: 'Сводка доступного архива' });
+    const archive = page.locator('.archive-summary');
+    const chemistry = archive.getByRole('region', { name: 'MAD Chemistry' });
   const archiveMetrics = archive.locator('.archive-summary__grid');
   const results = page.getByRole('region', { name: 'Статистика игрока' });
   const cell = (panel, label, value) => panel.locator('dt.info-cell__label')
@@ -82,6 +90,27 @@ try {
       .filter({ hasText: new RegExp(`^${String(value)}$`) });
     await cell(archiveMetrics, 'Пригодные MAD-матчи', 5).waitFor();
     await cell(archiveMetrics, 'Неизвестный исход', 1).waitFor();
+
+    const chemistryCopy = {
+      ru: { absent: 'Сервер не вернул данные MAD Chemistry для выбранного периода; причина по этому ответу неизвестна.', empty: 'В доступных данных за выбранный период нет пары, достигшей порога в 5 совместных матчей.' },
+      uk: { absent: 'Сервер не повернув дані MAD Chemistry для вибраного періоду; з цієї відповіді причина невідома.', empty: 'У доступних даних за вибраний період немає пари, що досягла порога у 5 спільних матчів.' },
+      en: { absent: 'The server did not return MAD Chemistry data for this period; this response does not establish why.', empty: 'No pair in the available data for this period met the threshold of 5 shared matches.' },
+    };
+    for (const [locale, labels] of Object.entries(chemistryCopy)) {
+      await page.getByRole('button', { name: locale.toUpperCase(), exact: true }).click();
+      for (const [state, label] of Object.entries(labels)) {
+        chemistryOverride = state;
+        const response = page.waitForResponse(value => new URL(value.url()).pathname === '/api/matches/summary' && value.status() === 200);
+        await archive.getByRole('button').first().click();
+        await response;
+        await chemistry.getByText(label, { exact: true }).waitFor();
+        assert.equal(await chemistry.getByText(/доступу|access|доступу/i).count(), 0, 'an omitted Chemistry field is not presented as an access denial');
+        const layout = await page.evaluate(() => ({ width: innerWidth, scrollWidth: document.documentElement.scrollWidth }));
+        assert.ok(layout.scrollWidth <= layout.width, `localized Chemistry copy overflows the 390px viewport: ${JSON.stringify(layout)}`);
+      }
+    }
+    chemistryOverride = null;
+    await page.getByRole('button', { name: 'RU', exact: true }).click();
 
     const delayedBodyStarted = page.evaluate(() => new Promise(resolve => { window.__delayedSummary503Started = resolve; }));
     await page.evaluate(() => { window.__delayExactSummary503 = true; });
@@ -170,7 +199,7 @@ try {
     assert.equal(await results.count(), 0);
     assert.equal(await archiveMetrics.count(), 0, 'revocation clears the confirmed archive summary too');
     assert.equal(await page.locator('option').filter({ hasText: 'CurrentNick' }).count(), 0);
-    console.log(JSON.stringify({ browser: 'Chromium', synthetic: true, checks: ['archive period', 'individual stats', 'correction', 'replay', 'comparison', 'active protected-view revalidation within five-second cadence', 'hidden-tab pause', 'single revalidation on return', 'summary 503 retention and recovery', 'idle active-tab revocation clears roster, profiles, and summary'], maxConcurrentRequestsByView: maxActiveRequests, requestCountsAtComparison: afterExplicitComparison, requestCountsAfterActivePoll: afterActivePoll, requestCountsBeforeResume: beforeResume, requestCountsFinal: requests, accessRevokedWithoutUserAction: true }));
+    console.log(JSON.stringify({ browser: 'Chromium', synthetic: true, viewport: '390x844', checks: ['archive period', 'Chemistry omitted-vs-empty localized RU/UA/EN', 'individual stats', 'correction', 'replay', 'comparison', 'active protected-view revalidation within five-second cadence', 'hidden-tab pause', 'single revalidation on return', 'summary 503 retention and recovery', 'idle active-tab revocation clears roster, profiles, and summary'], maxConcurrentRequestsByView: maxActiveRequests, requestCountsAtComparison: afterExplicitComparison, requestCountsAfterActivePoll: afterActivePoll, requestCountsBeforeResume: beforeResume, requestCountsFinal: requests, accessRevokedWithoutUserAction: true }));
   } finally {
     await browser.close();
   }
