@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fetchPublicPreview } from '../apps/api/src/preview-worker.ts';
+import { previewMatchReadRepository } from '../apps/api/src/preview-fixtures.ts';
 import {
   assertCandidatePreviewUrl,
   assertBootstrapBindings,
@@ -55,6 +56,33 @@ test('public Preview serves only the explicit synthetic match projection regardl
   }
   assert.equal(JSON.stringify(body).includes('production-owner'), false);
   assert.equal(JSON.stringify(body).includes('client-supplied-value'), false);
+});
+
+test('public Preview paginates synthetic canonical matches newest first without cursor gaps', async () => {
+  const assets = fixtureAssets();
+  const fetchPage = cursor => fetchPublicPreview(new Request(`https://preview.invalid/api/matches?limit=1${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`), { ASSETS: assets });
+  const firstResponse = await fetchPage(null);
+  const first = await firstResponse.json();
+  assert.equal(firstResponse.status, 200);
+  assert.equal(first.items.length, 1);
+  assert.equal(first.items[0].cardRef, 'preview-match-2', 'later confirmed match time is first regardless of fixture ID');
+  assert.equal(first.items[0].matchDate.precision, 'date-time');
+  assert.ok(first.nextCursor);
+
+  // The adapter cursor is bound to its immutable view and carries the offset, so a fresh
+  // request/worker invocation resumes the same page without in-process cursor state.
+  const secondResponse = await fetchPage(first.nextCursor);
+  const second = await secondResponse.json();
+  assert.equal(secondResponse.status, 200);
+  assert.equal(second.items.length, 1);
+  assert.equal(second.items[0].cardRef, 'preview-match-1');
+  assert.equal(second.nextCursor, null);
+  assert.equal(new Set([first.items[0].cardRef, second.items[0].cardRef]).size, 2);
+
+  const profileRecords = await previewMatchReadRepository.recordsForPerson('preview-person-shared');
+  const archiveSnapshot = await previewMatchReadRepository.readCanonicalSnapshot();
+  assert.deepEqual(profileRecords.map(record => record.matchId), archiveSnapshot.items.map(record => record.matchId));
+  assert.deepEqual(archiveSnapshot.items.map(record => record.matchId), ['preview-match-002', 'preview-match-001']);
 });
 
 test('public Preview never opens roster or profile projections and rejects non-read requests', async () => {
