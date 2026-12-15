@@ -85,7 +85,7 @@ test('synthetic persistent import survives rollback, process restart and receipt
   let { adapter, scenario } = openScenario(database);
   adapter.failBeforeCommitOnce();
   await assert.rejects(scenario.ingest(unifiedInput()), /synthetic interruption before commit/);
-  assert.deepEqual(adapter.manifest(), { receipts: 0, canonical: 0, outbox: 0, contributions: 0, revisions: [] });
+  assert.deepEqual(adapter.manifest(), { receipts: 0, canonical: 0, outbox: 0, contributions: 0, suppressedContributions: 0, revisions: [] });
 
   const first = await scenario.ingest(unifiedInput());
   assert.equal(first.status, UNIFIED_EXPECTED.first.status);
@@ -297,7 +297,7 @@ test('SQLite test backup captures a consistent synthetic receipt, canonical and 
   await deliver(adapter);
   const backup = adapter.backupTo(backupPath);
   assert.equal(SqlitePersistenceTestAdapter.verifyBackup(backupPath, backup).status, 'verified');
-  assert.deepEqual({ ...backup.manifest, revisions: backup.manifest.revisions.map(row => ({ ...row })) }, { receipts: 1, canonical: 1, outbox: 1, contributions: 10, revisions: [{ match_id: 'match-stable-opaque-unified', revision: 'match-r1' }] });
+  assert.deepEqual({ ...backup.manifest, revisions: backup.manifest.revisions.map(row => ({ ...row })) }, { receipts: 1, canonical: 1, outbox: 1, contributions: 10, suppressedContributions: 0, revisions: [{ match_id: 'match-stable-opaque-unified', revision: 'match-r1' }] });
 
   const restored = openScenario(backupPath);
   await restored.scenario.reloadReadPort();
