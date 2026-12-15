@@ -6,10 +6,12 @@ import test from 'node:test';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { createCloudflareApiWorker, createD1SteamMatchComposition } from '../apps/api/src/index.ts';
 import { canonicalMatchRecencyKey } from '../modules/matches/src/application.ts';
+import { createD1SteamCommunityReaders } from '../modules/community/src/persistence/d1-steam-readers.ts';
 
 const NOW = Date.parse('2026-12-15T10:00:00Z');
 const SESSION_COOKIE = '__Host-mad_session';
 const STEAM_SUBJECT = '76561198000000001';
+const PERSON_REF = 'server-resolved-person';
 
 function matchRecord() {
   return {
@@ -54,9 +56,18 @@ test('Cloudflare Worker composes an authorized D1 match read with the server ses
   const foundationMigration = await readFile(new URL('../migrations/0001_foundation_event_receipts.sql', import.meta.url), 'utf8');
   const matchesMigration = await readFile(new URL('../migrations/0002_matches_d1_core.sql', import.meta.url), 'utf8');
   const identityMigration = await readFile(new URL('../migrations/0004_identity_sessions.sql', import.meta.url), 'utf8');
+  const communityMigration = await readFile(new URL('../migrations/0005_community_identity_reads.sql', import.meta.url), 'utf8');
   await applyMigration(database, foundationMigration);
   await applyMigration(database, matchesMigration);
   await applyMigration(database, identityMigration);
+  await applyMigration(database, communityMigration);
+  await database.prepare(`INSERT INTO community_external_account_links (
+    account_link_id, provider, subject, person_ref, status, evidence_ref, confirmed_by, valid_from, valid_until
+  ) VALUES (?, 'steam', ?, ?, 'confirmed', ?, ?, ?, NULL)`)
+    .bind('link:synthetic-01', STEAM_SUBJECT, PERSON_REF, 'evidence:synthetic-link', 'person:synthetic-admin', '2026-12-01T00:00:00.000Z').run();
+  await database.prepare(`INSERT INTO community_roster_members (
+    person_ref, revision, identity_status, membership_status, role_status, role_value
+  ) VALUES (?, 'community-r1', 'confirmed', 'active', 'confirmed', 'Member')`).bind(PERSON_REF).run();
 
   const record = matchRecord();
   await database.batch([
@@ -69,31 +80,18 @@ test('Cloudflare Worker composes an authorized D1 match read with the server ses
   ]);
 
   let sessionAllowed = true;
-  let membershipActive = true;
-  const accountLinks = {
-    async resolveConfirmed({ provider, subject }) {
-      assert.equal(provider, 'steam');
-      assert.equal(subject, STEAM_SUBJECT);
-      return { status: 'confirmed', personRef: 'server-resolved-person', evidenceRef: 'test-only-link-evidence', identityRevision: 'identity-r1' };
-    },
-  };
-  const memberships = {
-    async currentMembership(personRef) {
-      assert.equal(personRef, 'server-resolved-person');
-      return membershipActive
-        ? { status: 'active', communityRevision: 'community-r1', organizationalRole: { status: 'confirmed', value: 'Member' } }
-        : { status: 'inactive' };
-    },
-  };
+  const community = createD1SteamCommunityReaders(database);
   const sessionAuthorization = {
     async authorizeNewSession({ personRef, identityRevision, communityRevision, organizationalRole, accessScope }) {
-      assert.deepEqual([personRef, identityRevision, communityRevision], ['server-resolved-person', 'identity-r1', 'community-r1']);
+      assert.equal(personRef, PERSON_REF);
+      assert.match(identityRevision, /^identity-[0-9a-f]{64}$/);
+      assert.equal(communityRevision, 'community-r1');
       assert.deepEqual(organizationalRole, { status: 'confirmed', value: 'Member' });
       assert.equal(accessScope.system, 'member');
-      return { status: 'allowed', principalId: 'server-resolved-person', accessRevision: 'access-r1' };
+      return { status: 'allowed', principalId: PERSON_REF, accessRevision: 'access-r1' };
     },
     async authorizeCurrentSession(input) {
-      assert.equal(input.personRef, 'server-resolved-person');
+      assert.equal(input.personRef, PERSON_REF);
       assert.deepEqual(input.organizationalRole, { status: 'confirmed', value: 'Member' });
       assert.equal(input.accessScope.system, 'member');
       return sessionAllowed
@@ -122,8 +120,6 @@ test('Cloudflare Worker composes an authorized D1 match read with the server ses
   const worker = createCloudflareApiWorker(bindings => {
     compositionCalls++;
     composition = createD1SteamMatchComposition(bindings.DB, {
-      accountLinks,
-      memberships,
       authorization: sessionAuthorization,
       matchAccess: access,
       publicOrigin: 'https://mad.example',
@@ -152,12 +148,15 @@ test('Cloudflare Worker composes an authorized D1 match read with the server ses
   const wrongCallbackMethod = await worker.fetch(new Request('https://mad.example/auth/steam/callback', { method: 'POST' }), bindings);
   assert.equal(wrongCallbackMethod.status, 405);
 
+  const confirmedLink = await community.accountLinks.resolveConfirmed({ provider: 'steam', subject: STEAM_SUBJECT, at: NOW });
+  assert.equal(confirmedLink.status, 'confirmed');
+  if (confirmedLink.status !== 'confirmed') return;
   const issued = await composition.binding.sessions.issueSession({
-    personRef: 'server-resolved-person',
+    personRef: PERSON_REF,
     provider: 'steam',
     subject: STEAM_SUBJECT,
     authenticationMethod: 'steam-openid-2.0',
-    identityRevision: 'identity-r1',
+    identityRevision: confirmedLink.identityRevision,
     expectedCommunityRevision: 'community-r1',
     notAfter: NOW + 60_000,
   });
@@ -197,7 +196,13 @@ test('Cloudflare Worker composes an authorized D1 match read with the server ses
   assert.equal(revoked.status, 403);
   assert.match(revoked.headers.get('cache-control') ?? '', /no-store/);
   sessionAllowed = true;
-  membershipActive = false;
+  await database.prepare(`UPDATE community_roster_members SET membership_status = 'former' WHERE person_ref = ?`).bind(PERSON_REF).run();
   const removedMember = await worker.fetch(new Request('https://worker.invalid/api/matches?limit=1', { headers: { cookie } }), bindings);
   assert.equal(removedMember.status, 403);
+
+  await database.prepare(`UPDATE community_roster_members SET membership_status = 'active', revision = 'community-r2' WHERE person_ref = ?`).bind(PERSON_REF).run();
+  await database.prepare(`UPDATE community_external_account_links SET status = 'disputed', evidence_ref = NULL, confirmed_by = NULL WHERE provider = 'steam' AND subject = ?`).bind(STEAM_SUBJECT).run();
+  const unconfirmedLink = await worker.fetch(new Request('https://worker.invalid/api/matches?limit=1', { headers: { cookie } }), bindings);
+  assert.equal(unconfirmedLink.status, 403, 'an unknown or disputed current Steam link cannot continue an old session');
+  assert.match(unconfirmedLink.headers.get('cache-control') ?? '', /no-store/);
 });
