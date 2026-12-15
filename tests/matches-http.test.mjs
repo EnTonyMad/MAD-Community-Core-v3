@@ -189,12 +189,58 @@ test('archive summary measurement stays linear and reports private read volume o
     assert.equal(response.status, 200);
     assert.equal(response.body.eligibleMatches, count);
     const metrics = fixture.readMatchReadMetrics();
-    assert.equal(metrics.snapshotReads, 2);
-    assert.equal(metrics.snapshotRecords, count * 2);
-    assert.equal(metrics.cardChecks, count * 2);
-    assert.equal(metrics.listChecks, 2);
+    assert.equal(metrics.snapshotReads, 1);
+    assert.equal(metrics.viewRevisionReads, 1);
+    assert.equal(metrics.snapshotRecords, count);
+    assert.equal(metrics.cardChecks, count);
+    assert.equal(metrics.listChecks, 1);
+    assert.equal(metrics.archiveFenceChecks, 1);
     assert.ok(metrics.snapshotBytes > count * 1000);
-    t.diagnostic(`synthetic records=${count}; canonical snapshot reads=${metrics.snapshotReads}; decoded snapshot rows=${metrics.snapshotRecords}; serialized internal read bytes=${metrics.snapshotBytes}; list Access checks=${metrics.listChecks}; per-match Access checks=${metrics.cardChecks}`);
+    t.diagnostic(`synthetic records=${count}; canonical snapshot reads=${metrics.snapshotReads}; view revision reads=${metrics.viewRevisionReads}; decoded snapshot rows=${metrics.snapshotRecords}; serialized internal read bytes=${metrics.snapshotBytes}; list Access checks=${metrics.listChecks}; archive Access fence checks=${metrics.archiveFenceChecks}; per-match Access checks=${metrics.cardChecks}`);
+  } finally { await fixture.close(); }
+});
+
+test('archive summary rejects a new canonical revision and a card revocation before the response', async () => {
+  const matchId = 'match-synthetic-fence';
+  const original = { ...syntheticMatch(matchId, 'r1', '2026-01-01'), statisticalScope: 'eligible', statistics: 'eligible' };
+  const corrected = { ...original, revision: 'r2', outcome: 'loss' };
+  const repository = new InMemoryMatchReadRepository([original], 'synthetic-view-r1');
+  const fixture = createSyntheticMatchesHttpHarness({ scenario: 'archive', matchRepository: repository });
+  const baseUrl = await fixture.start();
+  try {
+    const readSnapshot = repository.readCanonicalSnapshot.bind(repository);
+    repository.readCanonicalSnapshot = async () => {
+      const snapshot = await readSnapshot();
+      repository.replaceSnapshot([corrected], 'synthetic-view-r2');
+      return snapshot;
+    };
+    const assertRestricted = response => {
+      assert.equal(response.status, 403);
+      assert.deepEqual(response.body, { error: 'restricted' });
+      assertNoStore(response);
+    };
+    assertRestricted(await requestHttp(baseUrl, '/api/matches/summary'));
+    repository.readCanonicalSnapshot = readSnapshot;
+
+    const readRevision = repository.readCanonicalViewRevision.bind(repository);
+    repository.readCanonicalViewRevision = async () => {
+      fixture.setMatchVisible(matchId, false);
+      return readRevision();
+    };
+    assertRestricted(await requestHttp(baseUrl, '/api/matches/summary'));
+
+    repository.readCanonicalViewRevision = readRevision;
+    const hidden = await requestHttp(baseUrl, '/api/matches/summary');
+    assert.equal(hidden.status, 200);
+    assert.equal(hidden.body.eligibleMatches, 0);
+    assert.equal(hidden.body.winPercent, null);
+    assert.equal('chemistry' in hidden.body, false);
+
+    fixture.setMatchVisible(matchId, true);
+    const current = await requestHttp(baseUrl, '/api/matches/summary');
+    assert.equal(current.status, 200);
+    assert.equal(current.body.eligibleMatches, 1);
+    assert.deepEqual(current.body.confirmedOutcomes, { wins: 0, draws: 0, losses: 1 });
   } finally { await fixture.close(); }
 });
 

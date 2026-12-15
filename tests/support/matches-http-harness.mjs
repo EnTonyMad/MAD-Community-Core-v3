@@ -58,7 +58,15 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
   const communityLifeContext = { principalId: 'test-member', sessionId: 'test-session-member' };
   const communityLifeFreshness = new CommunityLifeFreshnessFence();
   const repository = matchRepository ?? new InMemoryMatchReadRepository(records, viewRevision);
-  const matchReadMetrics = { listChecks: 0, cardChecks: 0, snapshotReads: 0, snapshotRecords: 0, snapshotBytes: 0 };
+  const matchReadMetrics = { listChecks: 0, cardChecks: 0, archiveFenceChecks: 0, snapshotReads: 0, snapshotRecords: 0, snapshotBytes: 0, viewRevisionReads: 0 };
+  let matchAccessEpoch = 0;
+  const currentMatchRevision = () => `${accessState.revision}:${matchAccessEpoch}`;
+  const archiveDecision = context => {
+    const accessRevision = currentMatchRevision();
+    return accessState.active && context.principalId === 'test-member'
+      ? { allowed: true, accessRevision, fields: [...accessState.fields] }
+      : { allowed: false, accessRevision };
+  };
   const repositoryPort = {
     async list(input) {
       if (failNext.list) { failNext.list = false; throw new Error('synthetic repository unavailable'); }
@@ -82,6 +90,10 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
     resolveReference: reference => repository.resolveReference(reference),
     profileReferenceFor: personId => repository.profileReferenceFor(personId),
     resolveProfileReference: reference => repository.resolveProfileReference(reference),
+    readCanonicalViewRevision: () => {
+      matchReadMetrics.viewRevisionReads++;
+      return repository.readCanonicalViewRevision();
+    },
     readCanonicalSnapshot: () => {
       if (typeof repository.readCanonicalSnapshot !== 'function') throw new Error('Canonical repository snapshot is unavailable');
       return Promise.resolve(repository.readCanonicalSnapshot()).then(snapshot => {
@@ -117,6 +129,7 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
   };
   const revoke = () => {
     accessState.active = false;
+    matchAccessEpoch++;
     accessState.revision = `access-r${Number(accessState.revision.slice('access-r'.length)) + 1}`;
     accessState.revokeAfter = null;
     communityLifeFreshness.invalidate(communityLifeContext);
@@ -124,17 +137,17 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
   const accessPort = {
     async authorizeList(context) {
       matchReadMetrics.listChecks++;
-      const allowed = accessState.active && context.principalId === 'test-member';
-      return allowed
-        ? { allowed: true, accessRevision: accessState.revision, fields: [...accessState.fields] }
-        : { allowed: false, accessRevision: accessState.revision };
+      return archiveDecision(context);
+    },
+    async authorizeArchiveRevision(context) {
+      matchReadMetrics.archiveFenceChecks++;
+      return archiveDecision(context);
     },
     async authorizeCard(context, matchId) {
       matchReadMetrics.cardChecks++;
-      const allowed = accessState.active && context.principalId === 'test-member' && !accessState.hiddenMatchIds.has(matchId);
-      return allowed
-        ? { allowed: true, accessRevision: accessState.revision, fields: [...accessState.fields] }
-        : { allowed: false, accessRevision: accessState.revision };
+      return accessState.hiddenMatchIds.has(matchId)
+        ? { allowed: false, accessRevision: currentMatchRevision() }
+        : archiveDecision(context);
     },
     async authorizeRoster(context) {
       const allowed = accessState.active && context.principalId === 'test-member';
@@ -242,6 +255,7 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
     },
     setPrincipal(principal) { accessState.principal = principal; },
     setMatchVisible(matchId, visible) {
+      if (visible === accessState.hiddenMatchIds.has(matchId)) matchAccessEpoch++;
       if (visible) accessState.hiddenMatchIds.delete(matchId);
       else accessState.hiddenMatchIds.add(matchId);
     },
@@ -260,7 +274,10 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
       accessState.active = active;
       accessState.fields = [...fields];
       accessState.revision = revision;
-      if (changed) communityLifeFreshness.invalidate(communityLifeContext);
+      if (changed) {
+        matchAccessEpoch++;
+        communityLifeFreshness.invalidate(communityLifeContext);
+      }
     },
     revokeAfterRead(kind) { accessState.revokeAfter = kind; },
     failNextRead(kind) { failNext[kind] = true; },

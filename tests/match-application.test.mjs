@@ -139,15 +139,29 @@ test('archive summary requires a stable repository snapshot and never substitute
   assert.deepEqual(await absent.archiveSummary(allowedContext), { status: 'internal-error' });
   assert.equal(pagedReads, 0);
 
-  let snapshots = 0;
-  const readSnapshot = canonical.readCanonicalSnapshot.bind(canonical);
-  canonical.readCanonicalSnapshot = async () => {
-    const snapshot = await readSnapshot();
-    snapshots++;
-    return snapshots === 1 ? snapshot : { ...snapshot, viewRevision: 'changed-view' };
-  };
+  const snapshotWithoutFence = { ...withoutSnapshot, readCanonicalSnapshot: () => canonical.readCanonicalSnapshot() };
+  assert.deepEqual(await new MatchReadApplication(access, snapshotWithoutFence).archiveSummary(allowedContext), { status: 'internal-error' });
+  assert.equal(pagedReads, 0);
+
+  canonical.readCanonicalViewRevision = async () => 'changed-view';
   const inconsistent = new MatchReadApplication(access, canonical);
   assert.deepEqual(await inconsistent.archiveSummary(allowedContext), { status: 'restricted' });
+});
+
+test('archive summary rechecks card grants for adapters without an archive access fence', async () => {
+  const canonical = new InMemoryMatchReadRepository([record('match-private-a', 'r1', 'win')]);
+  const fields = ['result', 'completeness', 'playerStatistics'];
+  let checks = 0;
+  const access = {
+    async authorizeList() { return { allowed: true, accessRevision: 'access-r1', fields }; },
+    async authorizeCard() {
+      return ++checks === 1
+        ? { allowed: true, accessRevision: 'access-r1', fields }
+        : { allowed: false, accessRevision: 'access-r1' };
+    },
+  };
+  assert.deepEqual(await new MatchReadApplication(access, canonical).archiveSummary(allowedContext), { status: 'restricted' });
+  assert.equal(checks, 2);
 });
 
 test('archive periods reuse Kyiv boundaries and require full date-precision containment', async () => {

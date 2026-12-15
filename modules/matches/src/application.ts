@@ -90,6 +90,14 @@ export interface MatchReadAccessPort {
   /** Reads current server-side grants and the audience allowed for this query. */
   authorizeList(context: MatchReadContext): Promise<MatchReadDecision>;
   authorizeCard(context: MatchReadContext, matchId: string): Promise<MatchReadDecision>;
+  /**
+   * Optional live archive fence. Its revision is the same non-reused token returned
+   * by authorizeList/authorizeCard and must change on any change to the session,
+   * list grant, per-card visibility or per-card field grants for this context.
+   * Revalidate expiry here as well. Only expose this method when the adapter can
+   * cover all these inputs without re-reading the cards.
+   */
+  authorizeArchiveRevision?(context: MatchReadContext): Promise<MatchReadDecision>;
 }
 
 export type MatchListCursor = string & { readonly __matchListCursor: unique symbol };
@@ -124,6 +132,12 @@ export interface MatchReadRepositoryPort {
   recordsForPerson(personId: string): Promise<readonly CanonicalMatchReadRecord[]>;
   /** Optional so repositories without a stable canonical snapshot fail closed for archive summaries. */
   readCanonicalSnapshot?(): Promise<CanonicalMatchReadSnapshot>;
+  /**
+   * Live metadata-only read of the snapshot revision. The token must be published
+   * atomically with any change to the summary inputs, including insert, correction,
+   * deletion, suppression and joined facts, and never reused after a change.
+   */
+  readCanonicalViewRevision?(): Promise<string>;
 }
 
 export type MatchArchiveSummary = {
@@ -415,7 +429,7 @@ export class MatchReadApplication {
     const listDecision = await this.authorize(() => this.access.authorizeList(context));
     if (!listDecision || required.some(field => !listDecision.fields.includes(field))
       || (bounds && !listDecision.fields.includes('matchDate'))) return { status: 'restricted' };
-    if (!this.matches.readCanonicalSnapshot) return { status: 'internal-error' };
+    if (!this.matches.readCanonicalSnapshot || !this.matches.readCanonicalViewRevision) return { status: 'internal-error' };
 
     const decisionsFor = async (record: CanonicalMatchReadRecord) => {
       try {
@@ -434,28 +448,24 @@ export class MatchReadApplication {
       && ((a.fields === null && b.fields === null) || (a.fields !== null && b.fields !== null && sameFields(a.fields, b.fields)));
 
     try {
-      const first = await this.matches.readCanonicalSnapshot();
+      const snapshot = await this.matches.readCanonicalSnapshot();
+      if (typeof snapshot.viewRevision !== 'string' || !snapshot.viewRevision) return { status: 'restricted' };
       const canonical = new Map<string, CanonicalMatchReadRecord>();
-      for (const record of first.items) {
+      for (const record of snapshot.items) {
         if (!record.matchId || !record.revision) return { status: 'internal-error' };
         const prior = canonical.get(record.matchId);
         if (prior && (prior.revision !== record.revision || JSON.stringify(prior) !== JSON.stringify(record))) return { status: 'internal-error' };
         canonical.set(record.matchId, record);
       }
       const records = [...canonical.values()];
-      const initialCardAccess = await Promise.all(records.map(decisionsFor));
-      if (initialCardAccess.some(decision => !decision || decision.accessRevision !== listDecision.accessRevision)) return { status: 'restricted' };
-
-      const second = await this.matches.readCanonicalSnapshot();
-      const sameSnapshot = first.viewRevision.length > 0 && first.viewRevision === second.viewRevision
-        && first.items.length === second.items.length
-        && first.items.every((record, index) => record.matchId === second.items[index]?.matchId && record.revision === second.items[index]?.revision);
-      if (!sameSnapshot) return { status: 'restricted' };
-
-      const finalCardAccess = await Promise.all(records.map(decisionsFor));
-      if (finalCardAccess.some((decision, index) => !sameDecision(initialCardAccess[index]!, decision))) return { status: 'restricted' };
-      const currentList = await this.authorize(() => this.access.authorizeList(context));
-      if (!currentList || currentList.accessRevision !== listDecision.accessRevision || !sameFields(currentList.fields, listDecision.fields)) return { status: 'restricted' };
+      const cardAccess: Awaited<ReturnType<typeof decisionsFor>>[] = [];
+      // Keep authorization fan-out bounded even while the data adapter scans the archive.
+      const batchSize = 32;
+      for (let offset = 0; offset < records.length; offset += batchSize) {
+        const batch = await Promise.all(records.slice(offset, offset + batchSize).map(decisionsFor));
+        if (batch.some(decision => !decision || decision.accessRevision !== listDecision.accessRevision)) return { status: 'restricted' };
+        cardAccess.push(...batch);
+      }
 
       let dateUncertainMatches = 0;
       let eligibleMatches = 0;
@@ -467,10 +477,10 @@ export class MatchReadApplication {
       let maximumKillFieldsAvailable = true;
       let chemistryNamesAvailable = false;
       for (const [index, record] of records.entries()) {
-        const fields = finalCardAccess[index]?.fields;
+        const fields = cardAccess[index]?.fields;
         if (!fields || !required.every(field => fields.includes(field)) || record.statisticalScope !== 'eligible') continue;
         // Period membership and the uncertainty count can both disclose a protected date.
-        const canReadDate = currentList.fields.includes('matchDate') && fields.includes('matchDate');
+        const canReadDate = listDecision.fields.includes('matchDate') && fields.includes('matchDate');
         if (bounds) {
           if (!canReadDate) continue;
           if (!dateWithinRange(record.matchDate, bounds)) {
@@ -574,6 +584,20 @@ export class MatchReadApplication {
             coverage: 'unknown' as const,
           };
         }).sort((a, b) => a.members[0].localeCompare(b.members[0]) || a.members[1].localeCompare(b.members[1]));
+      const archiveFence = this.access.authorizeArchiveRevision?.bind(this.access);
+      if (!archiveFence) {
+        // Legacy adapters cannot attest that their list revision covers card grants.
+        for (let offset = 0; offset < records.length; offset += batchSize) {
+          const batch = await Promise.all(records.slice(offset, offset + batchSize).map(decisionsFor));
+          if (batch.some((decision, index) => !sameDecision(cardAccess[offset + index]!, decision))) return { status: 'restricted' };
+        }
+      }
+      // Read the data revision after aggregation. The access fence that follows
+      // establishes that access was still valid at that data check.
+      if (await this.matches.readCanonicalViewRevision() !== snapshot.viewRevision) return { status: 'restricted' };
+      const current = await this.authorize(() => archiveFence ? archiveFence(context) : this.access.authorizeList(context));
+      if (!current || current.accessRevision !== listDecision.accessRevision || !sameFields(current.fields, listDecision.fields)) return { status: 'restricted' };
+
       return { status: 'ok', value: {
         period: input.period,
         ...(input.period === 'custom' ? { from: input.from, to: input.to } : {}),
