@@ -314,18 +314,25 @@ test('D1 atomically stores terminal import receipts and source positions, replay
     sourcePosition: { sourceId: 'source-synthetic-a', sequence: 8 },
   });
   const correctionRecord = canonicalReadRecord(correction, correction.canonicalRevision, 'sha256:bytes-b');
+  const viewBeforeRollback = await d1Read.readCanonicalViewRevision();
   await database.prepare(`CREATE TRIGGER reject_synthetic_correction BEFORE INSERT ON match_outbox
     WHEN NEW.revision = 'match-revision-2' BEGIN SELECT RAISE(ABORT, 'synthetic D1 canonical batch rollback'); END`).run();
   await assert.rejects(repository.ingest({ ...correction, canonicalReadRecord: correctionRecord }), /synthetic D1 canonical batch rollback/);
   assert.equal((await database.prepare('SELECT revision FROM match_canonical_records WHERE match_id = ?').bind('match-stable-opaque-1').first()).revision, 'match-revision-1', 'outbox failure rolls back the canonical head');
   assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_canonical_revisions WHERE revision = ?').bind('match-revision-2').first()).count, 0, 'outbox failure rolls back immutable revision');
   assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_import_receipts WHERE source_record_version = ?').bind('upstream-revision-8').first()).count, 0, 'failed correction is not acknowledged');
+  assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_source_positions WHERE source_id = ? AND sequence = 8').bind('source-synthetic-a').first()).count, 0, 'failed correction does not consume its source position');
+  assert.equal((await database.prepare('SELECT payload_digest FROM match_source_associations WHERE source_id = ? AND source_record_id = ?')
+    .bind('source-synthetic-a', 'canonical-blocked').first()).payload_digest, 'sha256:canonical-blocked', 'failed correction rolls back provenance updates');
+  assert.equal(await d1Read.readCanonicalViewRevision(), viewBeforeRollback, 'failed correction does not advance the canonical read token');
   await database.prepare('DROP TRIGGER reject_synthetic_correction').run();
   const corrected = await repository.ingest({ ...correction, canonicalReadRecord: correctionRecord });
   assert.equal(corrected.status, 'incomplete');
   assert.equal((await database.prepare('SELECT revision FROM match_canonical_records WHERE match_id = ?').bind('match-stable-opaque-1').first()).revision, 'match-revision-2');
   assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_canonical_revisions WHERE match_id = ?').bind('match-stable-opaque-1').first()).count, 2);
   assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_outbox WHERE match_id = ?').bind('match-stable-opaque-1').first()).count, 2, 'confirmed correction enqueues one rebuild for the new canonical revision');
+  assert.equal((await database.prepare('SELECT payload_digest FROM match_source_associations WHERE source_id = ? AND source_record_id = ?')
+    .bind('source-synthetic-a', 'canonical-blocked').first()).payload_digest, 'sha256:bytes-b');
 
   const staleCorrection = importInput({
     identity: { ...correction.identity, sourceRecordVersion: 'upstream-revision-9', payloadDigest: 'sha256:bytes-c' },
