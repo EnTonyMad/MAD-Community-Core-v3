@@ -73,7 +73,7 @@ export type D1SteamIdentityStoreOptions = Readonly<{
 }>;
 
 /** High-level scopes are the approved role boundary; action-specific Charter checks stay separate. */
-function accessScopeForConfirmedRole(role: SteamOrganizationalRole): SteamAccessScope {
+export function accessScopeForConfirmedRole(role: SteamOrganizationalRole): SteamAccessScope {
   if (role === 'MAD DAD' || role === 'President') return Object.freeze({
     system: 'full', technical: 'full', organizationalProcedures: 'separate', privateTelegram: 'policy-managed',
   });
@@ -335,68 +335,86 @@ export class D1SteamIdentityStore implements SteamSignInStateRepository, SteamAc
     if (!TOKEN_PATTERN.test(token) || !Number.isSafeInteger(now)) return null;
     try {
       const row = await this.findByDigest(await sha256Hex(token));
-      if (!row || row.revoked_at !== null) return null;
-      if (row.expires_at <= now) {
-        await this.markRevoked(row.session_id, now);
-        return null;
-      }
-
-      const link = await this.accountLinks.resolveConfirmed({ provider: 'steam', subject: row.provider_subject, at: now });
-      if (!isConfirmedLink(link) || link.personRef !== row.person_ref || link.identityRevision !== row.identity_revision) {
-        await this.markRevoked(row.session_id, now);
-        return null;
-      }
-      const membership = await this.memberships.currentMembership(row.person_ref);
-      if (!isActiveMembership(membership)) {
-        await this.markRevoked(row.session_id, now);
-        return null;
-      }
-      const accessScope = accessScopeForConfirmedRole(membership.organizationalRole.value);
-      const latestRow = await this.findBySessionId(row.session_id);
-      if (!latestRow || latestRow.revoked_at !== null || latestRow.expires_at <= now
-        || latestRow.token_digest !== row.token_digest || latestRow.person_ref !== row.person_ref
-        || latestRow.identity_revision !== row.identity_revision) return null;
-
-      const authorization = await this.authorization.authorizeCurrentSession({
-        personRef: row.person_ref,
-        sessionId: row.session_id,
-        provider: 'steam',
-        subject: row.provider_subject,
-        authenticationMethod: 'steam-openid-2.0',
-        identityRevision: link.identityRevision,
-        communityRevision: membership.communityRevision,
-        organizationalRole: membership.organizationalRole,
-        accessScope,
-        issuedAccessRevision: row.access_revision,
-        at: now,
-      });
-      if (authorization.status === 'unknown') return null;
-      if (!isAllowed(authorization)) {
-        await this.markRevoked(row.session_id, now);
-        return null;
-      }
-
-      const finalLink = await this.accountLinks.resolveConfirmed({ provider: 'steam', subject: row.provider_subject, at: now });
-      if (!isConfirmedLink(finalLink) || finalLink.personRef !== link.personRef || finalLink.identityRevision !== link.identityRevision) {
-        await this.markRevoked(row.session_id, now);
-        return null;
-      }
-      const finalMembership = await this.memberships.currentMembership(row.person_ref);
-      if (!isActiveMembership(finalMembership)) {
-        await this.markRevoked(row.session_id, now);
-        return null;
-      }
-      if (!sameCurrentMembership(membership, finalMembership)) return null;
-      const finalRow = await this.findBySessionId(row.session_id);
-      if (!finalRow || finalRow.revoked_at !== null || finalRow.expires_at <= now
-        || finalRow.token_digest !== row.token_digest || finalRow.person_ref !== row.person_ref
-        || finalRow.identity_revision !== row.identity_revision) return null;
-      return Object.freeze({
-        principalId: authorization.principalId,
-        sessionId: row.session_id,
-        accessRevision: authorization.accessRevision,
-        accessScope,
-      });
+      return row ? this.resolveCurrentSessionRow(row, now) : null;
     } catch { return null; }
+  }
+
+  /** Only trusted application code may call this with context produced by the session cookie resolver. */
+  async resolveCurrentSessionForTrustedContext(
+    context: Readonly<{ principalId: string; sessionId: string }>,
+    now = this.now(),
+  ): Promise<SteamSessionPrincipal | null> {
+    if (!context?.principalId || !context.sessionId || !Number.isSafeInteger(now)) return null;
+    try {
+      const row = await this.findBySessionId(context.sessionId);
+      if (!row) return null;
+      const principal = await this.resolveCurrentSessionRow(row, now);
+      return principal?.principalId === context.principalId && principal.sessionId === context.sessionId ? principal : null;
+    } catch { return null; }
+  }
+
+  private async resolveCurrentSessionRow(row: SessionRow, now: number): Promise<SteamSessionPrincipal | null> {
+    if (row.revoked_at !== null) return null;
+    if (row.expires_at <= now) {
+      await this.markRevoked(row.session_id, now);
+      return null;
+    }
+
+    const link = await this.accountLinks.resolveConfirmed({ provider: 'steam', subject: row.provider_subject, at: now });
+    if (!isConfirmedLink(link) || link.personRef !== row.person_ref || link.identityRevision !== row.identity_revision) {
+      await this.markRevoked(row.session_id, now);
+      return null;
+    }
+    const membership = await this.memberships.currentMembership(row.person_ref);
+    if (!isActiveMembership(membership)) {
+      await this.markRevoked(row.session_id, now);
+      return null;
+    }
+    const accessScope = accessScopeForConfirmedRole(membership.organizationalRole.value);
+    const latestRow = await this.findBySessionId(row.session_id);
+    if (!latestRow || latestRow.revoked_at !== null || latestRow.expires_at <= now
+      || latestRow.token_digest !== row.token_digest || latestRow.person_ref !== row.person_ref
+      || latestRow.identity_revision !== row.identity_revision) return null;
+
+    const authorization = await this.authorization.authorizeCurrentSession({
+      personRef: row.person_ref,
+      sessionId: row.session_id,
+      provider: 'steam',
+      subject: row.provider_subject,
+      authenticationMethod: 'steam-openid-2.0',
+      identityRevision: link.identityRevision,
+      communityRevision: membership.communityRevision,
+      organizationalRole: membership.organizationalRole,
+      accessScope,
+      issuedAccessRevision: row.access_revision,
+      at: now,
+    });
+    if (authorization.status === 'unknown') return null;
+    if (!isAllowed(authorization)) {
+      await this.markRevoked(row.session_id, now);
+      return null;
+    }
+
+    const finalLink = await this.accountLinks.resolveConfirmed({ provider: 'steam', subject: row.provider_subject, at: now });
+    if (!isConfirmedLink(finalLink) || finalLink.personRef !== link.personRef || finalLink.identityRevision !== link.identityRevision) {
+      await this.markRevoked(row.session_id, now);
+      return null;
+    }
+    const finalMembership = await this.memberships.currentMembership(row.person_ref);
+    if (!isActiveMembership(finalMembership)) {
+      await this.markRevoked(row.session_id, now);
+      return null;
+    }
+    if (!sameCurrentMembership(membership, finalMembership)) return null;
+    const finalRow = await this.findBySessionId(row.session_id);
+    if (!finalRow || finalRow.revoked_at !== null || finalRow.expires_at <= now
+      || finalRow.token_digest !== row.token_digest || finalRow.person_ref !== row.person_ref
+      || finalRow.identity_revision !== row.identity_revision) return null;
+    return Object.freeze({
+      principalId: authorization.principalId,
+      sessionId: row.session_id,
+      accessRevision: authorization.accessRevision,
+      accessScope,
+    });
   }
 }
