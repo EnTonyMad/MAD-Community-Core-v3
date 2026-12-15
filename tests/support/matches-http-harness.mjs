@@ -229,6 +229,10 @@ export function createSyntheticMatchesHttpHarness({ scenario = 'access-tests', m
     repository,
     rosterDirectory,
     async rosterProfileReference(personId) { return rosterDirectory.profileReferenceFor(personId); },
+    async readDateFilteredArchive(input) {
+      const principal = await testPrincipalResolver(new Request('http://127.0.0.1/'));
+      return principal ? reads.listByDate(principal, input) : { status: 'restricted' };
+    },
     async fetch(request) { return worker.fetch(request); },
     get records() { return records; },
     async start() {

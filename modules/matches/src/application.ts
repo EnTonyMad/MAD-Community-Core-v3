@@ -162,6 +162,21 @@ export type MatchListResult =
   | { status: 'invalid-query' }
   | { status: 'invalid-cursor' | 'stale-cursor' };
 
+/** Trusted service filter. The HTTP list contract does not accept these fields. */
+export type MatchArchiveDateFilter = { kind: 'range'; from: string; to: string } | { kind: 'unknown' };
+
+type DateFilterPosition = { cursor: MatchListCursor | null; offset: number };
+type DateFilterContinuation = DateFilterPosition & {
+  scope: string;
+  accessRevision: string;
+  viewRevision: string;
+  expiresAt: number;
+};
+const dateFilterBatch = 32;
+const dateFilterMaxBatches = 8;
+const dateFilterCursorCapacity = 2048;
+const dateFilterCursorLifetimeMs = 5 * 60_000;
+
 export type MatchCardResult =
   | { status: 'found'; projectionContext: string; revision: string; fields: MatchReadProjection }
   /** Denial, stale authorization, and absence intentionally have the same result. */
@@ -402,6 +417,8 @@ export class MatchReadApplication {
   private readonly access: MatchReadAccessPort;
   private readonly matches: MatchReadRepositoryPort;
 
+  private readonly dateFilterCursors = new Map<MatchListCursor, DateFilterContinuation>();
+
   constructor(access: MatchReadAccessPort, matches: MatchReadRepositoryPort) {
     this.access = access;
     this.matches = matches;
@@ -632,6 +649,115 @@ export class MatchReadApplication {
       items: page.items.map((record, index) => ({ cardRef: references[index]!, revision: record.revision, fields: project(record, initial.fields, profileReferences) })),
       nextCursor: page.nextCursor,
     };
+  }
+
+  /**
+   * Filter the authorized list using the existing canonical keyset reader.
+   * Return a continuation only after observing another authorized match.
+   */
+  async listByDate(context: MatchReadContext, input: {
+    limit: number;
+    filter: MatchArchiveDateFilter;
+    cursor?: MatchListCursor | null;
+  }): Promise<MatchListResult> {
+    if (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 100) return { status: 'invalid-query' };
+    const bounds = input.filter.kind === 'range' ? kyivCalendarRangeBounds(input.filter.from, input.filter.to) : null;
+    if (input.filter.kind !== 'unknown' && !bounds) return { status: 'invalid-query' };
+    const allowed = await this.authorize(() => this.access.authorizeList(context));
+    if (!allowed?.fields.includes('matchDate')) return { status: 'restricted' };
+    const scope = JSON.stringify([context.principalId, context.sessionId, allowed.fields, bounds?.from, bounds?.to]);
+    const continuation = input.cursor ? this.dateFilterCursors.get(input.cursor) : undefined;
+    if (input.cursor != null && (!continuation || continuation.scope !== scope || continuation.expiresAt <= Date.now())) return { status: 'invalid-cursor' };
+    if (continuation && continuation.accessRevision !== allowed.accessRevision) return { status: 'stale-cursor' };
+
+    const readPage = (cursor: MatchListCursor | null, limit: number) => this.matches.list({ view: 'canonical-match-list-v1', limit, cursor });
+    const readCard = async (matchId: string) => {
+      const decision = await this.access.authorizeCard(context, matchId);
+      return { revision: decision.accessRevision, fields: normalizeFields(decision) };
+    };
+    type CheckedCard = Awaited<ReturnType<typeof readCard>>;
+    const examined = new Map<string, CheckedCard>();
+    const selected: { record: CanonicalMatchReadRecord; fields: readonly MatchReadField[] }[] = [];
+    let scanCursor = continuation?.cursor ?? null;
+    let offset = continuation?.offset ?? 0;
+    let revision = continuation?.viewRevision;
+    let next: DateFilterPosition | null = null;
+    let complete = false;
+
+    try {
+      for (let batch = 0; batch < dateFilterMaxBatches && !complete; batch++) {
+        const page = await readPage(scanCursor, dateFilterBatch);
+        if (page.status !== 'ok') return { status: page.status };
+        if (!page.viewRevision) return { status: 'internal-error' };
+        if (revision !== undefined && page.viewRevision !== revision) return { status: 'stale-cursor' };
+        revision = page.viewRevision;
+        const records = page.items.slice(offset);
+        const cards = await Promise.all(records.map(record => readCard(record.matchId)));
+        for (const [index, record] of records.entries()) {
+          const card = cards[index]!;
+          if (card.revision !== allowed.accessRevision) return { status: 'restricted' };
+          if (!record.matchId || examined.has(record.matchId)) return { status: 'internal-error' };
+          examined.set(record.matchId, card);
+          if (!card.fields?.includes('matchDate')) continue;
+          const date = record.matchDate;
+          const matchesFilter = bounds ? dateWithinRange(date, bounds) : dateWindow(date) === null;
+          if (!matchesFilter) continue;
+          if (selected.length === input.limit) {
+            // Resume at the visible lookahead, without exposing physical page boundaries.
+            next = { cursor: scanCursor, offset: offset + index };
+            complete = true;
+            break;
+          }
+          selected.push({ record, fields: allowed.fields.filter(field => card.fields!.includes(field)) });
+        }
+        if (page.nextCursor === null) complete = true;
+        scanCursor = page.nextCursor;
+        offset = 0;
+      }
+      // The scan budget cannot turn an unverified tail into an empty result or a continuation.
+      if (!complete || !revision) return { status: 'internal-error' };
+
+      const output: { cardRef: OpaqueMatchReference; revision: string; fields: MatchReadProjection }[] = [];
+      for (const { record, fields } of selected) {
+        const profileReferences = new Map<string, OpaqueProfileReference>();
+        if (fields.includes('memberProfile')) {
+          for (const participant of record.participants) {
+            if (participant.personId && participant.identityStatus === 'confirmed' && participant.membershipAtMatch === 'confirmed'
+              && !profileReferences.has(participant.personId)) {
+              profileReferences.set(participant.personId, await this.matches.profileReferenceFor(participant.personId));
+            }
+          }
+        }
+        output.push({ cardRef: await this.matches.referenceFor(record.matchId), revision: record.revision, fields: project(record, fields, profileReferences) });
+      }
+      const checks = [...examined];
+      for (let index = 0; index < checks.length; index += dateFilterBatch) {
+        const batch = await Promise.all(checks.slice(index, index + dateFilterBatch).map(async ([matchId, previous]) => {
+          const current = await readCard(matchId);
+          return current.revision === allowed.accessRevision
+            && (current.fields === null || previous.fields === null
+              ? current.fields === previous.fields
+              : sameFields(current.fields, previous.fields));
+        }));
+        if (batch.some(check => !check)) return { status: 'restricted' };
+      }
+      // A one-row head read is sufficient to verify the current revision on the
+      // existing port. No snapshot, count query or second pagination implementation.
+      const currentView = await readPage(null, 1);
+      if (currentView.status !== 'ok' || currentView.viewRevision !== revision) return { status: 'stale-cursor' };
+      const current = await this.authorize(() => this.access.authorizeList(context));
+      if (!current || current.accessRevision !== allowed.accessRevision || !sameFields(current.fields, allowed.fields)) return { status: 'restricted' };
+
+      let nextCursor: MatchListCursor | null = null;
+      if (next) {
+        nextCursor = crypto.randomUUID() as MatchListCursor;
+        if (this.dateFilterCursors.size >= dateFilterCursorCapacity) this.dateFilterCursors.delete(this.dateFilterCursors.keys().next().value!);
+        this.dateFilterCursors.set(nextCursor, { ...next, scope, accessRevision: allowed.accessRevision, viewRevision: revision, expiresAt: Date.now() + dateFilterCursorLifetimeMs });
+      }
+      return { status: 'ok', projectionContext: projectionContext(context, current.accessRevision, current.fields), items: output, nextCursor };
+    } catch {
+      return { status: 'internal-error' };
+    }
   }
 
   async card(context: MatchReadContext, reference: OpaqueMatchReference): Promise<MatchCardResult> {

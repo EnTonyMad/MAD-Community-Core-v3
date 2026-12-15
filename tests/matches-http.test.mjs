@@ -109,6 +109,83 @@ test('localhost list and opaque card link return only the authorized projection 
   } finally { await fixture.close(); }
 });
 
+test('trusted date filter pages only authorized Kyiv matches and fences opaque cursors', async t => {
+  const known = (day, id) => syntheticMatch('date-private-' + id, 'revision-' + id, day);
+  const disputed = { ...known('2026-03-01', '04-unknown'), matchDate: { status: 'conflicted' } };
+  const coarse = { ...known('2026-03-01', '05-coarse'), matchDate: { status: 'confirmed', precision: 'month', month: '2026-03' } };
+  const exact = (instant, id) => ({ ...known('2026-03-01', id), matchDate: { status: 'confirmed', precision: 'date-time', instant } });
+  const records = [
+    ...Array.from({ length: 32 }, (_, index) => known('2026-03-02', '00-hidden-' + index)),
+    exact('2026-03-01T22:00:00Z', '01-start'), // March 2 in Kyiv.
+    known('2026-03-02', '02-day'),
+    exact('2026-03-02T22:00:00Z', '03-exclusive-end'),
+    disputed, coarse,
+  ];
+  const repository = new InMemoryMatchReadRepository(records, 'date-view-r1');
+  const fixture = createSyntheticMatchesHttpHarness({ scenario: 'archive', matchRepository: repository });
+  t.after(() => fixture.close());
+  for (const record of records.slice(0, 32)) fixture.setMatchVisible(record.matchId, false);
+  const base = await fixture.start();
+  const filter = { kind: 'range', from: '2026-03-02', to: '2026-03-03' };
+  const first = await fixture.readDateFilteredArchive({ filter, limit: 1 });
+  assert.equal(first.status, 'ok');
+  assert.deepEqual(first.items.map(item => item.revision), ['revision-01-start']);
+  assert.match(first.nextCursor, /^[a-f0-9-]{36}$/);
+  assert.equal(repository.calls.list, 3, 'read two fixed pages and one revision probe');
+  assert.equal(fixture.readMatchReadMetrics().snapshotReads, 0);
+  assert.doesNotMatch(JSON.stringify(first), /date-private-|00-hidden-|evidence-|repo-cursor-|date-view-r1/);
+
+  const second = await fixture.readDateFilteredArchive({ filter, limit: 1, cursor: first.nextCursor });
+  assert.equal(second.status, 'ok');
+  assert.deepEqual(second.items.map(item => item.revision), ['revision-02-day']);
+  assert.equal(second.nextCursor, null, 'hidden, unknown, coarse and out-of-range records do not create a continuation');
+  const unknown = await fixture.readDateFilteredArchive({ filter: { kind: 'unknown' }, limit: 10 });
+  assert.deepEqual(unknown.items.map(item => item.fields.matchDate), [{ status: 'unknown' }]);
+  const wholeMonth = await fixture.readDateFilteredArchive({ filter: { kind: 'range', from: '2026-03-01', to: '2026-04-01' }, limit: 10 });
+  assert.equal(wholeMonth.items.filter(item => item.fields.matchDate.precision === 'month').length, 1);
+
+  assert.deepEqual(await fixture.readDateFilteredArchive({ filter: { kind: 'unknown' }, limit: 1, cursor: first.nextCursor }), { status: 'invalid-cursor' });
+  assert.deepEqual(await fixture.readDateFilteredArchive({ filter: { ...filter, to: '2026-03-04' }, limit: 1, cursor: first.nextCursor }), { status: 'invalid-cursor' });
+  const publicQuery = await requestHttp(base, '/api/matches?limit=1&from=2026-03-02&to=2026-03-03');
+  assert.equal(publicQuery.status, 400);
+  assert.deepEqual(publicQuery.body, { error: 'invalid_query' });
+
+  repository.replaceSnapshot(records, 'date-view-r2');
+  assert.deepEqual(await fixture.readDateFilteredArchive({ filter, limit: 1, cursor: first.nextCursor }), { status: 'stale-cursor' });
+  const fresh = await fixture.readDateFilteredArchive({ filter, limit: 1 });
+  fixture.setGrant({ revision: 'access-r2' });
+  assert.deepEqual(await fixture.readDateFilteredArchive({ filter, limit: 1, cursor: fresh.nextCursor }), { status: 'stale-cursor' });
+  const createReference = repository.referenceFor.bind(repository);
+  repository.referenceFor = async matchId => {
+    repository.replaceSnapshot(records, 'date-view-r3');
+    return createReference(matchId);
+  };
+  assert.deepEqual(await fixture.readDateFilteredArchive({ filter, limit: 1 }), { status: 'stale-cursor' });
+  repository.referenceFor = createReference;
+  fixture.revokeAfterRead('list');
+  assert.deepEqual(await fixture.readDateFilteredArchive({ filter, limit: 1 }), { status: 'restricted' });
+  fixture.setGrant({ active: true, revision: 'access-r4' });
+  fixture.setGrant({ fields: ['result'], revision: 'access-r5' });
+  const beforeDenied = repository.calls.list;
+  assert.deepEqual(await fixture.readDateFilteredArchive({ filter, limit: 1 }), { status: 'restricted' });
+  assert.equal(repository.calls.list, beforeDenied);
+  fixture.setGrant({ active: false });
+  const denied = await requestHttp(base, '/api/matches?limit=1');
+  assert.equal(denied.status, 403);
+  assertNoStore(denied);
+});
+
+test('date filtering emits no partial page when the authorized tail cannot be verified within budget', async t => {
+  const rows = Array.from({ length: 257 }, (_, index) => syntheticMatch('synthetic-' + index, 'revision-' + index, '2026-03-01'));
+  const repository = new InMemoryMatchReadRepository(rows);
+  const fixture = createSyntheticMatchesHttpHarness({ scenario: 'archive', matchRepository: repository });
+  t.after(() => fixture.close());
+  const filter = { kind: 'range', from: '2026-04-01', to: '2026-04-02' };
+  assert.deepEqual(await fixture.readDateFilteredArchive({ filter, limit: 1 }), { status: 'internal-error' });
+  assert.equal(repository.calls.list, 8);
+  assert.equal(fixture.readMatchReadMetrics().cardChecks, 256);
+});
+
 test('archive summary uses unique current canonical snapshot, existing Access, and confirmed eligible outcomes only', async () => {
   const fixture = createSyntheticMatchesHttpHarness({ scenario: 'archive' });
   const baseUrl = await fixture.start();
