@@ -12,13 +12,14 @@ type StoredState = {
   results: Map<string, Exclude<ImportDisposition, { status: 'replay' }>>;
   canonical: Map<string, { revision: string; observation: ImportCommitInput['observed']; archiveReference: string | null; archiveDigest: string | null; sourceAssociations: { sourceId: string; sourceRecordId: string; sourceRecordVersion: string | null; payloadDigest: `sha256:${string}` }[]; revisionEvidence: { revision: string; evidenceRef: string }[] }>;
   observations: Map<string, ImportCommitInput['observed']>;
+  replayPositions: Map<string, string>;
 };
 
 const copyState = (state: StoredState): StoredState => structuredClone(state);
 
 /** Synthetic transaction reference only; it makes no durability/isolation claim for a real provider. */
 export class InMemoryHistoricalImportTransactionBoundary implements HistoricalImportTransactionBoundaryPort {
-  private state: StoredState = { receipts: new Map(), results: new Map(), canonical: new Map(), observations: new Map() };
+  private state: StoredState = { receipts: new Map(), results: new Map(), canonical: new Map(), observations: new Map(), replayPositions: new Map() };
   private tail: Promise<void> = Promise.resolve();
 
   async snapshot(): Promise<{ receipts: readonly ExistingReceipt[]; results: readonly ImportDisposition[]; canonical: ReadonlyMap<string, { revision: string; observation: ImportCommitInput['observed']; archiveReference: string | null; archiveDigest: string | null; sourceAssociations: { sourceId: string; sourceRecordId: string; sourceRecordVersion: string | null; payloadDigest: `sha256:${string}` }[]; revisionEvidence: { revision: string; evidenceRef: string }[] }> }> {
@@ -55,6 +56,18 @@ export class InMemoryHistoricalImportTransactionBoundary implements HistoricalIm
         return result ? structuredClone(result) : null;
       },
       recordDisposition: async input => record(input.identity, input.receiptId, input.processingKey, input.result),
+      recordReplayPosition: async input => {
+        const key = JSON.stringify([input.identity.sourceId, input.identity.sourceRecordId,
+          input.identity.reliableVersion && input.identity.sourceRecordVersion !== null ? 'version' : 'digest',
+          input.identity.reliableVersion && input.identity.sourceRecordVersion !== null ? input.identity.sourceRecordVersion : input.identity.payloadDigest]);
+        const saved = draft.receipts.get(key);
+        if (!saved || saved.identity.payloadDigest !== input.identity.payloadDigest) throw new Error('replay receipt no longer matches source input');
+        const positionKey = JSON.stringify([input.sourcePosition.sourceId, input.sourcePosition.sequence]);
+        const occupied = draft.replayPositions.get(positionKey);
+        if (occupied && occupied !== key) throw new Error('source position already has a different receipt');
+        draft.replayPositions.set(positionKey, key);
+        return input.result;
+      },
       commitImport: async input => {
         const key = JSON.stringify([input.identity.sourceId, input.identity.sourceRecordId, input.identity.reliableVersion && input.identity.sourceRecordVersion !== null ? 'version' : 'digest', input.identity.reliableVersion && input.identity.sourceRecordVersion !== null ? input.identity.sourceRecordVersion : input.identity.payloadDigest]);
         const prior = draft.receipts.get(key);
