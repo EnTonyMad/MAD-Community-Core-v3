@@ -156,7 +156,15 @@ export function createSyntheticIdentityAdminLocalHttpAdapter(composition, { enab
     if (!target) return json({ error: 'forbidden' }, 403);
     const revisionMatch = /^person-r([1-9][0-9]*)$/.exec(target.revision);
     if (!revisionMatch) return json({ error: 'forbidden' }, 403);
-    const targetRevision = target.membershipStatus === 'former' && body.operation === 'memberRemove'
+    const appliedMemberAdmit = body.operation === 'memberAdmit'
+      && target.role?.status === 'confirmed'
+      && target.role.value === 'Member'
+      && target.membershipStatus === 'active';
+    const appliedCandidateAppoint = body.operation === 'candidateAppoint'
+      && target.role?.status === 'confirmed'
+      && target.role.value === 'Candidate'
+      && target.membershipStatus === 'former';
+    const targetRevision = (target.membershipStatus === 'former' && body.operation === 'memberRemove') || appliedMemberAdmit || appliedCandidateAppoint
       ? Math.max(1, Number(revisionMatch[1]) - 1)
       : Number(revisionMatch[1]);
     const commandId = `synthetic-command:${session.fixtureId}:${body.operation}:${target.personId}:person-r${targetRevision}`;

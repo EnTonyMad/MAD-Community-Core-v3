@@ -101,3 +101,35 @@ test('identity owner rolls back failed writes and retains removal, revoked acces
     await rm(folder, { recursive: true, force: true });
   }
 });
+
+test('memberAdmit retry after isolated restart reuses its committed command receipt', { timeout: 15000 }, async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'mad-identity-admit-'));
+  const filename = join(folder, 'owner.sqlite');
+  let run;
+  try {
+    run = await start(filename);
+    const president = await run.signIn('stub-president');
+    assert.equal(president.status, 200);
+    const first = await run.request(paths.operations, { cookie: president.cookie, body: { operation: 'memberAdmit' } });
+    assert.equal(first.status, 200);
+    assert.deepEqual(first.body, { status: 'committed', operation: 'memberAdmit' });
+    const committedAudit = await run.audit();
+    assert.equal(committedAudit.length, 1);
+    assert.equal(committedAudit[0].action, 'memberAdmit');
+    await stop(run.child);
+
+    run = await start(filename);
+    const restoredPresident = await run.signIn('stub-president');
+    assert.equal(restoredPresident.status, 200);
+    const retry = await run.request(paths.operations, { cookie: restoredPresident.cookie, body: { operation: 'memberAdmit' } });
+    assert.equal(retry.status, 200);
+    assert.deepEqual(retry.body, { status: 'committed', operation: 'memberAdmit' });
+    const roster = await run.request(paths.roster, { cookie: restoredPresident.cookie });
+    assert.equal(roster.status, 200);
+    assert.equal(roster.body.items.filter(item => item.nickname === 'Synthetic Admission Target').length, 1);
+    assert.deepEqual(await run.audit(), committedAudit);
+  } finally {
+    await stop(run?.child);
+    await rm(folder, { recursive: true, force: true });
+  }
+});

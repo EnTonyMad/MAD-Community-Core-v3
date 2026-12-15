@@ -173,6 +173,69 @@ test('memberRemove readiness is a minimal server-side projection and fails close
   } finally { await fixture.close(); }
 });
 
+test('memberAdmit retry returns the committed command only while the actor remains authorized', async () => {
+  const fixture = await createIdentityAdminHttpFixture({ optIn: true });
+  try {
+    const president = await signIn(fixture.baseUrl, 'president');
+    const admit = () => fetch(`${fixture.baseUrl}${paths.operations}`, {
+      method: 'POST', headers: { cookie: president.cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ operation: 'memberAdmit' }),
+    });
+    const first = await admit();
+    noStore(first);
+    assert.equal(first.status, 200);
+    assert.deepEqual(await first.json(), { status: 'committed', operation: 'memberAdmit' });
+    const committedAudit = fixture.composition.readAudit();
+    assert.equal(committedAudit.length, 1);
+    assert.equal(committedAudit[0].action, 'memberAdmit');
+
+    const retry = await admit();
+    noStore(retry);
+    assert.equal(retry.status, 200);
+    assert.deepEqual(await retry.json(), { status: 'committed', operation: 'memberAdmit' });
+    const roster = await fetch(`${fixture.baseUrl}${paths.roster}`, { headers: { cookie: president.cookie } });
+    noStore(roster);
+    assert.equal(roster.status, 200);
+    assert.equal((await roster.json()).items.filter(item => item.nickname === 'Synthetic Admission Target').length, 1);
+    assert.deepEqual(fixture.composition.readAudit(), committedAudit);
+
+    fixture.composition.revokePrincipal('president');
+    const revokedRetry = await admit();
+    noStore(revokedRetry);
+    assert.equal(revokedRetry.status, 401);
+    assert.deepEqual(await revokedRetry.json(), { error: 'unauthorized' });
+    assert.deepEqual(fixture.composition.readAudit(), committedAudit);
+  } finally { await fixture.close(); }
+});
+
+test('candidateAppoint retry reuses its receipt without adding a candidate roster projection', async () => {
+  const fixture = await createIdentityAdminHttpFixture({ optIn: true });
+  try {
+    const vicePresident = await signIn(fixture.baseUrl, 'vice-president');
+    const appoint = () => fetch(`${fixture.baseUrl}${paths.operations}`, {
+      method: 'POST', headers: { cookie: vicePresident.cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ operation: 'candidateAppoint' }),
+    });
+    const first = await appoint();
+    noStore(first);
+    assert.equal(first.status, 200);
+    assert.deepEqual(await first.json(), { status: 'committed', operation: 'candidateAppoint' });
+    const committedAudit = fixture.composition.readAudit();
+    assert.equal(committedAudit.length, 1);
+    assert.equal(committedAudit[0].action, 'candidateAppoint');
+
+    const retry = await appoint();
+    noStore(retry);
+    assert.equal(retry.status, 200);
+    assert.deepEqual(await retry.json(), { status: 'committed', operation: 'candidateAppoint' });
+    const roster = await fetch(`${fixture.baseUrl}${paths.roster}`, { headers: { cookie: vicePresident.cookie } });
+    noStore(roster);
+    assert.equal(roster.status, 200);
+    assert.equal((await roster.json()).items.some(item => item.nickname === 'Synthetic Candidate Target'), false);
+    assert.deepEqual(fixture.composition.readAudit(), committedAudit);
+  } finally { await fixture.close(); }
+});
+
 test('protected local routes fail closed without a valid session and return no-store errors', async () => {
   const fixture = await createIdentityAdminHttpFixture({ optIn: true });
   try {
