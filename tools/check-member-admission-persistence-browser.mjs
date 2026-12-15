@@ -155,8 +155,9 @@ try {
   assert.deepEqual(memberOperationLog.requests, [{ operation: 'memberAdmit' }]);
   assert.equal(memberOperationLog.statuses.length, 1);
   assert.ok([401, 403].includes(memberOperationLog.statuses[0]), 'server refuses or revokes the non-President session');
-  await memberPage.getByText('Ростер недоступен', { exact: true }).waitFor();
-  assert.equal(await memberPage.getByTestId('member-admission-admin').count(), 0, 'a refused session loses its protected admin panel');
+  const memberAfterRefusal = await visibleRoster(memberPage);
+  assert.equal(memberAfterRefusal.count, memberBefore.count, 'the denied write does not revoke the member’s separate roster read access');
+  assert.match(memberAfterRefusal.text, /Synthetic Admission Target/, 'the separately authorized roster read remains available after the write denial');
   const afterDeniedServerRead = await request(demo.url, '/api/roster', { cookie: presidentCookie });
   assert.equal(afterDeniedServerRead.status, 200);
   assert.equal(afterDeniedServerRead.body.items.length, memberBefore.count, 'a non-President refusal leaves the canonical roster unchanged');
