@@ -28,7 +28,16 @@ export class SqlitePersistenceTestAdapter {
         payload_digest TEXT NOT NULL,
         disposition TEXT NOT NULL,
         processing_key TEXT NOT NULL,
-        result_json TEXT NOT NULL
+        result_json TEXT NOT NULL,
+        source_position INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS import_positions (
+        source_id TEXT NOT NULL,
+        sequence INTEGER NOT NULL,
+        receipt_key TEXT NOT NULL,
+        disposition TEXT NOT NULL,
+        result_json TEXT NOT NULL,
+        PRIMARY KEY (source_id, sequence)
       );
       CREATE INDEX IF NOT EXISTS receipts_by_source ON receipts(source_key);
       CREATE TABLE IF NOT EXISTS canonical_matches (
@@ -137,20 +146,32 @@ export class SqlitePersistenceTestAdapter {
         revisionEvidence: decode(row.revision_evidence_json),
       } : null;
     };
-    const recordResult = (identity, receiptId, processingKey, result) => {
+    const recordResult = (identity, receiptId, processingKey, result, sourcePosition) => {
       const key = JSON.stringify([
         identity.sourceId, identity.sourceRecordId,
         identity.reliableVersion && identity.sourceRecordVersion !== null ? 'version' : 'digest',
         identity.reliableVersion && identity.sourceRecordVersion !== null ? identity.sourceRecordVersion : identity.payloadDigest,
       ]);
       const prior = db.prepare('SELECT receipt_id, payload_digest FROM receipts WHERE receipt_key = ?').get(key);
-      if (prior && prior.payload_digest !== identity.payloadDigest) {
-        return { status: 'receipt-conflict', receiptId: prior.receipt_id, processingKey, acceptedDigest: prior.payload_digest, incomingDigest: identity.payloadDigest };
+      if (sourcePosition) {
+        const occupied = db.prepare('SELECT receipt_key FROM import_positions WHERE source_id = ? AND sequence = ?').get(sourcePosition.sourceId, sourcePosition.sequence);
+        if (occupied && occupied.receipt_key !== key) throw new Error('source position already has a different receipt');
       }
-      db.prepare(`INSERT INTO receipts(receipt_key, source_key, receipt_id, payload_digest, disposition, processing_key, result_json)
-        VALUES(?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(receipt_key) DO UPDATE SET disposition = excluded.disposition, processing_key = excluded.processing_key, result_json = excluded.result_json`)
-        .run(key, String(sourceRecordKey(identity)), prior?.receipt_id ?? receiptId, identity.payloadDigest, result.status, String(processingKey), json(result));
+      if (prior && prior.payload_digest !== identity.payloadDigest) {
+        const conflict = { status: 'receipt-conflict', receiptId: prior.receipt_id, processingKey, acceptedDigest: prior.payload_digest, incomingDigest: identity.payloadDigest };
+        if (sourcePosition) db.prepare(`INSERT INTO import_positions(source_id, sequence, receipt_key, disposition, result_json)
+          VALUES(?, ?, ?, ?, ?) ON CONFLICT(source_id, sequence) DO NOTHING`)
+          .run(sourcePosition.sourceId, sourcePosition.sequence, key, conflict.status, json(conflict));
+        return conflict;
+      }
+      db.prepare(`INSERT INTO receipts(receipt_key, source_key, receipt_id, payload_digest, disposition, processing_key, result_json, source_position)
+        VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(receipt_key) DO UPDATE SET disposition = excluded.disposition, processing_key = excluded.processing_key, result_json = excluded.result_json,
+        source_position = COALESCE(receipts.source_position, excluded.source_position)`)
+        .run(key, String(sourceRecordKey(identity)), prior?.receipt_id ?? receiptId, identity.payloadDigest, result.status, String(processingKey), json(result), sourcePosition?.sequence ?? null);
+      if (sourcePosition) db.prepare(`INSERT INTO import_positions(source_id, sequence, receipt_key, disposition, result_json)
+        VALUES(?, ?, ?, ?, ?) ON CONFLICT(source_id, sequence) DO UPDATE SET disposition = excluded.disposition, result_json = excluded.result_json`)
+        .run(sourcePosition.sourceId, sourcePosition.sequence, key, result.status, json(result));
       return result;
     };
     const replaceContributions = (matchId, expectedRevision, rows) => {
@@ -174,14 +195,14 @@ export class SqlitePersistenceTestAdapter {
         const row = db.prepare('SELECT result_json FROM receipts WHERE receipt_key = ?').get(key);
         return row ? decode(row.result_json) : null;
       },
-      recordDisposition: async ({ identity, receiptId, processingKey, result }) => recordResult(identity, receiptId, processingKey, result),
+      recordDisposition: async ({ identity, receiptId, processingKey, result, sourcePosition }) => recordResult(identity, receiptId, processingKey, result, sourcePosition),
       commitImport: async input => {
         const { identity, observation: _observation, ...values } = input;
         const matchId = values.association.canonicalMatchId;
         const prior = canonicalRow(matchId);
         if ((prior?.revision ?? null) !== values.association.expectedRevision) {
           const result = { status: 'quarantined', receiptId: input.receiptId, processingKey: input.processingKey, reason: 'revision-conflict' };
-          return recordResult(identity, input.receiptId, input.processingKey, result);
+          return recordResult(identity, input.receiptId, input.processingKey, result, input.sourcePosition);
         }
         const existingMatch = db.prepare('SELECT match_id FROM source_associations WHERE source_id = ? AND source_record_id = ?').get(identity.sourceId, identity.sourceRecordId);
         if (existingMatch && existingMatch.match_id !== matchId) {
@@ -216,7 +237,7 @@ export class SqlitePersistenceTestAdapter {
         const taskKey = `statistics-rebuild:${matchId}:${canonicalRevision}`;
         db.prepare('INSERT OR IGNORE INTO outbox(task_key, match_id, revision, payload_json, state) VALUES(?, ?, ?, ?, \'pending\')')
           .run(taskKey, matchId, canonicalRevision, json({ matchId, revision: canonicalRevision }));
-        return recordResult(identity, input.receiptId, input.processingKey, result);
+        return recordResult(identity, input.receiptId, input.processingKey, result, input.sourcePosition);
       },
       canonicalRevision: async matchId => canonicalRow(matchId)?.revision ?? null,
       contributionsForMatch: async matchId => db.prepare('SELECT content_json FROM contributions WHERE match_id = ? ORDER BY person_id').all(matchId).map(row => decode(row.content_json)),
@@ -292,6 +313,18 @@ export class SqlitePersistenceTestAdapter {
   suppressionState() {
     return this.db.prepare('SELECT person_id AS personId, match_id AS matchId, reason FROM suppressed_contributions ORDER BY person_id, match_id').all();
   }
+
+  sourcePosition(sourceId) {
+    const rows = this.db.prepare('SELECT sequence FROM import_positions WHERE source_id = ? AND disposition IN (\'accepted\', \'incomplete\', \'rejected\', \'quarantined\', \'receipt-conflict\') ORDER BY sequence').all(sourceId);
+    let sequence = 0;
+    for (const row of rows) {
+      if (row.sequence !== sequence + 1) break;
+      sequence = row.sequence;
+    }
+    return sequence;
+  }
+
+  sourcePositionRows(sourceId) { return this.db.prepare('SELECT * FROM import_positions WHERE source_id = ? ORDER BY sequence').all(sourceId).map(row => ({ ...row })); }
 
   manifest() {
     return {

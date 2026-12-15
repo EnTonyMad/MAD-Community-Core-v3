@@ -63,13 +63,15 @@ export type ImportCommitInput = {
   canonicalRevision: string;
   archiveReference: string | null;
   archiveDigest: string | null;
+  /** Collector-owned ordered position, absent for manual and non-stream imports. */
+  sourcePosition?: { sourceId: string; sequence: number };
 };
 
 export interface HistoricalImportTransactionPort {
   receiptsForRecord(key: ReturnType<typeof sourceRecordKey>): Promise<readonly ExistingReceipt[]>;
   previousResult(key: string): Promise<ImportDisposition | null>;
   /** Store a receipt and terminal non-canonical disposition atomically. */
-  recordDisposition(input: { identity: SourceReceiptIdentity; receiptId: string; processingKey: ProcessingKey; result: Exclude<ImportDisposition, { status: 'replay' }> }): Promise<ImportDisposition>;
+  recordDisposition(input: { identity: SourceReceiptIdentity; receiptId: string; processingKey: ProcessingKey; result: Exclude<ImportDisposition, { status: 'replay' }>; sourcePosition?: ImportCommitInput['sourcePosition'] }): Promise<ImportDisposition>;
   commitImport(input: ImportCommitInput & { receiptId: string; observationId: string; processingKey: ProcessingKey }): Promise<ImportDisposition>;
 }
 
@@ -107,13 +109,18 @@ export class HistoricalImportRepository implements HistoricalImportRepositoryPor
 
   async ingest(input: ImportCommitInput): Promise<ImportDisposition> {
     return this.transactions.run(async transaction => {
+      if (input.sourcePosition && (input.sourcePosition.sourceId !== input.identity.sourceId || !Number.isSafeInteger(input.sourcePosition.sequence) || input.sourcePosition.sequence < 1)) {
+        throw new TypeError('source position must use the receipt source and a positive safe sequence');
+      }
       const recordKey = sourceRecordKey(input.identity);
       const receipt = receiptKey(input.identity);
       const priorReceipts = await transaction.receiptsForRecord(recordKey);
       const assessed: ReceiptDisposition = assessReceiptDelivery(input.identity, priorReceipts);
       if (assessed.status === 'conflict') {
         const processKey = processingKey(assessed.receiptId, input.identity.payloadDigest, input.versions);
-        return { status: 'receipt-conflict', receiptId: assessed.receiptId, processingKey: processKey, acceptedDigest: assessed.acceptedDigest, incomingDigest: assessed.incomingDigest };
+        return transaction.recordDisposition({ identity: input.identity, receiptId: assessed.receiptId, processingKey: processKey,
+          result: { status: 'receipt-conflict', receiptId: assessed.receiptId, processingKey: processKey, acceptedDigest: assessed.acceptedDigest, incomingDigest: assessed.incomingDigest },
+          sourcePosition: input.sourcePosition });
       }
       if (assessed.status === 'repeat') {
         const processKey = processingKey(assessed.receiptId, input.identity.payloadDigest, input.versions);
@@ -124,19 +131,19 @@ export class HistoricalImportRepository implements HistoricalImportRepositoryPor
       const receiptId = this.allocateId();
       const processKey = processingKey(receiptId as StableId, input.identity.payloadDigest, input.versions);
       if (!input.admission.allowed) {
-        return transaction.recordDisposition({ identity: input.identity, receiptId, processingKey: processKey, result: { status: 'rejected', receiptId, processingKey: processKey, reason: 'source-not-admitted' } });
+        return transaction.recordDisposition({ identity: input.identity, receiptId, processingKey: processKey, result: { status: 'rejected', receiptId, processingKey: processKey, reason: 'source-not-admitted' }, sourcePosition: input.sourcePosition });
       }
       if (!validObservation(input)) {
-        return transaction.recordDisposition({ identity: input.identity, receiptId, processingKey: processKey, result: { status: 'quarantined', receiptId, processingKey: processKey, reason: 'invalid-structure' } });
+        return transaction.recordDisposition({ identity: input.identity, receiptId, processingKey: processKey, result: { status: 'quarantined', receiptId, processingKey: processKey, reason: 'invalid-structure' }, sourcePosition: input.sourcePosition });
       }
       if (input.admission.retentionClass === 'permitted-match-archive' && input.admission.archiveRights !== 'confirmed') {
-        return transaction.recordDisposition({ identity: input.identity, receiptId, processingKey: processKey, result: { status: 'rejected', receiptId, processingKey: processKey, reason: 'archive-rights-unconfirmed' } });
+        return transaction.recordDisposition({ identity: input.identity, receiptId, processingKey: processKey, result: { status: 'rejected', receiptId, processingKey: processKey, reason: 'archive-rights-unconfirmed' }, sourcePosition: input.sourcePosition });
       }
       if (input.observed.participants.some(item => item.identity === 'conflicted')) {
-        return transaction.recordDisposition({ identity: input.identity, receiptId, processingKey: processKey, result: { status: 'quarantined', receiptId, processingKey: processKey, reason: 'identity-conflict' } });
+        return transaction.recordDisposition({ identity: input.identity, receiptId, processingKey: processKey, result: { status: 'quarantined', receiptId, processingKey: processKey, reason: 'identity-conflict' }, sourcePosition: input.sourcePosition });
       }
       if (input.association.status === 'quarantine') {
-        return transaction.recordDisposition({ identity: input.identity, receiptId, processingKey: processKey, result: { status: 'quarantined', receiptId, processingKey: processKey, reason: input.association.reason } });
+        return transaction.recordDisposition({ identity: input.identity, receiptId, processingKey: processKey, result: { status: 'quarantined', receiptId, processingKey: processKey, reason: input.association.reason }, sourcePosition: input.sourcePosition });
       }
       return transaction.commitImport({ ...input, receiptId, observationId: this.allocateId(), processingKey: processKey });
     });
