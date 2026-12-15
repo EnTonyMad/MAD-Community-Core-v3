@@ -81,16 +81,22 @@ test('Cloudflare Worker composes an authorized D1 match read with the server ses
   const memberships = {
     async currentMembership(personRef) {
       assert.equal(personRef, 'server-resolved-person');
-      return membershipActive ? { status: 'active', communityRevision: 'community-r1' } : { status: 'inactive' };
+      return membershipActive
+        ? { status: 'active', communityRevision: 'community-r1', organizationalRole: { status: 'confirmed', value: 'Member' } }
+        : { status: 'inactive' };
     },
   };
   const sessionAuthorization = {
-    async authorizeNewSession({ personRef, identityRevision, communityRevision }) {
+    async authorizeNewSession({ personRef, identityRevision, communityRevision, organizationalRole, accessScope }) {
       assert.deepEqual([personRef, identityRevision, communityRevision], ['server-resolved-person', 'identity-r1', 'community-r1']);
+      assert.deepEqual(organizationalRole, { status: 'confirmed', value: 'Member' });
+      assert.equal(accessScope.system, 'member');
       return { status: 'allowed', principalId: 'server-resolved-person', accessRevision: 'access-r1' };
     },
     async authorizeCurrentSession(input) {
       assert.equal(input.personRef, 'server-resolved-person');
+      assert.deepEqual(input.organizationalRole, { status: 'confirmed', value: 'Member' });
+      assert.equal(input.accessScope.system, 'member');
       return sessionAllowed
         ? { status: 'allowed', principalId: 'server-resolved-person', accessRevision: 'access-r1' }
         : { status: 'denied' };
