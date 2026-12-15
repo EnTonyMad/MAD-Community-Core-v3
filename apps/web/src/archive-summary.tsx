@@ -119,10 +119,19 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { local
         if (!response.ok) {
           const denied = response.status === 401 || response.status === 403;
           if (denied) { stopPolling = true; lastConfirmedKey.current = null; setState({ status: 'restricted' }); }
-          else if (response.status === 503 && await response.clone().json().then((body: unknown) => !!body && typeof body === 'object' && (body as Record<string, unknown>).error === 'service_unavailable').catch(() => false)) {
-            stopPolling = true;
-            lastConfirmedKey.current = null;
-            setState({ status: 'worker-unavailable' });
+          else if (response.status === 503) {
+            const workerUnavailable = await response.clone().json()
+              .then((body: unknown) => !!body && typeof body === 'object' && (body as Record<string, unknown>).error === 'service_unavailable')
+              .catch(() => false);
+            if (disposed || request.signal.aborted || current !== sequence) return;
+            if (workerUnavailable) {
+              stopPolling = true;
+              lastConfirmedKey.current = null;
+              setState({ status: 'worker-unavailable' });
+            } else if (lastConfirmedKey.current !== key) {
+              lastConfirmedKey.current = null;
+              setState({ status: 'error' });
+            }
           }
           else if (!(response.status === 408 || response.status === 429 || response.status >= 500) || lastConfirmedKey.current !== key) {
             lastConfirmedKey.current = null;

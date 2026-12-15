@@ -21,7 +21,33 @@ try {
       return null;
     };
     let failNextSummary = false;
+    let delayed503Period = null;
+    await page.addInitScript(() => {
+      const originalFetch = window.fetch.bind(window);
+      window.fetch = async (...args) => {
+        const response = await originalFetch(...args);
+        const url = new URL(typeof args[0] === 'string' ? args[0] : args[0].url, location.href);
+        if (url.pathname !== '/api/matches/summary' || response.status !== 503 || !window.__delayExactSummary503) return response;
+        await response.arrayBuffer();
+        window.__delayExactSummary503 = false;
+        return new Response(new ReadableStream({
+          start(controller) {
+            window.__delayedSummary503Started?.();
+            window.__releaseDelayedSummary503 = () => {
+              controller.enqueue(new TextEncoder().encode('{"error":"service_unavailable"}'));
+              controller.close();
+            };
+          },
+        }), { status: 503, headers: { 'content-type': 'application/json' } });
+      };
+    });
     await page.route('**/api/matches/summary**', async route => {
+      const url = new URL(route.request().url());
+      if (delayed503Period && url.searchParams.get('period') === delayed503Period) {
+        delayed503Period = null;
+        await route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"service_unavailable"}' });
+        return;
+      }
       if (failNextSummary) {
         failNextSummary = false;
         await route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"temporary_unavailable"}' });
@@ -56,6 +82,25 @@ try {
       .filter({ hasText: new RegExp(`^${String(value)}$`) });
     await cell(archiveMetrics, 'Пригодные MAD-матчи', 5).waitFor();
     await cell(archiveMetrics, 'Неизвестный исход', 1).waitFor();
+
+    const delayedBodyStarted = page.evaluate(() => new Promise(resolve => { window.__delayedSummary503Started = resolve; }));
+    await page.evaluate(() => { window.__delayExactSummary503 = true; });
+    delayed503Period = 'current-month';
+    await page.getByLabel('Период архива').selectOption('current-month');
+    await delayedBodyStarted;
+    const freshPeriodSummary = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.pathname === '/api/matches/summary' && url.searchParams.get('period') === 'current-year' && response.status() === 200;
+    });
+    await page.getByLabel('Период архива').selectOption('current-year');
+    await freshPeriodSummary;
+    await archiveMetrics.waitFor();
+    await page.evaluate(() => window.__releaseDelayedSummary503());
+    await page.waitForTimeout(50);
+    assert.equal(await archive.getByText(/503 service_unavailable/).count(), 0, 'a delayed 503 body from the prior period cannot replace a fresh authorized period summary');
+    assert.equal(await archiveMetrics.count(), 1, 'fresh authorized summary remains visible after the prior exact 503 body resolves');
+    assert.equal(await page.getByLabel('Период архива').inputValue(), 'current-year');
+
     await archive.getByLabel('Период архива').selectOption('custom');
     await archive.getByLabel('С даты (включительно)').fill('2026-12-01');
     await archive.getByLabel('По дату (не включая)').fill('2026-12-03');
