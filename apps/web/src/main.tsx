@@ -10,6 +10,7 @@ import { Icon } from "./mad-icon";
 import { RosterView } from "./roster-view";
 import { HomeView, RadioControl } from "./home";
 import { Cs2AnalyticsView } from "./cs2-analytics-view";
+import { ArchiveSummaryPanel } from "./archive-summary";
 import { CommunityLifeHomeWidgets, type CommunityLifeHomeFeed } from "./community-life/community-life";
 import { createCalendarEvent as submitCalendarEvent } from "./community-life/community-life-calendar-client";
 import { PRIMARY_NAVIGATION, isCs2Section, productNestedView, sectionFromHash } from "./navigation";
@@ -49,12 +50,6 @@ const copy = {
   en: { home: "Home", roster: "Roster", cs2: "CS2", analytics: "Analytics", achievements: "Achievements", history: "Chronicle", calendar: "Calendar", assembly: "MAD Assembly", eyebrow: "CS2 / MATCHES", title: "Match archive", subtitle: "Community match archive", mock: "Synthetic demo", all: "Match list", loading: "Loading matches…", empty: "No matches yet", emptyBody: "Available matches will appear here.", error: "Could not load data", profileError: "Could not load profile", retry: "Try again", restricted: "List unavailable", restrictedBody: "Could not confirm access to the match list.", stale: "The list page is stale. Refresh the list.", staleNetwork: "Could not verify the list. Data is hidden; refresh the list.", next: "Next page", refresh: "Refresh list", result: "Outcome", completeness: "Data completeness", complete: "Complete data", partial: "Incomplete data", noData: "No data", win: "Win", draw: "Draw", loss: "Loss", match: "Match", map: "Map", date: "Date", format: "Format", teams: "Teams", score: "Score", concession: "Concession", participant: "Player", currentNickname: "Current MAD nickname", role: "Role", actions: "Actions", openProfile: "Open profile", incompleteCoverage: "incomplete", composition: "Composition", side: "Side", participants: "participants", details: "Available information", show: "Open information", hide: "Hide information", noFields: "No fields are available to display.", profilePeriod: "Period", periodAll: "All time", periodMonth: "Current month · Europe/Kyiv", periodYear: "Current year · Europe/Kyiv", periodCustom: "Choose dates", from: "From date", to: "To date (exclusive)", back: "Back to match", retryProfile: "Retry profile read", historyLabel: "Match history", membershipHistory: "Membership periods", present: "current", matches: "Matches", wins: "Wins", draws: "Draws", losses: "Losses", kills: "Kills", deaths: "Deaths", assists: "Assists", plusMinus: "+/-", kd: "K/D", adr: "ADR", hs: "HS%", winRate: "WIN%", kast: "KAST", rating: "Rating", accuracy: "S.ACC", group: "Community", line: "MAD Line", pageCount: (n: number) => `On this page: ${n}` },
 };
 type TextKey = Exclude<keyof typeof copy.ru, "pageCount">;
-
-function UnavailableSection({ locale, section }: { locale: Locale; section: "achievements" | "history" | "calendar" | "assembly" }) {
-  const labels = { ru: ["Этот раздел ещё недоступен", "Источник данных не подключён в этой сборке."], uk: ["Цей розділ ще недоступний", "Джерело даних не підключено в цій збірці."], en: ["This section is not available yet", "A data source is not connected in this build."] } as const;
-  const [title, body] = labels[locale];
-  return <section className="matches-panel" aria-labelledby={`unavailable-${section}`}><div className="panel-head"><h1 id={`unavailable-${section}`}>{title}</h1></div><div className="home-panel-body"><p className="home-muted">{body}</p></div></section>;
-}
 
 function CommunityLifeRoute({ title, locale, children }: { title: string; locale: Locale; children: React.ReactNode }) {
   const synthetic = locale === "en" ? "Synthetic local view" : locale === "uk" ? "Синтетичний локальний перегляд" : "Синтетический локальный просмотр";
@@ -455,7 +450,7 @@ function App() {
         {nestedView && <ProductUnavailable view={nestedView} locale={locale} />}
         {section === "roster" && !nestedView && <RosterView locale={locale} />}
         {section === "analytics" && <Cs2AnalyticsView locale={locale} embedded />}
-        {section === "achievements" && <UnavailableSection locale={locale} section={section} />}
+        {section === "achievements" && <ArchiveSummaryPanel locale={locale} mode="records" />}
         {!nestedView && (section === "history" || section === "calendar" || section === "assembly") &&
           <CommunityLifeRoute title={text(section)} locale={locale}>
             <CommunityLifeFeedView locale={locale} area={section === "history" ? "chronicle" : section} />

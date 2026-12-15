@@ -11,9 +11,9 @@ const text = {
   en: { title: 'MAD Wrapped · available archive', loading: 'Loading summary…', restricted: 'Summary is unavailable for the current access.', error: 'Could not verify the available summary.', invalid: 'Choose both dates: start inclusive, end exclusive.', retry: 'Retry', period: 'Archive period', all: 'All available history', month: 'Current month · Europe/Kyiv', year: 'Current year · Europe/Kyiv', custom: 'Custom range', from: 'From date (inclusive)', to: 'Through date (exclusive)', matches: 'Eligible MAD matches', known: 'Known outcome', unknownOutcomes: 'Unknown outcome', dateUncertain: 'Date uncertain in period', wins: 'Wins', draws: 'Draws', losses: 'Losses', winPercent: 'WIN%', kd: 'K/D', adr: 'ADR', hs: 'HS%', rating: 'Rating', coverage: 'Counts use only currently available canonical records; complete archive coverage is unknown. These are not official MAD totals.', unknownNote: 'An unknown outcome is not a loss or zero.', dateNote: 'These records are visible, but their date is unknown or too imprecise to place the whole match in the selected range.', metricsNote: 'K/D, ADR, HS%, and Rating are not aggregated: no cross-player sample or grant for that aggregate is approved; Rating also lacks a rule for combining methods.' },
 } satisfies Record<Locale, Record<string, string>>;
 const featureText = {
-  ru: { maximum: 'Максимум подтверждённых K за матч', holders: 'Рекордсмены', chemistry: 'MAD Chemistry', together: 'Совместные матчи', coverage: 'Охват доступной истории неизвестен.' },
-  uk: { maximum: 'Максимум підтверджених K за матч', holders: 'Рекордсмени', chemistry: 'MAD Chemistry', together: 'Спільні матчі', coverage: 'Охоплення доступної історії невідоме.' },
-  en: { maximum: 'Maximum confirmed K in one match', holders: 'Record holders', chemistry: 'MAD Chemistry', together: 'Matches together', coverage: 'Coverage of available history is unknown.' },
+  ru: { title: 'Достижения и рекорды · доступные данные', maximum: 'Максимум подтверждённых K за матч', holders: 'Рекордсмены', chemistry: 'MAD Chemistry', together: 'Совместные матчи', coverage: 'Охват доступной истории неизвестен.', noRecord: 'Подтверждённая запись по доступным данным не найдена; полный охват неизвестен.', recordScope: 'Это максимум среди текущих разрешённых канонических матчей; полный охват истории неизвестен. Значение не является официальным рекордом MAD.' },
+  uk: { title: 'Досягнення та рекорди · доступні дані', maximum: 'Максимум підтверджених K за матч', holders: 'Рекордсмени', chemistry: 'MAD Chemistry', together: 'Спільні матчі', coverage: 'Охоплення доступної історії невідоме.', noRecord: 'Підтверджений запис за доступними даними не знайдено; повне охоплення невідоме.', recordScope: 'Це максимум серед поточних дозволених канонічних матчів; повне охоплення історії невідоме. Значення не є офіційним рекордом MAD.' },
+  en: { title: 'Achievements and records · available data', maximum: 'Maximum confirmed K in one match', holders: 'Record holders', chemistry: 'MAD Chemistry', together: 'Matches together', coverage: 'Coverage of available history is unknown.', noRecord: 'No confirmed record was found in the available data; full coverage is unknown.', recordScope: 'This is the maximum among currently authorized canonical matches; full history coverage is unknown. It is not an official MAD record.' },
 } satisfies Record<Locale, Record<string, string>>;
 
 function isSummary(value: unknown, period: Period, from: string, to: string): value is MatchArchiveSummaryDto {
@@ -67,7 +67,7 @@ function isSummary(value: unknown, period: Period, from: string, to: string): va
     && (known === 0 ? percentage === null : typeof percentage === 'number' && Number.isFinite(percentage) && Math.abs(percentage - 100 * Number(counts.wins) / known) < 1e-9);
 }
 
-export function ArchiveSummaryPanel({ locale = 'ru' }: { locale?: Locale }) {
+export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { locale?: Locale; mode?: 'summary' | 'records' }) {
   const t = text[locale];
   const [state, setState] = useState<SummaryState>({ status: 'loading' });
   const [attempt, setAttempt] = useState(0);
@@ -130,8 +130,8 @@ export function ArchiveSummaryPanel({ locale = 'ru' }: { locale?: Locale }) {
   }, [attempt, period, from, to, key]);
 
   const number = (value: number) => value.toLocaleString(locale === 'uk' ? 'uk-UA' : locale === 'ru' ? 'ru-RU' : 'en-GB');
-  return <section className="matches-panel archive-summary" aria-labelledby="archive-summary-heading">
-    <div className="panel-head"><h2 id="archive-summary-heading">{t.title}</h2></div>
+  return <section className={`matches-panel archive-summary${mode === 'records' ? ' archive-summary--records' : ''}`} aria-labelledby="archive-summary-heading">
+    <div className="panel-head"><h2 id="archive-summary-heading">{mode === 'records' ? featureText[locale].title : t.title}</h2></div>
     <div className="archive-summary__body">
       <div className="archive-summary__period">
         <label htmlFor="archive-summary-period">{t.period}</label>
@@ -148,7 +148,7 @@ export function ArchiveSummaryPanel({ locale = 'ru' }: { locale?: Locale }) {
       {state.status === 'restricted' && <p className="analytics-state" role="status">{t.restricted}</p>}
       {state.status === 'error' && <><p className="analytics-state" role="alert">{t.error}</p><button className="button quiet" type="button" onClick={() => setAttempt(value => value + 1)}>{t.retry}</button></>}
       {state.status === 'ready' && state.key === key && <>
-        <InfoGrid columns={2} className="archive-summary__grid">
+        {mode === 'summary' && <InfoGrid columns={2} className="archive-summary__grid">
           <InfoCell label={t.matches} value={number(state.value.eligibleMatches)} numeric unknownLabel={t.unknownNote} />
           <InfoCell label={t.known} value={number(state.value.knownOutcomeMatches)} numeric unknownLabel={t.unknownNote} />
           <InfoCell label={t.unknownOutcomes} value={number(state.value.unknownOutcomeMatches)} numeric unknownLabel={t.unknownNote} />
@@ -161,15 +161,15 @@ export function ArchiveSummaryPanel({ locale = 'ru' }: { locale?: Locale }) {
           <InfoCell label={t.adr} value="—" unknown unknownLabel={t.metricsNote} numeric />
           <InfoCell label={t.hs} value="—" unknown unknownLabel={t.metricsNote} numeric />
           <InfoCell label={t.rating} value="—" unknown unknownLabel={t.metricsNote} numeric />
-        </InfoGrid>
+        </InfoGrid>}
         <section className="archive-summary__details" aria-label={featureText[locale].maximum}>
           <h3>{featureText[locale].maximum}</h3>
           {state.value.maximumKills?.status === 'confirmed' ? <>
             <InfoGrid columns={2}><InfoCell label={featureText[locale].maximum} value={number(state.value.maximumKills.kills)} numeric unknownLabel={featureText[locale].coverage} /><InfoCell label={featureText[locale].holders} value={state.value.maximumKills.holders.join(', ') || '—'} unknown={!state.value.maximumKills.holders.length} unknownLabel={featureText[locale].coverage} /></InfoGrid>
             <p className="archive-summary__note">{featureText[locale].coverage}</p>
-          </> : <p className="analytics-state" role="status">— {featureText[locale].coverage}</p>}
+          </> : <p className="analytics-state" role="status">{mode === 'records' ? featureText[locale].noRecord : `— ${featureText[locale].coverage}`}</p>}
         </section>
-        {state.value.chemistry && <section className="archive-summary__details" aria-label={featureText[locale].chemistry}>
+        {mode === 'summary' && state.value.chemistry && <section className="archive-summary__details" aria-label={featureText[locale].chemistry}>
           <h3>{featureText[locale].chemistry}</h3>
           {state.value.chemistry.length === 0 ? <p className="analytics-state" role="status">—</p> : state.value.chemistry.map((pair, index) => <article key={`${pair.members.join('|')}-${index}`}>
             <h4>{pair.members.join(' · ')}</h4>
@@ -183,7 +183,9 @@ export function ArchiveSummaryPanel({ locale = 'ru' }: { locale?: Locale }) {
             </InfoGrid><p className="archive-summary__note">{featureText[locale].coverage}</p>
           </article>)}
         </section>}
-        <p className="archive-summary__note">{t.coverage} {t.unknownNote} {state.value.dateUncertainMatches > 0 ? t.dateNote : ''} {t.metricsNote}</p>
+        {mode === 'summary'
+          ? <p className="archive-summary__note">{t.coverage} {t.unknownNote} {state.value.dateUncertainMatches > 0 ? t.dateNote : ''} {t.metricsNote}</p>
+          : <p className="archive-summary__note">{state.value.maximumKills?.status === 'confirmed' ? featureText[locale].recordScope : featureText[locale].coverage}</p>}
       </>}
     </div>
   </section>;
