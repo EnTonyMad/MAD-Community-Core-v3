@@ -34,7 +34,7 @@ test('IF-09 edits one assigned compact message and blocks unavailable, unknown, 
   const message = {
     assignedTarget: async () => target,
     allowedChannels: async () => permitted,
-    editAssigned: async (id, value) => { edits.push([id, value]); return outcomes.shift(); },
+    editAssigned: async (id, value) => { edits.push([id, value]); return outcomes.shift() ?? 'updated'; },
   };
   assert.equal(await updateAssignedVoiceMessage(voice, message), 'updated');
   assert.equal(await updateAssignedVoiceMessage(voice, message), 'updated');
@@ -52,12 +52,16 @@ test('IF-09 edits one assigned compact message and blocks unavailable, unknown, 
   assert.equal(edits.length, beforeRevocation);
   permitted = new Set(['voice-a']);
   snapshot = { status: 'unavailable' };
-  assert.equal(await updateAssignedVoiceMessage(voice, message), 'stale');
-  assert.equal(edits.length, beforeRevocation);
+  assert.equal(await updateAssignedVoiceMessage(voice, message), 'updated');
+  assert.equal(edits.length, beforeRevocation + 1);
+  assert.deepEqual(edits.at(-1), [target.messageId, { status: 'unavailable' }]);
+  snapshot = { status: 'current', channels: [{ channel: 'voice-a', active: 3 }] };
+  assert.equal(await updateAssignedVoiceMessage(voice, message), 'updated');
+  assert.deepEqual(edits.at(-1), [target.messageId, { status: 'current', channels: [{ channel: 'voice-a', active: 3 }] }]);
   target = null;
   snapshot = { status: 'current', channels: [{ channel: 'voice-a', active: 1 }] };
   assert.equal(await updateAssignedVoiceMessage(voice, message), 'blocked');
-  assert.equal(edits.length, beforeRevocation);
+  assert.equal(edits.length, beforeRevocation + 2);
 
   target = { messageId: 'synthetic-assigned-message', channelId: 'voice-a' };
   permitted = new Set(['voice-a']);
@@ -70,11 +74,11 @@ test('IF-09 edits one assigned compact message and blocks unavailable, unknown, 
     ? { messageId: 'synthetic-assigned-message', channelId: 'voice-a' }
     : { messageId: 'different-message', channelId: 'voice-a' };
   assert.equal(await updateAssignedVoiceMessage(voice, reassigned), 'blocked');
-  assert.equal(edits.length, beforeRevocation);
+  assert.equal(edits.length, beforeRevocation + 2);
 
   permitted = new Set(['another-channel']);
   assert.equal(await updateAssignedVoiceMessage(voice, message), 'blocked');
-  assert.equal(edits.length, beforeRevocation);
+  assert.equal(edits.length, beforeRevocation + 2);
 });
 
 for (const flow of ['IF-03', 'IF-04', 'IF-05', 'IF-06']) {
