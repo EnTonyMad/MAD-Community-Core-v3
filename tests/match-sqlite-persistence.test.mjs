@@ -169,6 +169,68 @@ test('portable restore retains a suppressed contribution and rejects a source co
   restored.close();
 });
 
+test('positioned import commits receipt and source position together and resumes only across contiguous dispositions', async t => {
+  const { database } = scratch(t);
+  let { adapter, scenario } = openScenario(database);
+  adapter.failBeforeCommitOnce();
+  await assert.rejects(scenario.ingest(unifiedInput({ sourcePosition: { sourceId: 'source-approved-synthetic', sequence: 1 } })), /synthetic interruption before commit/);
+  assert.equal(adapter.sourcePosition('source-approved-synthetic'), 0);
+  assert.equal(adapter.manifest().receipts, 0);
+
+  const first = await scenario.ingest(unifiedInput({ sourcePosition: { sourceId: 'source-approved-synthetic', sequence: 1 } }));
+  assert.equal(first.status, 'accepted');
+  assert.equal(adapter.sourcePosition('source-approved-synthetic'), 1, JSON.stringify(adapter.sourcePositionRows('source-approved-synthetic')));
+  const occupiedPosition = unifiedInput({
+    recordId: 'different-at-position-1', matchId: 'match-position-conflict', revision: 'revision-conflict',
+    sourcePosition: { sourceId: 'source-approved-synthetic', sequence: 1 },
+  });
+  await assert.rejects(scenario.ingest(occupiedPosition), /source position already has a different receipt/);
+  assert.equal(adapter.manifest().canonical, 1, 'position collision rolls back canonical and receipt writes');
+  const secondInput = unifiedInput({
+    recordId: 'historic-record-2', version: 'upstream-r1', digest: 'sha256:synthetic-content-2',
+    revision: 'match-r2', matchId: 'match-position-2', expectedRevision: null,
+    associationEvidence: 'evidence:confirmed-association-2',
+    sourcePosition: { sourceId: 'source-approved-synthetic', sequence: 3 },
+  });
+  adapter.failAfterCommitOnce();
+  await assert.rejects(scenario.ingest(secondInput), /synthetic lost acknowledgement after commit/);
+  assert.equal(adapter.sourcePosition('source-approved-synthetic'), 1, 'gap at sequence 2 prevents cursor advancement');
+  assert.equal(adapter.manifest().canonical, 2);
+  assert.equal(adapter.outboxState().length, 2);
+  adapter.close();
+
+  ({ adapter, scenario } = openScenario(database));
+  assert.equal((await scenario.ingest(unifiedInput({ sourcePosition: { sourceId: 'source-approved-synthetic', sequence: 1 } }))).status, 'replay');
+  assert.equal((await scenario.ingest(secondInput)).status, 'replay', 'restart resolves unknown commit outcome from the durable receipt');
+  assert.equal(adapter.sourcePosition('source-approved-synthetic'), 1);
+  assert.equal(adapter.manifest().canonical, 2);
+  assert.equal(adapter.outboxState().length, 2, 'replay does not create a second outbox task');
+  const gap = unifiedInput({
+    recordId: 'historic-record-gap', version: 'upstream-r1', digest: 'sha256:synthetic-gap',
+    revision: 'match-gap', matchId: 'match-position-gap', expectedRevision: null,
+    associationEvidence: 'evidence:confirmed-gap',
+    sourcePosition: { sourceId: 'source-approved-synthetic', sequence: 2 },
+  });
+  assert.equal((await scenario.ingest(gap)).status, 'accepted');
+  assert.equal(adapter.sourcePosition('source-approved-synthetic'), 3);
+  assert.equal(adapter.manifest().canonical, 3);
+  assert.equal(adapter.outboxState().length, 3);
+  const sourceConflict = unifiedInput({
+    digest: 'sha256:positioned-source-conflict',
+    sourcePosition: { sourceId: 'source-approved-synthetic', sequence: 4 },
+  });
+  assert.equal((await scenario.ingest(sourceConflict)).status, 'receipt-conflict');
+  assert.equal(adapter.sourcePosition('source-approved-synthetic'), 4);
+  assert.equal(adapter.manifest().canonical, 3, 'conflict is durably positioned without changing canonical state');
+  assert.equal(adapter.outboxState().length, 3);
+  adapter.close();
+
+  ({ adapter } = openScenario(database));
+  assert.equal(adapter.sourcePosition('source-approved-synthetic'), 4, 'contiguous source position survives SQLite restart');
+  assert.equal(adapter.manifest().canonical, 3);
+  adapter.close();
+});
+
 test('durable correction outbox retries idempotently and rejects stale revision writes', async t => {
   const { database } = scratch(t);
   let { adapter, scenario } = openScenario(database);
