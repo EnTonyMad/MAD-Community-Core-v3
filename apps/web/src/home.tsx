@@ -27,7 +27,9 @@ function useHomeList<T extends { items: readonly unknown[] }>(
   useEffect(() => {
     if (!url) return;
     let controller: AbortController | undefined;
+    let wasHidden = document.visibilityState !== "visible";
     const load = async () => {
+      if (document.visibilityState !== "visible") return;
       controller?.abort();
       controller = new AbortController();
       const { signal } = controller;
@@ -46,14 +48,21 @@ function useHomeList<T extends { items: readonly unknown[] }>(
         if (!signal.aborted) setResult({ state: "error" });
       }
     };
-    const onVisible = () => { if (document.visibilityState === "visible") void load(); };
-    void load();
-    window.addEventListener("focus", onVisible);
-    document.addEventListener("visibilitychange", onVisible);
+    const onHidden = () => {
+      if (document.visibilityState === "hidden") {
+        wasHidden = true;
+        controller?.abort();
+        setResult({ state: "loading" });
+      } else if (wasHidden) { wasHidden = false; void load(); }
+    };
+    const onFocus = () => { if (document.visibilityState === "visible" && wasHidden) { wasHidden = false; void load(); } };
+    if (!wasHidden) void load();
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onHidden);
     return () => {
       controller?.abort();
-      window.removeEventListener("focus", onVisible);
-      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onHidden);
     };
   }, [url, valid, attempt]);
   return { result, retry: () => { setResult({ state: "loading" }); setAttempt(value => value + 1); } };

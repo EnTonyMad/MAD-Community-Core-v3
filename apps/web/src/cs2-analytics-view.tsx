@@ -191,18 +191,34 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false }: 
 
   useEffect(() => {
     if (listState !== 'ready') return;
+    let timer: number | undefined;
+    let wasHidden = document.visibilityState !== 'visible';
     const revalidate = () => {
       if (document.visibilityState !== 'visible' || compareAbort.current || rosterAbort.current) return;
       if (compareState === 'ready') void readStatistics(true);
       else if (compareState !== 'loading') void loadRoster(true);
     };
-    const timer = window.setInterval(revalidate, 5000);
-    window.addEventListener('focus', revalidate);
-    document.addEventListener('visibilitychange', revalidate);
+    const schedule = () => { if (!wasHidden && document.visibilityState === 'visible') timer = window.setTimeout(() => { revalidate(); schedule(); }, 5000); };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        wasHidden = true;
+        if (timer !== undefined) window.clearTimeout(timer);
+        timer = undefined;
+        rosterAbort.current?.abort(); rosterAbort.current = null; rosterSequence.current += 1;
+        compareAbort.current?.abort(); compareAbort.current = null; compareSequence.current += 1;
+        if (compareState === 'loading') { setProfiles(null); setCompareState('idle'); setMessage(''); }
+        return;
+      }
+      if (wasHidden) { wasHidden = false; revalidate(); schedule(); }
+    };
+    const onFocus = () => { if (document.visibilityState === 'visible' && wasHidden) { wasHidden = false; revalidate(); schedule(); } };
+    schedule();
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
-      window.clearInterval(timer);
-      window.removeEventListener('focus', revalidate);
-      document.removeEventListener('visibilitychange', revalidate);
+      if (timer !== undefined) window.clearTimeout(timer);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [listState, compareState, firstRef, secondRef, period, from, to, locale]);
 
