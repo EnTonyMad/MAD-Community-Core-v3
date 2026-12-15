@@ -109,6 +109,27 @@ try {
   await page.getByRole('button', { name: 'Вернуться к ростеру' }).click();
   await visibleMainRoster(page);
 
+  let revokeNextReadiness = false;
+  await page.route('**/member-remove/readiness', async route => {
+    if (revokeNextReadiness && route.request().method() === 'GET') {
+      revokeNextReadiness = false;
+      await route.fulfill({ status: 403, contentType: 'application/json', headers: { 'cache-control': 'private, no-store' }, body: '{"error":"restricted"}' });
+      return;
+    }
+    await route.continue();
+  });
+  const panel = page.getByTestId('member-removal-admin');
+  await panel.waitFor();
+  await panel.getByRole('button', { name: 'Удалить синтетическую цель' }).click();
+  revokeNextReadiness = true;
+  await panel.getByRole('button', { name: 'Подтвердить' }).click();
+  await panel.waitFor({ state: 'detached' });
+  const rosterAfterRevocation = await visibleMainRoster(page);
+  assert.equal(rosterAfterRevocation.count, rosterBefore.count, 'revoked readiness leaves the main roster count unchanged');
+  assert.match(rosterAfterRevocation.text, /Synthetic Removal Target/, 'revoked readiness leaves the target in the main roster');
+  assert.equal(mutationRequests.length, 0, 'revoked readiness prevents the mutation request');
+  assert.equal(persistedAudit().length, 0, 'revoked readiness creates no persistent audit event');
+
   let rejectNextMutation = true;
   await page.route('**/__synthetic/identity/operations', async route => {
     if (rejectNextMutation && route.request().method() === 'POST' && new URL(route.request().url()).pathname === paths.operations) {
@@ -118,7 +139,8 @@ try {
     }
     await route.continue();
   });
-  const panel = page.getByTestId('member-removal-admin');
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await visibleMainRoster(page);
   await panel.waitFor();
   await panel.getByRole('button', { name: 'Удалить синтетическую цель' }).click();
   await panel.getByRole('button', { name: 'Подтвердить' }).click();
@@ -201,7 +223,7 @@ try {
   console.log(JSON.stringify({
     result: 'PASS', browser: 'Chromium', runtime: 'tools/demo-connected-matches.mjs --synthetic-identity-admin --identity-sqlite <same-file>',
     loopback: '127.0.0.1', processRestart: true, sameDatabaseFile: true,
-    checks: ['explicit synthetic sign-in; no automatic session', 'main roster target and N counter read from identity state', 'roster profile still reads through the same authorized projection', 'refused UI action leaves main roster and audit unchanged', 'confirmed UI action removes target; primary roster refresh retry reaches N-1 without document reload', 'sync failure is not shown as successful refresh', 'same CLI restarted with same SQLite file', 'old session rejected after restart', 'reauthenticated main roster and UI remain at N-1 with target absent', 'one audit event persisted unchanged after restart and idempotent retry'],
+    checks: ['explicit synthetic sign-in; no automatic session', 'main roster target and N counter read from identity state', 'roster profile still reads through the same authorized projection', 'revoked readiness prevents mutation and leaves main roster and audit unchanged', 'refused UI action leaves main roster and audit unchanged', 'confirmed UI action removes target; primary roster refresh retry reaches N-1 without document reload', 'sync failure is not shown as successful refresh', 'same CLI restarted with same SQLite file', 'old session rejected after restart', 'reauthenticated main roster and UI remain at N-1 with target absent', 'one audit event persisted unchanged after restart and idempotent retry'],
     uiMutationRequests: mutationRequests.length, operationStatuses: mutationStatuses, mainRosterBefore: rosterBefore.count,
     mainRosterAfter: rosterAfterSuccess.count, mainRosterAfterRestart: rosterAfterRestartInUi.count, auditEventsAfterRestart: auditAfterRestart.length,
   }, null, 2));
