@@ -8,6 +8,19 @@ export interface VoicePort {
   current(): Promise<VoiceSnapshot>;
 }
 
+export type DiscordOnlineAccessDecision =
+  | { status: "authorized"; channels: ReadonlySet<string> }
+  | { status: "denied" };
+
+/** Trusted server-side access check; request data must not supply the channel scope. */
+export interface DiscordOnlineAccessPort<Context> {
+  authorize(context: Context): Promise<DiscordOnlineAccessDecision>;
+}
+
+export interface DiscordOnlineApplication<Context> {
+  current(context: Context): Promise<VoiceSnapshot>;
+}
+
 export interface CompactVoiceMessagePort {
   assignedTarget(): Promise<Readonly<{ messageId: string; channelId: string }> | null>;
   allowedChannels(): Promise<ReadonlySet<string>>;
@@ -18,6 +31,34 @@ export type CompactVoiceUpdate = "updated" | "unchanged" | "blocked" | "stale" |
 
 /** IF-09 / DP-04. Read only the current snapshot and apply current channel access. */
 export async function readDiscordOnline(
+  transport: VoicePort,
+  allowedChannels: () => Promise<ReadonlySet<string>>,
+): Promise<VoiceSnapshot> {
+  const application = createDiscordOnlineApplication(transport, {
+    async authorize() {
+      const channels = await allowedChannels();
+      return channels.size > 0 ? { status: "authorized", channels } : { status: "denied" };
+    },
+  });
+  return application.current(undefined);
+}
+
+/** Reusable IF-09 application for trusted server composition; it owns no route or state. */
+export function createDiscordOnlineApplication<Context>(
+  transport: VoicePort,
+  access: DiscordOnlineAccessPort<Context>,
+): DiscordOnlineApplication<Context> {
+  return Object.freeze({
+    current(context: Context): Promise<VoiceSnapshot> {
+      return readCurrentDiscordOnline(transport, async () => {
+        const decision = await access.authorize(context);
+        return decision.status === "authorized" ? decision.channels : new Set<string>();
+      });
+    },
+  });
+}
+
+async function readCurrentDiscordOnline(
   transport: VoicePort,
   allowedChannels: () => Promise<ReadonlySet<string>>,
 ): Promise<VoiceSnapshot> {

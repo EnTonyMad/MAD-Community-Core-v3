@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runCollector } from '../modules/integrations/src/collector.ts';
-import { deliverDiscordEffect, readDiscordOnline, updateAssignedVoiceMessage } from '../modules/integrations/src/discord.ts';
+import { createDiscordOnlineApplication, deliverDiscordEffect, readDiscordOnline, updateAssignedVoiceMessage } from '../modules/integrations/src/discord.ts';
 import { EventDispatcher, MemoryEventReceiptStore } from '../packages/kernel/src/events.ts';
 
 test('IF-09 filters current voice activity and never serves a disconnected snapshot', async () => {
@@ -22,6 +22,51 @@ test('IF-09 filters current voice activity and never serves a disconnected snaps
       return { status: 'current', channels: [{ channel: 'synthetic-open', active: 2 }] };
     },
   }, async () => audience), { status: 'unavailable' });
+});
+
+test('IF-09 reusable application scopes a trusted context and fails closed on revocation or source failure', async () => {
+  let permitted = true;
+  let revokeDuringRead = false;
+  let sourceReads = 0;
+  let accessChecks = 0;
+  const context = { principalId: 'synthetic-authorized-member', sessionId: 'synthetic-current-session' };
+  const application = createDiscordOnlineApplication({
+    async current() {
+      sourceReads++;
+      if (revokeDuringRead) permitted = false;
+      return { status: 'current', channels: [
+        { channel: 'synthetic-open', active: 2 },
+        { channel: 'synthetic-private', active: 9 },
+      ] };
+    },
+  }, {
+    async authorize(received) {
+      accessChecks++;
+      assert.equal(received, context, 'the application receives only its trusted caller context');
+      return permitted
+        ? { status: 'authorized', channels: new Set(['synthetic-open']) }
+        : { status: 'denied' };
+    },
+  });
+
+  assert.deepEqual(await application.current(context), {
+    status: 'current', channels: [{ channel: 'synthetic-open', active: 2 }],
+  });
+  assert.equal(accessChecks, 2, 'access is checked before and after the source read');
+
+  permitted = false;
+  assert.deepEqual(await application.current(context), { status: 'unavailable' });
+  assert.equal(sourceReads, 1, 'denied access does not read the source');
+
+  permitted = true;
+  revokeDuringRead = true;
+  assert.deepEqual(await application.current(context), { status: 'unavailable' });
+  assert.equal(sourceReads, 2);
+
+  const unavailable = createDiscordOnlineApplication({ current: async () => { throw new Error('synthetic source outage'); } }, {
+    authorize: async () => ({ status: 'authorized', channels: new Set(['synthetic-open']) }),
+  });
+  assert.deepEqual(await unavailable.current(context), { status: 'unavailable' });
 });
 
 test('IF-09 edits one assigned compact message and blocks unavailable, unknown, and revoked updates', async () => {
