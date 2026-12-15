@@ -11,7 +11,7 @@ export interface VoicePort {
 export interface CompactVoiceMessagePort {
   assignedTarget(): Promise<Readonly<{ messageId: string; channelId: string }> | null>;
   allowedChannels(): Promise<ReadonlySet<string>>;
-  editAssigned(target: string, snapshot: Extract<VoiceSnapshot, { status: "current" }>): Promise<"updated" | "retryable" | "permanent" | "unknown">;
+  editAssigned(target: string, snapshot: VoiceSnapshot): Promise<"updated" | "retryable" | "permanent" | "unknown">;
 }
 
 export type CompactVoiceUpdate = "updated" | "unchanged" | "blocked" | "stale" | "retryable" | "permanent" | "unknown";
@@ -49,15 +49,16 @@ export async function updateAssignedVoiceMessage(
     const before = await message.allowedChannels();
     if (!before.has(target.channelId)) return "blocked";
     const snapshot = await voice.current();
-    if (snapshot.status !== "current") return "stale";
     const current = await message.allowedChannels();
     if (!current.has(target.channelId)) return "blocked";
-    const channels = snapshot.channels.filter(row => current.has(row.channel));
-    if (channels.length === 0) return "blocked";
+    const safeSnapshot: VoiceSnapshot = snapshot.status === "current"
+      ? { status: "current", channels: snapshot.channels.filter(row => current.has(row.channel)) }
+      : { status: "unavailable" };
+    if (safeSnapshot.status === "current" && safeSnapshot.channels.length === 0) return "blocked";
     const assignedAgain = await message.assignedTarget();
     const finalScope = await message.allowedChannels();
-    if (!assignedAgain || assignedAgain.messageId !== target.messageId || assignedAgain.channelId !== target.channelId || !finalScope.has(target.channelId) || !channels.every(row => finalScope.has(row.channel))) return "blocked";
-    return await message.editAssigned(target.messageId, { status: "current", channels });
+    if (!assignedAgain || assignedAgain.messageId !== target.messageId || assignedAgain.channelId !== target.channelId || !finalScope.has(target.channelId) || (safeSnapshot.status === "current" && !safeSnapshot.channels.every(row => finalScope.has(row.channel)))) return "blocked";
+    return await message.editAssigned(target.messageId, safeSnapshot);
   } catch {
     return "unknown";
   }
