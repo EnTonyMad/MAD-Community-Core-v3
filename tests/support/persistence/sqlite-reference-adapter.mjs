@@ -65,6 +65,12 @@ export class SqlitePersistenceTestAdapter {
         handler_id TEXT NOT NULL,
         PRIMARY KEY (task_key, handler_id)
       );
+      CREATE TABLE IF NOT EXISTS suppressed_contributions (
+        person_id TEXT NOT NULL,
+        match_id TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        PRIMARY KEY (person_id, match_id)
+      );
     `);
   }
 
@@ -156,7 +162,10 @@ export class SqlitePersistenceTestAdapter {
       }
       db.prepare('DELETE FROM contributions WHERE match_id = ?').run(matchId);
       const insert = db.prepare('INSERT INTO contributions(match_id, person_id, revision, content_json) VALUES(?, ?, ?, ?)');
-      for (const item of rows) insert.run(matchId, item.personId, expectedRevision, json(item));
+      for (const item of rows) {
+        const suppressed = db.prepare('SELECT 1 FROM suppressed_contributions WHERE person_id = ? AND match_id = ?').get(item.personId, matchId);
+        if (!suppressed) insert.run(matchId, item.personId, expectedRevision, json(item));
+      }
       return 'replaced';
     };
     return {
@@ -270,6 +279,19 @@ export class SqlitePersistenceTestAdapter {
 
   outboxState() { return this.db.prepare('SELECT task_key, match_id, revision, state FROM outbox ORDER BY rowid').all(); }
   allContributions(matchId) { return this.db.prepare('SELECT content_json FROM contributions WHERE match_id = ? ORDER BY person_id').all(matchId).map(row => decode(row.content_json)); }
+
+  /** Synthetic DP-06 seam. Suppression survives backup/restore and filters later projection attempts. */
+  async suppressContribution({ personId, matchId, reason }) {
+    await this.run(async () => {
+      this.db.prepare('INSERT INTO suppressed_contributions(person_id, match_id, reason) VALUES(?, ?, ?) ON CONFLICT(person_id, match_id) DO NOTHING')
+        .run(personId, matchId, reason);
+      this.db.prepare('DELETE FROM contributions WHERE person_id = ? AND match_id = ?').run(personId, matchId);
+    });
+  }
+
+  suppressionState() {
+    return this.db.prepare('SELECT person_id AS personId, match_id AS matchId, reason FROM suppressed_contributions ORDER BY person_id, match_id').all();
+  }
 
   manifest() {
     return {
