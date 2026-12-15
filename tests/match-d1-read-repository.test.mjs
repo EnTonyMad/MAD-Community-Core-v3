@@ -374,6 +374,73 @@ test('D1 atomically stores terminal import receipts and source positions, replay
   if (staleResult.status === 'quarantined') assert.equal(staleResult.reason, 'revision-conflict');
   assert.equal((await database.prepare('SELECT revision FROM match_canonical_records WHERE match_id = ?').bind('match-stable-opaque-1').first()).revision, 'match-revision-2', 'stale correction leaves current canonical head unchanged');
   assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_outbox WHERE match_id = ?').bind('match-stable-opaque-1').first()).count, 2, 'stale correction does not enqueue statistics rebuild');
+
+  const richImport = importInput({
+    identity: { ...canonicalImport.identity, sourceId: 'source-synthetic-rich', sourceRecordId: 'rich-record', sourceRecordVersion: 'rich-v1', payloadDigest: 'sha256:rich-v1' },
+    admission: { ...canonicalImport.admission, sourceId: 'source-synthetic-rich' },
+    observed: {
+      source: { sourceId: 'source-synthetic-rich', sourceRecordId: 'rich-record' },
+      map: { status: 'confirmed', value: 'de_mirage', evidenceRef: 'evidence:rich-map' },
+      playedAt: { status: 'confirmed', value: { value: '2023-04-12', precision: 'day' }, evidenceRef: 'evidence:rich-date' },
+      outcome: { status: 'confirmed', value: 'win', evidenceRef: 'evidence:rich-result' },
+      participants: [
+        { personId: 'person-rich-a', identity: 'confirmed', identityEvidenceRef: 'evidence:rich-id-a', teamId: 'team-rich-mad', teamEvidenceRef: 'evidence:rich-team-a', membershipAtMatch: 'confirmed', membershipEvidenceRef: 'evidence:rich-member-a', statistics: { kills: 20, deaths: 10, assists: 4 } },
+        { personId: 'person-rich-b', identity: 'confirmed', identityEvidenceRef: 'evidence:rich-id-b', teamId: 'team-rich-mad', teamEvidenceRef: 'evidence:rich-team-b', membershipAtMatch: 'confirmed', membershipEvidenceRef: 'evidence:rich-member-b', statistics: { kills: 16, deaths: 12, assists: 6 } },
+      ],
+    },
+    association: { status: 'accepted', canonicalMatchId: 'match-rich-d1', expectedRevision: null, evidenceRef: 'evidence:rich-link' },
+    canonicalRevision: 'rich-r1', archiveDigest: 'sha256:rich-v1', sourcePosition: { sourceId: 'source-synthetic-rich', sequence: 1 },
+    canonicalReadRecord: {
+      matchId: 'match-rich-d1', revision: 'rich-r1', statisticalScope: 'eligible', playedAt: { status: 'unknown' },
+      matchDate: { status: 'confirmed', precision: 'day', day: '2023-04-12', evidenceRef: 'evidence:rich-date' },
+      format: { status: 'confirmed', value: 'CS2', evidenceRef: 'evidence:rich-format' },
+      map: { status: 'confirmed', value: 'de_mirage', evidenceRef: 'evidence:rich-map' },
+      outcome: 'win', completeness: 'complete', statistics: 'eligible',
+      teams: { status: 'confirmed', value: [{ teamId: 'team-rich-mad', rosterSize: 5 }, { teamId: 'team-rich-opponent', rosterSize: 5 }], evidenceRef: 'evidence:rich-teams' },
+      participants: [
+        { personId: 'person-rich-a', identityStatus: 'confirmed', teamId: 'team-rich-mad', teamAssignment: 'confirmed', membershipAtMatch: 'confirmed', statistics: { kills: 20, deaths: 10, assists: 4 } },
+        { personId: 'person-rich-b', identityStatus: 'confirmed', teamId: 'team-rich-mad', teamAssignment: 'confirmed', membershipAtMatch: 'confirmed', statistics: { kills: 16, deaths: 12, assists: 6 } },
+      ],
+      sourceAssociations: [{ sourceId: 'source-synthetic-rich', sourceRecordId: 'rich-record', sourceRecordVersion: 'rich-v1', payloadDigest: 'sha256:rich-v1' }],
+    },
+  });
+  assert.equal((await repository.ingest(richImport)).status, 'accepted');
+  const incompleteFallback = importInput({
+    identity: { ...richImport.identity, sourceRecordVersion: 'rich-v2', payloadDigest: 'sha256:rich-v2' },
+    admission: richImport.admission,
+    observed: {
+      source: { sourceId: 'source-synthetic-rich', sourceRecordId: 'rich-record' },
+      map: { status: 'confirmed', value: 'de_mirage', evidenceRef: 'evidence:rich-map' },
+      playedAt: { status: 'unknown' }, outcome: { status: 'unknown' },
+      participants: [{ personId: 'person-rich-a', identity: 'confirmed' }, { personId: 'person-rich-b', identity: 'confirmed' }],
+    },
+    association: { ...richImport.association, expectedRevision: 'rich-r1' },
+    canonicalRevision: 'rich-r2', archiveDigest: 'sha256:rich-v2', sourcePosition: { sourceId: 'source-synthetic-rich', sequence: 2 },
+  });
+  const fallbackResult = await repository.ingest(incompleteFallback);
+  assert.equal(fallbackResult.status, 'quarantined', 'conservative fallback must not downgrade a richer canonical read record');
+  if (fallbackResult.status === 'quarantined') assert.equal(fallbackResult.reason, 'insufficient-match-evidence');
+  const richCurrent = await d1Read.getById('match-rich-d1');
+  assert.equal(richCurrent.revision, 'rich-r1');
+  assert.equal(richCurrent.format.status, 'confirmed');
+  assert.equal(richCurrent.teams.status, 'confirmed');
+  assert.equal(richCurrent.outcome, 'win');
+  assert.equal(richCurrent.statistics, 'eligible');
+  assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_canonical_revisions WHERE match_id = ?').bind('match-rich-d1').first()).count, 1);
+  assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_outbox WHERE match_id = ?').bind('match-rich-d1').first()).count, 1, 'fallback quarantine creates no second statistics task');
+  assert.equal((await database.prepare('SELECT payload_digest FROM match_source_associations WHERE source_id = ? AND source_record_id = ?').bind('source-synthetic-rich', 'rich-record').first()).payload_digest, 'sha256:rich-v1');
+  assert.equal((await database.prepare('SELECT disposition FROM match_source_positions WHERE source_id = ? AND sequence = ?').bind('source-synthetic-rich', 2).first()).disposition, 'quarantined');
+
+  await miniflare.dispose();
+  opened = await openD1(path);
+  miniflare = opened.miniflare;
+  database = opened.database;
+  repository = createRepository();
+  d1Read = new D1MatchReadRepository(database);
+  const fallbackReplay = await repository.ingest({ ...incompleteFallback, sourcePosition: { sourceId: 'source-synthetic-rich', sequence: 3 } });
+  assert.equal(fallbackReplay.status, 'replay');
+  assert.equal((await database.prepare('SELECT revision FROM match_canonical_records WHERE match_id = ?').bind('match-rich-d1').first()).revision, 'rich-r1');
+  assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_outbox WHERE match_id = ?').bind('match-rich-d1').first()).count, 1, 'replay after restart does not create another statistics task');
   await miniflare.dispose();
   miniflare = undefined;
 });

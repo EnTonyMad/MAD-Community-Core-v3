@@ -142,6 +142,7 @@ function projectConservativeCanonicalReadRecord(input: ImportCommitInput & { ass
   return {
     matchId: input.association.canonicalMatchId,
     revision: input.canonicalRevision,
+    _conservativeObservationFallback: true,
     statisticalScope: 'unknown',
     playedAt,
     matchDate,

@@ -33,6 +33,55 @@ const decode = <T>(value: string): T => JSON.parse(value) as T;
 const savedReceiptKey = (identity: SourceReceiptIdentity): string => String(receiptKey(identity));
 const savedSourceKey = (identity: SourceReceiptIdentity): string => String(sourceRecordKey(identity));
 
+type ConfirmedMatchDate = Extract<NonNullable<CanonicalMatchReadRecord['matchDate']>, { status: 'confirmed' }>;
+
+function confirmedDate(record: CanonicalMatchReadRecord): ConfirmedMatchDate | null {
+  if (record.matchDate?.status === 'confirmed') return record.matchDate;
+  if (record.playedAt.status === 'confirmed') {
+    return { status: 'confirmed', precision: 'date-time', instant: record.playedAt.value.instant, evidenceRef: record.playedAt.evidenceRef };
+  }
+  return null;
+}
+
+/** A conservative observation fallback may add evidence, but it may not erase facts from the expected revision. */
+function fallbackWouldDowngrade(previous: CanonicalMatchReadRecord, candidate: CanonicalMatchReadRecord): boolean {
+  const loses = (before: { status: string } | undefined, after: { status: string } | undefined) =>
+    !!before && before.status !== 'unknown' && (!after || after.status === 'unknown');
+  if (loses(previous.map, candidate.map) || loses(previous.format, candidate.format) || loses(previous.teams, candidate.teams)
+    || loses(previous.score, candidate.score) || loses(previous.concession, candidate.concession)) return true;
+  if ((previous.outcome !== 'unknown' && candidate.outcome === 'unknown')
+    || (previous.completeness === 'complete' && candidate.completeness === 'incomplete')
+    || (previous.statisticalScope !== 'unknown' && candidate.statisticalScope === 'unknown')
+    || (previous.statistics !== 'unknown' && candidate.statistics === 'unknown')) return true;
+
+  const beforeDate = confirmedDate(previous);
+  const afterDate = confirmedDate(candidate);
+  if (beforeDate && !afterDate) return true;
+  if (beforeDate && afterDate) {
+    const rank = { year: 1, month: 2, day: 3, 'date-time': 4 };
+    if (rank[afterDate.precision] < rank[beforeDate.precision]) return true;
+  }
+
+  for (const before of previous.participants) {
+    const sameIdentity = before.personId
+      ? candidate.participants.find(row => row.personId === before.personId)
+      : null;
+    if (before.personId && before.identityStatus === 'confirmed'
+      && (!sameIdentity || sameIdentity.identityStatus !== 'confirmed')) return true;
+    if (before.teamAssignment === 'confirmed' && sameIdentity?.teamAssignment !== 'confirmed') return true;
+    if (before.membershipAtMatch !== 'unknown' && sameIdentity?.membershipAtMatch === 'unknown') return true;
+    const beforeNickname = before.matchNickname;
+    if (beforeNickname?.status === 'confirmed'
+      && !candidate.participants.some(row => row.matchNickname?.status === 'confirmed'
+        && row.matchNickname.value === beforeNickname.value
+        && row.matchNickname.evidenceRef === beforeNickname.evidenceRef)) return true;
+    if (before.statistics && (!sameIdentity?.statistics
+      || Object.keys(before.statistics).some(key => sameIdentity.statistics?.[key as keyof typeof before.statistics] === undefined))) return true;
+  }
+  return previous.sourceAssociations.some(source => !candidate.sourceAssociations.some(next =>
+    next.sourceId === source.sourceId && next.sourceRecordId === source.sourceRecordId));
+}
+
 /**
  * D1 implementation of the existing historical-import transaction port.
  * Receipt, source-position, canonical revision/read row, association, participation index and
@@ -194,12 +243,17 @@ export class D1HistoricalImportTransactionBoundary implements HistoricalImportTr
           return transaction.recordDisposition({ identity: input.identity, receiptId: input.receiptId, processingKey: input.processingKey,
             result: { status: 'quarantined', receiptId: input.receiptId, processingKey: input.processingKey, reason: 'source-association-conflict' }, sourcePosition: input.sourcePosition });
         }
-        const current = await this.database.prepare('SELECT revision FROM match_canonical_records WHERE match_id = ?')
-          .bind(matchId).first<{ revision: string }>();
+        const current = await this.database.prepare('SELECT revision, record_json FROM match_canonical_records WHERE match_id = ?')
+          .bind(matchId).first<{ revision: string; record_json: string }>();
         const actualRevision = current?.revision ?? null;
         if (actualRevision !== input.association.expectedRevision) {
           return transaction.recordDisposition({ identity: input.identity, receiptId: input.receiptId, processingKey: input.processingKey,
             result: { status: 'quarantined', receiptId: input.receiptId, processingKey: input.processingKey, reason: 'revision-conflict' }, sourcePosition: input.sourcePosition });
+        }
+        if (current && record._conservativeObservationFallback === true
+          && fallbackWouldDowngrade(decode<CanonicalMatchReadRecord>(current.record_json), record)) {
+          return transaction.recordDisposition({ identity: input.identity, receiptId: input.receiptId, processingKey: input.processingKey,
+            result: { status: 'quarantined', receiptId: input.receiptId, processingKey: input.processingKey, reason: 'insufficient-match-evidence' }, sourcePosition: input.sourcePosition });
         }
 
         const disposition = input.observed.map.status !== 'confirmed' || input.observed.playedAt.status !== 'confirmed'
