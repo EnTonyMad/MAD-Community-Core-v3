@@ -133,7 +133,32 @@ export function createSyntheticIdentityAdminLocalHttpAdapter(composition, { enab
     if (!session) return json({ error: 'unauthorized' }, 401, clearCookie());
     const result = await composition.rosterReads.list(session.principal.context);
     if (result.status !== 'ok') return json({ error: 'restricted' }, 403, clearCookie());
-    return json({ status: 'ok', items: result.value.items });
+    return json({ status: 'ok', projectionContext: result.value.projectionContext, items: result.value.items });
+  });
+
+  app.get(`${SYNTHETIC_IDENTITY_HTTP_PATHS.rosterProfiles}/:profileRef`, async context => {
+    const session = await currentSession(context.req.raw);
+    if (!session) return json({ error: 'not_found' }, 404, clearCookie());
+    const url = new URL(context.req.url);
+    const allowed = new Set(['period', 'from', 'to']);
+    for (const key of url.searchParams.keys()) if (!allowed.has(key)) return json({ error: 'invalid_query' }, 400);
+    const periods = url.searchParams.getAll('period'); const froms = url.searchParams.getAll('from'); const tos = url.searchParams.getAll('to');
+    if (periods.length > 1 || froms.length > 1 || tos.length > 1) return json({ error: 'invalid_query' }, 400);
+    const period = periods[0] ?? 'all';
+    if (!['all', 'current-month', 'current-year', 'custom'].includes(period)) return json({ error: 'invalid_query' }, 400);
+    const from = froms[0]; const to = tos[0];
+    if ((from !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(from)) || (to !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(to)) || (period !== 'custom' && (from !== undefined || to !== undefined))) return json({ error: 'invalid_query' }, 400);
+    const reference = context.req.param('profileRef');
+    if (!reference || reference.length > 128) return json({ error: 'not_found' }, 404);
+    const result = await composition.rosterReads.profile(session.principal.context, reference, {
+      period,
+      ...(from ? { from } : {}),
+      ...(to ? { to } : {}),
+    });
+    if (result.status === 'found') return json(result.value);
+    if (result.status === 'not-found') return json({ error: 'not_found' }, 404);
+    if (result.status === 'invalid-period') return json({ error: 'invalid_query' }, 400);
+    return json({ error: 'internal_error' }, 500);
   });
 
   app.get(SYNTHETIC_IDENTITY_HTTP_PATHS.memberRemoveReadiness, async context => {
@@ -173,6 +198,7 @@ export function createSyntheticIdentityAdminLocalHttpAdapter(composition, { enab
   });
 
   app.all(SYNTHETIC_IDENTITY_HTTP_PATHS.roster, () => json({ error: 'method_not_allowed' }, 405, { allow: 'GET' }));
+  app.all(`${SYNTHETIC_IDENTITY_HTTP_PATHS.rosterProfiles}/:profileRef`, () => json({ error: 'method_not_allowed' }, 405, { allow: 'GET' }));
   app.all(SYNTHETIC_IDENTITY_HTTP_PATHS.memberRemoveReadiness, () => json({ error: 'method_not_allowed' }, 405, { allow: 'GET' }));
   app.all(SYNTHETIC_IDENTITY_HTTP_PATHS.operations, () => json({ error: 'method_not_allowed' }, 405, { allow: 'POST' }));
   app.all(SYNTHETIC_IDENTITY_HTTP_PATHS.session, () => json({ error: 'method_not_allowed' }, 405, { allow: 'GET, POST' }));

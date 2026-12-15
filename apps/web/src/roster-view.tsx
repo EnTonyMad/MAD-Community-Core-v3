@@ -41,8 +41,8 @@ export function RosterView({ locale }: { locale: Locale }) {
   useLayoutEffect(() => { if (selectedRef) headingRef.current?.focus(); }, [selectedRef]);
   const pendingFocusIndex = useRef<number | null>(null);
 
-  const loadRoster = async () => {
-    if (rosterUnavailable()) { setState('unavailable'); return; }
+  const loadRoster = async (): Promise<boolean> => {
+    if (rosterUnavailable()) { setState('unavailable'); return false; }
     const sequence = ++listSequence.current;
     listAbort.current?.abort();
     profileSequence.current += 1; profileAbort.current?.abort(); profileAbort.current = null;
@@ -50,16 +50,18 @@ export function RosterView({ locale }: { locale: Locale }) {
     setMembers([]); setSelected(null); setProfile(null); setProfileState('idle'); setState('loading');
     try {
       const response = await fetch('/api/roster', { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal: controller.signal });
-      if (sequence !== listSequence.current || controller.signal.aborted) return;
-      if (response.status === 401 || response.status === 403) { setState('restricted'); return; }
+      if (sequence !== listSequence.current || controller.signal.aborted) return false;
+      if (response.status === 401 || response.status === 403) { setState('restricted'); return false; }
       const body: unknown = await response.json();
-      if (sequence !== listSequence.current || controller.signal.aborted) return;
+      if (sequence !== listSequence.current || controller.signal.aborted) return false;
       if (!response.ok || !isRosterList(body)) throw new Error('invalid-roster-response');
       setMembers(body.items); setState(body.items.length ? 'ready' : 'empty');
+      return true;
     } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') return;
-      if (sequence !== listSequence.current || controller.signal.aborted) return;
+      if (error instanceof DOMException && error.name === 'AbortError') return false;
+      if (sequence !== listSequence.current || controller.signal.aborted) return false;
       setMembers([]); setSelected(null); setProfile(null); setState('error');
+      return false;
     }
   };
 
@@ -112,7 +114,7 @@ export function RosterView({ locale }: { locale: Locale }) {
   }[locale];
   return <section className="roster-connected" aria-labelledby="roster-heading">
     <div className="page-heading"><div><p className="eyebrow">{text.eyebrow}</p><h1 id="roster-heading">{selected ? profileName : text.title}</h1></div><div className="heading-meta"><span className="demo-badge"><span className="demo-dot" />{text.mock}</span></div></div>
-    {!selected && <MemberRemovalAdmin locale={locale} />}
+    {!selected && <MemberRemovalAdmin locale={locale} onRefreshRoster={loadRoster} />}
     {!selected && <section className="matches-panel" aria-labelledby="roster-list-heading">
       <div className="panel-head"><div><h2 id="roster-list-heading">{text.list}</h2><span className="panel-note">MAD Community</span></div>{(state === 'ready' || state === 'empty') && <span className="panel-counter">{String(members.length).padStart(2, '0')}</span>}</div>
       {state === 'loading' && <p role="status">{text.loading}</p>}
