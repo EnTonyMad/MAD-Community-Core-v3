@@ -51,6 +51,19 @@ async function navigate(page, section) {
   assert.equal(await page.locator('.main-nav [aria-current="page"]').getAttribute('href'), `#${section}`);
 }
 
+async function setVisibility(page, state) {
+  await page.evaluate(nextState => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => nextState });
+    document.dispatchEvent(new Event('visibilitychange'));
+    if (nextState === 'visible') window.dispatchEvent(new Event('focus'));
+  }, state);
+}
+
+async function resumeFromHidden(page) {
+  await setVisibility(page, 'hidden');
+  await setVisibility(page, 'visible');
+}
+
 async function exerciseShell(width, height, lang) {
   const page = await open(width, height, lang);
   const rosterReads = [];
@@ -134,6 +147,7 @@ async function exerciseShell(width, height, lang) {
   await navigate(page, 'calendar');
   const calendar = page.locator('.community-life__calendar');
   await calendar.waitFor();
+  assert.equal(await page.locator('.community-life__create-form').count(), 0, 'read-only Preview has no calendar write form');
   assert.equal(await calendar.locator('th').count(), 7);
   const gridBox = await calendar.boundingBox();
   const infoBox = await page.locator('.community-life__event-details').boundingBox();
@@ -251,23 +265,52 @@ async function exerciseContent(width, height, lang) {
 async function exerciseAccess() {
   const page = await open(390, 844);
   const respond = (route, status) => status === 200 ? route.continue() : route.fulfill({ status, body: '' });
+  let latestReads = 0;
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (url.pathname === '/api/matches' && url.searchParams.get('limit') === '4') latestReads++;
+  });
   // The ordinary entry does have a roster capability. An unclassified 404 must be a load error.
   await page.goto(`${demo.url}/index.html#home`);
   await page.locator('.home-panel:has([href="#roster"]) [role="alert"]').waitFor();
   let status = 200;
   await page.route('**/api/matches?*', route => respond(route, status));
   const matches = page.locator('.home-panel:has([href="#matches"])');
+  await matches.locator('.home-match').first().waitFor();
+  const confirmedHomeRows = await matches.locator('.home-match').count();
+  const readsBeforeHide = latestReads;
+  await setVisibility(page, 'hidden');
+  await page.clock.runFor(6000);
+  assert.equal(latestReads, readsBeforeHide, 'hidden tabs issue no background match reads');
+  const resumedRead = page.waitForRequest(request => {
+    const url = new URL(request.url());
+    return url.pathname === '/api/matches' && url.searchParams.get('limit') === '4';
+  });
+  await setVisibility(page, 'visible');
+  await resumedRead;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.clock.runFor(50);
+  assert.equal(latestReads, readsBeforeHide + 1, 'visibility and focus resume cause one read, not duplicate reads');
   for (const code of [401, 403, 404, 503]) {
     await matches.locator('.home-match').first().waitFor();
     status = code;
-    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    const latestResponse = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.pathname === '/api/matches' && url.searchParams.get('limit') === '4';
+    });
+    await resumeFromHidden(page);
+    await latestResponse;
     const denied = code === 401 || code === 403;
-    await matches.locator(denied ? '[role="status"]' : '[role="alert"]').waitFor();
-    assert.equal(await matches.locator('.home-match').count(), 0);
-    assert.equal(await matches.getByRole('button').count(), denied ? 0 : 1);
+    if (denied || code === 404) {
+      await matches.locator(denied ? '[role="status"]' : '[role="alert"]').waitFor();
+      assert.equal(await matches.locator('.home-match').count(), 0);
+      assert.equal(await matches.getByRole('button').count(), denied ? 0 : 1);
+    } else {
+      assert.equal(await matches.locator('.home-match').count(), confirmedHomeRows, 'temporary 503 retains the last confirmed Home rows');
+      assert.equal(await matches.locator('[role="alert"]').count(), 0);
+    }
     status = 200;
-    if (denied) await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-    else await matches.getByRole('button').click();
+    await resumeFromHidden(page);
     await matches.locator('.home-match').first().waitFor();
   }
   // While the synthetic API is waiting, neighbouring widgets must stay in place.

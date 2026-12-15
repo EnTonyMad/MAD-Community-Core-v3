@@ -10,6 +10,19 @@ try {
   });
   try {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    let profileReads = 0;
+    let summaryFailureStatus = null;
+    page.on('request', request => {
+      if (new URL(request.url()).pathname.startsWith('/api/roster/profiles/')) profileReads++;
+    });
+    await page.route('**/api/matches/summary?*', route => summaryFailureStatus
+      ? route.fulfill({ status: summaryFailureStatus, body: '' })
+      : route.continue());
+    const setVisibility = state => page.evaluate(nextState => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => nextState });
+      document.dispatchEvent(new Event('visibilitychange'));
+      if (nextState === 'visible') window.dispatchEvent(new Event('focus'));
+    }, state);
     await page.goto(new URL('/cs2-analytics.html', demo.url).href);
     const archive = page.getByRole('region', { name: 'Сводка доступного архива' });
   const archiveMetrics = archive.locator('.archive-summary__grid');
@@ -21,6 +34,14 @@ try {
       .filter({ hasText: new RegExp(`^${String(value)}$`) });
     await cell(archiveMetrics, 'Пригодные MAD-матчи', 5).waitFor();
     await cell(archiveMetrics, 'Неизвестный исход', 1).waitFor();
+    const confirmedSummaryCells = await archiveMetrics.locator('.info-cell').count();
+    summaryFailureStatus = 503;
+    const summaryFailure = page.waitForResponse(response => new URL(response.url()).pathname === '/api/matches/summary' && response.status() === 503);
+    await setVisibility('hidden');
+    await setVisibility('visible');
+    await summaryFailure;
+    assert.equal(await archiveMetrics.locator('.info-cell').count(), confirmedSummaryCells, 'transient 503 retains the last confirmed archive summary for the same period');
+    summaryFailureStatus = null;
     await archive.getByLabel('Период архива').selectOption('custom');
     await archive.getByLabel('С даты (включительно)').fill('2026-12-01');
     await archive.getByLabel('По дату (не включая)').fill('2026-12-03');
@@ -45,6 +66,20 @@ try {
     const comparison = page.getByRole('region', { name: 'Сравнение игроков' });
     await cell(comparison, 'Убийства · CurrentNickA', 42).waitFor();
     await cell(comparison, 'Матчи · CurrentNickA', 4).waitFor();
+
+    const selectedA = await page.locator('#analytics-player-a').inputValue();
+    const selectedB = await page.locator('#analytics-player-b').inputValue();
+    const readsBeforeResume = profileReads;
+    const resumedProfileRead = page.waitForResponse(response => new URL(response.url()).pathname.startsWith('/api/roster/profiles/'));
+    await setVisibility('hidden');
+    await setVisibility('visible');
+    await resumedProfileRead;
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await cell(comparison, 'Убийства · CurrentNickA', 42).waitFor();
+    assert.equal(await page.locator('#analytics-player-a').inputValue(), selectedA);
+    assert.equal(await page.locator('#analytics-player-b').inputValue(), selectedB);
+    await page.waitForTimeout(50);
+    assert.equal(profileReads, readsBeforeResume + 2, 'resume revalidates each selected profile once despite a paired focus event');
 
     demo.fixture.setGrant({ active: false, revision: 'access-r2' });
     await page.getByText('Ростер недоступен.', { exact: true }).waitFor();
