@@ -80,7 +80,7 @@ function pairedRatio(a: MetricRatioDto | undefined, b: MetricRatioDto | undefine
   return [ratioValue(a, percent, digits, locale, text.noData, text.incomplete), ratioValue(b, percent, digits, locale, text.noData, text.incomplete)];
 }
 
-export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false }: { locale?: Locale; embedded?: boolean }) {
+export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, periodState }: { locale?: Locale; embedded?: boolean; periodState?: { value: Period; setValue: (value: Period) => void; from: string; setFrom: (value: string) => void; to: string; setTo: (value: string) => void } }) {
   const [standaloneLocale, setStandaloneLocale] = useState<Locale>(requestedLocale ?? 'ru');
   const locale = embedded ? (requestedLocale ?? 'ru') : standaloneLocale;
   const text = copy[locale];
@@ -89,9 +89,15 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false }: 
   const [members, setMembers] = useState<readonly RosterMemberDto[]>([]);
   const [firstRef, setFirstRef] = useState('');
   const [secondRef, setSecondRef] = useState('');
-  const [period, setPeriod] = useState<Period>('all');
-  const [from, setFrom] = useState('');
-  const [to, setTo] = useState('');
+  const [localPeriod, setLocalPeriod] = useState<Period>('all');
+  const period = periodState?.value ?? localPeriod;
+  const setPeriod = periodState?.setValue ?? setLocalPeriod;
+  const [localFrom, setLocalFrom] = useState('');
+  const [localTo, setLocalTo] = useState('');
+  const from = periodState?.from ?? localFrom;
+  const to = periodState?.to ?? localTo;
+  const setFrom = periodState?.setFrom ?? setLocalFrom;
+  const setTo = periodState?.setTo ?? setLocalTo;
   const [compareState, setCompareState] = useState<CompareState>('idle');
   const [profiles, setProfiles] = useState<readonly [ProfileResult, ProfileResult?] | null>(null);
   const [message, setMessage] = useState('');

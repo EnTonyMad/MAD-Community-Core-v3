@@ -220,6 +220,10 @@ function App() {
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [pageLoading, setPageLoading] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
+  const expandedAcrossSections = useRef<string | null>(null);
+  const [analyticsPeriod, setAnalyticsPeriod] = useState<"all" | "current-month" | "current-year" | "custom">("all");
+  const [analyticsFrom, setAnalyticsFrom] = useState("");
+  const [analyticsTo, setAnalyticsTo] = useState("");
   const [details, setDetails] = useState<Record<string, DetailLoad>>({});
   const [profileSelection, setProfileSelection] = useState<ProfileSelection | null>(null);
   const [profileLoad, setProfileLoad] = useState<ProfileLoad | null>(null);
@@ -245,6 +249,7 @@ function App() {
   }, []);
 
   const discardProtectedData = (nextStatus: ListStatus = "restricted") => {
+    expandedAcrossSections.current = null;
     accessEpoch.current += 1;
     listSequence.current += 1;
     listAbort.current?.abort();
@@ -256,6 +261,7 @@ function App() {
   };
 
   const discardProtectedDataAfterListFailure = (message: "stale-cursor" | "network") => {
+    expandedAcrossSections.current = null;
     accessEpoch.current += 1;
     listSequence.current += 1;
     listAbort.current?.abort();
@@ -268,6 +274,7 @@ function App() {
   };
 
   const restartForChangedProjection = () => {
+    expandedAcrossSections.current = null;
     accessEpoch.current += 1;
     listSequence.current += 1;
     listAbort.current?.abort();
@@ -279,7 +286,7 @@ function App() {
     void loadList(null);
   };
 
-  const loadList = async (cursor: string | null = null) => {
+  const loadList = async (cursor: string | null = null, preserveExpanded = false) => {
     const sequence = ++listSequence.current;
     const epoch = accessEpoch.current;
     listAbort.current?.abort();
@@ -288,7 +295,7 @@ function App() {
     if (cursor === null) {
       setStatus("loading"); setListMessage(null); setNextCursor(null);
       for (const detailController of detailAborts.current.values()) detailController.abort();
-      detailAborts.current.clear(); profileSequence.current += 1; profileAbort.current?.abort(); setProfileSelection(null); setProfileLoad(null); setDetails({}); setExpanded(null);
+      detailAborts.current.clear(); profileSequence.current += 1; profileAbort.current?.abort(); setProfileSelection(null); setProfileLoad(null); setDetails({}); if (!preserveExpanded) setExpanded(null);
     } else setPageLoading(true);
     try {
       const query = new URLSearchParams({ limit: "2" });
@@ -308,6 +315,11 @@ function App() {
       if (cursor !== null && projectionContext.current !== page.projectionContext) { restartForChangedProjection(); return; }
       if (!isCurrent()) return;
       setItems(previous => cursor === null ? [...page.items] : [...previous, ...page.items.filter(item => !previous.some(existing => existing.cardRef === item.cardRef))]);
+      if (cursor === null && preserveExpanded) {
+        const wanted = expandedAcrossSections.current;
+        if (wanted && page.items.some(item => item.cardRef === wanted)) setExpanded(wanted);
+        else { expandedAcrossSections.current = null; setExpanded(null); }
+      }
       projectionContext.current = page.projectionContext;
       setNextCursor(page.nextCursor);
       setStatus(page.items.length === 0 && cursor === null ? "empty" : "ready"); setListMessage(null); setPageLoading(false);
@@ -346,12 +358,14 @@ function App() {
 
   const toggleCard = (item: MatchListItem) => {
     if (expanded === item.cardRef) {
+      expandedAcrossSections.current = null;
       detailAborts.current.get(item.cardRef)?.abort(); detailAborts.current.delete(item.cardRef);
       if (profileSelection?.cardRef === item.cardRef) { profileSequence.current += 1; profileAbort.current?.abort(); setProfileSelection(null); setProfileLoad(null); }
       setDetails(previous => { const next = { ...previous }; delete next[item.cardRef]; return next; });
       setExpanded(null); return;
     }
     profileSequence.current += 1; profileAbort.current?.abort(); setProfileSelection(null); setProfileLoad(null);
+    expandedAcrossSections.current = item.cardRef;
     setExpanded(item.cardRef);
     void loadCard(item);
   };
@@ -392,8 +406,19 @@ function App() {
       .find(button => button.dataset.profileTriggerCard === cardRef && button.dataset.profileTrigger === String(index))?.focus());
   };
   useEffect(() => {
-    if (section === "matches") void loadList(null);
-    else discardProtectedData("loading");
+    if (section !== "matches" || status !== "ready" || !expanded || details[expanded]) return;
+    const item = items.find(candidate => candidate.cardRef === expanded);
+    if (item) void loadCard(item);
+  }, [section, status, expanded, details, items]);
+  useEffect(() => {
+    if (section === "matches") void loadList(null, expandedAcrossSections.current !== null);
+    else {
+      if (expanded) expandedAcrossSections.current = expanded;
+      accessEpoch.current += 1; listSequence.current += 1; listAbort.current?.abort();
+      for (const controller of detailAborts.current.values()) controller.abort();
+      detailAborts.current.clear(); profileSequence.current += 1; profileAbort.current?.abort(); profileAbort.current = null;
+      projectionContext.current = null; setItems([]); setDetails({}); setExpanded(null); setProfileSelection(null); setProfileLoad(null); setNextCursor(null); setPageLoading(false); setListMessage(null); setStatus("loading");
+    }
   }, [section]);
   useEffect(() => {
     if (!mobileNavOpen) return;
@@ -459,7 +484,7 @@ function App() {
           <ProductSubnavigation parent={section} nestedView={nestedView} locale={locale} />}
         {nestedView && <ProductUnavailable view={nestedView} locale={locale} />}
         {section === "roster" && !nestedView && <RosterView locale={locale} />}
-        {section === "analytics" && <Cs2AnalyticsView locale={locale} embedded />}
+        {section === "analytics" && <Cs2AnalyticsView locale={locale} embedded periodState={{ value: analyticsPeriod, setValue: setAnalyticsPeriod, from: analyticsFrom, setFrom: setAnalyticsFrom, to: analyticsTo, setTo: setAnalyticsTo }} />}
         {section === "achievements" && <ArchiveSummaryPanel locale={locale} mode="records" />}
         {!nestedView && (section === "history" || section === "calendar" || section === "assembly") &&
           <CommunityLifeRoute title={text(section)} locale={locale}>
