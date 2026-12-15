@@ -13,6 +13,7 @@ import {
 } from "./community-life-model.mjs";
 import type { AssemblyThread, CalendarEvent, CalendarPeriod, ChronicleEntry, Locale } from "./community-life-model.mjs";
 import { createCalendarEvent } from "./community-life-calendar-client";
+import { localCalendarDateTimeWithOffset, localCalendarTimeZoneLabel } from "./community-life-calendar-time.mjs";
 import "./community-life.css";
 
 const copy = {
@@ -118,7 +119,7 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
   const showCreateForm = !!onCreate && !document.querySelector(".public-preview-banner");
   const t = copy[locale];
   const [createdEvents, setCreatedEvents] = useState<CalendarEvent[]>([]);
-  const [submitState, setSubmitState] = useState<"idle" | "sending" | "saved" | "denied" | "conflict" | "error">("idle");
+  const [submitState, setSubmitState] = useState<"idle" | "sending" | "saved" | "denied" | "conflict" | "invalid" | "error">("idle");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [time, setTime] = useState("");
@@ -126,8 +127,10 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!showCreateForm || !onCreate || submitState === "sending") return;
+    const timeWithOffset = localCalendarDateTimeWithOffset(time);
+    if (!timeWithOffset) { setSubmitState("invalid"); return; }
     setSubmitState("sending");
-    try { await onCreate({ title: title.trim(), description: description.trim(), time: new Date(time).toISOString().replace(/\.000Z$/, "Z") }); setSubmitState("saved"); setTitle(""); setDescription(""); setTime(""); }
+    try { await onCreate({ title: title.trim(), description: description.trim(), time: timeWithOffset }); setSubmitState("saved"); setTitle(""); setDescription(""); setTime(""); }
     catch (error) { setSubmitState(error instanceof Error && error.message === "conflict" ? "conflict" : error instanceof Error && error.message === "denied" ? "denied" : "error"); }
   }
   const [requested, setRequested] = useState<CalendarPeriod | null>(null);
@@ -226,9 +229,10 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
         <form className="community-life__body community-life__create-form" onSubmit={submit}>
           <label>{locale === "en" ? "Title" : locale === "uk" ? "Назва" : "Название"}<input required maxLength={160} value={title} onChange={event => setTitle(event.target.value)} /></label>
           <label>{locale === "en" ? "Description" : locale === "uk" ? "Опис" : "Описание"}<textarea required maxLength={1000} value={description} onChange={event => setDescription(event.target.value)} /></label>
-          <label>{locale === "en" ? "Date and time" : locale === "uk" ? "Дата і час" : "Дата и время"}<input required type="datetime-local" value={time} onChange={event => setTime(event.target.value)} /></label>
+          <label>{locale === "en" ? "Date and time" : locale === "uk" ? "Дата і час" : "Дата и время"}<input required type="datetime-local" aria-describedby="calendar-time-zone-hint" value={time} onChange={event => { setTime(event.target.value); setSubmitState("idle"); }} /></label>
+          <p id="calendar-time-zone-hint" className="community-life__note" aria-live="polite">{locale === "en" ? `Browser time zone: ${localCalendarTimeZoneLabel(time)}. The selected calendar day and local time are retained.` : locale === "uk" ? `Часовий пояс браузера: ${localCalendarTimeZoneLabel(time)}. Обраний календарний день і місцевий час буде збережено.` : `Часовой пояс браузера: ${localCalendarTimeZoneLabel(time)}. Выбранный календарный день и местное время сохраняются.`}</p>
           <button className="button primary" type="submit" disabled={submitState === "sending"}>{submitState === "sending" ? (locale === "en" ? "Saving…" : locale === "uk" ? "Збереження…" : "Сохранение…") : (locale === "en" ? "Save event" : locale === "uk" ? "Зберегти подію" : "Сохранить событие")}</button>
-          {submitState !== "idle" && <p role={submitState === "denied" || submitState === "conflict" || submitState === "error" ? "alert" : "status"}>{submitState === "saved" ? (locale === "en" ? "Saved" : locale === "uk" ? "Збережено" : "Сохранено") : submitState === "denied" ? (locale === "en" ? "Access denied. Nothing was saved." : locale === "uk" ? "Доступ заборонено. Зміни не збережено." : "Доступ запрещён. Запись не сохранена.") : submitState === "conflict" ? (locale === "en" ? "Calendar revision changed. Reload before retrying." : locale === "uk" ? "Версія календаря змінилася. Оновіть дані." : "Ревизия календаря изменилась. Обновите данные.") : submitState === "error" ? (locale === "en" ? "Save failed. Nothing was added." : locale === "uk" ? "Не вдалося зберегти. Подію не додано." : "Не удалось сохранить. Событие не добавлено.") : ""}</p>}
+          {submitState !== "idle" && <p role={submitState === "denied" || submitState === "conflict" || submitState === "invalid" || submitState === "error" ? "alert" : "status"}>{submitState === "saved" ? (locale === "en" ? "Saved" : locale === "uk" ? "Збережено" : "Сохранено") : submitState === "denied" ? (locale === "en" ? "Access denied. Nothing was saved." : locale === "uk" ? "Доступ заборонено. Зміни не збережено." : "Доступ запрещён. Запись не сохранена.") : submitState === "conflict" ? (locale === "en" ? "Calendar revision changed. Reload before retrying." : locale === "uk" ? "Версія календаря змінилася. Оновіть дані." : "Ревизия календаря изменилась. Обновите данные.") : submitState === "invalid" ? (locale === "en" ? "This local time is nonexistent or ambiguous in the browser time zone. Choose an unambiguous time; nothing was sent." : locale === "uk" ? "Цього місцевого часу немає або він неоднозначний у часовому поясі браузера. Оберіть однозначний час; запит не надсилався." : "Такого местного времени нет или оно неоднозначно в часовом поясе браузера. Выберите однозначное время; запрос не отправлялся.") : submitState === "error" ? (locale === "en" ? "Save failed. Nothing was added." : locale === "uk" ? "Не вдалося зберегти. Подію не додано." : "Не удалось сохранить. Событие не добавлено.") : ""}</p>}
         </form>
       </section>}
     </div>

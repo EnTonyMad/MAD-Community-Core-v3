@@ -14,6 +14,7 @@ import { createSyntheticCommunityLifeContent } from '../modules/community/src/co
 import { openSyntheticCalendarStore } from '../modules/community/src/testing/synthetic-calendar-store.mjs';
 import { startConnectedMatchesDemo } from '../tools/demo-connected-matches.mjs';
 import { createCalendarEvent } from '../apps/web/src/community-life/community-life-calendar-client.ts';
+import { localCalendarDateTimeWithOffset, localCalendarTimeZoneLabel } from '../apps/web/src/community-life/community-life-calendar-time.mjs';
 
 const actor = { principalId: 'synthetic-calendar-organizer', sessionId: 'synthetic-organizer-session' };
 const audience = 'synthetic-event-audience';
@@ -21,7 +22,7 @@ const event = { title: 'Synthetic restart practice', description: 'Synthetic tra
 const homePath = '/api/community-life/home';
 const commandPath = '/api/community-life/calendar/events';
 
-test('Calendar creation and canonical ordering survive local HTTP server and store restart with current authorization', async t => {
+test('Calendar time zone, selected day and canonical ordering survive authorized creation and store restart', async t => {
   const root = await mkdtemp(join(tmpdir(), 'mad-calendar-'));
   const path = join(root, 'synthetic-calendar.sqlite');
   let server;
@@ -94,6 +95,13 @@ test('Calendar creation and canonical ordering survive local HTTP server and sto
     assert.match(result.headers.get('cache-control'), /no-store/);
     return (await result.json()).calendar;
   }
+  const createFromCalendarForm = (input, idempotencyKey) => createCalendarEvent(input, {
+    idempotencyKey,
+    fetcher: (url, init) => fetch(new URL(url, server.url), {
+      ...init,
+      headers: { ...Object.fromEntries(new Headers(init?.headers)), 'x-test-session': actor.sessionId },
+    }),
+  });
 
   await start();
   assert.equal((await post(event, 'synthetic-guest-attempt', {})).status, 401);
@@ -101,33 +109,40 @@ test('Calendar creation and canonical ordering survive local HTTP server and sto
   assert.equal((await post({ ...event, time: '2026-02-30T18:00:00Z' })).status, 400);
   assert.deepEqual(store.readAuditForTest(), []);
 
-  const clientResult = await createCalendarEvent(event, {
-    idempotencyKey: 'synthetic-practice-1',
-    fetcher: (url, init) => fetch(new URL(url, server.url), {
-      ...init,
-      headers: { ...Object.fromEntries(new Headers(init?.headers)), 'x-test-session': actor.sessionId },
-    }),
-  });
+  const clientResult = await createFromCalendarForm(event, 'synthetic-practice-1');
   assert.equal(clientResult.status, 'created');
   const saved = clientResult.event;
   // Deliberately create the later instant first. The second timestamp carries
   // a different explicit offset but represents an earlier instant that day.
-  const later = await createCalendarEvent({ ...event, title: 'Synthetic later offset event', time: '2026-12-20T23:00:00+05:00' }, {
-    idempotencyKey: 'synthetic-later-offset',
-    fetcher: (url, init) => fetch(new URL(url, server.url), {
-      ...init,
-      headers: { ...Object.fromEntries(new Headers(init?.headers)), 'x-test-session': actor.sessionId },
-    }),
-  });
-  const earlier = await createCalendarEvent({ ...event, title: 'Synthetic earlier offset event', time: '2026-12-20T19:00:00+02:00' }, {
-    idempotencyKey: 'synthetic-earlier-offset',
-    fetcher: (url, init) => fetch(new URL(url, server.url), {
-      ...init,
-      headers: { ...Object.fromEntries(new Headers(init?.headers)), 'x-test-session': actor.sessionId },
-    }),
-  });
+  const later = await createFromCalendarForm({ ...event, title: 'Synthetic later offset event', time: '2026-12-20T23:00:00+05:00' }, 'synthetic-later-offset');
+  const earlier = await createFromCalendarForm({ ...event, title: 'Synthetic earlier offset event', time: '2026-12-20T19:00:00+02:00' }, 'synthetic-earlier-offset');
   assert.equal(later.status, 'created');
   assert.equal(earlier.status, 'created');
+
+  // Reproduce browser-local serialization in a zone whose DST transition is
+  // outside Europe/Kyiv. Keep the selected local day even when UTC crosses it.
+  const previousTimeZone = process.env.TZ;
+  let lateLocalTime;
+  let earlyLocalTime;
+  let timeZoneHint;
+  try {
+    process.env.TZ = 'America/Los_Angeles';
+    lateLocalTime = localCalendarDateTimeWithOffset('2026-03-08T23:45');
+    earlyLocalTime = localCalendarDateTimeWithOffset('2026-03-08T00:15');
+    timeZoneHint = localCalendarTimeZoneLabel('2026-03-08T23:45');
+    assert.equal(localCalendarDateTimeWithOffset('2026-03-08T02:30'), null, 'nonexistent spring-forward wall time is rejected before POST');
+    assert.equal(localCalendarDateTimeWithOffset('2026-11-01T01:30'), null, 'ambiguous fall-back time is rejected instead of silently choosing an offset');
+  } finally {
+    if (previousTimeZone === undefined) delete process.env.TZ;
+    else process.env.TZ = previousTimeZone;
+  }
+  assert.equal(lateLocalTime, '2026-03-08T23:45-07:00');
+  assert.equal(earlyLocalTime, '2026-03-08T00:15-08:00');
+  assert.match(timeZoneHint, /America\/Los_Angeles · UTC-07:00/);
+  const lateCalendarEvent = await createFromCalendarForm({ ...event, title: 'Synthetic Los Angeles late event', time: lateLocalTime }, 'synthetic-la-late');
+  const earlyCalendarEvent = await createFromCalendarForm({ ...event, title: 'Synthetic Los Angeles early event', time: earlyLocalTime }, 'synthetic-la-early');
+  assert.equal(lateCalendarEvent.status, 'created');
+  assert.equal(earlyCalendarEvent.status, 'created');
   const projected = (await calendar()).items.find(item => item.key === saved.id);
   assert.deepEqual(projected, {
     key: saved.id, date: '2026-12-20',
@@ -136,12 +151,20 @@ test('Calendar creation and canonical ordering survive local HTTP server and sto
     time: { status: 'confirmed', value: event.time },
   });
   const audit = store.readAuditForTest();
-  assert.equal(audit.length, 3);
+  assert.equal(audit.length, 5);
   assert.equal(audit[0].eventId, saved.id);
   assert.equal(audit[0].actorId, actor.principalId);
   assert.equal(audit[0].accessRevision, accessRevision);
   const ordered = (await calendar()).items;
   assert.deepEqual(ordered.filter(item => item.date === '2026-12-20').map(item => item.key), [saved.id, earlier.event.id, later.event.id]);
+  assert.deepEqual(ordered.filter(item => item.date === '2026-03-08').map(item => item.key), [earlyCalendarEvent.event.id, lateCalendarEvent.event.id]);
+  assert.deepEqual(ordered.find(item => item.key === earlyCalendarEvent.event.id), {
+    key: earlyCalendarEvent.event.id, date: '2026-03-08',
+    title: { en: 'Synthetic Los Angeles early event', ru: 'Synthetic Los Angeles early event', uk: 'Synthetic Los Angeles early event' },
+    description: { en: event.description, ru: event.description, uk: event.description },
+    time: { status: 'confirmed', value: earlyLocalTime },
+  });
+  assert.deepEqual(ordered.find(item => item.key === lateCalendarEvent.event.id).time, { status: 'confirmed', value: lateLocalTime });
   assert.deepEqual(ordered.find(item => item.key === 'synthetic-calendar-2026-a').time, { status: 'unknown' });
 
   await server.close();
@@ -150,6 +173,8 @@ test('Calendar creation and canonical ordering survive local HTTP server and sto
   const afterRestart = (await calendar()).items;
   assert.deepEqual(afterRestart.find(item => item.key === saved.id), projected);
   assert.deepEqual(afterRestart.filter(item => item.date === '2026-12-20').map(item => item.key), [saved.id, earlier.event.id, later.event.id]);
+  assert.deepEqual(afterRestart.filter(item => item.date === '2026-03-08').map(item => item.key), [earlyCalendarEvent.event.id, lateCalendarEvent.event.id]);
+  assert.deepEqual(afterRestart.find(item => item.key === lateCalendarEvent.event.id).time, { status: 'confirmed', value: lateLocalTime });
   const replay = await post(event);
   assert.equal(replay.status, 200);
   const replayBody = await replay.json();
