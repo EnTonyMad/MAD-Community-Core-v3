@@ -103,16 +103,19 @@ function useCommunityLifeFeed() {
   const [refreshing, setRefreshing] = useState(true);
   const [attempt, setAttempt] = useState(0);
   const lastResolvedFeed = useRef<CommunityLifeHomeFeed | null>(null);
-  const refreshingRef = useRef(true);
+  const refreshingRef = useRef(false);
   useEffect(() => {
     let disposed = false;
     let sequence = 0;
+    let timer: number | undefined;
+    let accessDenied = false;
     let wasHidden = document.visibilityState !== "visible";
     let controller: AbortController | null = null;
     const load = async () => {
-      if (disposed || document.visibilityState !== "visible") return;
+      if (disposed || document.visibilityState !== "visible" || refreshingRef.current) return;
       refreshingRef.current = true;
       setRefreshing(true);
+      accessDenied = false;
       controller?.abort();
       const request = new AbortController();
       controller = request;
@@ -124,6 +127,7 @@ function useCommunityLifeFeed() {
         if (disposed || request.signal.aborted || current !== sequence) return;
         if (!response.ok) {
           if (response.status === 401 || response.status === 403) {
+            accessDenied = true;
             const restricted = failedCommunityLifeFeed("restricted");
             lastResolvedFeed.current = restricted;
             setFeed(restricted);
@@ -167,14 +171,22 @@ function useCommunityLifeFeed() {
           setFeed(failed);
         }
       } finally {
-        if (!disposed && current === sequence) { refreshingRef.current = false; setRefreshing(false); }
+        if (!disposed && current === sequence) {
+          refreshingRef.current = false;
+          setRefreshing(false);
+          if (!accessDenied && document.visibilityState === "visible") timer = window.setTimeout(() => { void load(); }, 5000);
+        }
       }
     };
     const onVisibilityChange = () => {
       if (document.visibilityState === "hidden") {
         wasHidden = true;
+        if (timer !== undefined) window.clearTimeout(timer);
+        timer = undefined;
         sequence++;
         controller?.abort();
+        refreshingRef.current = false;
+        setRefreshing(false);
         return;
       }
       if (wasHidden) { wasHidden = false; void load(); }
@@ -188,7 +200,9 @@ function useCommunityLifeFeed() {
     return () => {
       disposed = true;
       sequence++;
+      if (timer !== undefined) window.clearTimeout(timer);
       controller?.abort();
+      refreshingRef.current = false;
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("focus", onFocus);
     };

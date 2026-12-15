@@ -11,11 +11,39 @@ try {
   try {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
     const requests = { roster: 0, profiles: 0, summary: 0 };
-    page.on('request', request => {
+    const activeRequests = { roster: 0, profiles: 0, summary: 0 };
+    const maxActiveRequests = { roster: 0, profiles: 0, summary: 0 };
+    const requestKind = request => {
       const url = new URL(request.url());
-      if (url.pathname === '/api/roster') requests.roster++;
-      if (url.pathname.startsWith('/api/roster/profiles/')) requests.profiles++;
-      if (url.pathname === '/api/matches/summary') requests.summary++;
+      if (url.pathname === '/api/roster') return 'roster';
+      if (url.pathname.startsWith('/api/roster/profiles/')) return 'profiles';
+      if (url.pathname === '/api/matches/summary') return 'summary';
+      return null;
+    };
+    let failNextSummary = false;
+    await page.route('**/api/matches/summary**', async route => {
+      if (failNextSummary) {
+        failNextSummary = false;
+        await route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"temporary_unavailable"}' });
+      } else await route.continue();
+    });
+    page.on('request', request => {
+      const kind = requestKind(request);
+      if (!kind) return;
+      requests[kind]++;
+      activeRequests[kind]++;
+      maxActiveRequests[kind] = Math.max(maxActiveRequests[kind], activeRequests[kind]);
+    });
+    const finishRequest = request => { const kind = requestKind(request); if (kind) activeRequests[kind] = Math.max(0, activeRequests[kind] - 1); };
+    page.on('requestfinished', finishRequest);
+    page.on('requestfailed', finishRequest);
+    const waitForRequestDelta = (before, delta, timeout = 8000) => new Promise((resolve, reject) => {
+      const done = () => Object.keys(delta).every(key => requests[key] >= before[key] + delta[key]);
+      const finish = () => { clearTimeout(timer); page.off('request', onRequest); resolve({ ...requests }); };
+      const onRequest = () => { if (done()) finish(); };
+      const timer = setTimeout(() => { page.off('request', onRequest); reject(new Error(`protected request delta timed out: ${JSON.stringify({ before, delta, requests })}`)); }, timeout);
+      page.on('request', onRequest);
+      if (done()) finish();
     });
     await page.goto(new URL('/cs2-analytics.html', demo.url).href);
     const archive = page.getByRole('region', { name: 'Сводка доступного архива' });
@@ -55,8 +83,11 @@ try {
     await cell(comparison, 'Матчи · CurrentNickA', 4).waitFor();
 
     const afterExplicitComparison = { ...requests };
-    await page.waitForTimeout(5500);
-    assert.deepEqual(requests, afterExplicitComparison, 'active analytics screen does not poll roster, profiles, or summary');
+    const activePoll = waitForRequestDelta(afterExplicitComparison, { roster: 1, profiles: 2, summary: 1 });
+    await activePoll;
+    const afterActivePoll = { ...requests };
+    assert.ok(afterActivePoll.roster >= afterExplicitComparison.roster + 1 && afterActivePoll.profiles >= afterExplicitComparison.profiles + 2 && afterActivePoll.summary >= afterExplicitComparison.summary + 1, 'the active protected views revalidate on their existing five-second cadence');
+    assert.deepEqual(maxActiveRequests, { roster: 1, profiles: 1, summary: 1 }, 'each protected data view performs at most one active request at a time');
 
     const hideAndReturn = async state => page.evaluate(next => {
       if (!Object.prototype.hasOwnProperty.call(document, '__testVisibility')) {
@@ -67,32 +98,34 @@ try {
       document.dispatchEvent(new Event('visibilitychange'));
       if (next === 'visible') window.dispatchEvent(new Event('focus'));
     }, state);
-    let resumedProfiles = 0;
-    let resolveProfiles;
-    const profileResponses = new Promise(resolve => { resolveProfiles = resolve; });
-    const onProfileResponse = response => {
-      if (new URL(response.url()).pathname.startsWith('/api/roster/profiles/') && ++resumedProfiles === 2) resolveProfiles();
-    };
-    page.on('response', onProfileResponse);
-    const rosterResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/roster');
-    const summaryResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/matches/summary');
     await hideAndReturn('hidden');
     await page.waitForTimeout(100);
-    assert.deepEqual(requests, afterExplicitComparison, 'hidden tab starts no polling requests');
+    const whileHidden = { ...requests };
+    await page.waitForTimeout(5500);
+    assert.deepEqual(requests, whileHidden, 'hidden tab pauses all protected view checks');
+    const beforeResume = { ...requests };
+    const resumePoll = waitForRequestDelta(beforeResume, { roster: 1, profiles: 2, summary: 1 });
     await hideAndReturn('visible');
-    await Promise.all([profileResponses, rosterResponse, summaryResponse]);
-    page.off('response', onProfileResponse);
-    assert.deepEqual(requests, { roster: afterExplicitComparison.roster + 1, profiles: afterExplicitComparison.profiles + 2, summary: afterExplicitComparison.summary + 1 }, 'resume sends one authorized refresh per active data view');
+    await resumePoll;
+    assert.deepEqual(requests, { roster: beforeResume.roster + 1, profiles: beforeResume.profiles + 2, summary: beforeResume.summary + 1 }, 'resume sends exactly one refresh per active protected view');
+
+    const summaryGridBefore503 = await archiveMetrics.count();
+    const summary503 = page.waitForResponse(response => new URL(response.url()).pathname === '/api/matches/summary' && response.status() === 503, { timeout: 8000 });
+    failNextSummary = true;
+    await summary503;
+    assert.equal(await archiveMetrics.count(), summaryGridBefore503, 'temporary summary 503 retains the last confirmed data');
+    await page.waitForResponse(response => new URL(response.url()).pathname === '/api/matches/summary' && response.status() === 200, { timeout: 8000 });
+    assert.equal(await archiveMetrics.count(), summaryGridBefore503, 'the summary recovers on the next periodic check');
 
     demo.fixture.setGrant({ active: false, revision: 'access-r2' });
-    await page.getByRole('button', { name: 'Обновить ростер', exact: true }).click();
-    await page.getByText('Ростер недоступен.', { exact: true }).waitFor();
-    await archive.getByRole('button', { name: 'Обновить', exact: true }).click();
-    await archive.getByText('Сводка недоступна для текущего доступа.').waitFor();
+    await Promise.all([
+      page.getByText('Ростер недоступен.', { exact: true }).waitFor(),
+      archive.getByText('Сводка недоступна для текущего доступа.').waitFor(),
+    ]);
     assert.equal(await results.count(), 0);
     assert.equal(await archiveMetrics.count(), 0, 'revocation clears the confirmed archive summary too');
     assert.equal(await page.locator('option').filter({ hasText: 'CurrentNick' }).count(), 0);
-    console.log(JSON.stringify({ browser: 'Chromium', synthetic: true, checks: ['archive period', 'individual stats', 'correction', 'replay', 'comparison', 'no active-tab polling for 5.5s', 'one revalidation on hidden-tab return', 'manual roster/summary refresh clears after revocation'], requestCountsAtComparison: afterExplicitComparison, requestCountsAtResume: requests, accessRevoked: true }));
+    console.log(JSON.stringify({ browser: 'Chromium', synthetic: true, checks: ['archive period', 'individual stats', 'correction', 'replay', 'comparison', 'active protected-view revalidation within five-second cadence', 'hidden-tab pause', 'single revalidation on return', 'summary 503 retention and recovery', 'idle active-tab revocation clears roster, profiles, and summary'], maxConcurrentRequestsByView: maxActiveRequests, requestCountsAtComparison: afterExplicitComparison, requestCountsAfterActivePoll: afterActivePoll, requestCountsBeforeResume: beforeResume, requestCountsFinal: requests, accessRevokedWithoutUserAction: true }));
   } finally {
     await browser.close();
   }

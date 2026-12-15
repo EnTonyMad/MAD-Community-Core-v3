@@ -112,9 +112,9 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
   };
   const clearCompare = () => { compareSequence.current += 1; compareAbort.current?.abort(); compareAbort.current = null; setProfiles(null); setCompareState('idle'); setMessage(''); };
   const loadRoster = async (refresh = false) => {
+    if (rosterAbort.current || compareAbort.current) return;
     if (rosterUnavailable()) { setListState('unavailable'); return; }
     const sequence = ++rosterSequence.current;
-    rosterAbort.current?.abort();
     if (!refresh) { clearCompare(); setMembers([]); setFirstRef(''); setSecondRef(''); setListState('loading'); }
     const controller = new AbortController(); rosterAbort.current = controller;
     try {
@@ -144,14 +144,11 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
     return { response, result: readProfile(body) };
   };
   const readStatistics = async (refresh = false) => {
+    if (compareAbort.current || rosterAbort.current) return;
     if (!firstRef) { setProfiles(null); setCompareState('error'); setMessage(individual.choose); return; }
     if (firstRef === secondRef) { setProfiles(null); setCompareState('error'); setMessage(text.sameProfile); return; }
     if (period === 'custom' && (!from || !to || from >= to)) { setProfiles(null); setCompareState('error'); setMessage(text.rangeRequired); return; }
-    rosterSequence.current += 1;
-    rosterAbort.current?.abort();
-    rosterAbort.current = null;
     const sequence = ++compareSequence.current;
-    compareAbort.current?.abort();
     const controller = new AbortController(); compareAbort.current = controller;
     if (!refresh) { setProfiles(null); setCompareState('loading'); setMessage(''); }
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]);
@@ -159,14 +156,20 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
     if (period === 'custom') { query.set('from', from); query.set('to', to); }
     try {
       const refs = secondRef ? [firstRef, secondRef] : [firstRef];
-      const [first, second] = await Promise.all(refs.map(ref => fetchProfile(ref, query, signal)));
+      const first = await fetchProfile(refs[0]!, query, signal);
       if (sequence !== compareSequence.current || controller.signal.aborted) return;
-      if (!first) throw new Error('missing-profile-projection');
-      if ([first, second].some(row => row && [401, 403, 404].includes(row.response.status))) {
+      if ([401, 403, 404].includes(first.response.status)) {
         setProfiles(null);
         setCompareState('unavailable'); setMessage(text.unavailable); clearRosterAfterAccessChange('restricted'); return;
       }
-      if (first.response.status === 400 || second?.response.status === 400) { setProfiles(null); setCompareState('error'); setMessage(text.requestError); return; }
+      if (first.response.status === 400) { setProfiles(null); setCompareState('error'); setMessage(text.requestError); return; }
+      const second = refs[1] ? await fetchProfile(refs[1], query, signal) : null;
+      if (sequence !== compareSequence.current || controller.signal.aborted) return;
+      if (second && [401, 403, 404].includes(second.response.status)) {
+        setProfiles(null);
+        setCompareState('unavailable'); setMessage(text.unavailable); clearRosterAfterAccessChange('restricted'); return;
+      }
+      if (second?.response.status === 400) { setProfiles(null); setCompareState('error'); setMessage(text.requestError); return; }
       if (!first.response.ok || !first.result || (second && (!second.response.ok || !second.result))) throw new Error('invalid-profile-projection');
       const rosterResponse = await fetch('/api/roster', { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal });
       if (sequence !== compareSequence.current || controller.signal.aborted) return;
@@ -197,6 +200,7 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
 
   useEffect(() => {
     if (listState !== 'ready') return;
+    let timer: number | undefined;
     let wasHidden = document.visibilityState !== 'visible';
     let resumeSelectedComparison = false;
     const revalidate = () => {
@@ -204,16 +208,24 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
       if (compareState === 'ready') void readStatistics(true);
       else if (compareState !== 'loading') void loadRoster(true);
     };
+    const schedule = () => {
+      if (!wasHidden && document.visibilityState === 'visible') {
+        timer = window.setTimeout(() => { revalidate(); schedule(); }, 5000);
+      }
+    };
     const resume = () => {
       if (resumeSelectedComparison && firstRef) {
         resumeSelectedComparison = false;
         void readStatistics(true);
       } else revalidate();
+      schedule();
     };
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
         wasHidden = true;
         resumeSelectedComparison = compareState === 'loading';
+        if (timer !== undefined) window.clearTimeout(timer);
+        timer = undefined;
         rosterAbort.current?.abort(); rosterAbort.current = null; rosterSequence.current += 1;
         compareAbort.current?.abort(); compareAbort.current = null; compareSequence.current += 1;
         return;
@@ -221,9 +233,11 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
       if (wasHidden) { wasHidden = false; resume(); }
     };
     const onFocus = () => { if (document.visibilityState === 'visible' && wasHidden) { wasHidden = false; resume(); } };
+    schedule();
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };

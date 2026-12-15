@@ -82,19 +82,30 @@ const addInstrumentation = async page => page.addInitScript(() => {
   snapshot();
 });
 
-async function makeScenario(name, { viewport = { width: 1440, height: 900 }, responseFor } = {}) {
+async function makeScenario(name, { viewport = { width: 1440, height: 900 }, responseFor, summaryResponseFor } = {}) {
   const page = await browser.newPage({ viewport });
   await addInstrumentation(page);
   const started = [];
   const startWaiters = new Map();
   const finishWaiters = new Map();
   const finished = new Map();
+  const summaryFinishWaiters = new Map();
+  const summaryFinished = new Map();
+  let summaryRequests = 0;
+  let activeSummaryRequests = 0;
+  let maxActiveSummaryRequests = 0;
   let active = 0;
   let maxActive = 0;
   const waitStarted = number => started.length >= number ? Promise.resolve(started[number - 1])
     : new Promise(resolve => { const list = startWaiters.get(number) ?? []; list.push(resolve); startWaiters.set(number, list); });
   const waitFinished = number => finished.has(number) ? Promise.resolve(finished.get(number))
     : new Promise(resolve => { const list = finishWaiters.get(number) ?? []; list.push(resolve); finishWaiters.set(number, list); });
+  const waitSummaryStarted = number => summaryRequests >= number ? Promise.resolve()
+    : new Promise(resolve => { const list = summaryStartWaiters.get(number) ?? []; list.push(resolve); summaryStartWaiters.set(number, list); });
+  const summaryStartWaiters = new Map();
+  const summaryStartedAt = [];
+  const waitSummaryFinished = number => summaryFinished.has(number) ? Promise.resolve(summaryFinished.get(number))
+    : new Promise(resolve => { const list = summaryFinishWaiters.get(number) ?? []; list.push(resolve); summaryFinishWaiters.set(number, list); });
   let requests = 0;
   await page.route('**/api/community-life/home', async route => {
     const number = ++requests;
@@ -115,10 +126,29 @@ async function makeScenario(name, { viewport = { width: 1440, height: 900 }, res
       finishWaiters.delete(number);
     }
   });
+  await page.route('**/api/matches/summary**', async route => {
+    const number = ++summaryRequests;
+    summaryStartedAt.push(Date.now());
+    summaryStartWaiters.get(number)?.forEach(resolve => resolve());
+    activeSummaryRequests++;
+    maxActiveSummaryRequests = Math.max(maxActiveSummaryRequests, activeSummaryRequests);
+    try {
+      if (summaryResponseFor) {
+        const action = await summaryResponseFor({ number, route, demo });
+        if (action) return;
+      }
+      await route.fulfill({ response: await route.fetch() });
+    } finally {
+      activeSummaryRequests--;
+      summaryFinished.set(number, Date.now());
+      summaryFinishWaiters.get(number)?.forEach(resolve => resolve(summaryFinished.get(number)));
+      summaryFinishWaiters.delete(number);
+    }
+  });
   await page.goto(`${demo.url}/public-preview.html#home`, { waitUntil: 'domcontentloaded' });
   await page.getByText('Синтетическое событие MAD', { exact: true }).waitFor({ timeout: 8000 });
   const initialWidget = await page.locator('.community-life__widget').nth(1).elementHandle();
-  return { name, page, started, waitStarted, waitFinished, initialWidget, get requests() { return requests; }, get maxActive() { return maxActive; }, get activeRequests() { return active; } };
+  return { name, page, started, summaryStartedAt, waitStarted, waitFinished, waitSummaryStarted, waitSummaryFinished, initialWidget, get requests() { return requests; }, get maxActive() { return maxActive; }, get activeRequests() { return active; }, get summaryRequests() { return summaryRequests; }, get maxActiveSummaryRequests() { return maxActiveSummaryRequests; } };
 }
 
 const waitForReady = async page => page.getByText('Синтетическое событие MAD', { exact: true }).waitFor({ timeout: 8000 });
@@ -166,6 +196,7 @@ try {
   assert.equal(normal.requests, 1, 'hidden visibility does not issue an additional read');
   await visibility('visible');
   await normal.waitStarted(2);
+  await normal.waitSummaryStarted(2);
   await waitForReady(normal.page);
   await noLoading(normal.page);
   assert.equal(await initialWidget.evaluate(element => element.isConnected), true, 'background refresh must not remount the confirmed widget');
@@ -176,13 +207,20 @@ try {
   assert.equal(normalMetrics.shifts.length, initialShiftCount, 'a ready-state background poll must add no layout shifts');
   assert.ok(normalMetrics.states.slice(initialReadyIndex + 1).every(state => state.widgets.every(widget => !widget.loading)), 'background refresh must not regress ready widgets to loading');
   await normal.page.waitForTimeout(5500);
-  assert.equal(normal.requests, 2, 'active Home does not poll after the single visibility-return refresh');
+  assert.equal(normal.requests, 3, 'active Community Life checks protected access on the five-second cadence');
+  assert.equal(normal.summaryRequests, 3, 'active archive summary checks protected access on the five-second cadence');
+  const communityPollInterval = normal.started[2] - normal.started[1];
+  const summaryPollInterval = normal.summaryStartedAt[2] - normal.summaryStartedAt[1];
+  assert.ok(communityPollInterval >= 4500 && communityPollInterval < 8000, `Community Life poll should be near five seconds, got ${communityPollInterval}ms`);
+  assert.ok(summaryPollInterval >= 4500 && summaryPollInterval < 8000, `archive summary poll should be near five seconds, got ${summaryPollInterval}ms`);
+  assert.equal(normal.maxActive, 1, 'Community Life periodic reads stay serialized');
+  assert.equal(normal.maxActiveSummaryRequests, 1, 'archive summary periodic reads stay serialized');
   await normal.page.locator('.locale-button').nth(0).click();
   await normal.page.getByRole('button', { name: 'Обновить ленту MAD', exact: true }).click();
-  await normal.waitStarted(3);
+  await normal.waitStarted(4);
   await waitForReady(normal.page);
   await normal.page.screenshot({ path: path.join(artifactDir, 'home-1440x900.png') });
-  report.scenarios.normal = { requests: normal.requests, maxConcurrentRequests: normal.maxActive, initialWidgetStillConnected: true, heightBefore: beforeHeight, heightAfter: afterHeight, automaticActiveTabPollsAfterResume: 0, manualRefreshPassed: true, localizedRefreshLabels: ['ru', 'uk', 'en'], sharedControlStyle, layoutShiftsBeforeRefresh: initialShiftCount, layoutShiftsAfterRefresh: normalMetrics.shifts.length, metrics: normalMetrics };
+  report.scenarios.normal = { requests: normal.requests, archiveSummaryRequests: normal.summaryRequests, maxConcurrentRequests: normal.maxActive, maxConcurrentArchiveSummaryRequests: normal.maxActiveSummaryRequests, communityPollIntervalMs: communityPollInterval, summaryPollIntervalMs: summaryPollInterval, initialWidgetStillConnected: true, heightBefore: beforeHeight, heightAfter: afterHeight, activeProtectedChecksEveryFiveSeconds: true, hiddenTabPaused: true, manualRefreshPassed: true, localizedRefreshLabels: ['ru', 'uk', 'en'], sharedControlStyle, layoutShiftsBeforeRefresh: initialShiftCount, layoutShiftsAfterRefresh: normalMetrics.shifts.length, metrics: normalMetrics };
 
   let resolveSlowStarted;
   const slowSignal = new Promise(resolve => { resolveSlowStarted = resolve; });
@@ -225,17 +263,30 @@ try {
   assert.equal(error.maxActive, 1, 'error retry must not overlap the prior request');
   report.scenarios.errorRecovery = { requests: error.requests, maxConcurrentRequests: error.maxActive, retainedAfter503: true, metrics: await getMetrics(error.page) };
 
+  const summaryError = await makeScenario('summary-error-recovery', { summaryResponseFor: async ({ number, route }) => {
+    if (number === 2) { await route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"temporary_unavailable"}' }); return true; }
+    return false;
+  } });
+  await summaryError.waitSummaryStarted(2);
+  await summaryError.waitSummaryFinished(2);
+  assert.ok(await summaryError.page.locator('.archive-summary__grid').count() > 0, 'temporary HTTP 503 preserves the last confirmed protected summary');
+  await summaryError.waitSummaryStarted(3);
+  await summaryError.waitSummaryFinished(3);
+  assert.ok(await summaryError.page.locator('.archive-summary__grid').count() > 0, 'protected summary recovers on the next periodic check');
+  assert.equal(summaryError.maxActiveSummaryRequests, 1, 'archive summary checks never overlap');
+  report.scenarios.summaryErrorRecovery = { requests: summaryError.summaryRequests, maxConcurrentRequests: summaryError.maxActiveSummaryRequests, retainedAfter503: true, recoveredOnNextCheck: true };
+
   const revoke = await makeScenario('revocation', { responseFor: async ({ number, route, restrictedBody }) => {
     if (number !== 2) return false;
-    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(restrictedBody) });
+    await route.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify(restrictedBody) });
     return true;
   } });
-  await revoke.page.getByRole('button', { name: 'Обновить ленту MAD', exact: true }).click();
   await revoke.waitStarted(2);
+  assert.ok(revoke.started[1] - revoke.started[0] >= 4500, 'idle access revalidation occurs without a user action after the five-second interval');
   await revoke.page.getByText('Доступ ограничен.', { exact: true }).first().waitFor({ timeout: 8000 });
   assert.equal(await revoke.page.getByText('Синтетическое событие MAD', { exact: true }).count(), 0, 'revoked projection is removed immediately');
   await revoke.page.locator('.community-life__widget').nth(1).scrollIntoViewIfNeeded();
-  report.scenarios.revocation = { requests: revoke.requests, staleContentCleared: true, metrics: await getMetrics(revoke.page) };
+  report.scenarios.revocation = { requests: revoke.requests, userActionBeforeDetection: false, httpStatus: 401, staleContentCleared: true, metrics: await getMetrics(revoke.page) };
   await revoke.page.screenshot({ path: path.join(artifactDir, 'home-revoked-1440x900.png') });
 
   const revoke403 = await makeScenario('forbidden', { responseFor: async ({ number, route }) => {
@@ -243,11 +294,11 @@ try {
     await route.fulfill({ status: 403, contentType: 'application/json', body: '{"error":"restricted"}' });
     return true;
   } });
-  await revoke403.page.getByRole('button', { name: 'Обновить ленту MAD', exact: true }).click();
   await revoke403.waitStarted(2);
+  assert.ok(revoke403.started[1] - revoke403.started[0] >= 4500, 'idle forbidden response occurs on the protected revalidation cadence');
   await revoke403.page.getByText('Доступ ограничен.', { exact: true }).first().waitFor({ timeout: 8000 });
   assert.equal(await revoke403.page.getByText('Синтетическое событие MAD', { exact: true }).count(), 0, 'HTTP 403 clears the last allowed projection');
-  report.scenarios.forbidden = { requests: revoke403.requests, staleContentCleared: true };
+  report.scenarios.forbidden = { requests: revoke403.requests, userActionBeforeDetection: false, httpStatus: 403, staleContentCleared: true };
 
   await normal.page.locator('#main-nav-list a[href="#roster"]').click();
   await normal.page.waitForURL(/#roster$/);
@@ -270,9 +321,9 @@ try {
   await mobile.screenshot({ path: path.join(artifactDir, 'home-390x844.png') });
   assert.equal(report.mobile.scrollWidth, report.mobile.clientWidth, 'mobile home has no horizontal overflow');
 
-  await Promise.all([normal.page.close(), slow.page.close(), error.page.close(), revoke.page.close(), revoke403.page.close(), mobile.close()]);
+  await Promise.all([normal.page.close(), slow.page.close(), error.page.close(), summaryError.page.close(), revoke.page.close(), revoke403.page.close(), mobile.close()]);
   await writeFile(path.join(artifactDir, 'vr01-report.json'), JSON.stringify(report, null, 2));
-  console.log(JSON.stringify({ artifactDir, navigation: report.navigation, mobile: { viewport: report.mobile.viewport, scrollWidth: report.mobile.scrollWidth, clientWidth: report.mobile.clientWidth }, scenarios: Object.fromEntries(Object.entries(report.scenarios).map(([key, value]) => [key, { requests: value.requests, maxConcurrentRequests: value.maxConcurrentRequests, staleContentCleared: value.staleContentCleared, retainedDuringPendingRequest: value.retainedDuringPendingRequest, retainedAfter503: value.retainedAfter503 }])) }, null, 2));
+  console.log(JSON.stringify({ artifactDir, navigation: report.navigation, mobile: { viewport: report.mobile.viewport, scrollWidth: report.mobile.scrollWidth, clientWidth: report.mobile.clientWidth }, scenarios: Object.fromEntries(Object.entries(report.scenarios).map(([key, value]) => [key, { requests: value.requests, archiveSummaryRequests: value.archiveSummaryRequests, maxConcurrentRequests: value.maxConcurrentRequests, maxConcurrentArchiveSummaryRequests: value.maxConcurrentArchiveSummaryRequests, userActionBeforeDetection: value.userActionBeforeDetection, httpStatus: value.httpStatus, staleContentCleared: value.staleContentCleared, retainedDuringPendingRequest: value.retainedDuringPendingRequest, retainedAfter503: value.retainedAfter503, recoveredOnNextCheck: value.recoveredOnNextCheck }])) }, null, 2));
 } finally {
   await browser.close();
   await demo.close();

@@ -89,6 +89,8 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { local
   useEffect(() => {
     let disposed = false;
     let sequence = 0;
+    let timer: number | undefined;
+    let pollAccessDenied = false;
     let controller: AbortController | null = null;
     let wasHidden = document.visibilityState !== 'visible';
     if (lastConfirmedKey.current !== key) lastConfirmedKey.current = null;
@@ -100,10 +102,12 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { local
         setRefreshing(false);
         return;
       }
+      if (refreshingRef.current) return;
       controller?.abort();
       const request = new AbortController();
       controller = request;
       const current = ++sequence;
+      pollAccessDenied = false;
       refreshingRef.current = true;
       setRefreshing(true);
       setState(previous => previous.status === 'ready' && previous.key === key ? previous : { status: 'loading' });
@@ -113,8 +117,8 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { local
         const response = await fetch(`/api/matches/summary?${query}`, { method: 'GET', credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' }, signal: AbortSignal.any([request.signal, AbortSignal.timeout(8000)]) });
         if (disposed || request.signal.aborted || current !== sequence) return;
         if (!response.ok) {
-          const accessDenied = response.status === 401 || response.status === 403;
-          if (accessDenied) { lastConfirmedKey.current = null; setState({ status: 'restricted' }); }
+          const denied = response.status === 401 || response.status === 403;
+          if (denied) { pollAccessDenied = true; lastConfirmedKey.current = null; setState({ status: 'restricted' }); }
           else if (!(response.status === 408 || response.status === 429 || response.status >= 500) || lastConfirmedKey.current !== key) {
             lastConfirmedKey.current = null;
             setState({ status: 'error' });
@@ -134,14 +138,22 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { local
       } catch {
         if (!disposed && !request.signal.aborted && current === sequence && lastConfirmedKey.current !== key) setState({ status: 'error' });
       } finally {
-        if (!disposed && current === sequence) { refreshingRef.current = false; setRefreshing(false); }
+        if (!disposed && current === sequence) {
+          refreshingRef.current = false;
+          setRefreshing(false);
+          if (!pollAccessDenied && document.visibilityState === 'visible') timer = window.setTimeout(() => { void refresh(); }, 5000);
+        }
       }
     };
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
         wasHidden = true;
+        if (timer !== undefined) window.clearTimeout(timer);
+        timer = undefined;
         sequence++;
         controller?.abort();
+        refreshingRef.current = false;
+        setRefreshing(false);
       } else if (wasHidden) { wasHidden = false; void refresh(); }
     };
     const onFocus = () => { if (document.visibilityState === 'visible' && wasHidden) { wasHidden = false; void refresh(); } };
@@ -151,7 +163,9 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { local
     return () => {
       disposed = true;
       sequence++;
+      if (timer !== undefined) window.clearTimeout(timer);
       controller?.abort();
+      refreshingRef.current = false;
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
