@@ -16,6 +16,8 @@ import { startConnectedMatchesDemo } from './demo-connected-matches.mjs';
 import { createSyntheticIdentityAdmin } from './identity-admin/synthetic.mjs';
 import { createSyntheticIdentityAdminLocalHttpAdapter } from './identity-admin/local-http-adapter.mjs';
 import { SYNTHETIC_IDENTITY_HTTP_PATHS as paths } from './identity-admin/local-http-contract.mjs';
+import { runCollector } from '../modules/integrations/src/collector.ts';
+import { deliverDiscordEffect, readDiscordOnline } from '../modules/integrations/src/discord.ts';
 
 const [databasePath] = process.argv.slice(2);
 if (!process.send || !databasePath) throw new Error('Run via the P0 synthetic restart test');
@@ -134,6 +136,79 @@ const demo = await startConnectedMatchesDemo({
   },
 });
 
+// Package G ports are wired only into this already-synthetic, process-private
+// application composition. No provider request, HTTP route, or caller-built effect exists.
+const presidentPrincipalId = identity.asServerPrincipal('president').context.principalId;
+const collectorCursors = new Map();
+const discordEffects = new Map();
+let discordDeliveryAttempts = 0;
+const syntheticVoicePort = {
+  async current() {
+    return { status: 'current', channels: [
+      { channel: 'synthetic-open', active: 2 },
+      { channel: 'synthetic-private', active: 7 },
+    ] };
+  },
+};
+const syntheticDiscordEffectPort = {
+  async reconcile(effect) { return discordEffects.has(effect.id) ? 'confirmed' : 'absent'; },
+  async deliver(effect) {
+    if (!discordEffects.has(effect.id)) discordDeliveryAttempts++;
+    discordEffects.set(effect.id, structuredClone(effect));
+  },
+};
+
+const principalForCookie = cookie => resolvePrincipal(new Request(demo.url, { headers: { cookie: cookie ?? '' } }));
+
+async function runSyntheticCollector(cookie) {
+  let disposition;
+  const source = {
+    id: 'synthetic-match-fixture-v1',
+    async readAfter(cursor) {
+      return cursor === null ? [{ cursor: 'fixture-cursor-1', input: unifiedInput() }] : [];
+    },
+  };
+  const allowed = async sourceId => sourceId === source.id
+    && (await principalForCookie(cookie))?.principalId === presidentPrincipalId;
+  const statuses = await runCollector([source], {
+    allowed,
+    async checkpoint(sourceId) { return collectorCursors.get(sourceId) ?? null; },
+    async submit(sourceId, previous, next, input) {
+      if (!await allowed(sourceId) || previous !== (collectorCursors.get(sourceId) ?? null)) return 'unknown';
+      const result = await imports.ingest(input);
+      if (result.status !== 'accepted' && result.status !== 'replay') return 'unknown';
+      await publish();
+      collectorCursors.set(sourceId, next);
+      disposition = result.status;
+      return 'recorded';
+    },
+  });
+  if (statuses.some(result => result.status === 'blocked')) return { status: 'forbidden' };
+  if (statuses.some(result => result.status !== 'complete')) return { status: 'pending' };
+  // An already checkpointed explicit fixture run is a replay, with no new receipt.
+  return { status: disposition ?? 'replay' };
+}
+
+async function runSyntheticDiscord(cookie) {
+  const allowedChannels = async () => {
+    const context = await principalForCookie(cookie);
+    if (!context) return new Set();
+    const access = await authorize(context);
+    return access.allowed ? new Set(['synthetic-open']) : new Set();
+  };
+  const online = await readDiscordOnline(syntheticVoicePort, allowedChannels);
+  const context = await principalForCookie(cookie);
+  const effect = Object.freeze({
+    id: 'synthetic-authorized-effect-v1', flow: 'IF-04', target: 'synthetic-test-channel', revision: identity.revisions().accessRevision,
+  });
+  const delivery = await deliverDiscordEffect(effect, syntheticDiscordEffectPort, async candidate => {
+    const current = await principalForCookie(cookie);
+    return candidate.id === effect.id && candidate.target === effect.target
+      && current?.principalId === presidentPrincipalId;
+  });
+  return { online, delivery, deliveryAttempts: discordDeliveryAttempts };
+}
+
 async function command(message) {
   if (message.kind === 'inspect') {
     const audit = identity.readAudit();
@@ -147,13 +222,10 @@ async function command(message) {
       auditFrozen: Object.isFrozen(audit) && audit.every(Object.isFrozen),
     };
   }
+  if (message.kind === 'integrations') return runSyntheticDiscord(message.cookie);
   if (message.kind === 'import') {
-    const context = await resolvePrincipal(new Request(demo.url, { headers: { cookie: message.cookie ?? '' } }));
     // Explicit fixture-only import grant. Organizational roles alone confer no import grant.
-    if (context?.principalId !== identity.asServerPrincipal('president').context.principalId) return { status: 'forbidden' };
-    const result = await imports.ingest(unifiedInput());
-    await publish();
-    return { status: result.status };
+    return runSyntheticCollector(message.cookie);
   }
   throw new Error('Unknown private fixture command');
 }

@@ -115,6 +115,15 @@ test('authorized loopback import and administration, then recovery in another pr
     const president = await server.signIn('stub-president');
     assert.deepEqual((await (await server.request(listPath, 200, { cookie: president })).json()).items, []);
     assert.equal((await presidentProfile(server, president)).statistics, undefined);
+    const presidentIntegrations = await server.command('integrations', president);
+    assert.deepEqual(presidentIntegrations.online, { status: 'current', channels: [{ channel: 'synthetic-open', active: 2 }] });
+    assert.equal(presidentIntegrations.delivery, 'confirmed');
+    assert.equal(presidentIntegrations.deliveryAttempts, 1);
+    assert.deepEqual(await server.command('integrations', president), presidentIntegrations);
+    const memberIntegrations = await server.command('integrations', member);
+    assert.deepEqual(memberIntegrations.online, presidentIntegrations.online);
+    assert.equal(memberIntegrations.delivery, 'blocked');
+    assert.equal(memberIntegrations.deliveryAttempts, 1);
     if (process.env.MAD_UNIFIED_ARTIFACTS) {
       browserProof = await startBrowserProof(process.env.MAD_UNIFIED_ARTIFACTS);
       await browserProof.beforeImport(server.url, president);
@@ -144,6 +153,10 @@ test('authorized loopback import and administration, then recovery in another pr
     await server.request(listPath, 403, { cookie: member });
     await server.request('/api/roster', 403, { cookie: member });
     await server.request('/api/community-life/home', 403, { cookie: member });
+    const revokedIntegrations = await server.command('integrations', member);
+    assert.deepEqual(revokedIntegrations.online, { status: 'unavailable' });
+    assert.equal(revokedIntegrations.delivery, 'blocked');
+    assert.equal(revokedIntegrations.deliveryAttempts, 1);
     const hidden = await server.request(first.cardPath, 404, { cookie: member });
     const absent = await server.request('/api/matches/absent', 404, { cookie: member });
     assert.deepEqual(await hidden.json(), await absent.json());
