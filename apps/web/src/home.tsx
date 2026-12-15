@@ -85,14 +85,17 @@ function ListMessage({ state, locale, retry }: { state: Exclude<State, "ready">;
   </>;
 }
 
-function LatestMatches({ locale }: { locale: Locale }) {
+function LatestMatches({ locale, onOpenMatch }: { locale: Locale; onOpenMatch: (cardRef: string) => void }) {
   const t = words[locale];
   const { result, retry } = useHomeList<MatchListResponseDto>("/api/matches?limit=4", isMatchPage);
   return <HomePanel title={t.matches} action={<a className="home-text-link" href="#matches">{t.openMatches}</a>}>
     {result.state === "ready" ? <>
       <ul className="home-match-list">
         {newestFirst(result.value.items).slice(0, 4).map(match => <li className="home-match" key={match.cardRef}>
-          <MatchSummary match={match} locale={locale} compact />
+          <a className="home-match-link" href="#matches" onClick={() => onOpenMatch(match.cardRef)}>
+            <MatchSummary match={match} locale={locale} compact />
+            <span className="sr-only">{locale === "ru" ? "Открыть карточку матча" : locale === "uk" ? "Відкрити картку матчу" : "Open match card"}</span>
+          </a>
         </li>)}
       </ul>
       {result.value.nextCursor && <p className="home-muted">{locale === "ru" ? "По текущей странице архива" : locale === "uk" ? "За поточною сторінкою архіву" : "On the current archive page"}</p>}
@@ -112,7 +115,7 @@ function Faces({ locale }: { locale: Locale }) {
   </HomePanel>;
 }
 
-export function HomeView({ locale, feed, retry }: { locale: Locale; feed: CommunityLifeHomeFeed; retry: React.ReactNode }) {
+export function HomeView({ locale, feed, retry, onOpenMatch }: { locale: Locale; feed: CommunityLifeHomeFeed; retry: React.ReactNode; onOpenMatch: (cardRef: string) => void }) {
   const t = words[locale];
   return <div className="home-page">
     <header className="page-heading home-heading">
@@ -138,7 +141,7 @@ export function HomeView({ locale, feed, retry }: { locale: Locale; feed: Commun
         <HomePanel title={t.day}><p className="home-muted">{t.unavailable}</p></HomePanel>
         <HomePanel title={t.word}><p className="home-muted">{t.unavailable}</p></HomePanel>
         <HomePanel title={t.record}><p className="home-muted">{t.unavailable}</p></HomePanel>
-        <LatestMatches locale={locale} />
+        <LatestMatches locale={locale} onOpenMatch={onOpenMatch} />
       </div>
     </div>
     <footer className="footer"><span>MAD Community Core</span></footer>

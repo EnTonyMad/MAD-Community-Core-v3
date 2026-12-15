@@ -201,10 +201,10 @@ function CommunityLifeRetry({ feed, locale, onRetry }: { feed: CommunityLifeHome
   if (!needsRetry) return null;
   return <button className="button quiet" type="button" onClick={onRetry}>{locale === "en" ? "Retry Community Life" : locale === "uk" ? "Повторити завантаження" : "Повторить загрузку"}</button>;
 }
-function HomeConnectedView({ locale }: { locale: Locale }) {
+function HomeConnectedView({ locale, onOpenMatch }: { locale: Locale; onOpenMatch: (cardRef: string) => void }) {
   const { feed, retry } = useCommunityLifeFeed();
   return <HomeView locale={locale} feed={feed}
-    retry={<CommunityLifeRetry feed={feed} locale={locale} onRetry={retry} />} />;
+    retry={<CommunityLifeRetry feed={feed} locale={locale} onRetry={retry} />} onOpenMatch={onOpenMatch} />;
 }
 function CommunityLifeFeedView({ locale, area }: { locale: Locale; area: "chronicle" | "calendar" | "assembly" }) {
   const { feed, retry } = useCommunityLifeFeed();
@@ -231,6 +231,7 @@ function App() {
   const [pageLoading, setPageLoading] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
   const expandedAcrossSections = useRef<string | null>(null);
+  const homeTargetCardRef = useRef<string | null>(null);
   const [analyticsPeriod, setAnalyticsPeriod] = useState<"all" | "current-month" | "current-year" | "custom">("all");
   const [analyticsFrom, setAnalyticsFrom] = useState("");
   const [analyticsTo, setAnalyticsTo] = useState("");
@@ -259,6 +260,7 @@ function App() {
   }, []);
 
   const discardProtectedData = (nextStatus: ListStatus = "restricted") => {
+    homeTargetCardRef.current = null;
     expandedAcrossSections.current = null;
     accessEpoch.current += 1;
     listSequence.current += 1;
@@ -271,6 +273,7 @@ function App() {
   };
 
   const discardProtectedDataAfterListFailure = (message: "stale-cursor" | "network") => {
+    homeTargetCardRef.current = null;
     expandedAcrossSections.current = null;
     accessEpoch.current += 1;
     listSequence.current += 1;
@@ -284,6 +287,7 @@ function App() {
   };
 
   const restartForChangedProjection = () => {
+    homeTargetCardRef.current = null;
     expandedAcrossSections.current = null;
     accessEpoch.current += 1;
     listSequence.current += 1;
@@ -325,6 +329,12 @@ function App() {
       if (cursor !== null && projectionContext.current !== page.projectionContext) { restartForChangedProjection(); return; }
       if (!isCurrent()) return;
       setItems(previous => cursor === null ? [...page.items] : [...previous, ...page.items.filter(item => !previous.some(existing => existing.cardRef === item.cardRef))]);
+      const homeTarget = homeTargetCardRef.current;
+      if (homeTarget && page.items.some(item => item.cardRef === homeTarget)) {
+        homeTargetCardRef.current = null;
+        expandedAcrossSections.current = homeTarget;
+        setExpanded(homeTarget);
+      }
       if (cursor === null && preserveExpanded) {
         const wanted = expandedAcrossSections.current;
         if (wanted && page.items.some(item => item.cardRef === wanted)) setExpanded(wanted);
@@ -333,6 +343,11 @@ function App() {
       projectionContext.current = page.projectionContext;
       setNextCursor(page.nextCursor);
       setStatus(page.items.length === 0 && cursor === null ? "empty" : "ready"); setListMessage(null); setPageLoading(false);
+      if (homeTarget && !page.items.some(item => item.cardRef === homeTarget) && page.nextCursor) {
+        void loadList(page.nextCursor);
+      } else if (homeTarget && !page.items.some(item => item.cardRef === homeTarget) && !page.nextCursor) {
+        homeTargetCardRef.current = null;
+      }
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") return;
       if (epoch !== accessEpoch.current || sequence !== listSequence.current || listAbort.current !== controller || controller.signal.aborted) return;
@@ -423,6 +438,7 @@ function App() {
   useEffect(() => {
     if (section === "matches") void loadList(null, expandedAcrossSections.current !== null);
     else {
+      homeTargetCardRef.current = null;
       if (expanded) expandedAcrossSections.current = expanded;
       accessEpoch.current += 1; listSequence.current += 1; listAbort.current?.abort();
       for (const controller of detailAborts.current.values()) controller.abort();
@@ -489,7 +505,7 @@ function App() {
             <a href="#analytics" className="section-tab" aria-current={section === "analytics" ? "page" : undefined}>{text("analytics")}</a>
           </nav>
         </div>}
-        {section === "home" && <HomeConnectedView locale={locale} />}
+        {section === "home" && <HomeConnectedView locale={locale} onOpenMatch={cardRef => { homeTargetCardRef.current = cardRef; expandedAcrossSections.current = null; }} />}
         {(section === "roster" || section === "history" || section === "assembly") &&
           <ProductSubnavigation parent={section} nestedView={nestedView} locale={locale} />}
         {nestedView && <ProductUnavailable view={nestedView} locale={locale} />}
