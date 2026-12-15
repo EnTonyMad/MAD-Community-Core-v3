@@ -4,6 +4,12 @@ import type { MatchReadFeature } from './application-router.ts';
 import type { createUnifiedApplicationComposition as composeUnifiedApplication } from './application-composition.ts';
 import { MatchReadApplication, type MatchReadAccessPort, type MatchReadContext } from '../../../modules/matches/src/application.ts';
 import { D1MatchReadRepository } from '../../../modules/matches/src/persistence/d1-match-read-repository.ts';
+import {
+  D1SteamIdentityStore,
+  type SteamSessionAuthorizationPort,
+} from './identity/steam-openid-d1-store.ts';
+import type { SteamAccountLinkResolver, SteamMembershipReader } from './steam-openid-adapter.ts';
+import { resolveSteamSessionPrincipal } from './steam-openid-adapter.ts';
 
 /** A server-owned runtime created by the approved shared composition factory. */
 export type AuthorizedApiRuntime = ReturnType<typeof composeUnifiedApplication>;
@@ -77,6 +83,50 @@ export function createD1MatchReadFeature(
   return {
     application: new MatchReadApplication(access, new D1MatchReadRepository(database)),
     resolvePrincipal,
+  };
+}
+
+/** Explicit server-owned ports needed to bind C's durable session store to B's D1 match reads. */
+export type D1SteamMatchReadPorts = Readonly<{
+  accountLinks: SteamAccountLinkResolver;
+  memberships: SteamMembershipReader;
+  sessionAuthorization: SteamSessionAuthorizationPort;
+  matchAccess: MatchReadAccessPort;
+  sessionCookieName?: string;
+  now?: () => number;
+}>;
+
+/**
+ * Creates the protected match read dependencies for an injected Worker factory.
+ * The default Worker deliberately does not call this without real Identity,
+ * Community and Access adapters.
+ */
+export function createD1SteamMatchReadDependencies(
+  database: D1Database,
+  ports: D1SteamMatchReadPorts,
+): UnifiedApplicationCompositionDependencies {
+  if (!isD1Database(database) || !ports?.accountLinks || !ports?.memberships
+    || !ports?.sessionAuthorization || !ports?.matchAccess) {
+    throw new TypeError('D1 protected reads require explicit Identity, Community and Access ports');
+  }
+  const now = ports.now ?? Date.now;
+  const sessions = new D1SteamIdentityStore({
+    db: database,
+    accountLinks: ports.accountLinks,
+    memberships: ports.memberships,
+    authorization: ports.sessionAuthorization,
+    now,
+  });
+  const resolvePrincipal = (request: Request) => resolveSteamSessionPrincipal(
+    request,
+    sessions,
+    ports.sessionCookieName ?? '__Host-mad_session',
+    now(),
+  );
+  return {
+    reads: {
+      matches: createD1MatchReadFeature(database, ports.matchAccess, resolvePrincipal),
+    },
   };
 }
 

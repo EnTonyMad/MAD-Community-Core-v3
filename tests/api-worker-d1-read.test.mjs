@@ -4,13 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
-import { resolveSteamSessionPrincipal } from '../apps/api/src/steam-openid-adapter.ts';
-import { createCloudflareApiWorker, createD1MatchReadFeature } from '../apps/api/src/index.ts';
+import { D1SteamIdentityStore } from '../apps/api/src/identity/steam-openid-d1-store.ts';
+import { createCloudflareApiWorker, createD1SteamMatchReadDependencies } from '../apps/api/src/index.ts';
 import { canonicalMatchRecencyKey } from '../modules/matches/src/application.ts';
 
 const NOW = Date.parse('2026-12-15T10:00:00Z');
 const SESSION_COOKIE = '__Host-mad_session';
-const SESSION_TOKEN = 's'.repeat(43);
+const STEAM_SUBJECT = '76561198000000001';
 
 function matchRecord() {
   return {
@@ -54,8 +54,10 @@ test('Cloudflare Worker composes an authorized D1 match read with the server ses
   const database = await miniflare.getD1Database('DB');
   const foundationMigration = await readFile(new URL('../migrations/0001_foundation_event_receipts.sql', import.meta.url), 'utf8');
   const matchesMigration = await readFile(new URL('../migrations/0002_matches_d1_core.sql', import.meta.url), 'utf8');
+  const identityMigration = await readFile(new URL('../migrations/0003_identity_sessions.sql', import.meta.url), 'utf8');
   await applyMigration(database, foundationMigration);
   await applyMigration(database, matchesMigration);
+  await applyMigration(database, identityMigration);
 
   const record = matchRecord();
   await database.batch([
@@ -67,41 +69,85 @@ test('Cloudflare Worker composes an authorized D1 match read with the server ses
       .bind(record.matchId, record.participants[0].personId),
   ]);
 
-  let active = true;
+  let sessionAllowed = true;
+  let membershipActive = true;
+  const accountLinks = {
+    async resolveConfirmed({ provider, subject }) {
+      assert.equal(provider, 'steam');
+      assert.equal(subject, STEAM_SUBJECT);
+      return { status: 'confirmed', personRef: 'server-resolved-person', evidenceRef: 'test-only-link-evidence', identityRevision: 'identity-r1' };
+    },
+  };
+  const memberships = {
+    async currentMembership(personRef) {
+      assert.equal(personRef, 'server-resolved-person');
+      return membershipActive ? { status: 'active', communityRevision: 'community-r1' } : { status: 'inactive' };
+    },
+  };
+  const sessionAuthorization = {
+    async authorizeNewSession({ personRef, identityRevision, communityRevision }) {
+      assert.deepEqual([personRef, identityRevision, communityRevision], ['server-resolved-person', 'identity-r1', 'community-r1']);
+      return { status: 'allowed', principalId: 'server-resolved-person', accessRevision: 'access-r1' };
+    },
+    async authorizeCurrentSession(input) {
+      assert.equal(input.personRef, 'server-resolved-person');
+      return sessionAllowed
+        ? { status: 'allowed', principalId: 'server-resolved-person', accessRevision: 'access-r1' }
+        : { status: 'denied' };
+    },
+  };
+  let matchAllowed = true;
   const access = {
     async authorizeList(context) {
       assert.equal(context.principalId, 'server-resolved-person');
-      return active
+      return matchAllowed
         ? { allowed: true, accessRevision: 'access-r1', fields: ['result', 'completeness', 'map', 'matchDate', 'matchFormat'] }
         : { allowed: false, accessRevision: 'access-r2' };
     },
     async authorizeCard(context, matchId) {
       assert.equal(context.principalId, 'server-resolved-person');
       assert.equal(matchId, record.matchId);
-      return active
+      return matchAllowed
         ? { allowed: true, accessRevision: 'access-r1', fields: ['result', 'completeness', 'map', 'matchDate', 'matchFormat'] }
         : { allowed: false, accessRevision: 'access-r2' };
     },
   };
-  const sessionAccess = {
-    async resolveCurrentSession(token) {
-      return active && token === SESSION_TOKEN
-        ? { principalId: 'server-resolved-person', sessionId: 'server-session-r1', accessRevision: 'access-r1' }
-        : null;
-    },
-  };
-  const resolvePrincipal = request => resolveSteamSessionPrincipal(request, sessionAccess, SESSION_COOKIE, NOW);
+  const identityStoreOptions = { db: database, accountLinks, memberships, authorization: sessionAuthorization, now: () => NOW };
+  const sessionIssuer = new D1SteamIdentityStore(identityStoreOptions);
+  const issued = await sessionIssuer.issueSession({
+    personRef: 'server-resolved-person',
+    provider: 'steam',
+    subject: STEAM_SUBJECT,
+    authenticationMethod: 'steam-openid-2.0',
+    identityRevision: 'identity-r1',
+    expectedCommunityRevision: 'community-r1',
+    notAfter: NOW + 60_000,
+  });
+  assert.equal(issued.status, 'issued');
   let compositionCalls = 0;
   const worker = createCloudflareApiWorker(bindings => {
     compositionCalls++;
-    return { reads: { matches: createD1MatchReadFeature(bindings.DB, access, resolvePrincipal) } };
+    return createD1SteamMatchReadDependencies(bindings.DB, {
+      accountLinks,
+      memberships,
+      sessionAuthorization,
+      matchAccess: access,
+      sessionCookieName: SESSION_COOKIE,
+      now: () => NOW,
+    });
   });
   const bindings = { DB: database };
-  const cookie = `${SESSION_COOKIE}=${SESSION_TOKEN}`;
+  const cookie = `${SESSION_COOKIE}=${issued.token}`;
 
+  const health = await worker.fetch(new Request('https://worker.invalid/health'));
+  assert.equal(health.status, 200);
   const ready = await worker.fetch(new Request('https://worker.invalid/ready'), bindings);
   assert.equal(ready.status, 200);
   assert.equal(compositionCalls, 1);
+
+  const anonymous = await worker.fetch(new Request('https://worker.invalid/api/matches?limit=1'), bindings);
+  assert.equal(anonymous.status, 403);
+  assert.match(anonymous.headers.get('cache-control') ?? '', /no-store/);
 
   const listResponse = await worker.fetch(new Request('https://worker.invalid/api/matches?limit=1', {
     headers: { cookie, 'x-mad-role': 'Administrator', 'x-mad-principal': 'forged-client-principal' },
@@ -120,9 +166,19 @@ test('Cloudflare Worker composes an authorized D1 match read with the server ses
   assert.match(cardResponse.headers.get('cache-control') ?? '', /no-store/);
   assert.equal((await cardResponse.json()).result, 'unknown');
 
-  active = false;
+  matchAllowed = false;
+  const forbidden = await worker.fetch(new Request('https://worker.invalid/api/matches?limit=1', { headers: { cookie } }), bindings);
+  assert.equal(forbidden.status, 403);
+  assert.deepEqual(await forbidden.json(), { error: 'restricted' });
+  assert.match(forbidden.headers.get('cache-control') ?? '', /no-store/);
+
+  matchAllowed = true;
+  sessionAllowed = false;
   const revoked = await worker.fetch(new Request('https://worker.invalid/api/matches?limit=1', { headers: { cookie } }), bindings);
   assert.equal(revoked.status, 403);
-  assert.deepEqual(await revoked.json(), { error: 'restricted' });
   assert.match(revoked.headers.get('cache-control') ?? '', /no-store/);
+  sessionAllowed = true;
+  membershipActive = false;
+  const removedMember = await worker.fetch(new Request('https://worker.invalid/api/matches?limit=1', { headers: { cookie } }), bindings);
+  assert.equal(removedMember.status, 403);
 });
