@@ -133,3 +133,44 @@ test('memberAdmit retry after isolated restart reuses its committed command rece
     await rm(folder, { recursive: true, force: true });
   }
 });
+
+test('siteAdminAppoint retry after isolated restart reuses its receipt without a second audit', { timeout: 15000 }, async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'mad-identity-site-admin-'));
+  const filename = join(folder, 'owner.sqlite');
+  let run;
+  const storedRecipient = () => {
+    const db = new DatabaseSync(filename);
+    try {
+      const { snapshot } = db.prepare('SELECT snapshot FROM synthetic_identity_state WHERE id = 1').get();
+      const state = JSON.parse(snapshot);
+      return state.people.find(([id]) => id === 'person:synthetic-vp')?.[1];
+    } finally { db.close(); }
+  };
+  try {
+    run = await start(filename);
+    const president = await run.signIn('stub-president');
+    assert.equal(president.status, 200);
+    const first = await run.request(paths.operations, { cookie: president.cookie, body: { operation: 'siteAdminAppoint' } });
+    assert.equal(first.status, 200);
+    assert.deepEqual(first.body, { status: 'committed', operation: 'siteAdminAppoint' });
+    const committedAudit = await run.audit();
+    assert.equal(committedAudit.length, 1);
+    assert.equal(committedAudit[0].evidenceKind, 'site-admin-recipient-confirmed');
+    assert.equal(storedRecipient().siteAdministrator, true);
+    assert.equal(storedRecipient().role.value, 'Vice-President');
+    await stop(run.child);
+
+    run = await start(filename);
+    const restoredPresident = await run.signIn('stub-president');
+    assert.equal(restoredPresident.status, 200);
+    const retry = await run.request(paths.operations, { cookie: restoredPresident.cookie, body: { operation: 'siteAdminAppoint' } });
+    assert.equal(retry.status, 200);
+    assert.deepEqual(retry.body, { status: 'committed', operation: 'siteAdminAppoint' });
+    assert.equal(storedRecipient().siteAdministrator, true);
+    assert.equal(storedRecipient().role.value, 'Vice-President');
+    assert.deepEqual(await run.audit(), committedAudit);
+  } finally {
+    await stop(run?.child);
+    await rm(folder, { recursive: true, force: true });
+  }
+});
