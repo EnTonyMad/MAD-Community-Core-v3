@@ -28,6 +28,40 @@ async function waitForArchive(page, filenamePrefix) {
   await capture(page, `${filenamePrefix}-02-match-card.png`);
 }
 
+async function verifyArchiveProfileContext(page, mobile) {
+  const trigger = page.locator('.lineup [data-profile-trigger]').first();
+  await trigger.waitFor();
+  await trigger.click();
+  const period = page.locator('#profile-period');
+  await period.waitFor();
+  await period.selectOption('current-month');
+  await page.locator('.profile-statistics .profile-wrapped').waitFor();
+  const profileReturn = page.locator('.profile-statistics .panel-head button');
+  await profileReturn.click();
+  await page.waitForFunction(() => document.activeElement?.hasAttribute('data-profile-trigger'));
+  assert.equal(await page.locator('.lineup .profile-statistics').count(), 0, 'profile back returns to the still-expanded match card');
+  await page.locator('.lineup [data-profile-trigger]').first().click();
+  await page.locator('#profile-period').waitFor();
+  assert.equal(await page.locator('#profile-period').inputValue(), 'current-month', 'reopening the same profile keeps the chosen period in the active authorized projection');
+
+  await page.getByRole('button', { name: 'EN', exact: true }).click();
+  assert.equal(await page.locator('html').getAttribute('lang'), 'en', 'language change is retained while the archive profile is open');
+  assert.equal(await page.locator('#profile-period').inputValue(), 'current-month');
+  await page.locator('.profile-statistics .panel-head button').click();
+
+  if (mobile) await page.locator('.mobile-nav-toggle').click();
+  await page.locator('.main-nav a[href="#home"]').click();
+  await page.locator('main#home').waitFor();
+  await page.goBack();
+  await page.locator('main#matches .match-card.expanded .lineup').waitFor();
+  assert.equal(await page.locator('html').getAttribute('lang'), 'en', 'language is retained after Browser Back to the archive');
+  assert.ok(!new URL(page.url()).search && !new URL(page.url()).searchParams.has('profile'), 'profile context is not written to the URL');
+  await page.locator('.lineup [data-profile-trigger]').first().click();
+  await page.locator('#profile-period').waitFor();
+  assert.equal(await page.locator('#profile-period').inputValue(), 'current-month', 'period is recovered only after the archive list restores the match context');
+  await page.getByRole('button', { name: 'RU', exact: true }).click();
+}
+
 async function visitRoster(page, mobile) {
   if (mobile) {
     await page.locator('.mobile-nav-toggle').click();
@@ -114,6 +148,7 @@ try {
     });
     const prefix = mobile ? 'mobile' : 'desktop';
     await waitForArchive(page, prefix);
+    await verifyArchiveProfileContext(page, mobile);
     await visitRoster(page, mobile);
     await visitProfiles(page, mobile);
     await page.close();

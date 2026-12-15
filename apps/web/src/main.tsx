@@ -26,6 +26,7 @@ type ListStatus = "loading" | "ready" | "empty" | "error" | "restricted" | "work
 type DetailLoad = { status: "loading" | "error" | "ready"; value?: MatchCard };
 type ProfileLoad = { status: "loading" | "error" | "ready"; value?: MatchProfileResponseDto };
 type ProfileSelection = { cardRef: string; profileRef: string; participantIndex: number; period: "all" | "current-month" | "current-year" | "custom"; from: string; to: string };
+type RememberedProfileContext = { selection: ProfileSelection; projectionContext: string };
 
 function isProfileResponse(value: unknown): value is MatchProfileResponseDto {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -246,6 +247,8 @@ function App() {
   const [details, setDetails] = useState<Record<string, DetailLoad>>({});
   const [profileSelection, setProfileSelection] = useState<ProfileSelection | null>(null);
   const [profileLoad, setProfileLoad] = useState<ProfileLoad | null>(null);
+  const rememberedProfileContext = useRef<RememberedProfileContext | null>(null);
+  const focusRememberedProfile = useRef(false);
   const [listMessage, setListMessage] = useState<"stale-cursor" | "network" | null>(null);
   const t = useMemo(() => copy[locale], [locale]);
   const mobileNavToggleRef = useRef<HTMLButtonElement>(null);
@@ -277,6 +280,7 @@ function App() {
     detailAborts.current.clear();
     profileSequence.current += 1; profileAbort.current?.abort(); profileAbort.current = null;
     projectionContext.current = null;
+    rememberedProfileContext.current = null; focusRememberedProfile.current = false;
     setItems([]); setDetails({}); setExpanded(null); setProfileSelection(null); setProfileLoad(null); setNextCursor(null); setPageLoading(false); setListMessage(null); setStatus(nextStatus);
   };
 
@@ -290,6 +294,7 @@ function App() {
     detailAborts.current.clear();
     profileSequence.current += 1; profileAbort.current?.abort(); profileAbort.current = null;
     projectionContext.current = null;
+    rememberedProfileContext.current = null; focusRememberedProfile.current = false;
     setItems([]); setDetails({}); setExpanded(null); setProfileSelection(null); setProfileLoad(null);
     setNextCursor(null); setPageLoading(false); setListMessage(message); setStatus("stale");
   };
@@ -304,6 +309,7 @@ function App() {
     detailAborts.current.clear();
     profileSequence.current += 1; profileAbort.current?.abort(); profileAbort.current = null;
     projectionContext.current = null;
+    rememberedProfileContext.current = null; focusRememberedProfile.current = false;
     setItems([]); setDetails({}); setExpanded(null); setProfileSelection(null); setProfileLoad(null); setNextCursor(null); setPageLoading(false); setListMessage(null); setStatus("loading");
     void loadList(null);
   };
@@ -337,6 +343,11 @@ function App() {
       const page = body;
       if (cursor !== null && projectionContext.current !== page.projectionContext) { restartForChangedProjection(); return; }
       if (!isCurrent()) return;
+      const remembered = rememberedProfileContext.current;
+      if (cursor === null && remembered && remembered.projectionContext !== page.projectionContext) {
+        rememberedProfileContext.current = null;
+        focusRememberedProfile.current = false;
+      }
       setItems(previous => cursor === null ? [...page.items] : [...previous, ...page.items.filter(item => !previous.some(existing => existing.cardRef === item.cardRef))]);
       const homeTarget = homeTargetCardRef.current;
       if (homeTarget && page.items.some(item => item.cardRef === homeTarget)) {
@@ -347,7 +358,21 @@ function App() {
       if (cursor === null && preserveExpanded) {
         const wanted = expandedAcrossSections.current;
         if (wanted && page.items.some(item => item.cardRef === wanted)) setExpanded(wanted);
-        else { expandedAcrossSections.current = null; setExpanded(null); }
+        else if (wanted && page.nextCursor) setExpanded(null);
+        else {
+          expandedAcrossSections.current = null; setExpanded(null);
+          if (rememberedProfileContext.current?.selection.cardRef === wanted) rememberedProfileContext.current = null;
+          if (!rememberedProfileContext.current) focusRememberedProfile.current = false;
+        }
+      }
+      if (cursor !== null) {
+        const wanted = expandedAcrossSections.current;
+        if (wanted && page.items.some(item => item.cardRef === wanted)) setExpanded(wanted);
+        else if (wanted && !page.nextCursor) {
+          expandedAcrossSections.current = null; setExpanded(null);
+          if (rememberedProfileContext.current?.selection.cardRef === wanted) rememberedProfileContext.current = null;
+          if (!rememberedProfileContext.current) focusRememberedProfile.current = false;
+        }
       }
       projectionContext.current = page.projectionContext;
       setNextCursor(page.nextCursor);
@@ -399,6 +424,10 @@ function App() {
       setDetails(previous => { const next = { ...previous }; delete next[item.cardRef]; return next; });
       setExpanded(null); return;
     }
+    if (rememberedProfileContext.current && rememberedProfileContext.current.selection.cardRef !== item.cardRef) {
+      rememberedProfileContext.current = null;
+      focusRememberedProfile.current = false;
+    }
     profileSequence.current += 1; profileAbort.current?.abort(); setProfileSelection(null); setProfileLoad(null);
     expandedAcrossSections.current = item.cardRef;
     setExpanded(item.cardRef);
@@ -406,6 +435,7 @@ function App() {
   };
   const loadProfile = async (item: MatchListItem, next: Omit<ProfileSelection, "cardRef">) => {
     const selection: ProfileSelection = { cardRef: item.cardRef, ...next };
+    if (projectionContext.current) rememberedProfileContext.current = { selection, projectionContext: projectionContext.current };
     setProfileSelection(selection);
     profileAbort.current?.abort();
     const controller = new AbortController(); profileAbort.current = controller;
@@ -433,6 +463,18 @@ function App() {
       setProfileLoad({ status: "error" });
     }
   };
+  const openMatchProfile = (item: MatchListItem, profileRef: string, participantIndex: number) => {
+    const remembered = rememberedProfileContext.current;
+    const sameAuthorizedSelection = remembered && remembered.projectionContext === projectionContext.current
+      && remembered.selection.cardRef === item.cardRef
+      && remembered.selection.profileRef === profileRef
+      && remembered.selection.participantIndex === participantIndex;
+    const previous = sameAuthorizedSelection ? remembered.selection : null;
+    void loadProfile(item, {
+      profileRef, participantIndex,
+      period: previous?.period ?? "all", from: previous?.from ?? "", to: previous?.to ?? "",
+    });
+  };
   const returnFromProfile = () => {
     if (!profileSelection) return;
     const index = profileSelection.participantIndex; profileSequence.current += 1; profileAbort.current?.abort(); profileAbort.current = null;
@@ -451,12 +493,30 @@ function App() {
     else {
       homeTargetCardRef.current = null;
       if (expanded) expandedAcrossSections.current = expanded;
+      if (profileSelection && projectionContext.current === rememberedProfileContext.current?.projectionContext) focusRememberedProfile.current = true;
       accessEpoch.current += 1; listSequence.current += 1; listAbort.current?.abort();
       for (const controller of detailAborts.current.values()) controller.abort();
       detailAborts.current.clear(); profileSequence.current += 1; profileAbort.current?.abort(); profileAbort.current = null;
       projectionContext.current = null; setItems([]); setDetails({}); setExpanded(null); setProfileSelection(null); setProfileLoad(null); setNextCursor(null); setPageLoading(false); setListMessage(null); setStatus("loading");
     }
   }, [section]);
+  useEffect(() => {
+    if (!focusRememberedProfile.current || section !== "matches" || status !== "ready" || !expanded || details[expanded]?.status !== "ready") return;
+    const remembered = rememberedProfileContext.current;
+    if (!remembered || remembered.selection.cardRef !== expanded || remembered.projectionContext !== projectionContext.current) {
+      focusRememberedProfile.current = false;
+      return;
+    }
+    const participant = details[expanded].value?.participants?.[remembered.selection.participantIndex];
+    if (participant?.profileRef !== remembered.selection.profileRef) {
+      rememberedProfileContext.current = null;
+      focusRememberedProfile.current = false;
+      return;
+    }
+    const trigger = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-profile-trigger]"))
+      .find(button => button.dataset.profileTriggerCard === expanded && button.dataset.profileTrigger === String(remembered.selection.participantIndex));
+    if (trigger) { trigger.focus(); focusRememberedProfile.current = false; }
+  }, [section, status, expanded, details]);
   useEffect(() => {
     if (!mobileNavOpen) return;
     const closeOnEscape = (event: KeyboardEvent) => { if (event.key === "Escape") { setMobileNavOpen(false); mobileNavToggleRef.current?.focus(); } };
@@ -471,7 +531,7 @@ function App() {
   const renderProjection = (projection: Projection | undefined, item: MatchListItem) => projection && <>
     {projection.composition?.status === "confirmed" && <MatchComposition reversed={item.score?.status === "confirmed" && item.score.madSide === 1} sides={projection.composition.sides} labels={{ composition: text("composition"), side: text("side"), participants: text("participants"), noData: text("noData") }} />}
     {projection.composition?.status === "unknown" && <InfoGrid columns={1} className="composition-info-grid"><InfoCell label={text("composition")} value="—" unknown unknownLabel={text("noData")} /></InfoGrid>}
-    {projection.participants && <MatchParticipantTable participants={projection.participants} triggerCardRef={item.cardRef} labels={{ participant: text("participant"), side: text("side"), currentNickname: text("currentNickname"), role: text("role"), noData: text("noData"), actions: text("actions"), openProfile: text("openProfile"), incomplete: text("incompleteCoverage") }} onOpenProfile={(profileRef, participantIndex) => void loadProfile(item, { profileRef, participantIndex, period: "all", from: "", to: "" })} />}
+    {projection.participants && <MatchParticipantTable participants={projection.participants} triggerCardRef={item.cardRef} labels={{ participant: text("participant"), side: text("side"), currentNickname: text("currentNickname"), role: text("role"), noData: text("noData"), actions: text("actions"), openProfile: text("openProfile"), incomplete: text("incompleteCoverage") }} onOpenProfile={(profileRef, participantIndex) => openMatchProfile(item, profileRef, participantIndex)} />}
     {profileSelection?.cardRef === item.cardRef && <section className="profile-statistics matches-panel" aria-labelledby="match-member-profile" aria-busy={profileLoad?.status === "loading"}>
       <div className="panel-head"><div><h3 id="match-member-profile">{profileLoad?.value?.nickname ?? text("participant")}</h3>{profileLoad?.value?.role && <span className="panel-note">{profileLoad.value.role}</span>}</div><button className="button quiet" type="button" onClick={returnFromProfile}>{text("back")}</button></div>
       <div className="match-main profile-period-controls"><label htmlFor="profile-period">{text("profilePeriod")}</label><select id="profile-period" value={profileSelection.period} onChange={event => void loadProfile(item, { profileRef: profileSelection.profileRef, participantIndex: profileSelection.participantIndex, period: event.target.value as ProfileSelection["period"], from: profileSelection.from, to: profileSelection.to })}>
