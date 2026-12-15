@@ -8,6 +8,7 @@
     "match_source_associations",
     "match_canonical_revisions",
     "match_canonical_records",
+    "match_statistics_contributions",
     "match_participations",
     "match_outbox",
     "match_read_state",

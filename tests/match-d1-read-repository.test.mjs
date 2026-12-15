@@ -6,8 +6,10 @@ import test from 'node:test';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { HistoricalImportRepository } from '../modules/matches/src/persistence/historical-import-repository.ts';
 import { compareCanonicalMatchRecency, canonicalMatchRecencyKey, MatchReadApplication } from '../modules/matches/src/application.ts';
+import { aggregateMatchStatistics, assessMatch } from '../modules/matches/src/domain.ts';
 import { D1HistoricalImportTransactionBoundary } from '../modules/matches/src/persistence/d1-historical-import-transaction.ts';
 import { D1MatchReadRepository } from '../modules/matches/src/persistence/d1-match-read-repository.ts';
+import { D1StatisticsRebuildOutboxConsumer } from '../modules/matches/src/persistence/d1-match-statistics-contributions.ts';
 import { importInput } from './support/persistence/historical-import-fixtures.mjs';
 
 const fixture = (matchId, matchDate, personId = 'person-d1-synthetic') => ({
@@ -441,6 +443,163 @@ test('D1 atomically stores terminal import receipts and source positions, replay
   assert.equal(fallbackReplay.status, 'replay');
   assert.equal((await database.prepare('SELECT revision FROM match_canonical_records WHERE match_id = ?').bind('match-rich-d1').first()).revision, 'rich-r1');
   assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_outbox WHERE match_id = ?').bind('match-rich-d1').first()).count, 1, 'replay after restart does not create another statistics task');
+  await miniflare.dispose();
+  miniflare = undefined;
+});
+
+function statisticsImport({ matchId, revision, sourceVersion, digest, sequence, completeness = 'complete', outcome = 'win', unknownTeams = false, concession = false, kills = 20 }) {
+  const sourceId = `source-statistics-${matchId}`;
+  const sourceRecordId = matchId;
+  const participants = Array.from({ length: 10 }, (_, index) => {
+    const isMad = index < 5;
+    const personId = `person-${matchId}-${isMad ? 'mad' : 'opponent'}-${(index % 5) + 1}`;
+    return {
+      personId,
+      identity: 'confirmed',
+      identityEvidenceRef: `evidence:identity:${personId}`,
+      teamId: isMad ? 'team-synthetic-mad' : 'team-synthetic-opponent',
+      teamEvidenceRef: `evidence:team:${personId}`,
+      membershipAtMatch: isMad ? 'confirmed' : 'not_member',
+      membershipEvidenceRef: `evidence:membership:${personId}`,
+      statistics: isMad ? { kills: kills + index, deaths: 10 + index, assists: 3 + index } : { kills: 15 + index },
+    };
+  });
+  const assessment = assessMatch({
+    format: { status: 'confirmed', value: 'CS2', evidenceRef: 'evidence:format:synthetic' },
+    teams: unknownTeams ? { status: 'unknown' } : {
+      status: 'confirmed',
+      value: [{ teamId: 'team-synthetic-mad', rosterSize: 5 }, { teamId: 'team-synthetic-opponent', rosterSize: 5 }],
+      evidenceRef: 'evidence:teams:synthetic',
+    },
+    participants: participants.map(person => ({
+      personId: person.personId, identityStatus: person.identity,
+      identityEvidenceRef: person.identityEvidenceRef,
+      teamId: person.teamId, teamAssignment: 'confirmed', teamEvidenceRef: person.teamEvidenceRef,
+      membershipAtMatch: person.membershipAtMatch, membershipEvidenceRef: person.membershipEvidenceRef,
+    })),
+    outcome, completeness, concession,
+  });
+  const identity = { sourceId, sourceRecordId, sourceRecordVersion: sourceVersion, reliableVersion: true, payloadDigest: digest };
+  const readRecord = {
+    matchId, revision, statisticalScope: assessment.statisticalScope,
+    playedAt: { status: 'unknown' }, matchDate: { status: 'unknown' },
+    format: { status: 'confirmed', value: 'CS2', evidenceRef: 'evidence:format:synthetic' },
+    teams: unknownTeams ? { status: 'unknown' } : {
+      status: 'confirmed', value: [{ teamId: 'team-synthetic-mad', rosterSize: 5 }, { teamId: 'team-synthetic-opponent', rosterSize: 5 }],
+      evidenceRef: 'evidence:teams:synthetic',
+    },
+    outcome: assessment.outcome, completeness: assessment.completeness, statistics: assessment.statistics,
+    ...(concession ? { concession: { status: 'confirmed', teamId: 'team-synthetic-mad' } } : {}),
+    participants: participants.map(person => ({
+      personId: person.personId, identityStatus: 'confirmed', teamId: person.teamId,
+      teamAssignment: 'confirmed', membershipAtMatch: person.membershipAtMatch,
+      statistics: person.statistics,
+    })),
+    sourceAssociations: [{ sourceId, sourceRecordId, sourceRecordVersion: sourceVersion, payloadDigest: digest }],
+  };
+  return importInput({
+    identity,
+    admission: { sourceId, descriptorRevision: 'statistics-source-synthetic-r1', allowed: true, archiveRights: 'unknown', purpose: 'synthetic-statistics-test', retentionClass: 'other-source' },
+    observed: {
+      source: { sourceId, sourceRecordId },
+      map: { status: 'confirmed', value: 'de_mirage', evidenceRef: 'evidence:map:synthetic' },
+      playedAt: { status: 'confirmed', value: { value: '2023-04-12', precision: 'day' }, evidenceRef: 'evidence:date:synthetic' },
+      outcome: outcome === 'unknown' ? { status: 'unknown' } : { status: 'confirmed', value: outcome, evidenceRef: 'evidence:outcome:synthetic' },
+      participants,
+    },
+    association: { status: 'accepted', canonicalMatchId: matchId, expectedRevision: sequence === 1 ? null : 'stats-r1', evidenceRef: 'evidence:match-link:synthetic' },
+    canonicalRevision: revision, canonicalReadRecord: readRecord,
+    archiveReference: null, archiveDigest: null,
+    sourcePosition: { sourceId, sequence },
+  });
+}
+
+test('D1 statistics outbox publishes current classified contributions once and resumes after restart', async t => {
+  const path = await mkdtemp(join(tmpdir(), 'mad-d1-statistics-outbox-'));
+  t.after(() => rm(path, { recursive: true, force: true }));
+  let miniflare;
+  t.after(async () => { await miniflare?.dispose(); });
+  const migrationNames = [
+    '0001_foundation_event_receipts.sql', '0002_matches_d1_core.sql',
+    '0003_matches_read_view_revision.sql', '0004_identity_sessions.sql',
+    '0005_community_identity_reads.sql', '0007_community_calendar_creations.sql',
+    '0008_matches_statistics_contributions.sql',
+  ];
+  let opened = await openD1(path);
+  miniflare = opened.miniflare;
+  let database = opened.database;
+  for (const name of migrationNames) await applyMigration(database, await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
+  let nextId = 0;
+  const createImporter = () => new HistoricalImportRepository(new D1HistoricalImportTransactionBoundary(database), () => `statistics-receipt-${++nextId}`);
+  let importer = createImporter();
+  let consumer = new D1StatisticsRebuildOutboxConsumer(database);
+
+  const accepted = statisticsImport({ matchId: 'match-statistics-synthetic', revision: 'stats-r1', sourceVersion: 'stats-source-v1', digest: 'sha256:stats-v1', sequence: 1 });
+  assert.deepEqual({ status: (await importer.ingest(accepted)).status, scope: accepted.canonicalReadRecord.statisticalScope, classification: accepted.canonicalReadRecord.statistics },
+    { status: 'accepted', scope: 'eligible', classification: 'eligible' }, 'canonical assessment is the existing domain producer');
+  assert.deepEqual(JSON.parse((await database.prepare('SELECT payload_json FROM match_outbox WHERE task_key = ?')
+    .bind('statistics-rebuild:match-statistics-synthetic:stats-r1').first()).payload_json),
+  { matchId: 'match-statistics-synthetic', revision: 'stats-r1' }, 'consumer validates the existing outbox envelope');
+  assert.deepEqual(await consumer.drain(), [{ taskKey: 'statistics-rebuild:match-statistics-synthetic:stats-r1', status: 'delivered' }]);
+  const first = await consumer.forPerson('person-match-statistics-synthetic-mad-1');
+  assert.equal(first.length, 1);
+  assert.deepEqual({ revision: first[0].revision, outcome: first[0].outcome, eligible: first[0].eligible, kills: first[0].statistics.kills },
+    { revision: 'stats-r1', outcome: 'win', eligible: true, kills: 20 });
+  assert.equal((await consumer.forPerson('person-match-statistics-synthetic-opponent-1')).length, 0, 'non-members do not receive player contributions');
+  assert.deepEqual({ matches: aggregateMatchStatistics(first).matches, wins: aggregateMatchStatistics(first).wins, kills: aggregateMatchStatistics(first).kills },
+    { matches: 1, wins: 1, kills: 20 });
+
+  assert.equal((await importer.ingest(accepted)).status, 'replay');
+  assert.deepEqual(await consumer.drain(), [], 'replay creates no second outbox generation');
+  assert.equal((await consumer.forPerson('person-match-statistics-synthetic-mad-1')).length, 1);
+
+  await miniflare.dispose();
+  opened = await openD1(path);
+  miniflare = opened.miniflare;
+  database = opened.database;
+  importer = createImporter();
+  consumer = new D1StatisticsRebuildOutboxConsumer(database);
+  assert.equal((await consumer.forPerson('person-match-statistics-synthetic-mad-1'))[0].revision, 'stats-r1', 'committed contribution survives adapter restart');
+
+  const correction = statisticsImport({ matchId: 'match-statistics-synthetic', revision: 'stats-r2', sourceVersion: 'stats-source-v2', digest: 'sha256:stats-v2', sequence: 2, kills: 25 });
+  assert.equal(correction.association.expectedRevision, 'stats-r1');
+  assert.equal((await importer.ingest(correction)).status, 'accepted');
+  assert.deepEqual(await consumer.drain(), [{ taskKey: 'statistics-rebuild:match-statistics-synthetic:stats-r2', status: 'delivered' }]);
+  const current = await consumer.forPerson('person-match-statistics-synthetic-mad-1');
+  assert.equal(current.length, 1, 'replacement does not double-count the prior canonical revision');
+  assert.deepEqual({ revision: current[0].revision, matches: aggregateMatchStatistics(current).matches, kills: aggregateMatchStatistics(current).kills },
+    { revision: 'stats-r2', matches: 1, kills: 25 });
+  assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_statistics_contributions WHERE match_id = ? AND revision = ?')
+    .bind('match-statistics-synthetic', 'stats-r1').first()).count, 0, 'the previous revision contribution set was replaced');
+
+  const incomplete = statisticsImport({ matchId: 'match-incomplete-synthetic', revision: 'incomplete-r1', sourceVersion: 'incomplete-v1', digest: 'sha256:incomplete-v1', sequence: 1, completeness: 'incomplete' });
+  const surrendered = statisticsImport({ matchId: 'match-surrender-synthetic', revision: 'surrender-r1', sourceVersion: 'surrender-v1', digest: 'sha256:surrender-v1', sequence: 1, outcome: 'loss', concession: true });
+  const unknown = statisticsImport({ matchId: 'match-unknown-synthetic', revision: 'unknown-r1', sourceVersion: 'unknown-v1', digest: 'sha256:unknown-v1', sequence: 1, outcome: 'unknown', unknownTeams: true });
+  assert.deepEqual([ (await importer.ingest(incomplete)).status, (await importer.ingest(surrendered)).status, (await importer.ingest(unknown)).status ], ['accepted', 'accepted', 'incomplete']);
+  const exclusions = await consumer.drain();
+  assert.deepEqual(exclusions.map(item => [item.taskKey, item.status]), [
+    ['statistics-rebuild:match-incomplete-synthetic:incomplete-r1', 'delivered'],
+    ['statistics-rebuild:match-surrender-synthetic:surrender-r1', 'delivered'],
+    ['statistics-rebuild:match-unknown-synthetic:unknown-r1', 'unconfirmed'],
+  ]);
+  assert.equal((await consumer.forPerson('person-match-incomplete-synthetic-mad-1')).length, 0);
+  assert.equal((await consumer.forPerson('person-match-surrender-synthetic-mad-1')).length, 0);
+  assert.equal((await consumer.forPerson('person-match-unknown-synthetic-mad-1')).length, 0);
+  assert.equal((await database.prepare('SELECT state FROM match_outbox WHERE task_key = ?').bind('statistics-rebuild:match-unknown-synthetic:unknown-r1').first()).state, 'pending', 'unconfirmed classification is refused without acknowledgement');
+
+  await miniflare.dispose();
+  opened = await openD1(path);
+  miniflare = opened.miniflare;
+  database = opened.database;
+  importer = createImporter();
+  consumer = new D1StatisticsRebuildOutboxConsumer(database);
+  const restored = await consumer.forPerson('person-match-statistics-synthetic-mad-1');
+  assert.equal(restored.length, 1);
+  assert.deepEqual({ revision: restored[0].revision, matches: aggregateMatchStatistics(restored).matches, kills: aggregateMatchStatistics(restored).kills },
+    { revision: 'stats-r2', matches: 1, kills: 25 }, 'restored current-revision projection remains single-counted');
+  assert.equal((await importer.ingest(correction)).status, 'replay');
+  assert.deepEqual(await consumer.drain(), [{ taskKey: 'statistics-rebuild:match-unknown-synthetic:unknown-r1', status: 'unconfirmed' }], 'restart/replay does not double-publish the current set');
+  assert.equal((await consumer.forPerson('person-match-statistics-synthetic-mad-1')).length, 1);
   await miniflare.dispose();
   miniflare = undefined;
 });
