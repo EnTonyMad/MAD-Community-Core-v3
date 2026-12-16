@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyticsPeriodFromHash, analyticsPeriodHash, isCs2Section, PRIMARY_NAVIGATION, productNestedView, sectionFromHash } from '../apps/web/src/navigation.ts';
+import { analyticsPeriodFromHash, analyticsPeriodHash, isCs2Section, PRIMARY_NAVIGATION, productNestedView, sectionFromHash, wrappedPeriodFromHash, wrappedPeriodHash } from '../apps/web/src/navigation.ts';
 
 test('the shared shell keeps seven primary sections and nests analytics under CS2', () => {
   assert.equal(PRIMARY_NAVIGATION.length, 7);
@@ -22,7 +22,7 @@ test('hash history resolves all primary navigation destinations and defaults saf
 });
 
 test('approved nested destinations keep the parent selected and reject unknown routes', () => {
-  for (const [parent, view] of [['roster', 'junior'], ['history', 'media'], ['assembly', 'charter']]) {
+  for (const [parent, view] of [['roster', 'junior'], ['history', 'media'], ['history', 'wrapped'], ['assembly', 'charter']]) {
     const hash = `#${parent}/${view}`;
     assert.equal(sectionFromHash(hash), parent);
     assert.equal(productNestedView(hash, parent), view);
@@ -30,6 +30,16 @@ test('approved nested destinations keep the parent selected and reject unknown r
     assert.equal(productNestedView(hash, 'home'), null);
     assert.equal(sectionFromHash(hash + '/extra'), 'home');
   }
+});
+
+test('Chronicle Wrapped accepts only a safe month or year period on its hash route', () => {
+  assert.equal(sectionFromHash('#history/wrapped?period=current-year'), 'history');
+  assert.equal(productNestedView('#history/wrapped?period=current-year', 'history'), 'wrapped');
+  assert.equal(wrappedPeriodFromHash('#history/wrapped?period=current-year'), 'current-year');
+  assert.equal(wrappedPeriodFromHash('#history/wrapped?period=private-ref'), 'current-month');
+  assert.equal(wrappedPeriodFromHash('#history/wrapped?period=current-year&period=current-month'), 'current-month');
+  assert.equal(wrappedPeriodFromHash('#history/wrapped?profileRef=secret'), 'current-month');
+  assert.equal(wrappedPeriodHash('current-month'), '#history/wrapped?period=current-month');
 });
 
 test('analytics period hash restores only valid non-protected filters and keeps legacy links at All', () => {

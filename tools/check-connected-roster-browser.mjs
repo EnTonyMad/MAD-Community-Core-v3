@@ -260,6 +260,42 @@ try {
     await page.close();
   }
   await verifySteamShellBootstrap();
+  const wrappedPage = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const wrappedSummaryReads = [];
+  wrappedPage.on('response', response => {
+    const url = new URL(response.url());
+    if (url.pathname === '/api/matches/summary') wrappedSummaryReads.push({ period: url.searchParams.get('period'), status: response.status() });
+  });
+  await wrappedPage.goto(`${demo.url}#history`, { waitUntil: 'networkidle' });
+  await wrappedPage.locator('.section-tabs a[href="#history/wrapped"]').click();
+  await wrappedPage.locator('main#history .archive-summary__grid').waitFor();
+  const wrappedPeriod = wrappedPage.locator('#archive-summary-period');
+  assert.deepEqual(await wrappedPeriod.locator('option').evaluateAll(options => options.map(option => option.value)), ['current-month', 'current-year']);
+  assert.equal(await wrappedPeriod.inputValue(), 'current-month');
+  assert.ok(wrappedSummaryReads.some(read => read.period === 'current-month' && read.status === 200), 'the Chronicle entry reads the protected summary for the selected month');
+  await wrappedPeriod.selectOption('current-year');
+  await wrappedPage.locator('.archive-summary__grid').waitFor();
+  assert.ok(wrappedSummaryReads.some(read => read.period === 'current-year' && read.status === 200), 'year selection issues a fresh protected summary request');
+  await wrappedPage.goBack();
+  await wrappedPeriod.waitFor();
+  assert.equal(await wrappedPeriod.inputValue(), 'current-month', 'Back restores the previous period through the route state');
+  await wrappedPage.goForward();
+  assert.equal(await wrappedPeriod.inputValue(), 'current-year', 'Forward restores the year selection');
+  await wrappedPage.reload({ waitUntil: 'networkidle' });
+  assert.equal(await wrappedPage.locator('#archive-summary-period').inputValue(), 'current-year', 'reload restores the safe selected period');
+  for (const [locale, label] of [['UK', 'Період архіву'], ['EN', 'Archive period'], ['RU', 'Период архива']]) {
+    await wrappedPage.getByRole('button', { name: locale, exact: true }).click();
+    assert.equal(await wrappedPage.getByLabel(label).inputValue(), 'current-year');
+  }
+  await wrappedPage.route('**/api/matches/summary**', route => route.fulfill({ status: 403, contentType: 'application/json', body: '{"error":"restricted"}' }), { times: 1 });
+  await wrappedPage.getByRole('button', { name: 'Обновить', exact: true }).click();
+  await wrappedPage.getByText('Сводка недоступна для текущего доступа.', { exact: true }).waitFor();
+  assert.equal(await wrappedPage.locator('.archive-summary__grid').count(), 0, '403 clears the protected collective summary');
+  await wrappedPage.getByRole('button', { name: 'Повторить', exact: true }).click();
+  await wrappedPage.locator('.archive-summary__grid').waitFor();
+  assert.ok(wrappedSummaryReads.some(read => read.period === 'current-year' && read.status === 200), 'retry after restored access fetches a fresh year projection');
+  await wrappedPage.close();
+
   const localePage = await browser.newPage({ viewport: { width: 390, height: 844 } });
   await enableTrustedSteamBootstrap(localePage, new URL(demo.url).origin);
   const directRosterMatchReads = [];

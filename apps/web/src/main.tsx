@@ -12,7 +12,7 @@ import { HomeView, RadioControl } from "./home";
 import { Cs2AnalyticsView } from "./cs2-analytics-view";
 import { ArchiveSummaryPanel } from "./archive-summary";
 import { CommunityLifeHomeWidgets, type CommunityLifeHomeFeed } from "./community-life/community-life";
-import { PRIMARY_NAVIGATION, analyticsPeriodFromHash, analyticsPeriodHash, isCs2Section, productNestedView, sectionFromHash, type AnalyticsPeriodState } from "./navigation";
+import { PRIMARY_NAVIGATION, analyticsPeriodFromHash, analyticsPeriodHash, isCs2Section, productNestedView, sectionFromHash, wrappedPeriodFromHash, wrappedPeriodHash, type AnalyticsPeriodState, type WrappedPeriod } from "./navigation";
 import { ProductSubnavigation, ProductUnavailable } from "./product-subsections";
 import { SteamJourneyEntry, type SteamJourneyState } from "./steam-journey-entry";
 import { rosterUnavailable } from "./roster-projection";
@@ -275,6 +275,7 @@ function App() {
   const [hash, setHash] = useState(() => window.location.hash);
   const section = sectionFromHash(hash);
   const nestedView = productNestedView(hash, section);
+  const [wrappedPeriod, setWrappedPeriod] = useState<WrappedPeriod>(() => wrappedPeriodFromHash(window.location.hash));
   const [status, setStatus] = useState<ListStatus>("loading");
   const [items, setItems] = useState<MatchListItem[]>([]);
   const [archiveMapSearch, setArchiveMapSearch] = useState("");
@@ -326,6 +327,7 @@ function App() {
       setMobileNavOpen(false);
       setHash(window.location.hash);
       setAnalyticsFilter(analyticsPeriodFromHash(window.location.hash));
+      setWrappedPeriod(wrappedPeriodFromHash(window.location.hash));
     };
     window.addEventListener("hashchange", syncSection);
     window.addEventListener("popstate", syncSection);
@@ -337,6 +339,13 @@ function App() {
     if (window.location.hash.split("?", 1)[0] !== "#analytics") return;
     const nextHash = analyticsPeriodHash(filter);
     window.history.replaceState(window.history.state, "", `${window.location.pathname}${window.location.search}${nextHash}`);
+  };
+
+  const updateWrappedPeriod = (value: WrappedPeriod) => {
+    const nextHash = wrappedPeriodHash(value);
+    window.history.pushState(window.history.state, "", `${window.location.pathname}${window.location.search}${nextHash}`);
+    setHash(nextHash);
+    setWrappedPeriod(value);
   };
 
   const discardProtectedData = (nextStatus: ListStatus = "restricted") => {
@@ -736,7 +745,12 @@ function App() {
         }} />}
         {(section === "roster" || section === "history" || section === "assembly") &&
           <ProductSubnavigation parent={section} nestedView={nestedView} locale={locale} />}
-        {nestedView && <ProductUnavailable view={nestedView} locale={locale} />}
+        {nestedView && nestedView !== "wrapped" && <ProductUnavailable view={nestedView} locale={locale} />}
+        {section === "history" && nestedView === "wrapped" && <ArchiveSummaryPanel locale={locale} periodOptions={["current-month", "current-year"]} periodState={{
+          value: wrappedPeriod, from: "", to: "", setValue: value => {
+            if (value === "current-month" || value === "current-year") updateWrappedPeriod(value);
+          }, setFrom: () => {}, setTo: () => {},
+        }} />}
         {section === "roster" && !nestedView && <RosterView locale={locale} />}
         {section === "analytics" && <Cs2AnalyticsView locale={locale} embedded periodState={{
           value: analyticsPeriod,

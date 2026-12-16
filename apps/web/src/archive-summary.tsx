@@ -79,7 +79,7 @@ function isSummary(value: unknown, period: Period, from: string, to: string): va
 }
 
 type PeriodState = { value: Period; setValue: (value: Period) => void; from: string; setFrom: (value: string) => void; to: string; setTo: (value: string) => void };
-export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary', periodState }: { locale?: Locale; mode?: 'summary' | 'records'; periodState?: PeriodState }) {
+export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary', periodState, periodOptions = ['all', 'current-month', 'current-year', 'custom'] }: { locale?: Locale; mode?: 'summary' | 'records'; periodState?: PeriodState; periodOptions?: readonly Period[] }) {
   const t = text[locale];
   const [state, setState] = useState<SummaryState>({ status: 'loading' });
   const [refreshing, setRefreshing] = useState(false);
@@ -228,7 +228,7 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary', periodSta
       <div className="archive-summary__period">
         <label htmlFor="archive-summary-period">{t.period}</label>
         <select id="archive-summary-period" value={period} onChange={event => { setState({ status: 'loading' }); setPeriod(event.target.value as Period); }}>
-          <option value="all">{t.all}</option><option value="current-month">{t.month}</option><option value="current-year">{t.year}</option><option value="custom">{t.custom}</option>
+          {periodOptions.map(option => <option key={option} value={option}>{option === 'all' ? t.all : option === 'current-month' ? t.month : option === 'current-year' ? t.year : t.custom}</option>)}
         </select>
         {period === 'custom' && <>
           <label htmlFor="archive-summary-from">{t.from}</label><input id="archive-summary-from" type="date" value={from} onChange={event => { setState({ status: 'loading' }); setFrom(event.target.value); }} />

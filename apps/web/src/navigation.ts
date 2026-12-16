@@ -52,6 +52,7 @@ export function sectionFromHash(hash: string): AppSection {
     case '#analytics': return 'analytics';
     case '#achievements': return 'achievements';
     case '#history/media':
+    case '#history/wrapped':
     case '#history': return 'history';
     case '#calendar': return 'calendar';
     case '#assembly/charter':
@@ -65,16 +66,31 @@ export function isCs2Section(section: AppSection): boolean {
 }
 
 export const PRODUCT_SUBSECTIONS = {
-  roster: { nestedView: 'junior' },
-  history: { nestedView: 'media' },
-  assembly: { nestedView: 'charter' },
+  roster: { nestedViews: ['junior'] },
+  history: { nestedViews: ['wrapped', 'media'] },
+  assembly: { nestedViews: ['charter'] },
 } as const;
 
 export type ProductParent = keyof typeof PRODUCT_SUBSECTIONS;
-export type ProductNestedView = typeof PRODUCT_SUBSECTIONS[ProductParent]['nestedView'];
+export type ProductNestedView = typeof PRODUCT_SUBSECTIONS[ProductParent]['nestedViews'][number];
 
 export function productNestedView(hash: string, parent: AppSection): ProductNestedView | null {
   if (!Object.hasOwn(PRODUCT_SUBSECTIONS, parent)) return null;
-  const { nestedView } = PRODUCT_SUBSECTIONS[parent as ProductParent];
-  return hash === `#${parent}/${nestedView}` ? nestedView : null;
+  const route = hash.split('?', 1)[0];
+  const { nestedViews } = PRODUCT_SUBSECTIONS[parent as ProductParent];
+  return nestedViews.find(nestedView => route === `#${parent}/${nestedView}`) ?? null;
+}
+
+export type WrappedPeriod = 'current-month' | 'current-year';
+
+export function wrappedPeriodFromHash(hash: string): WrappedPeriod {
+  const [route, rawQuery] = hash.split('?', 2);
+  if (route !== '#history/wrapped' || rawQuery === undefined) return 'current-month';
+  const query = new URLSearchParams(rawQuery);
+  if ([...query.keys()].some(key => key !== 'period') || query.getAll('period').length !== 1) return 'current-month';
+  return query.get('period') === 'current-year' ? 'current-year' : 'current-month';
+}
+
+export function wrappedPeriodHash(period: WrappedPeriod): string {
+  return `#history/wrapped?period=${period}`;
 }
