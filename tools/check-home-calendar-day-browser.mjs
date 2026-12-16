@@ -52,6 +52,7 @@ try {
   const selectedEmptyAgendaDay = page.locator('.calendar-agenda__day[aria-pressed="true"] time[datetime="2027-01-01"]');
   await selectedEmptyAgendaDay.waitFor();
   await page.locator('.community-life__event-details time[datetime="2027-01-01"]').waitFor();
+  assert.equal(await page.locator('.community-life__event-details .community-life__empty').innerText(), 'На этот день событий нет.');
   await page.getByRole('button', { name: 'Месяц' }).press('Enter');
   assert.equal(await page.locator('.community-life__calendar [data-date="2027-01-01"]').getAttribute('aria-pressed'), 'true');
 
@@ -64,6 +65,32 @@ try {
   await page.keyboard.press('ArrowLeft');
   await page.getByRole('heading', { name: 'Февраль 2027' }).waitFor();
   assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-date')), '2027-02-28');
+
+  for (const [locale, labels] of Object.entries({
+    UK: { agenda: 'Перелік', month: 'Місяць', noDay: 'На цей день подій немає.' },
+    EN: { agenda: 'Agenda', month: 'Month', noDay: 'No events on this day.' },
+  })) {
+    await page.getByRole('button', { name: locale, exact: true }).press('Enter');
+    await page.locator('.community-life__period button').first().press('Enter');
+    await page.locator('.community-life__period button').first().press('Enter');
+    await page.locator('.community-life__calendar [data-date="2026-12-31"]').focus();
+    await page.keyboard.press('ArrowRight');
+    await page.locator('.community-life__calendar [data-date="2027-01-01"]').waitFor();
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-date')), '2027-01-01', `${locale} keeps focus across year boundary`);
+    await page.getByRole('button', { name: labels.agenda, exact: true }).press('Enter');
+    const selectedEmptyDay = page.locator('.calendar-agenda__day[aria-pressed="true"] time[datetime="2027-01-01"]');
+    await selectedEmptyDay.waitFor();
+    assert.equal(await page.locator('.community-life__event-details .community-life__empty').innerText(), labels.noDay);
+    await page.getByRole('button', { name: labels.month, exact: true }).press('Enter');
+    assert.equal(await page.locator('.community-life__calendar [data-date="2027-01-01"]').getAttribute('aria-pressed'), 'true');
+    await page.locator('.community-life__period button').last().press('Enter');
+    await page.locator('.community-life__calendar [data-date="2027-02-28"]').focus();
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-date')), '2027-03-01', `${locale} crosses February boundary`);
+    await page.keyboard.press('ArrowLeft');
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-date')), '2027-02-28', `${locale} returns across February boundary`);
+  }
+  await page.getByRole('button', { name: 'RU', exact: true }).press('Enter');
   await page.goBack();
   await page.locator('main#home').waitFor();
   await eventLink().waitFor();
@@ -81,7 +108,7 @@ try {
     browser: 'Chromium', synthetic: true, eventDay: '2027-01-08',
     monthChanged: 'Dec 2026 -> Jan 2027', backRestoredHome: true,
     keyboardCrossedYearBoundary: true, emptyDayPreservedAcrossModes: true,
-    keyboardCrossedFebruaryBoundary: true,
+    keyboardCrossedFebruaryBoundary: true, keyboardLocales: ['ru', 'uk', 'en'],
     queryKeys: ['date'], noEntityIdentifier: true, revokedFeedShowsNoEvent: true,
   }));
 } finally {
