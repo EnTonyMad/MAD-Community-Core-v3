@@ -271,7 +271,15 @@ async function startBrowserProof(directory) {
           await statsValue(page.locator('.analytics-results'), 'Убийства', 18).waitFor();
           await capture('analytics');
 
-          await page.goto(url + '/#calendar');
+          // Calendar writes are exercised only through the separately labelled
+          // isolated synthetic preview; the ordinary connected app stays read-only.
+          await page.goto(url + (phase === 'before-restart' && viewport === desktop
+            ? '/community-life-preview.html'
+            : '/#calendar'));
+          if (!(phase === 'before-restart' && viewport === desktop)) {
+            assert.equal(await page.locator('.community-life__create-form').count(), 0,
+              'the connected calendar does not infer write permission from a read projection');
+          }
           if (phase === 'before-restart' && viewport === desktop) {
             await page.getByLabel('Название', { exact: true }).fill(browserCalendarTitle);
             await page.getByLabel('Описание', { exact: true }).fill('Created through the connected Calendar form');
@@ -285,6 +293,9 @@ async function startBrowserProof(directory) {
             assert.equal(payload.status, 'created');
             assert.equal(payload.event.title, browserCalendarTitle);
             browserCalendarEvent = payload.event;
+            await page.goto(url + '/#calendar');
+            assert.equal(await page.locator('.community-life__create-form').count(), 0,
+              'the ordinary connected calendar remains read-only after the isolated command');
           }
           await page.getByRole('button', { name: 'Повестка' }).click();
           await page.getByRole('button', { name: new RegExp(browserCalendarTitle) }).waitFor();
