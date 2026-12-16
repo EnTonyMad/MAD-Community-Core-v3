@@ -472,6 +472,7 @@ async function startBrowserProof(directory) {
       await page.locator('.match-result[data-result="win"]').first().waitFor();
       assert.equal(await page.locator('article.match-card').count(), 10);
       await page.getByRole('button', { name: 'Следующая страница' }).click();
+      await page.locator('article.match-card').nth(10).waitFor();
       const target = page.locator('article.match-card').filter({ has: page.locator('.match-result[data-result="win"]') }).last();
       await target.getByRole('button', { name: 'Открыть сведения' }).click();
       await target.locator('[data-profile-trigger]').first().waitFor();
