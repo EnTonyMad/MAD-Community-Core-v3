@@ -132,6 +132,7 @@ try {
   assert.equal(periodStorage.values.some(([key, value]) => key.includes('period') || value.includes('2026-01-01')), false, 'the date filter is not persisted in browser storage');
   await page.getByRole('button', { name: 'Следующая страница' }).click();
   await page.locator('.match-card').first().waitFor();
+  await page.waitForFunction(() => document.querySelectorAll('.match-card').length === 5, { timeout: 5000 });
   assert.equal(await page.locator('.match-card').count(), 5, 'ordinary cursor pagination adds only rows inside the already-selected period');
   assert.ok(trace.some(line => /^GET \/api\/matches\?limit=10&cursor=/.test(line)), 'the next-page request uses the existing cursor contract');
   assert.equal(trace.filter(line => line.startsWith('GET /api/matches?')).some(line => new URL(line.slice(4), demo.url).searchParams.has('period')), false, 'archive period is applied locally without adding an API query parameter');
@@ -312,7 +313,159 @@ try {
   assert.equal(await latePanel.locator('.home-match').count(), 0, 'a late 200 from the prior request cannot restore cards after 403');
   assert.equal(lateReads, 2, 'hidden cancellation followed by recovery issues one new read');
   await latePage.close();
-  console.log(JSON.stringify({ browser: 'Chromium', synthetic: true, localizedLabels: ['ru', 'uk', 'en'], homePreservesServerOrder: true, pageTransitions, cursorPagesVerified: baselinePages, smallFinalPage: 6, keyboardLink: true, freshListBeforeDetail: true, archiveCardOpened: true, backToHome: true, cardRefInUrlHistoryOrStorage: false, loadedPageMapAndOutcomeFilters: true, unknownSeparatedFromLoss: true, filteredPagination: true, periodUsesKyivHalfOpenRange: true, periodRemainsLocalToUi: true, noArchiveDateQueryParameterAdded: true, coarseDatesRequireFullContainment: true, unknownDateExplicitlyCounted: true, detailAndProfileFromFilteredResult: true, filtersSurviveSectionNavigation: true, missingTargetFallsBackToArchive: true, incompatibleProjectionFallsBackToArchive: true, revokedAccessClearsProtectedContent: true, homeFeedStates: ['ready', 'empty', 'restricted', 'service_unavailable', '429 Retry-After', 'temporary 503 Retry-After'], localizedHomeStateChecks: ['ru', 'uk', 'en'], hiddenTabReads: false, lateSuccessAfter403Ignored: true, trace }));
+  const createSingleRowArchivePage = async locale => {
+    const searchPage = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: locale === 'uk' ? 'uk-UA' : locale === 'ru' ? 'ru-RU' : 'en-US' });
+    const archiveCursors = [];
+    let activeArchiveReads = 0;
+    let maximumArchiveReads = 0;
+    await searchPage.route('**/api/matches?*', async route => {
+      const requestUrl = new URL(route.request().url());
+      if (requestUrl.pathname !== '/api/matches' || requestUrl.searchParams.get('limit') !== '10') return route.continue();
+      const cursor = requestUrl.searchParams.get('cursor');
+      archiveCursors.push(cursor);
+      const query = new URLSearchParams({ limit: '1' });
+      if (cursor) query.set('cursor', cursor);
+      activeArchiveReads++;
+      maximumArchiveReads = Math.max(maximumArchiveReads, activeArchiveReads);
+      try {
+        const response = await route.fetch({ url: `${requestUrl.origin}${requestUrl.pathname}?${query}` });
+        await route.fulfill({ response });
+      } finally { activeArchiveReads--; }
+    });
+    await searchPage.goto(`${demo.url}/#matches`);
+    await searchPage.locator('.match-card').first().waitFor();
+    await searchPage.locator('.locale-button').nth(locale === 'ru' ? 0 : locale === 'uk' ? 1 : 2).click();
+    return { searchPage, archiveCursors, get maximumArchiveReads() { return maximumArchiveReads; } };
+  };
+  const findFurtherLabels = {
+    ru: { button: 'Найти дальше в архиве', more: 'Проверено следующих страниц: 3.', found: 'Подходящий матч найден. Карточка раскрыта.' },
+    uk: { button: 'Шукати далі в архіві', more: 'Перевірено наступних сторінок: 3.', found: 'Відповідний матч знайдено. Картку розгорнуто.' },
+    en: { button: 'Find further in archive', more: 'Checked 3 next pages.', found: 'A matching match was found. Its card is open.' },
+  };
+  for (const locale of ['ru', 'uk', 'en']) {
+    const { searchPage, archiveCursors, maximumArchiveReads } = await createSingleRowArchivePage(locale);
+    await searchPage.locator('.archive-filters input[type="search"]').fill('Synthetic Map C');
+    assert.equal(await searchPage.locator('.match-card').count(), 0, `${locale} first loaded page does not contain the requested map`);
+    const findButton = searchPage.getByRole('button', { name: findFurtherLabels[locale].button, exact: true });
+    await findButton.click();
+    await searchPage.getByText(findFurtherLabels[locale].more, { exact: false }).waitFor();
+    assert.equal(archiveCursors.length, 4, `${locale} one explicit action checks at most three further pages`);
+    assert.equal(await searchPage.getByText(/unknown outcome|неизвестных исходов|невідомих результатів/i).count(), 0, `${locale} all-outcome filter does not mislabel unknown results as excluded`);
+    await findButton.click();
+    await searchPage.locator('.match-card.expanded .lineup').waitFor();
+    await searchPage.getByText(findFurtherLabels[locale].found, { exact: true }).waitFor();
+    assert.equal(archiveCursors.length, 6, `${locale} the next explicit block reaches the older matching card`);
+    assert.equal(await searchPage.locator('.match-card.expanded .details-button').evaluate(button => button === document.activeElement), true, `${locale} focus moves to the opened match detail control`);
+    assert.equal(searchPage.url().includes('match-ref-'), false, `${locale} the opaque match reference stays out of the URL`);
+    assert.equal(maximumArchiveReads, 1, `${locale} archive search sends only one list read at a time`);
+    await searchPage.close();
+  }
+  const { searchPage: exhaustedPage, archiveCursors: exhaustedCursors } = await createSingleRowArchivePage('ru');
+  await exhaustedPage.locator('.archive-filters select').first().selectOption('custom');
+  await exhaustedPage.locator('#archive-period-from').fill('2026-01-01');
+  await exhaustedPage.locator('#archive-period-to').fill('2027-01-01');
+  await exhaustedPage.locator('.archive-filters input[type="search"]').fill('No Such Map');
+  await exhaustedPage.locator('.archive-filters select').last().selectOption('win');
+  const exhaustedFind = exhaustedPage.getByRole('button', { name: findFurtherLabels.ru.button, exact: true });
+  await exhaustedFind.click();
+  await exhaustedPage.getByText('Проверено следующих страниц: 3.', { exact: false }).waitFor();
+  assert.equal(await exhaustedPage.getByText(/Неизвестных исходов, не засчитанных как совпадение: 1/).count(), 1, 'unknown outcomes remain explicit after a no-match block');
+  await exhaustedFind.click();
+  await exhaustedPage.getByText('Проверено следующих страниц: 2. Совпадений нет; разрешённых страниц больше нет.', { exact: true }).waitFor();
+  assert.equal(await exhaustedPage.getByText('Неопределённых дат среди проверенных матчей: 1.', { exact: true }).count(), 1, 'unknown dates are not silently counted as no match');
+  assert.equal(await exhaustedPage.getByText('Неизвестных исходов, не засчитанных как совпадение: 2.', { exact: true }).count(), 1, 'both unknown outcomes stay visible after exhausting the archive');
+  assert.equal(exhaustedCursors.length, 6, 'explicit blocks stop at the final permitted cursor page');
+  assert.equal(await exhaustedPage.getByRole('button', { name: 'Следующая страница' }).count(), 0, 'there is no ordinary next page after the final cursor');
+  await exhaustedPage.close();
+
+  const { searchPage: deniedSearchPage, archiveCursors: deniedCursors } = await createSingleRowArchivePage('ru');
+  await deniedSearchPage.locator('.archive-filters input[type="search"]').fill('Synthetic Map C');
+  demo.fixture.setGrant({ active: false, revision: 'archive-find-revoked' });
+  await deniedSearchPage.getByRole('button', { name: findFurtherLabels.ru.button, exact: true }).click();
+  await deniedSearchPage.getByRole('heading', { name: 'Список недоступен' }).waitFor();
+  assert.equal(await deniedSearchPage.locator('.match-card').count(), 0, 'a real loopback 403 clears every protected row during archive search');
+  assert.equal(deniedCursors.length, 2, 'the search makes one denied cursor request after its initial page');
+  assert.equal(await deniedSearchPage.getByText(/разрешённых страниц больше нет/i).count(), 0, 'denial is never reported as archive exhaustion');
+  await deniedSearchPage.close();
+  demo.fixture.setGrant({ active: true, revision: 'archive-find-restored' });
+
+  const { searchPage: staleSearchPage, archiveCursors: staleCursors } = await createSingleRowArchivePage('ru');
+  await staleSearchPage.locator('.archive-filters input[type="search"]').fill('Synthetic Map C');
+  demo.fixture.advanceView();
+  await staleSearchPage.getByRole('button', { name: findFurtherLabels.ru.button, exact: true }).click();
+  await staleSearchPage.getByText('Страница списка устарела. Обновите список.', { exact: true }).waitFor();
+  assert.equal(staleCursors.length, 2, 'stale cursor ends the bounded search without trying another page');
+  assert.equal(await staleSearchPage.getByText(/разрешённых страниц больше нет/i).count(), 0, 'stale cursor is not reported as no older matches');
+  await staleSearchPage.close();
+
+  const { searchPage: limitedSearchPage, archiveCursors: limitedCursors } = await createSingleRowArchivePage('ru');
+  await limitedSearchPage.locator('.archive-filters input[type="search"]').fill('Synthetic Map C');
+  let limitedCursorRequests = 0;
+  let throttleOnce = true;
+  await limitedSearchPage.route('**/api/matches?limit=10&cursor=*', async route => {
+    limitedCursorRequests++;
+    if (throttleOnce) {
+      throttleOnce = false;
+      await route.fulfill({ status: 429, headers: { 'Retry-After': '5' }, contentType: 'application/json', body: '{"error":"rate_limited"}' });
+    } else await route.fallback();
+  });
+  await limitedSearchPage.getByRole('button', { name: findFurtherLabels.ru.button, exact: true }).click();
+  const refreshList = limitedSearchPage.getByRole('button', { name: 'Обновить список', exact: true });
+  await refreshList.waitFor();
+  assert.equal(await refreshList.isDisabled(), true, 'the ordinary refresh remains blocked by the exact list Retry-After');
+  await limitedSearchPage.waitForTimeout(100);
+  assert.equal(limitedCursorRequests, 1, 'no cursor read follows the 429 during the active Retry-After window');
+  assert.equal(limitedCursors.length, 1, 'the limited page is not forwarded to the Worker after the synthetic 429');
+  await limitedSearchPage.waitForFunction(() => {
+    const button = Array.from(document.querySelectorAll('button')).find(candidate => candidate.textContent?.trim() === 'Обновить список');
+    return button instanceof HTMLButtonElement && !button.disabled;
+  }, { timeout: 9000 });
+  await refreshList.click();
+  await limitedSearchPage.waitForFunction(() => document.querySelectorAll('.match-card').length > 0 || document.querySelector('.archive-filter-status')?.textContent?.includes('Совпадений среди загруженных страниц пока нет.'));
+  await limitedSearchPage.getByText('Совпадений среди загруженных страниц пока нет.', { exact: true }).waitFor();
+  assert.equal(limitedCursors.length, 2, 'after the server window a manual refresh performs exactly one fresh first-page read');
+  await limitedSearchPage.close();
+
+  const { searchPage: cancelledSearchPage, archiveCursors: cancelledCursors } = await createSingleRowArchivePage('en');
+  await cancelledSearchPage.locator('.archive-filters input[type="search"]').fill('Synthetic Map C');
+  let releaseDelayedCursor;
+  let cursorStarted;
+  const delayedCursorStarted = new Promise(resolve => { cursorStarted = resolve; });
+  await cancelledSearchPage.route('**/api/matches?limit=10&cursor=*', async route => {
+    cursorStarted();
+    await new Promise(resolve => { releaseDelayedCursor = resolve; });
+    await route.fallback().catch(() => {});
+  });
+  await cancelledSearchPage.getByRole('button', { name: findFurtherLabels.en.button, exact: true }).click();
+  await delayedCursorStarted;
+  await cancelledSearchPage.locator('.archive-filters input[type="search"]').fill('Synthetic Map D');
+  releaseDelayedCursor();
+  await cancelledSearchPage.waitForTimeout(100);
+  assert.equal(cancelledCursors.length, 2, 'changing the filter aborts the in-flight scan before another cursor page is requested');
+  await cancelledSearchPage.close();
+
+  const { searchPage: leftSearchPage, archiveCursors: leftCursors } = await createSingleRowArchivePage('en');
+  await leftSearchPage.locator('.archive-filters input[type="search"]').fill('Synthetic Map C');
+  let releaseOnLeave;
+  let leaveStarted;
+  const leaveRequestStarted = new Promise(resolve => { leaveStarted = resolve; });
+  await leftSearchPage.route('**/api/matches?limit=10&cursor=*', async route => {
+    leaveStarted();
+    await new Promise(resolve => { releaseOnLeave = resolve; });
+    await route.fallback().catch(() => {});
+  });
+  await leftSearchPage.getByRole('button', { name: findFurtherLabels.en.button, exact: true }).click();
+  await leaveRequestStarted;
+  await leftSearchPage.evaluate(() => { location.hash = '#home'; });
+  await leftSearchPage.locator('main#home').waitFor();
+  releaseOnLeave();
+  await leftSearchPage.evaluate(() => { location.hash = '#matches'; });
+  await leftSearchPage.locator('main#matches').waitFor();
+  await leftSearchPage.getByText('No matches among the pages loaded so far.', { exact: true }).waitFor();
+  assert.equal(leftCursors.length, 3, 'leaving the archive aborts the cursor scan; re-entry starts one fresh first-page read');
+  assert.equal(await leftSearchPage.getByText(findFurtherLabels.en.found, { exact: true }).count(), 0, 'a late result cannot restore the cancelled archive search state');
+  await leftSearchPage.close();
+  console.log(JSON.stringify({ browser: 'Chromium', synthetic: true, localizedLabels: ['ru', 'uk', 'en'], homePreservesServerOrder: true, pageTransitions, cursorPagesVerified: baselinePages, smallFinalPage: 6, keyboardLink: true, freshListBeforeDetail: true, archiveCardOpened: true, backToHome: true, cardRefInUrlHistoryOrStorage: false, loadedPageMapAndOutcomeFilters: true, unknownSeparatedFromLoss: true, filteredPagination: true, periodUsesKyivHalfOpenRange: true, periodRemainsLocalToUi: true, noArchiveDateQueryParameterAdded: true, coarseDatesRequireFullContainment: true, unknownDateExplicitlyCounted: true, detailAndProfileFromFilteredResult: true, filtersSurviveSectionNavigation: true, missingTargetFallsBackToArchive: true, incompatibleProjectionFallsBackToArchive: true, revokedAccessClearsProtectedContent: true, archiveFindBlockAndOlderMatch: true, archiveFindExhaustionAndUnknownData: true, archiveFindDenialAndStaleCursorFailClosed: true, archiveFindRetryAfterAndCancellation: true, archiveFindLocales: ['ru', 'uk', 'en'], homeFeedStates: ['ready', 'empty', 'restricted', 'service_unavailable', '429 Retry-After', 'temporary 503 Retry-After'], localizedHomeStateChecks: ['ru', 'uk', 'en'], hiddenTabReads: false, lateSuccessAfter403Ignored: true, trace }));
 } finally {
   await browser.close();
   await demo.close();

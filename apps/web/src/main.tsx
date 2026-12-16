@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import type { MatchCardResponseDto, MatchListItemDto, MatchProfileResponseDto, MatchProjectionDto } from "../../../packages/contracts/src/index.js";
+import type { MatchCardResponseDto, MatchListItemDto, MatchListResponseDto, MatchProfileResponseDto, MatchProjectionDto } from "../../../packages/contracts/src/index.js";
 import type { CommunityLifeHomeResponseDto } from "../../../packages/contracts/src/community-life-http.js";
 import { InfoCell, InfoGrid } from "./info-cell";
 import { MatchComposition, MatchParticipantTable, MatchProfileDisplay } from "./roster-profile";
@@ -46,6 +46,45 @@ type DetailLoad = { status: "loading" | "error" | "ready"; value?: MatchCard };
 type ProfileLoad = { status: "loading" | "error" | "ready"; value?: MatchProfileResponseDto };
 type ProfileSelection = { cardRef: string; profileRef: string; participantIndex: number; period: "all" | "current-month" | "current-year" | "custom"; from: string; to: string };
 type RememberedProfileContext = { selection: ProfileSelection; projectionContext: string };
+type ArchiveFindState = { kind: "searching" | "more" | "end" | "found" | "retry-after"; pagesChecked: number; uncertainDates: number; unknownOutcomes: number; unknownMaps: number };
+const ARCHIVE_FIND_PAGE_BUDGET = 3;
+let archiveListRetryAfterUntil = 0;
+
+const archiveFindCopy = {
+  ru: {
+    button: "Найти дальше в архиве",
+    progress: (checked: number, total: number) => `Проверено следующих страниц: ${checked} из ${total}.`,
+    found: "Подходящий матч найден. Карточка раскрыта.",
+    more: (checked: number) => `Проверено следующих страниц: ${checked}. Совпадений нет; на более старых разрешённых страницах ещё могут быть совпадения.`,
+    end: (checked: number) => `Проверено следующих страниц: ${checked}. Совпадений нет; разрешённых страниц больше нет.`,
+    retryAfter: "Сервер временно ограничил чтение. Повторите после указанного срока.",
+    uncertainDates: (count: number) => `Неопределённых дат среди проверенных матчей: ${count}.`,
+    unknownOutcomes: (count: number) => `Неизвестных исходов, не засчитанных как совпадение: ${count}.`,
+    unknownMaps: (count: number) => `Матчей с неизвестной картой, не засчитанных как совпадение: ${count}.`,
+  },
+  uk: {
+    button: "Шукати далі в архіві",
+    progress: (checked: number, total: number) => `Перевірено наступних сторінок: ${checked} із ${total}.`,
+    found: "Відповідний матч знайдено. Картку розгорнуто.",
+    more: (checked: number) => `Перевірено наступних сторінок: ${checked}. Збігів немає; на старіших дозволених сторінках ще можуть бути збіги.`,
+    end: (checked: number) => `Перевірено наступних сторінок: ${checked}. Збігів немає; дозволених сторінок більше немає.`,
+    retryAfter: "Сервер тимчасово обмежив читання. Повторіть після зазначеного строку.",
+    uncertainDates: (count: number) => `Невизначених дат серед перевірених матчів: ${count}.`,
+    unknownOutcomes: (count: number) => `Невідомих результатів, не зарахованих як збіг: ${count}.`,
+    unknownMaps: (count: number) => `Матчів із невідомою мапою, не зарахованих як збіг: ${count}.`,
+  },
+  en: {
+    button: "Find further in archive",
+    progress: (checked: number, total: number) => `Checked next archive pages: ${checked} of ${total}.`,
+    found: "A matching match was found. Its card is open.",
+    more: (checked: number) => `Checked ${checked} next pages. No match found; older permitted pages may still contain matches.`,
+    end: (checked: number) => `Checked ${checked} next pages. No match found; there are no more permitted pages.`,
+    retryAfter: "The server temporarily limited reads. Retry after the indicated wait.",
+    uncertainDates: (count: number) => `Matches with uncertain dates in checked pages: ${count}.`,
+    unknownOutcomes: (count: number) => `Unknown outcomes excluded from the match count: ${count}.`,
+    unknownMaps: (count: number) => `Matches with unknown maps excluded from the match count: ${count}.`,
+  },
+} as const;
 
 function isProfileResponse(value: unknown): value is MatchProfileResponseDto {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -298,7 +337,9 @@ function App() {
   const rememberedProfileContext = useRef<RememberedProfileContext | null>(null);
   const retryProfileRestore = useRef<RememberedProfileContext | null>(null);
   const focusRememberedProfile = useRef(false);
-  const [listMessage, setListMessage] = useState<"stale-cursor" | "network" | null>(null);
+  const [listMessage, setListMessage] = useState<"stale-cursor" | "network" | "retry-after" | null>(null);
+  const [archiveFindState, setArchiveFindState] = useState<ArchiveFindState | null>(null);
+  const [listRetryDeadline, setListRetryDeadline] = useState(archiveListRetryAfterUntil);
   const t = useMemo(() => copy[locale], [locale]);
   const normalizedMapSearch = archiveMapSearch.trim().toLocaleLowerCase();
   const archiveBounds = useMemo(() => archivePeriodBounds(archivePeriod), [archivePeriod]);
@@ -321,7 +362,44 @@ function App() {
   const profileAbort = useRef<AbortController | null>(null);
   const profileSequence = useRef(0);
   const projectionContext = useRef<string | null>(null);
+  const archiveFindSequence = useRef(0);
+  const archiveFindActive = useRef(false);
+  const archiveFindFocusCard = useRef<string | null>(null);
+  const archiveFindUncertainty = useRef({ dates: 0, outcomes: 0, maps: 0 });
+  const cancelArchiveFind = () => {
+    archiveFindSequence.current++;
+    if (archiveFindActive.current) {
+      archiveFindActive.current = false;
+      listSequence.current++;
+      listAbort.current?.abort();
+      setPageLoading(false);
+    }
+    archiveFindFocusCard.current = null;
+    archiveFindUncertainty.current = { dates: 0, outcomes: 0, maps: 0 };
+    setArchiveFindState(null);
+  };
   useEffect(() => { document.documentElement.lang = locale; }, [locale]);
+  useEffect(() => {
+    if (!listRetryDeadline) return;
+    let timer: number | undefined;
+    const update = () => {
+      const remaining = listRetryDeadline - Date.now();
+      if (remaining <= 0) {
+        archiveListRetryAfterUntil = 0;
+        setListRetryDeadline(0);
+        setListMessage(current => current === "retry-after" ? "network" : current);
+        return;
+      }
+      timer = window.setTimeout(update, Math.min(remaining, 2_147_000_000));
+    };
+    update();
+    return () => { if (timer !== undefined) window.clearTimeout(timer); };
+  }, [listRetryDeadline]);
+  useEffect(() => {
+    const stopHiddenSearch = () => { if (document.visibilityState === "hidden" && archiveFindActive.current) cancelArchiveFind(); };
+    document.addEventListener("visibilitychange", stopHiddenSearch);
+    return () => document.removeEventListener("visibilitychange", stopHiddenSearch);
+  }, []);
   useEffect(() => {
     const syncSection = () => {
       setMobileNavOpen(false);
@@ -349,6 +427,7 @@ function App() {
   };
 
   const discardProtectedData = (nextStatus: ListStatus = "restricted") => {
+    cancelArchiveFind();
     homeTargetCardRef.current = null;
     homeTargetPagesRemaining.current = 0;
     setHomeTargetSearchLimited(false);
@@ -366,6 +445,7 @@ function App() {
   };
 
   const discardProtectedDataAfterListFailure = (message: "stale-cursor" | "network", retryContext: RememberedProfileContext | null = null) => {
+    cancelArchiveFind();
     homeTargetCardRef.current = null;
     homeTargetPagesRemaining.current = 0;
     setHomeTargetSearchLimited(false);
@@ -384,6 +464,7 @@ function App() {
   };
 
   const restartForChangedProjection = () => {
+    cancelArchiveFind();
     homeTargetCardRef.current = null;
     homeTargetPagesRemaining.current = 0;
     setHomeTargetSearchLimited(false);
@@ -401,7 +482,14 @@ function App() {
     void loadList(null);
   };
 
-  const loadList = async (cursor: string | null = null, preserveExpanded = false) => {
+  const loadList = async (cursor: string | null = null, preserveExpanded = false): Promise<MatchListResponseDto | null> => {
+    if (archiveListRetryAfterUntil > Date.now()) {
+      setListRetryDeadline(archiveListRetryAfterUntil);
+      setListMessage("retry-after");
+      if (cursor === null && items.length === 0) setStatus("stale");
+      setPageLoading(false);
+      return null;
+    }
     const sequence = ++listSequence.current;
     const epoch = accessEpoch.current;
     listAbort.current?.abort();
@@ -417,19 +505,23 @@ function App() {
       if (cursor !== null) query.set("cursor", cursor);
       const response = await fetch(`/api/matches?${query}`, { method: "GET", credentials: "same-origin", cache: "no-store", headers: { accept: "application/json" }, signal: controller.signal });
       const isCurrent = () => epoch === accessEpoch.current && sequence === listSequence.current && listAbort.current === controller && !controller.signal.aborted;
-      if (!isCurrent()) return;
+      if (!isCurrent()) return null;
+      if ((response.status === 429 || response.status === 503) && response.headers.get("Retry-After") !== null) {
+        archiveListRetryAfterUntil = parseRetryAfterDeadline(response.headers.get("Retry-After"), Date.now());
+        setListRetryDeadline(archiveListRetryAfterUntil);
+      }
       const body = await response.json().catch(() => ({} as Record<string, unknown>)) as Record<string, unknown>;
-      if (!isCurrent()) return;
-      if (response.status === 401 || response.status === 403 || body?.error === "restricted") { discardProtectedData("restricted"); return; }
-      if (response.status === 503 && body?.error === "service_unavailable") { discardProtectedData("worker-unavailable"); return; }
+      if (!isCurrent()) return null;
+      if (response.status === 401 || response.status === 403 || body?.error === "restricted") { discardProtectedData("restricted"); return null; }
+      if (response.status === 503 && body?.error === "service_unavailable") { discardProtectedData("worker-unavailable"); return null; }
       if ((response.status === 400 && body?.error === "invalid_cursor") || (response.status === 409 && body?.error === "stale_cursor")) {
-        discardProtectedDataAfterListFailure("stale-cursor"); return;
+        discardProtectedDataAfterListFailure("stale-cursor"); return null;
       }
       if (!response.ok) throw new Error("read-failed");
       if (!isMatchPage(body)) throw new Error("invalid-response");
       const page = body;
-      if (cursor !== null && projectionContext.current !== page.projectionContext) { restartForChangedProjection(); return; }
-      if (!isCurrent()) return;
+      if (cursor !== null && projectionContext.current !== page.projectionContext) { restartForChangedProjection(); return null; }
+      if (!isCurrent()) return null;
       const remembered = rememberedProfileContext.current;
       if (cursor === null && remembered && remembered.projectionContext !== page.projectionContext) {
         rememberedProfileContext.current = null;
@@ -484,11 +576,13 @@ function App() {
           homeTargetCardRef.current = null;
         }
       }
+      return page;
     } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError") return;
-      if (epoch !== accessEpoch.current || sequence !== listSequence.current || listAbort.current !== controller || controller.signal.aborted) return;
+      if (error instanceof DOMException && error.name === "AbortError") return null;
+      if (epoch !== accessEpoch.current || sequence !== listSequence.current || listAbort.current !== controller || controller.signal.aborted) return null;
       const retryContext = focusRememberedProfile.current ? rememberedProfileContext.current : null;
       discardProtectedDataAfterListFailure("network", retryContext);
+      return null;
     }
   };
 
@@ -555,6 +649,62 @@ function App() {
     setExpanded(item.cardRef);
     void loadCard(item);
   };
+  const findFurtherArchiveMatch = async () => {
+    if (section !== "matches" || status !== "ready" || !archiveFilterActive || archivePeriodInvalid || !nextCursor || pageLoading || archiveFindActive.current) return;
+    if (archiveListRetryAfterUntil > Date.now()) {
+      setArchiveFindState({ kind: "retry-after", pagesChecked: 0, uncertainDates: 0, unknownOutcomes: 0, unknownMaps: 0 });
+      return;
+    }
+    const sequence = ++archiveFindSequence.current;
+    const epoch = accessEpoch.current;
+    const bounds = archiveBounds;
+    const mapSearch = normalizedMapSearch;
+    const outcome = archiveOutcomeFilter;
+    let cursor: string | null = nextCursor;
+    let pagesChecked = 0;
+    let uncertainDates = archiveFindUncertainty.current.dates;
+    let unknownOutcomes = archiveFindUncertainty.current.outcomes;
+    let unknownMaps = archiveFindUncertainty.current.maps;
+    const isCurrent = () => sequence === archiveFindSequence.current && epoch === accessEpoch.current
+      && archiveFindActive.current && sectionFromHash(window.location.hash) === "matches" && document.visibilityState === "visible";
+    archiveFindActive.current = true;
+    setArchiveFindState({ kind: "searching", pagesChecked, uncertainDates, unknownOutcomes, unknownMaps });
+    try {
+      while (cursor && pagesChecked < ARCHIVE_FIND_PAGE_BUDGET) {
+        if (!isCurrent()) return;
+        const page = await loadList(cursor);
+        if (!isCurrent() || !page) return;
+        pagesChecked++;
+        for (const item of page.items) {
+          if (bounds && classifyArchiveMatchDate(item.matchDate, bounds) === "uncertain") uncertainDates++;
+          if (outcome !== "all" && outcome !== "unknown" && item.result === "unknown") unknownOutcomes++;
+          if (mapSearch && item.map?.status !== "confirmed") unknownMaps++;
+        }
+        archiveFindUncertainty.current = { dates: uncertainDates, outcomes: unknownOutcomes, maps: unknownMaps };
+        const match = page.items.find(item => {
+          if (bounds === undefined || classifyArchiveMatchDate(item.matchDate, bounds) !== "inside") return false;
+          if (mapSearch && !(item.map?.status === "confirmed" && item.map.name.toLocaleLowerCase().includes(mapSearch))) return false;
+          return outcome === "all" || item.result === outcome;
+        });
+        if (match) {
+          archiveFindFocusCard.current = match.cardRef;
+          archiveFindActive.current = false;
+          setArchiveFindState({ kind: "found", pagesChecked, uncertainDates, unknownOutcomes, unknownMaps });
+          toggleCard(match);
+          return;
+        }
+        cursor = page.nextCursor;
+        setArchiveFindState({ kind: "searching", pagesChecked, uncertainDates, unknownOutcomes, unknownMaps });
+        if (!cursor) {
+          setArchiveFindState({ kind: "end", pagesChecked, uncertainDates, unknownOutcomes, unknownMaps });
+          return;
+        }
+      }
+      setArchiveFindState({ kind: "more", pagesChecked, uncertainDates, unknownOutcomes, unknownMaps });
+    } finally {
+      if (sequence === archiveFindSequence.current) archiveFindActive.current = false;
+    }
+  };
   const loadProfile = async (item: MatchListItem, next: Omit<ProfileSelection, "cardRef">) => {
     const selection: ProfileSelection = { cardRef: item.cardRef, ...next };
     if (projectionContext.current) rememberedProfileContext.current = { selection, projectionContext: projectionContext.current };
@@ -614,6 +764,17 @@ function App() {
     if (item) void loadCard(item);
   }, [section, status, expanded, details, items]);
   useEffect(() => {
+    const target = archiveFindFocusCard.current;
+    if (section !== "matches" || status !== "ready" || !target || expanded !== target) return;
+    const index = filteredItems.findIndex(item => item.cardRef === target);
+    const card = index < 0 ? undefined : document.querySelectorAll<HTMLElement>(".match-card")[index];
+    const control = card?.querySelector<HTMLButtonElement>(".details-button");
+    if (!card || !control) return;
+    card.scrollIntoView({ block: "center" });
+    control.focus();
+    archiveFindFocusCard.current = null;
+  }, [section, status, expanded, filteredItems]);
+  useEffect(() => {
     if (section === "matches") {
       const remembered = rememberedProfileContext.current;
       if (remembered) {
@@ -627,6 +788,7 @@ function App() {
       void loadList(null, expandedAcrossSections.current !== null);
     }
     else {
+      cancelArchiveFind();
       retryProfileRestore.current = null;
       homeTargetCardRef.current = null;
       homeTargetPagesRemaining.current = 0;
@@ -779,22 +941,34 @@ function App() {
             <div className="archive-filters" role="group" aria-label={locale === "en" ? "Filter loaded matches" : locale === "uk" ? "Фільтр завантажених матчів" : "Фильтр загруженных матчей"}>
               <label>{text("archivePeriod")}<select value={archivePeriod.period} onChange={event => {
                 const period = event.target.value as AnalyticsPeriodState["period"];
+                cancelArchiveFind();
                 setArchivePeriod({ period, from: period === "custom" ? archivePeriod.from : "", to: period === "custom" ? archivePeriod.to : "" });
               }}>
                 <option value="all">{text("periodAll")}</option><option value="current-month">{text("periodMonth")}</option><option value="current-year">{text("periodYear")}</option><option value="custom">{text("periodCustom")}</option>
               </select></label>
               {archivePeriod.period === "custom" && <>
-                <label htmlFor="archive-period-from">{text("periodFrom")}<input id="archive-period-from" type="date" value={archivePeriod.from} onChange={event => setArchivePeriod(current => ({ ...current, from: event.target.value }))} /></label>
-                <label htmlFor="archive-period-to">{text("periodTo")}<input id="archive-period-to" type="date" value={archivePeriod.to} onChange={event => setArchivePeriod(current => ({ ...current, to: event.target.value }))} /></label>
+                <label htmlFor="archive-period-from">{text("periodFrom")}<input id="archive-period-from" type="date" value={archivePeriod.from} onChange={event => { cancelArchiveFind(); setArchivePeriod(current => ({ ...current, from: event.target.value })); }} /></label>
+                <label htmlFor="archive-period-to">{text("periodTo")}<input id="archive-period-to" type="date" value={archivePeriod.to} onChange={event => { cancelArchiveFind(); setArchivePeriod(current => ({ ...current, to: event.target.value })); }} /></label>
               </>}
-              <label>{text("mapSearch")}<input type="search" value={archiveMapSearch} placeholder={text("mapSearchPlaceholder")} onChange={event => setArchiveMapSearch(event.target.value)} /></label>
-              <label>{text("outcomeFilter")}<select value={archiveOutcomeFilter} onChange={event => setArchiveOutcomeFilter(event.target.value as ArchiveOutcomeFilter)}>
+              <label>{text("mapSearch")}<input type="search" value={archiveMapSearch} placeholder={text("mapSearchPlaceholder")} onChange={event => { cancelArchiveFind(); setArchiveMapSearch(event.target.value); }} /></label>
+              <label>{text("outcomeFilter")}<select value={archiveOutcomeFilter} onChange={event => { cancelArchiveFind(); setArchiveOutcomeFilter(event.target.value as ArchiveOutcomeFilter); }}>
                 <option value="all">{text("outcomeAll")}</option><option value="win">{text("win")}</option><option value="draw">{text("draw")}</option><option value="loss">{text("loss")}</option><option value="unknown">{text("outcomeUnknown")}</option>
               </select></label>
             </div>
             {archivePeriodInvalid && <p className="archive-filter-status" role="alert">{text("invalidArchivePeriod")}</p>}
+            {listRetryDeadline > Date.now() && <p className="archive-filter-status" role="status">{archiveFindCopy[locale].retryAfter}</p>}
+            {archiveFindState && <div className="archive-filter-status" role="status">
+              <p>{archiveFindState.kind === "searching" ? archiveFindCopy[locale].progress(archiveFindState.pagesChecked, ARCHIVE_FIND_PAGE_BUDGET)
+                : archiveFindState.kind === "found" ? archiveFindCopy[locale].found
+                  : archiveFindState.kind === "more" ? archiveFindCopy[locale].more(archiveFindState.pagesChecked)
+                    : archiveFindState.kind === "end" ? archiveFindCopy[locale].end(archiveFindState.pagesChecked)
+                      : archiveFindCopy[locale].retryAfter}</p>
+              {archiveFindState.uncertainDates > 0 && <p>{archiveFindCopy[locale].uncertainDates(archiveFindState.uncertainDates)}</p>}
+              {archiveFindState.unknownOutcomes > 0 && <p>{archiveFindCopy[locale].unknownOutcomes(archiveFindState.unknownOutcomes)}</p>}
+              {archiveFindState.unknownMaps > 0 && <p>{archiveFindCopy[locale].unknownMaps(archiveFindState.unknownMaps)}</p>}
+            </div>}
             {homeTargetSearchLimited && <div className="notice stale" role="status"><Icon name="error" />{text("homeTargetSearchLimited")}</div>}
-            {status === "stale" && <div className="notice stale" role="status"><Icon name="error" />{listMessage === "stale-cursor" ? text("stale") : text("staleNetwork")}</div>}
+            {status === "stale" && <div className="notice stale" role="status"><Icon name="error" />{listMessage === "stale-cursor" ? text("stale") : listMessage === "retry-after" ? archiveFindCopy[locale].retryAfter : text("staleNetwork")}</div>}
             {status === "loading" && <div className="match-list" aria-busy="true" aria-label={text("loading")}>{[0, 1].map(i => <div className="skeleton-card" key={i}><div className="skeleton skeleton-date" /><div className="skeleton skeleton-title" /><div className="skeleton skeleton-score" /></div>)}</div>}
             {status === "empty" && <div className="state-card"><span className="state-icon"><Icon name="matches" /></span><h3>{text("empty")}</h3><p>{text("emptyBody")}</p></div>}
             {status === "error" && <div className="state-card"><span className="state-icon"><Icon name="error" /></span><h3 role="alert">{text("error")}</h3><button className="button primary" onClick={() => void loadList(null)}>{text("retry")}</button></div>}
@@ -819,7 +993,7 @@ function App() {
                   {detail?.status === "ready" && renderProjection(detail.value, item)}
                 </div>}
               </article>;
-            })}{archiveFilterActive && nextCursor && <p className="archive-filter-status" role="status">{text("moreMatchesMayExist")}</p>}{status === "stale" && <button className="button" onClick={retryList}>{text("refresh")}</button>}{nextCursor && <button className="button" disabled={pageLoading} onClick={() => void loadList(nextCursor)}>{pageLoading ? text("loading") : text("next")}</button>}</div>}
+            })}{status === "ready" && archiveFilterActive && nextCursor && !archivePeriodInvalid && <button className="button quiet" type="button" disabled={pageLoading || archiveFindState?.kind === "searching" || listRetryDeadline > Date.now()} onClick={() => void findFurtherArchiveMatch()}>{archiveFindCopy[locale].button}</button>}{archiveFilterActive && nextCursor && <p className="archive-filter-status" role="status">{text("moreMatchesMayExist")}</p>}{status === "stale" && <button className="button" disabled={listRetryDeadline > Date.now()} onClick={retryList}>{text("refresh")}</button>}{nextCursor && <button className="button" disabled={pageLoading || listRetryDeadline > Date.now()} onClick={() => { cancelArchiveFind(); void loadList(nextCursor); }}>{pageLoading ? text("loading") : text("next")}</button>}</div>}
           </section>
           <footer className="footer"><span>MAD Community Core · API</span></footer>
         </>}
