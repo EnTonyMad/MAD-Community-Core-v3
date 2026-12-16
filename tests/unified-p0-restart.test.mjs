@@ -492,6 +492,108 @@ async function startBrowserProof(directory) {
       assert.equal(await page.locator('#profile-period').inputValue(), 'current-year');
       assert.doesNotMatch(page.url(), /profileRef|current-year/);
     });
+    await withPage(url, cookie, desktop, async page => {
+      const profileRequests = [];
+      const archiveQueries = [];
+      const sourceResponse = await fetch(new URL('/api/matches?limit=10', url), { headers: { cookie } });
+      assert.equal(sourceResponse.status, 200);
+      const source = await sourceResponse.json();
+      const targetItem = source.items[0];
+      let cursorRequests = 0;
+      let pageProjectionContext = source.projectionContext;
+      page.on('request', request => {
+        const requestUrl = new URL(request.url());
+        if (requestUrl.pathname.startsWith('/api/matches/profiles/')) profileRequests.push(requestUrl);
+        if (requestUrl.pathname === '/api/matches') archiveQueries.push(requestUrl.searchParams.get('cursor'));
+      });
+      await page.route('**/api/matches?*', async route => {
+        const requestUrl = new URL(route.request().url());
+        if (requestUrl.searchParams.has('cursor')) {
+          cursorRequests += 1;
+          if (cursorRequests === 2) return route.abort('failed');
+          return route.fulfill({ status: 200, contentType: 'application/json', headers: { 'cache-control': 'no-store' },
+            body: JSON.stringify({ projectionContext: pageProjectionContext, items: [targetItem], nextCursor: null }) });
+        }
+        const decoys = Array.from({ length: 10 }, (_, index) => ({ ...targetItem, cardRef: `synthetic-retry-decoy-${index}` }));
+        return route.fulfill({ status: 200, contentType: 'application/json', headers: { 'cache-control': 'no-store' },
+          body: JSON.stringify({ projectionContext: pageProjectionContext, items: decoys, nextCursor: 'restore-page-2' }) });
+      });
+      const waitForProfiles = async count => {
+        const deadline = Date.now() + 8000;
+        while (profileRequests.length < count && Date.now() < deadline) await page.waitForTimeout(20);
+        assert.equal(profileRequests.length, count);
+      };
+      await page.goto(url + '/#matches');
+      await page.locator('.match-result[data-result="win"]').first().waitFor();
+      await page.getByRole('button', { name: 'Следующая страница' }).click();
+      await page.locator('article.match-card').nth(10).waitFor();
+      const target = page.locator('article.match-card').last();
+      await target.getByRole('button', { name: 'Открыть сведения' }).click();
+      await target.locator('[data-profile-trigger]').first().waitFor();
+      await target.locator('[data-profile-trigger]').first().click();
+      await waitForProfiles(1);
+      await page.locator('#profile-period').selectOption('current-year');
+      await waitForProfiles(2);
+      await page.locator('.profile-statistics[aria-busy="false"]').waitFor();
+      await page.locator('a[href="#calendar"]').click();
+      await page.getByRole('heading', { name: 'Календарь', exact: true }).waitFor();
+      await page.goBack();
+      await page.getByRole('heading', { name: 'Архив матчей' }).waitFor();
+      await page.getByRole('status').filter({ hasText: 'Не удалось подтвердить список' }).waitFor();
+      assert.equal(await page.locator('article.match-card').count(), 0, 'transport failure hides all protected rows and profile data');
+      assert.equal(await page.locator('#profile-period').count(), 0);
+      await page.waitForTimeout(250);
+      assert.deepEqual(archiveQueries, [null, 'restore-page-2', null, 'restore-page-2'], 'failed continuation does not retry automatically');
+      await page.getByRole('button', { name: 'Обновить список' }).click();
+      await page.locator('#profile-period').waitFor();
+      await waitForProfiles(3);
+      await page.locator('.profile-statistics[aria-busy="false"]').waitFor();
+      assert.equal(profileRequests[2].searchParams.get('period'), 'current-year', 'explicit Retry reauthorizes and restores the selected period');
+      assert.deepEqual(archiveQueries, [null, 'restore-page-2', null, 'restore-page-2', null, 'restore-page-2'],
+        'Retry restarts at page one then uses the existing bounded search');
+      assert.doesNotMatch(page.url(), /profileRef|current-year/);
+
+      await page.locator('a[href="#calendar"]').click();
+      await page.getByRole('heading', { name: 'Календарь', exact: true }).waitFor();
+      pageProjectionContext = '00000000-0000-4000-8000-000000000099';
+      await page.goBack();
+      await page.locator('article.match-card').first().waitFor();
+      await page.waitForTimeout(250);
+      assert.equal(await page.locator('#profile-period').count(), 0, 'a changed fresh projection does not restore the old profile');
+      assert.equal(profileRequests.length, 3);
+      assert.equal(archiveQueries.at(-1), null, 'a changed projection prevents automatic continuation to the old target');
+    });
+    await withPage(url, cookie, desktop, async page => {
+      const archiveQueries = [];
+      let initial = true;
+      const sourceResponse = await fetch(new URL('/api/matches?limit=10', url), { headers: { cookie } });
+      assert.equal(sourceResponse.status, 200);
+      const source = await sourceResponse.json();
+      page.on('request', request => {
+        const requestUrl = new URL(request.url());
+        if (requestUrl.pathname === '/api/matches') archiveQueries.push(requestUrl.searchParams.get('cursor'));
+      });
+      await page.route('**/api/matches?*', async route => {
+        const requestUrl = new URL(route.request().url());
+        if (requestUrl.searchParams.has('cursor')) {
+          return route.fulfill({ status: 409, contentType: 'application/json', headers: { 'cache-control': 'no-store' },
+            body: JSON.stringify({ error: 'stale_cursor' }) });
+        }
+        const body = { projectionContext: source.projectionContext, items: source.items, nextCursor: initial ? 'old-view-cursor' : null };
+        initial = false;
+        return route.fulfill({ status: 200, contentType: 'application/json', headers: { 'cache-control': 'no-store' }, body: JSON.stringify(body) });
+      });
+      await page.goto(url + '/#matches');
+      await page.locator('.match-result[data-result="win"]').first().waitFor();
+      await page.getByRole('button', { name: 'Следующая страница' }).click();
+      await page.getByRole('status').filter({ hasText: 'Страница списка устарела' }).waitFor();
+      assert.equal(await page.locator('article.match-card').count(), 0, 'stale cursor clears the previous page projection');
+      await page.getByRole('button', { name: 'Обновить список' }).click();
+      await page.locator('.match-result[data-result="win"]').waitFor();
+      assert.deepEqual(archiveQueries, [null, 'old-view-cursor', null], 'explicit refresh starts a new list without reusing the stale cursor');
+      assert.equal(await page.locator('.lineup').count(), 0, 'fresh rows are not expanded from the stale page context');
+      assert.equal(await page.locator('#profile-period').count(), 0, 'no stale profile is reopened automatically');
+    });
   }
   async function analyticsVisibilityScenario(url, cookie, revokeSession) {
     await withPage(url, cookie, desktop, async page => {

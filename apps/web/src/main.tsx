@@ -273,6 +273,7 @@ function App() {
   const [profileSelection, setProfileSelection] = useState<ProfileSelection | null>(null);
   const [profileLoad, setProfileLoad] = useState<ProfileLoad | null>(null);
   const rememberedProfileContext = useRef<RememberedProfileContext | null>(null);
+  const retryProfileRestore = useRef<RememberedProfileContext | null>(null);
   const focusRememberedProfile = useRef(false);
   const [listMessage, setListMessage] = useState<"stale-cursor" | "network" | null>(null);
   const t = useMemo(() => copy[locale], [locale]);
@@ -317,10 +318,11 @@ function App() {
     profileSequence.current += 1; profileAbort.current?.abort(); profileAbort.current = null;
     projectionContext.current = null;
     rememberedProfileContext.current = null; focusRememberedProfile.current = false;
+    retryProfileRestore.current = null;
     setItems([]); setDetails({}); setExpanded(null); setProfileSelection(null); setProfileLoad(null); setNextCursor(null); setPageLoading(false); setListMessage(null); setStatus(nextStatus);
   };
 
-  const discardProtectedDataAfterListFailure = (message: "stale-cursor" | "network") => {
+  const discardProtectedDataAfterListFailure = (message: "stale-cursor" | "network", retryContext: RememberedProfileContext | null = null) => {
     homeTargetCardRef.current = null;
     homeTargetPagesRemaining.current = 0;
     setHomeTargetSearchLimited(false);
@@ -333,6 +335,7 @@ function App() {
     profileSequence.current += 1; profileAbort.current?.abort(); profileAbort.current = null;
     projectionContext.current = null;
     rememberedProfileContext.current = null; focusRememberedProfile.current = false;
+    retryProfileRestore.current = message === "network" ? retryContext : null;
     setItems([]); setDetails({}); setExpanded(null); setProfileSelection(null); setProfileLoad(null);
     setNextCursor(null); setPageLoading(false); setListMessage(message); setStatus("stale");
   };
@@ -350,6 +353,7 @@ function App() {
     profileSequence.current += 1; profileAbort.current?.abort(); profileAbort.current = null;
     projectionContext.current = null;
     rememberedProfileContext.current = null; focusRememberedProfile.current = false;
+    retryProfileRestore.current = null;
     setItems([]); setDetails({}); setExpanded(null); setProfileSelection(null); setProfileLoad(null); setNextCursor(null); setPageLoading(false); setListMessage(null); setStatus("loading");
     void loadList(null);
   };
@@ -387,6 +391,10 @@ function App() {
       if (cursor === null && remembered && remembered.projectionContext !== page.projectionContext) {
         rememberedProfileContext.current = null;
         focusRememberedProfile.current = false;
+        homeTargetCardRef.current = null;
+        homeTargetPagesRemaining.current = 0;
+        expandedAcrossSections.current = null;
+        setHomeTargetSearchLimited(false);
       }
       setItems(previous => cursor === null ? [...page.items] : [...previous, ...page.items.filter(item => !previous.some(existing => existing.cardRef === item.cardRef))]);
       const homeTarget = homeTargetCardRef.current;
@@ -426,13 +434,33 @@ function App() {
         } else {
           homeTargetPagesRemaining.current = 0;
           setHomeTargetSearchLimited(true);
+          if (rememberedProfileContext.current?.selection.cardRef === homeTarget) {
+            rememberedProfileContext.current = null;
+            focusRememberedProfile.current = false;
+          }
+          homeTargetCardRef.current = null;
         }
       }
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") return;
       if (epoch !== accessEpoch.current || sequence !== listSequence.current || listAbort.current !== controller || controller.signal.aborted) return;
-      discardProtectedDataAfterListFailure("network");
+      const retryContext = focusRememberedProfile.current ? rememberedProfileContext.current : null;
+      discardProtectedDataAfterListFailure("network", retryContext);
     }
+  };
+
+  const retryList = () => {
+    const remembered = retryProfileRestore.current;
+    retryProfileRestore.current = null;
+    if (remembered) {
+      rememberedProfileContext.current = remembered;
+      focusRememberedProfile.current = true;
+      expandedAcrossSections.current = remembered.selection.cardRef;
+      homeTargetCardRef.current = remembered.selection.cardRef;
+      homeTargetPagesRemaining.current = HOME_MATCH_AUTO_PAGE_BUDGET - 1;
+      setHomeTargetSearchLimited(false);
+    }
+    void loadList(null);
   };
 
   const loadCard = async (item: MatchListItem) => {
@@ -471,6 +499,7 @@ function App() {
         rememberedProfileContext.current = null;
         focusRememberedProfile.current = false;
       }
+      retryProfileRestore.current = null;
       setDetails(previous => { const next = { ...previous }; delete next[item.cardRef]; return next; });
       setExpanded(null); return;
     }
@@ -529,6 +558,7 @@ function App() {
     if (!profileSelection) return;
     const index = profileSelection.participantIndex; profileSequence.current += 1; profileAbort.current?.abort(); profileAbort.current = null;
     rememberedProfileContext.current = null;
+    retryProfileRestore.current = null;
     focusRememberedProfile.current = false;
     setProfileSelection(null); setProfileLoad(null);
     const cardRef = profileSelection.cardRef;
@@ -554,6 +584,7 @@ function App() {
       void loadList(null, expandedAcrossSections.current !== null);
     }
     else {
+      retryProfileRestore.current = null;
       homeTargetCardRef.current = null;
       homeTargetPagesRemaining.current = 0;
       setHomeTargetSearchLimited(false);
@@ -723,7 +754,7 @@ function App() {
                   {detail?.status === "ready" && renderProjection(detail.value, item)}
                 </div>}
               </article>;
-            })}{status === "stale" && <button className="button" onClick={() => void loadList(null)}>{text("refresh")}</button>}{nextCursor && <button className="button" disabled={pageLoading} onClick={() => void loadList(nextCursor)}>{pageLoading ? text("loading") : text("next")}</button>}</div>}
+            })}{status === "stale" && <button className="button" onClick={retryList}>{text("refresh")}</button>}{nextCursor && <button className="button" disabled={pageLoading} onClick={() => void loadList(nextCursor)}>{pageLoading ? text("loading") : text("next")}</button>}</div>}
           </section>
           <footer className="footer"><span>MAD Community Core · API</span></footer>
         </>}
