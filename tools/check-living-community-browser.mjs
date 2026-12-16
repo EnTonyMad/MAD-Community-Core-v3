@@ -128,8 +128,25 @@ async function exerciseShell(width, height, lang) {
   await navigate(page, 'achievements');
   await layout(page);
   await navigate(page, 'history');
-  await page.locator('.community-life__record button').first().press('Enter');
+  const chronicleYear = page.locator('.community-life__filter select');
+  await chronicleYear.selectOption('2025');
+  assert.equal(await page.locator('.community-life__record').count(), 1);
+  const chronicleTrigger = page.locator('.community-life__record button').first();
+  const chronicleTriggerName = await chronicleTrigger.getAttribute('aria-label');
+  await chronicleTrigger.press('Enter');
   await page.locator('#chronicle-detail-heading').waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'chronicle-detail-heading');
+  assert.equal(await page.locator('.community-life__facts .info-cell').count(), 1, 'chronicle detail exposes date only; local kind is not server classification');
+  await page.locator('.community-life__detail button').press('Enter');
+  assert.equal(await page.locator('.community-life__record button').first().getAttribute('aria-label'), chronicleTriggerName);
+  assert.equal(await page.locator('.community-life__record button').first().evaluate(el => el === document.activeElement), true);
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('mad.chronicle.year')), '2025');
+  await navigate(page, 'home');
+  await navigate(page, 'history');
+  if (width === 390) {
+    assert.equal(await page.locator('.community-life__filter select').inputValue(), '2025');
+    assert.equal(await page.locator('.community-life__record').count(), 1);
+  }
   await layout(page);
   await navigate(page, 'calendar');
   const calendar = page.locator('.community-life__calendar');
@@ -156,8 +173,12 @@ async function exerciseShell(width, height, lang) {
   await page.locator('.calendar-agenda button').press('Enter');
   await layout(page);
   await navigate(page, 'assembly');
-  await page.locator('.community-life__record button').first().press('Enter');
+  const discussionTrigger = page.locator('.community-life__record button').first();
+  await discussionTrigger.press('Enter');
   await page.locator('#assembly-discussion-heading').waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'assembly-discussion-heading');
+  await page.locator('.community-life__detail button').press('Enter');
+  assert.equal(await page.locator('.community-life__record button').first().evaluate(el => el === document.activeElement), true);
   await layout(page);
   assert.deepEqual(rosterReads, [], 'guest build should not retry an unmounted source');
   await page.close();
@@ -305,6 +326,8 @@ async function exerciseAccess() {
     await page.clock.runFor(5100);
     await page.locator('.community-life__widget').filter({ hasText: 'Доступ ограничен' }).first().waitFor();
     assert.equal(await page.locator('.community-life__detail,.community-life__record,.calendar-compact li').count(), 0);
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('mad.chronicle.year')), null, 'restricted feed clears the non-personal year preference');
+    assert.equal(await page.evaluate(() => Boolean(document.activeElement?.matches('.community-life__widget .community-life__head h2, .community-life__widget .community-life__filter select'))), true, 'restricted view restores focus to a safe section control');
     status = 200;
     await page.clock.runFor(5100);
     await page.locator('.community-life__record').first().waitFor();
@@ -326,6 +349,18 @@ async function exerciseAccess() {
   }, { times: 1 });
   await page.clock.runFor(5100);
   await page.getByText('Синтетическое событие после обновления', { exact: true }).waitFor();
+  await page.locator('.community-life__record button').first().press('Enter');
+  await page.locator('#chronicle-detail-heading').waitFor();
+  await page.locator('.community-life__widget').filter({ hasText: 'MAD Assembly' }).getByRole('button').first().press('Enter');
+  await page.locator('#assembly-discussion-heading').waitFor();
+  await page.route('**/api/community-life/home', async route => {
+    const data = await guestFixture(route);
+    data.chronicle.items[0].event.ru = 'Новая синтетическая проекция хроники';
+    await route.fulfill({ json: data });
+  }, { times: 1 });
+  await page.clock.runFor(5100);
+  await page.getByText('Новая синтетическая проекция хроники', { exact: true }).waitFor();
+  assert.equal(await page.locator('.community-life__detail').count(), 0, 'changed allowed projection does not restore old open details');
   await page.route('**/api/matches/preview-match-*', route => respond(route, status));
   await navigate(page, 'matches');
   for (const code of [401, 403]) {
