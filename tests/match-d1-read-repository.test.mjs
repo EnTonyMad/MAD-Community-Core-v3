@@ -307,15 +307,16 @@ test('D1 archive summary verifies one full snapshot with the canonical token and
   for (const name of ['0001_foundation_event_receipts.sql', '0002_matches_d1_core.sql', '0003_matches_read_view_revision.sql']) {
     await applyMigration(database, await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
   }
-  const record = fixture('match-d1-summary-synthetic', {
-    status: 'confirmed', precision: 'date-time', instant: '2026-03-29T00:30:00Z', evidenceRef: 'evidence-summary-synthetic',
-  });
-  await database.batch([
+  const records = Array.from({ length: 64 }, (_, index) => fixture(`match-d1-summary-${String(index).padStart(2, '0')}`, {
+    status: 'confirmed', precision: 'date-time', instant: '2026-03-29T00:30:00Z', evidenceRef: `evidence-summary-${index}`,
+  }));
+  const record = records[0];
+  await database.batch(records.flatMap(value => [
     database.prepare('INSERT INTO match_canonical_revisions(match_id, revision, expected_revision, record_json, evidence_ref) VALUES(?, ?, NULL, ?, ?)')
-      .bind(record.matchId, record.revision, JSON.stringify(record), 'evidence-summary-synthetic'),
+      .bind(value.matchId, value.revision, JSON.stringify(value), `evidence-${value.matchId}`),
     database.prepare('INSERT INTO match_canonical_records(match_id, revision, date_sort_key, record_json) VALUES(?, ?, ?, ?)')
-      .bind(record.matchId, record.revision, canonicalMatchRecencyKey(record), JSON.stringify(record)),
-  ]);
+      .bind(value.matchId, value.revision, canonicalMatchRecencyKey(value), JSON.stringify(value)),
+  ]));
   const fields = ['result', 'completeness', 'playerStatistics', 'matchDate', 'currentMadNickname'];
   const context = { principalId: 'd1-summary-synthetic-principal', sessionId: 'd1-summary-synthetic-session' };
   const repository = new D1MatchReadRepository(database);
@@ -325,17 +326,36 @@ test('D1 archive summary verifies one full snapshot with the canonical token and
   const readViewRevision = repository.readCanonicalViewRevision.bind(repository);
   repository.readCanonicalSnapshot = async () => { snapshots++; return readSnapshot(); };
   repository.readCanonicalViewRevision = async () => { revisions++; return readViewRevision(); };
+  let inFlightCardChecks = 0;
+  let maximumConcurrentCardChecks = 0;
+  const orderedCardChecks = [];
   const makeAccess = (getRevision = () => 'd1-summary-access-r1') => ({
     async authorizeList() { return { allowed: true, accessRevision: getRevision(), fields }; },
-    async authorizeCard() { return { allowed: true, accessRevision: getRevision(), fields }; },
+    async authorizeCard(_context, matchId) {
+      inFlightCardChecks++;
+      maximumConcurrentCardChecks = Math.max(maximumConcurrentCardChecks, inFlightCardChecks);
+      orderedCardChecks.push(matchId);
+      try {
+        await new Promise(resolve => setTimeout(resolve, 1));
+        return { allowed: true, accessRevision: getRevision(), fields };
+      } finally { inFlightCardChecks--; }
+    },
   });
 
   const stable = await new MatchReadApplication(makeAccess(), repository).archiveSummary(context, { period: 'all' });
   assert.equal(stable.status, 'ok');
-  if (stable.status === 'ok') {
-    assert.equal(stable.value.eligibleMatches, 1);
-    assert.equal(stable.value.unknownOutcomeMatches, 1);
-  }
+  if (stable.status !== 'ok') return;
+  assert.deepEqual(stable.value, {
+    period: 'all', dateUncertainMatches: 0, eligibleMatches: records.length, knownOutcomeMatches: 0,
+    unknownOutcomeMatches: records.length, confirmedOutcomes: { wins: 0, draws: 0, losses: 0 }, winPercent: null,
+    metrics: { kd: 'unknown', adr: 'unknown', headshotPercent: 'unknown', rating: 'unknown' }, coverage: 'unknown',
+    maximumKills: { status: 'unknown' }, chemistry: [],
+  }, 'the bounded Access passes preserve the current unknown-preserving collective summary');
+  assert.equal(orderedCardChecks.length, records.length * 2, 'both independent per-card Access stages visit every canonical record');
+  const expectedOrder = [...records].sort(compareCanonicalMatchRecency).map(value => value.matchId);
+  assert.deepEqual(orderedCardChecks.slice(0, records.length), expectedOrder, 'initial Access checks preserve canonical order');
+  assert.deepEqual(orderedCardChecks.slice(records.length), expectedOrder, 'final Access checks preserve canonical order');
+  assert.equal(maximumConcurrentCardChecks, 16, 'each archive summary Access stage is capped at 16 concurrent card checks');
   assert.equal(snapshots, 1, 'stable D1 response materializes one full canonical snapshot');
   assert.equal(revisions, 1, 'stable D1 response performs one lightweight view-revision read');
 

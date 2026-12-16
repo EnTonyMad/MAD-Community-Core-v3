@@ -183,7 +183,22 @@ export type MatchProfileResult = { status: 'found'; projectionContext: string; f
 
 const selectableFields: readonly MatchReadField[] = ['result', 'completeness', 'map', 'composition', 'matchDate', 'matchFormat', 'teamDisplayNames', 'score', 'concession', 'historicalPlayerNickname', 'currentMadNickname', 'organizationRole', 'playerStatistics', 'memberProfile', 'profileNickname', 'profileRole', 'profileAvatar', 'membershipHistory', 'matchHistory', 'profileStatistics'];
 const profileFinalAccessBatchSize = 16;
+const archiveSummaryAccessBatchSize = 16;
 const projectionContexts = new Map<string, string>();
+
+async function mapConcurrentOrdered<T, R>(items: readonly T[], concurrency: number, map: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const workers = Array.from({ length: Math.min(items.length, concurrency) }, async () => {
+    while (true) {
+      const index = nextIndex++;
+      if (index >= items.length) return;
+      results[index] = await map(items[index]!, index);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
 
 /** Random stable-per-process tag for a granted field set; never encodes Access revision or a client grant. */
 function projectionContext(context: MatchReadContext, accessRevision: string, fields: readonly MatchReadField[]): string {
@@ -481,7 +496,7 @@ export class MatchReadApplication {
         canonical.set(record.matchId, record);
       }
       const records = [...canonical.values()].sort(compareCanonicalMatchRecency);
-      const initialCardAccess = await Promise.all(records.map(decisionsFor));
+      const initialCardAccess = await mapConcurrentOrdered(records, archiveSummaryAccessBatchSize, record => decisionsFor(record));
       if (initialCardAccess.some(decision => !decision || decision.accessRevision !== listDecision.accessRevision)) return { status: 'restricted' };
 
       if (this.matches.readCanonicalViewRevision) {
@@ -495,7 +510,7 @@ export class MatchReadApplication {
         if (!sameSnapshot) return { status: 'restricted' };
       }
 
-      const finalCardAccess = await Promise.all(records.map(decisionsFor));
+      const finalCardAccess = await mapConcurrentOrdered(records, archiveSummaryAccessBatchSize, record => decisionsFor(record));
       if (finalCardAccess.some((decision, index) => !sameDecision(initialCardAccess[index]!, decision))) return { status: 'restricted' };
       const currentList = await this.authorize(() => this.access.authorizeList(context));
       if (!currentList || currentList.accessRevision !== listDecision.accessRevision || !sameFields(currentList.fields, listDecision.fields)) return { status: 'restricted' };
