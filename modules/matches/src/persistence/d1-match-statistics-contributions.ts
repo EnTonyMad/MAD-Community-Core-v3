@@ -172,9 +172,12 @@ export class D1StatisticsRebuildOutboxConsumer {
   async drain(limit = 50, afterTaskKey?: string | null): Promise<D1StatisticsOutboxPage> {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new RangeError('statistics outbox limit must be between 1 and 500');
     const cursor = afterTaskKey === undefined ? this.continuationCursor : afterTaskKey;
-    const pending = await this.database.prepare(`SELECT task_key, match_id, revision, payload_json FROM match_outbox
-      WHERE state = 'pending' AND (? IS NULL OR task_key COLLATE BINARY > ?)
-      ORDER BY task_key COLLATE BINARY LIMIT ?`).bind(cursor, cursor, limit).all<OutboxRow>();
+    const pending = cursor === null
+      ? await this.database.prepare(`SELECT task_key, match_id, revision, payload_json FROM match_outbox
+          WHERE state = 'pending' ORDER BY task_key COLLATE BINARY LIMIT ?`).bind(limit).all<OutboxRow>()
+      : await this.database.prepare(`SELECT task_key, match_id, revision, payload_json FROM match_outbox
+          WHERE state = 'pending' AND task_key COLLATE BINARY > ?
+          ORDER BY task_key COLLATE BINARY LIMIT ?`).bind(cursor, limit).all<OutboxRow>();
     const outcomes: { taskKey: string; status: 'delivered' | 'superseded' | 'unconfirmed' }[] = [];
 
     const tasks = rowsOf(pending);
