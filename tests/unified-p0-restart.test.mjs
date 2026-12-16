@@ -382,6 +382,65 @@ async function startBrowserProof(directory) {
       }
     } finally { releaseRecovery?.(); await context.unroute('**/api/community-life/home'); }
   }
+  async function matchProfileBackNavigationScenario(url, cookie) {
+    await withPage(url, cookie, desktop, async page => {
+      const profileRequests = [];
+      page.on('request', request => {
+        const requestUrl = new URL(request.url());
+        if (requestUrl.pathname.startsWith('/api/matches/profiles/')) profileRequests.push(requestUrl);
+      });
+      const waitForProfileCount = async expected => {
+        const deadline = Date.now() + 8000;
+        while (profileRequests.length < expected && Date.now() < deadline) await page.waitForTimeout(20);
+        assert.equal(profileRequests.length, expected);
+      };
+      await page.goto(url + '/#matches');
+      await page.locator('.match-result[data-result="win"]').first().waitFor();
+      let card = page.locator('article.match-card').filter({ has: page.locator('.match-result[data-result="win"]') }).first();
+      await card.getByRole('button', { name: 'Открыть сведения' }).click();
+      await card.locator('[data-profile-trigger]').first().click();
+      await waitForProfileCount(1);
+      assert.equal(profileRequests[0].searchParams.get('period'), 'all');
+      await page.locator('#profile-period').selectOption('current-year');
+      await waitForProfileCount(2);
+      assert.equal(profileRequests[1].searchParams.get('period'), 'current-year');
+      await page.locator('.profile-statistics[aria-busy="false"]').waitFor();
+
+      await page.locator('a[href="#calendar"]').click();
+      await page.getByRole('heading', { name: 'Календарь', exact: true }).waitFor();
+      await page.goBack();
+      await page.locator('#profile-period').waitFor();
+      await waitForProfileCount(3);
+      assert.equal(profileRequests[2].searchParams.get('period'), 'current-year', 'Back restores the selected period through a new request');
+      await page.locator('.profile-statistics[aria-busy="false"]').waitFor();
+      assert.equal(await page.locator('#profile-period').inputValue(), 'current-year');
+      assert.equal(new URL(page.url()).hash, '#matches');
+      assert.doesNotMatch(page.url(), /profileRef|current-year/, 'profile reference and period are not serialized into the URL');
+
+      await page.getByRole('button', { name: 'Вернуться к матчу' }).click();
+      assert.equal(await page.locator('#profile-period').count(), 0);
+      await page.locator('a[href="#calendar"]').click();
+      await page.getByRole('heading', { name: 'Календарь', exact: true }).waitFor();
+      await page.goBack();
+      card = page.locator('article.match-card').filter({ has: page.locator('.match-result[data-result="win"]') }).first();
+      await card.locator('[data-profile-trigger]').first().waitFor();
+      await page.waitForTimeout(250);
+      assert.equal(profileRequests.length, 3, 'a manually closed profile does not reopen on Back');
+      assert.equal(await page.locator('#profile-period').count(), 0);
+
+      await page.context().route('**/api/matches/profiles/**', route => route.fulfill({
+        status: 403, contentType: 'application/json', headers: { 'cache-control': 'no-store' }, body: JSON.stringify({ error: 'restricted' }),
+      }));
+      const deniedProfile = page.waitForResponse(response => new URL(response.url()).pathname.startsWith('/api/matches/profiles/') && response.status() === 403);
+      await card.locator('[data-profile-trigger]').first().click();
+      await deniedProfile;
+      await page.getByRole('heading', { name: 'Список недоступен' }).waitFor();
+      assert.equal(await page.locator('article.match-card').count(), 0, '403 drops the protected match and profile projection');
+      assert.equal(profileRequests.length, 4);
+      assert.equal(profileRequests[3].searchParams.get('period'), 'all', 'after explicit close a deliberate reopen starts from the default period');
+      await page.context().unroute('**/api/matches/profiles/**');
+    });
+  }
   async function analyticsVisibilityScenario(url, cookie, revokeSession) {
     await withPage(url, cookie, desktop, async page => {
       const counts = { roster: 0, summary: 0 };
@@ -523,6 +582,7 @@ async function startBrowserProof(directory) {
   return {
     analyticsVisibilityScenario,
     archiveSummaryRateLimitScenario,
+    matchProfileBackNavigationScenario,
     beforeImport(url, cookie) {
       return withPage(url, cookie, desktop, async page => {
         await page.goto(url + '/#matches');
@@ -531,6 +591,7 @@ async function startBrowserProof(directory) {
       });
     },
     async connected(url, cookie, phase) {
+      if (phase === 'before-restart') await matchProfileBackNavigationScenario(url, cookie);
       for (const viewport of [desktop, mobile]) {
         const prefix = (viewport === desktop ? 'desktop-' : 'mobile-') + phase;
         await withPage(url, cookie, viewport, async page => {

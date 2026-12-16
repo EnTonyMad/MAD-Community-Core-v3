@@ -467,6 +467,10 @@ function App() {
       expandedAcrossSections.current = null;
       detailAborts.current.get(item.cardRef)?.abort(); detailAborts.current.delete(item.cardRef);
       if (profileSelection?.cardRef === item.cardRef) { profileSequence.current += 1; profileAbort.current?.abort(); setProfileSelection(null); setProfileLoad(null); }
+      if (rememberedProfileContext.current?.selection.cardRef === item.cardRef) {
+        rememberedProfileContext.current = null;
+        focusRememberedProfile.current = false;
+      }
       setDetails(previous => { const next = { ...previous }; delete next[item.cardRef]; return next; });
       setExpanded(null); return;
     }
@@ -524,6 +528,8 @@ function App() {
   const returnFromProfile = () => {
     if (!profileSelection) return;
     const index = profileSelection.participantIndex; profileSequence.current += 1; profileAbort.current?.abort(); profileAbort.current = null;
+    rememberedProfileContext.current = null;
+    focusRememberedProfile.current = false;
     setProfileSelection(null); setProfileLoad(null);
     const cardRef = profileSelection.cardRef;
     requestAnimationFrame(() => Array.from(document.querySelectorAll<HTMLButtonElement>("[data-profile-trigger]"))
@@ -563,8 +569,27 @@ function App() {
     }
     const trigger = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-profile-trigger]"))
       .find(button => button.dataset.profileTriggerCard === expanded && button.dataset.profileTrigger === String(remembered.selection.participantIndex));
-    if (trigger) { trigger.focus(); focusRememberedProfile.current = false; }
-  }, [section, status, expanded, details]);
+    if (!trigger) {
+      rememberedProfileContext.current = null;
+      focusRememberedProfile.current = false;
+      return;
+    }
+    trigger.focus();
+    focusRememberedProfile.current = false;
+    const item = items.find(candidate => candidate.cardRef === expanded);
+    if (!item) {
+      rememberedProfileContext.current = null;
+      return;
+    }
+    // Reopen only after the current list and card projections confirm this exact opaque member link.
+    void loadProfile(item, {
+      profileRef: remembered.selection.profileRef,
+      participantIndex: remembered.selection.participantIndex,
+      period: remembered.selection.period,
+      from: remembered.selection.from,
+      to: remembered.selection.to,
+    });
+  }, [section, status, expanded, details, items]);
   useEffect(() => {
     if (!mobileNavOpen) return;
     const closeOnEscape = (event: KeyboardEvent) => { if (event.key === "Escape") { setMobileNavOpen(false); mobileNavToggleRef.current?.focus(); } };
