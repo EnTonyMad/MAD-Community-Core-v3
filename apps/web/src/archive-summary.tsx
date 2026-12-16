@@ -21,6 +21,11 @@ const featureText = {
   uk: { title: 'Досягнення та рекорди · доступні дані', maximum: 'Максимум підтверджених K за матч', holders: 'Рекордсмени', chemistry: 'MAD Chemistry', chemistryUnavailable: 'Сервер не повернув дані MAD Chemistry для вибраного періоду; з цієї відповіді причина невідома.', chemistryEmpty: 'У доступних даних за вибраний період немає пари, що досягла порога у 5 спільних матчів.', together: 'Спільні матчі', coverage: 'Охоплення доступної історії невідоме.', noRecord: 'Підтверджений запис за доступними даними не знайдено; повне охоплення невідоме.', recordScope: 'Це максимум серед поточних дозволених канонічних матчів; повне охоплення історії невідоме. Значення не є офіційним рекордом MAD.' },
   en: { title: 'Achievements and records · available data', maximum: 'Maximum confirmed K in one match', holders: 'Record holders', chemistry: 'MAD Chemistry', chemistryUnavailable: 'The server did not return MAD Chemistry data for this period; this response does not establish why.', chemistryEmpty: 'No pair in the available data for this period met the threshold of 5 shared matches.', together: 'Matches together', coverage: 'Coverage of available history is unknown.', noRecord: 'No confirmed record was found in the available data; full coverage is unknown.', recordScope: 'This is the maximum among currently authorized canonical matches; full history coverage is unknown. It is not an official MAD record.' },
 } satisfies Record<Locale, Record<string, string>>;
+const chemistryText = {
+  ru: { search: 'Поиск пары по нику', placeholder: 'Введите ник участника', noMatches: 'Совпадений нет.', select: 'Выбрать для сравнения', remove: 'Убрать из сравнения', limit: 'Выберите не более двух пар.', comparison: 'Сравнение выбранных пар', compareHint: 'Показаны значения сервера за выбранный период без дополнительного расчёта.' },
+  uk: { search: 'Пошук пари за ніком', placeholder: 'Введіть нік учасника', noMatches: 'Збігів немає.', select: 'Вибрати для порівняння', remove: 'Прибрати з порівняння', limit: 'Виберіть не більше двох пар.', comparison: 'Порівняння вибраних пар', compareHint: 'Показано значення сервера за вибраний період без додаткових розрахунків.' },
+  en: { search: 'Search pairs by nickname', placeholder: 'Enter a member nickname', noMatches: 'No matches found.', select: 'Select for comparison', remove: 'Remove from comparison', limit: 'Select up to two pairs.', comparison: 'Selected pair comparison', compareHint: 'Server values for the selected period are shown without further calculations.' },
+} satisfies Record<Locale, Record<string, string>>;
 
 function isSummary(value: unknown, period: Period, from: string, to: string): value is MatchArchiveSummaryDto {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -88,14 +93,17 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary', periodSta
   const period = periodState?.value ?? localPeriod;
   const [from, setFromState] = useState(() => rememberedFrom);
   const [to, setToState] = useState(() => rememberedTo);
+  const [chemistryQuery, setChemistryQuery] = useState('');
+  const [selectedChemistryRows, setSelectedChemistryRows] = useState<number[]>([]);
   const setPeriod = (value: Period) => {
     if (periodState) periodState.setValue(value);
     else { rememberedPeriod = value; setPeriodState(value); }
   };
-  const setFrom = (value: string) => { rememberedFrom = value; setFromState(value); };
-  const setTo = (value: string) => { rememberedTo = value; setToState(value); };
+  const setFrom = (value: string) => { rememberedFrom = value; setFromState(value); setSelectedChemistryRows([]); setChemistryQuery(''); };
+  const setTo = (value: string) => { rememberedTo = value; setToState(value); setSelectedChemistryRows([]); setChemistryQuery(''); };
   const lastConfirmedKey = useRef<string | null>(null);
   const key = `${period}:${from}:${to}`;
+  useEffect(() => { setSelectedChemistryRows([]); setChemistryQuery(''); }, [key]);
   useEffect(() => {
     let disposed = false;
     let sequence = 0;
@@ -128,7 +136,7 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary', periodSta
         if (disposed || request.signal.aborted || current !== sequence) return;
         if (!response.ok) {
           const denied = response.status === 401 || response.status === 403;
-          if (denied) { stopPolling = true; lastConfirmedKey.current = null; setState({ status: 'restricted' }); }
+          if (denied) { stopPolling = true; lastConfirmedKey.current = null; setSelectedChemistryRows([]); setChemistryQuery(''); setState({ status: 'restricted' }); }
           else if (response.status === 503) {
             const workerUnavailable = await response.clone().json()
               .then((body: unknown) => !!body && typeof body === 'object' && (body as Record<string, unknown>).error === 'service_unavailable')
@@ -137,6 +145,8 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary', periodSta
             if (workerUnavailable) {
               stopPolling = true;
               lastConfirmedKey.current = null;
+              setSelectedChemistryRows([]);
+              setChemistryQuery('');
               setState({ status: 'worker-unavailable' });
             } else if (lastConfirmedKey.current !== key) {
               lastConfirmedKey.current = null;
@@ -154,9 +164,13 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary', periodSta
         if (disposed || request.signal.aborted || current !== sequence) return;
         if (isSummary(body, period, from, to)) {
           lastConfirmedKey.current = key;
+          setSelectedChemistryRows([]);
+          setChemistryQuery('');
           setState({ status: 'ready', value: body, key });
         } else {
           lastConfirmedKey.current = null;
+          setSelectedChemistryRows([]);
+          setChemistryQuery('');
           setState({ status: 'error' });
         }
       } catch {
@@ -196,12 +210,25 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary', periodSta
   }, [attempt, period, from, to, key]);
 
   const number = (value: number) => value.toLocaleString(locale === 'uk' ? 'uk-UA' : locale === 'ru' ? 'ru-RU' : 'en-GB');
+  const chemistryRows = state.status === 'ready' && state.key === key ? state.value.chemistry : undefined;
+  const normalizedChemistryQuery = chemistryQuery.trim().toLocaleLowerCase(locale === 'uk' ? 'uk-UA' : locale === 'ru' ? 'ru-RU' : 'en-GB');
+  const visibleChemistryRows = chemistryRows?.map((pair, index) => ({ pair, index })).filter(({ pair }) =>
+    pair.members.some(member => member.toLocaleLowerCase(locale === 'uk' ? 'uk-UA' : locale === 'ru' ? 'ru-RU' : 'en-GB').includes(normalizedChemistryQuery)));
+  const selectedChemistryPairs = chemistryRows ? selectedChemistryRows.map(index => chemistryRows[index]).filter((pair): pair is NonNullable<typeof pair> => !!pair) : [];
+  const renderChemistryStats = (pair: NonNullable<typeof chemistryRows>[number]) => <InfoGrid columns={2}>
+    <InfoCell label={featureText[locale].together} value={number(pair.eligibleMatches)} numeric unknownLabel={featureText[locale].coverage} />
+    <InfoCell label={t.unknownOutcomes} value={number(pair.unknownOutcomeMatches)} numeric unknownLabel={t.unknownNote} />
+    <InfoCell label={t.wins} value={number(pair.confirmedOutcomes.wins)} numeric unknownLabel={t.unknownNote} />
+    <InfoCell label={t.draws} value={number(pair.confirmedOutcomes.draws)} numeric unknownLabel={t.unknownNote} />
+    <InfoCell label={t.losses} value={number(pair.confirmedOutcomes.losses)} numeric unknownLabel={t.unknownNote} />
+    <InfoCell label={t.winPercent} value={pair.winPercent === null ? '—' : `${pair.winPercent.toLocaleString(locale === 'uk' ? 'uk-UA' : locale === 'ru' ? 'ru-RU' : 'en-GB', { maximumFractionDigits: 1 })}%`} unknown={pair.winPercent === null} unknownLabel={t.unknownNote} numeric />
+  </InfoGrid>;
   return <section className={`matches-panel archive-summary${mode === 'records' ? ' archive-summary--records' : ''}`} aria-labelledby="archive-summary-heading">
     <div className="panel-head"><h2 id="archive-summary-heading">{mode === 'records' ? featureText[locale].title : t.title}</h2><button className="button quiet" type="button" disabled={state.status === 'loading' || refreshing} onClick={() => { if (!refreshingRef.current) setAttempt(value => value + 1); }}>{state.status === 'error' || state.status === 'restricted' ? t.retry : t.refresh}</button></div>
     <div className="archive-summary__body">
       <div className="archive-summary__period">
         <label htmlFor="archive-summary-period">{t.period}</label>
-        <select id="archive-summary-period" value={period} onChange={event => { setState({ status: 'loading' }); setPeriod(event.target.value as Period); }}>
+        <select id="archive-summary-period" value={period} onChange={event => { setSelectedChemistryRows([]); setChemistryQuery(''); setState({ status: 'loading' }); setPeriod(event.target.value as Period); }}>
           {periodOptions.map(option => <option key={option} value={option}>{option === 'all' ? t.all : option === 'current-month' ? t.month : option === 'current-year' ? t.year : t.custom}</option>)}
         </select>
         {period === 'custom' && <>
@@ -238,17 +265,34 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary', periodSta
         </section>
         {mode === 'summary' && <section className="archive-summary__details" aria-label={featureText[locale].chemistry}>
           <h3>{featureText[locale].chemistry}</h3>
-          {state.value.chemistry === undefined ? <p className="analytics-state" role="status">{featureText[locale].chemistryUnavailable}</p> : state.value.chemistry.length === 0 ? <p className="analytics-state" role="status">{featureText[locale].chemistryEmpty}</p> : state.value.chemistry.map((pair, index) => <article key={`${pair.members.join('|')}-${index}`}>
-            <h4>{pair.members.join(' · ')}</h4>
-            <InfoGrid columns={2}>
-              <InfoCell label={featureText[locale].together} value={number(pair.eligibleMatches)} numeric unknownLabel={featureText[locale].coverage} />
-              <InfoCell label={t.unknownOutcomes} value={number(pair.unknownOutcomeMatches)} numeric unknownLabel={t.unknownNote} />
-              <InfoCell label={t.wins} value={number(pair.confirmedOutcomes.wins)} numeric unknownLabel={t.unknownNote} />
-              <InfoCell label={t.draws} value={number(pair.confirmedOutcomes.draws)} numeric unknownLabel={t.unknownNote} />
-              <InfoCell label={t.losses} value={number(pair.confirmedOutcomes.losses)} numeric unknownLabel={t.unknownNote} />
-              <InfoCell label={t.winPercent} value={pair.winPercent === null ? '—' : `${pair.winPercent.toLocaleString(locale === 'uk' ? 'uk-UA' : locale === 'ru' ? 'ru-RU' : 'en-GB', { maximumFractionDigits: 1 })}%`} unknown={pair.winPercent === null} unknownLabel={t.unknownNote} numeric />
-            </InfoGrid><p className="archive-summary__note">{featureText[locale].coverage}</p>
-          </article>)}
+          {state.value.chemistry === undefined ? <p className="analytics-state" role="status">{featureText[locale].chemistryUnavailable}</p> : state.value.chemistry.length === 0 ? <p className="analytics-state" role="status">{featureText[locale].chemistryEmpty}</p> : <>
+            <div className="archive-summary__chemistry-tools">
+              <label htmlFor="chemistry-nickname-search">{chemistryText[locale].search}</label>
+              <input id="chemistry-nickname-search" type="search" value={chemistryQuery} placeholder={chemistryText[locale].placeholder} onChange={event => setChemistryQuery(event.target.value)} />
+              <p className="archive-summary__note" id="chemistry-selection-hint">{chemistryText[locale].limit}</p>
+            </div>
+            {visibleChemistryRows?.length ? visibleChemistryRows.map(({ pair, index }) => {
+              const selected = selectedChemistryRows.includes(index);
+              const selectionFull = selectedChemistryRows.length >= 2 && !selected;
+              return <article className="archive-summary__chemistry-row" key={index}>
+                <div className="archive-summary__chemistry-head">
+                  <h4>{pair.members.join(' · ')}</h4>
+                  <button className="button quiet" type="button" aria-pressed={selected} aria-describedby="chemistry-selection-hint" disabled={selectionFull} onClick={() => setSelectedChemistryRows(current => current.includes(index) ? current.filter(item => item !== index) : current.length < 2 ? [...current, index] : current)}>{selected ? chemistryText[locale].remove : chemistryText[locale].select}</button>
+                </div>
+                {renderChemistryStats(pair)}<p className="archive-summary__note">{featureText[locale].coverage}</p>
+              </article>;
+            }) : <p className="analytics-state" role="status">{chemistryText[locale].noMatches}</p>}
+            {selectedChemistryPairs.length === 2 && <section className="archive-summary__chemistry-compare" aria-label={chemistryText[locale].comparison}>
+              <h4>{chemistryText[locale].comparison}</h4>
+              <p className="archive-summary__note">{chemistryText[locale].compareHint}</p>
+              <div className="archive-summary__chemistry-pairs">
+                {selectedChemistryPairs.map((pair, index) => <article key={selectedChemistryRows[index]}>
+                  <h5>{pair.members.join(' · ')}</h5>
+                  {renderChemistryStats(pair)}
+                </article>)}
+              </div>
+            </section>}
+          </>}
         </section>}
         {mode === 'summary'
           ? <p className="archive-summary__note">{t.coverage} {t.unknownNote} {state.value.dateUncertainMatches > 0 ? t.dateNote : ''} {t.metricsNote}</p>
