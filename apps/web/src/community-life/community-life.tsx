@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { InfoCell, InfoGrid } from "../info-cell";
 import {
   assemblyThreads,
@@ -6,7 +6,6 @@ import {
   chronicleEntries,
   createLobbyDemoState,
   eventsForMonth,
-  filterChronicle,
   monthCalendarDays,
   shiftMonth,
   updateLobbyDemo,
@@ -16,9 +15,9 @@ import { createCalendarEvent } from "./community-life-calendar-client";
 import "./community-life.css";
 
 const copy = {
-  ru: { upcoming: "Ближайшие события", noUpcoming: "Ближайших событий нет.", calendarLink: "Календарь", month: "Месяц", agenda: "Повестка", previousShort: "Назад", nextShort: "Далее", noDayEvents: "На этот день событий нет.", synthetic: "Синтетическая демонстрация · локальные данные", chronicle: "Хроника MAD", calendar: "Календарь и тренировки", assembly: "MAD Assembly", lobby: "MAD Lobby", filter: "Год записей", allYears: "Все периоды", open: "Открыть запись", back: "К списку", detail: "Подробности записи", date: "Дата", type: "Тип", category: "Категория", previous: "Предыдущий период", next: "Следующий период", weekdays: ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"], unknownTime: "Время неизвестно", eventDetails: "Детали события", noEvents: "В этом периоде нет синтетических событий.", openDiscussion: "Открыть обсуждение", discussion: "Обсуждение", discussionOnly: "Только чтение демонстрационных обсуждений. Голосования и действия по Хартии здесь нет.", comments: "Синтетические реплики", want: "Хочу играть", interested: "Интерес отмечен локально", compose: "Собрать состав · демо", lineup: "Состав · синтетика", invite: "Приглашения и уведомления · демо", invitation: "Синтетическое приглашение в демонстрационный состав.", accept: "Принять · демо", accepted: "Приглашение отмечено принятым только в локальной демонстрации.", ready: "Демонстрационный состав собран локально.", notSent: "Ничего не отправляется; реальные аккаунты и внешние сервисы не используются.", interestNotification: "Синтетический интерес отмечен локально.", lineupNotification: "Синтетический состав собран локально.", inviteNotification: "Синтетическое приглашение принято локально.", event: "Событие", year: "Год", noRecords: "В этом периоде нет синтетических записей.", loading: "Загрузка…", unavailable: "Сервис подбора состава пока не подключён.", restricted: "Доступ ограничен.", error: "Не удалось загрузить данные.", status: "Локальный сценарий" },
-  uk: { upcoming: "Найближчі події", noUpcoming: "Найближчих подій немає.", calendarLink: "Календар", month: "Місяць", agenda: "Перелік", previousShort: "Назад", nextShort: "Далі", noDayEvents: "На цей день подій немає.", synthetic: "Синтетична демонстрація · локальні дані", chronicle: "Хроніка MAD", calendar: "Календар і тренування", assembly: "MAD Assembly", lobby: "MAD Lobby", filter: "Рік записів", allYears: "Усі періоди", open: "Відкрити запис", back: "До списку", detail: "Деталі запису", date: "Дата", type: "Тип", category: "Категорія", previous: "Попередній період", next: "Наступний період", weekdays: ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Нд"], unknownTime: "Час невідомий", eventDetails: "Деталі події", noEvents: "У цьому періоді немає синтетичних подій.", openDiscussion: "Відкрити обговорення", discussion: "Обговорення", discussionOnly: "Лише читання демонстраційних обговорень. Голосувань і дій за Хартією тут немає.", comments: "Синтетичні репліки", want: "Хочу грати", interested: "Інтерес позначено локально", compose: "Зібрати склад · демо", lineup: "Склад · синтетика", invite: "Запрошення та сповіщення · демо", invitation: "Синтетичне запрошення до демонстраційного складу.", accept: "Прийняти · демо", accepted: "Запрошення позначено прийнятим лише в локальній демонстрації.", ready: "Демонстраційний склад зібрано локально.", notSent: "Нічого не надсилається; реальні акаунти та зовнішні сервіси не використовуються.", interestNotification: "Синтетичний інтерес позначено локально.", lineupNotification: "Синтетичний склад зібрано локально.", inviteNotification: "Синтетичне запрошення прийнято локально.", event: "Подія", year: "Рік", noRecords: "У цьому періоді немає синтетичних записів.", loading: "Завантаження…", unavailable: "Сервіс добору складу ще не підключено.", restricted: "Доступ обмежено.", error: "Не вдалося завантажити дані.", status: "Локальний сценарій" },
-  en: { upcoming: "Upcoming events", noUpcoming: "No upcoming events.", calendarLink: "Calendar", month: "Month", agenda: "Agenda", previousShort: "Back", nextShort: "Next", noDayEvents: "No events on this day.", synthetic: "Synthetic demo · local data", chronicle: "MAD Chronicle", calendar: "Calendar and practice", assembly: "MAD Assembly", lobby: "MAD Lobby", filter: "Entry year", allYears: "All periods", open: "Open record", back: "Back to list", detail: "Record details", date: "Date", type: "Type", category: "Category", previous: "Previous period", next: "Next period", weekdays: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], unknownTime: "Time unknown", eventDetails: "Event details", noEvents: "No synthetic events in this period.", openDiscussion: "Open discussion", discussion: "Discussion", discussionOnly: "Read-only synthetic discussions. No voting or Charter action is provided here.", comments: "Synthetic replies", want: "I want to play", interested: "Interest marked locally", compose: "Build lineup · demo", lineup: "Lineup · synthetic", invite: "Invitations and notifications · demo", invitation: "Synthetic invitation to a demo lineup.", accept: "Accept · demo", accepted: "Invitation marked accepted in this local demo only.", ready: "Demo lineup assembled locally.", notSent: "Nothing is sent; no real accounts or external services are used.", interestNotification: "Synthetic interest marked locally.", lineupNotification: "Synthetic lineup assembled locally.", inviteNotification: "Synthetic invitation accepted locally.", event: "Event", year: "Year", noRecords: "No synthetic records in this period.", loading: "Loading…", unavailable: "The lineup service is not connected yet.", restricted: "Access is restricted.", error: "Could not load data.", status: "Local scenario" },
+  ru: { upcoming: "Ближайшие события", noUpcoming: "Ближайших событий нет.", calendarLink: "Календарь", month: "Месяц", agenda: "Повестка", previousShort: "Назад", nextShort: "Далее", noDayEvents: "На этот день событий нет.", synthetic: "Синтетическая демонстрация · локальные данные", chronicle: "Хроника MAD", calendar: "Календарь и тренировки", assembly: "MAD Assembly", lobby: "MAD Lobby", filter: "Год записей", allYears: "Все периоды", open: "Открыть запись", back: "К списку", detail: "Подробности записи", date: "Дата", category: "Категория", previous: "Предыдущий период", next: "Следующий период", weekdays: ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"], unknownTime: "Время неизвестно", eventDetails: "Детали события", noEvents: "В этом периоде нет синтетических событий.", openDiscussion: "Открыть обсуждение", discussion: "Обсуждение", discussionOnly: "Только чтение демонстрационных обсуждений. Голосования и действия по Хартии здесь нет.", comments: "Синтетические реплики", want: "Хочу играть", interested: "Интерес отмечен локально", compose: "Собрать состав · демо", lineup: "Состав · синтетика", invite: "Приглашения и уведомления · демо", invitation: "Синтетическое приглашение в демонстрационный состав.", accept: "Принять · демо", accepted: "Приглашение отмечено принятым только в локальной демонстрации.", ready: "Демонстрационный состав собран локально.", notSent: "Ничего не отправляется; реальные аккаунты и внешние сервисы не используются.", interestNotification: "Синтетический интерес отмечен локально.", lineupNotification: "Синтетический состав собран локально.", inviteNotification: "Синтетическое приглашение принято локально.", event: "Событие", year: "Год", noRecords: "В этом периоде нет синтетических записей.", loading: "Загрузка…", unavailable: "Сервис подбора состава пока не подключён.", restricted: "Доступ ограничен.", error: "Не удалось загрузить данные.", status: "Локальный сценарий" },
+  uk: { upcoming: "Найближчі події", noUpcoming: "Найближчих подій немає.", calendarLink: "Календар", month: "Місяць", agenda: "Перелік", previousShort: "Назад", nextShort: "Далі", noDayEvents: "На цей день подій немає.", synthetic: "Синтетична демонстрація · локальні дані", chronicle: "Хроніка MAD", calendar: "Календар і тренування", assembly: "MAD Assembly", lobby: "MAD Lobby", filter: "Рік записів", allYears: "Усі періоди", open: "Відкрити запис", back: "До списку", detail: "Деталі запису", date: "Дата", category: "Категорія", previous: "Попередній період", next: "Наступний період", weekdays: ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Нд"], unknownTime: "Час невідомий", eventDetails: "Деталі події", noEvents: "У цьому періоді немає синтетичних подій.", openDiscussion: "Відкрити обговорення", discussion: "Обговорення", discussionOnly: "Лише читання демонстраційних обговорень. Голосувань і дій за Хартією тут немає.", comments: "Синтетичні репліки", want: "Хочу грати", interested: "Інтерес позначено локально", compose: "Зібрати склад · демо", lineup: "Склад · синтетика", invite: "Запрошення та сповіщення · демо", invitation: "Синтетичне запрошення до демонстраційного складу.", accept: "Прийняти · демо", accepted: "Запрошення позначено прийнятим лише в локальній демонстрації.", ready: "Демонстраційний склад зібрано локально.", notSent: "Нічого не надсилається; реальні акаунти та зовнішні сервіси не використовуються.", interestNotification: "Синтетичний інтерес позначено локально.", lineupNotification: "Синтетичний склад зібрано локально.", inviteNotification: "Синтетичне запрошення прийнято локально.", event: "Подія", year: "Рік", noRecords: "У цьому періоді немає синтетичних записів.", loading: "Завантаження…", unavailable: "Сервіс добору складу ще не підключено.", restricted: "Доступ обмежено.", error: "Не вдалося завантажити дані.", status: "Локальний сценарій" },
+  en: { upcoming: "Upcoming events", noUpcoming: "No upcoming events.", calendarLink: "Calendar", month: "Month", agenda: "Agenda", previousShort: "Back", nextShort: "Next", noDayEvents: "No events on this day.", synthetic: "Synthetic demo · local data", chronicle: "MAD Chronicle", calendar: "Calendar and practice", assembly: "MAD Assembly", lobby: "MAD Lobby", filter: "Entry year", allYears: "All periods", open: "Open record", back: "Back to list", detail: "Record details", date: "Date", category: "Category", previous: "Previous period", next: "Next period", weekdays: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], unknownTime: "Time unknown", eventDetails: "Event details", noEvents: "No synthetic events in this period.", openDiscussion: "Open discussion", discussion: "Discussion", discussionOnly: "Read-only synthetic discussions. No voting or Charter action is provided here.", comments: "Synthetic replies", want: "I want to play", interested: "Interest marked locally", compose: "Build lineup · demo", lineup: "Lineup · synthetic", invite: "Invitations and notifications · demo", invitation: "Synthetic invitation to a demo lineup.", accept: "Accept · demo", accepted: "Invitation marked accepted in this local demo only.", ready: "Demo lineup assembled locally.", notSent: "Nothing is sent; no real accounts or external services are used.", interestNotification: "Synthetic interest marked locally.", lineupNotification: "Synthetic lineup assembled locally.", inviteNotification: "Synthetic invitation accepted locally.", event: "Event", year: "Year", noRecords: "No synthetic records in this period.", loading: "Loading…", unavailable: "The lineup service is not connected yet.", restricted: "Access is restricted.", error: "Could not load data.", status: "Local scenario" },
 } as const;
 
 type ChronicleCopy = (typeof copy)[Locale];
@@ -44,47 +43,94 @@ function dateLabel(day: string, locale: Locale) {
 function monthLabel(period: CalendarPeriod, locale: Locale) {
   return new Intl.DateTimeFormat(locale === "ru" ? "ru-RU" : locale === "uk" ? "uk-UA" : "en-GB", { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(Date.UTC(period.year, period.month, 1)));
 }
-function Widget({ title: panelTitle, action, children }: { title: string; action?: React.ReactNode; children: React.ReactNode }) {
+function Widget({ title: panelTitle, action, children, headingRef }: { title: string; action?: React.ReactNode; children: React.ReactNode; headingRef?: React.RefObject<HTMLHeadingElement | null> }) {
   return <section className="matches-panel community-life__widget" aria-label={panelTitle}>
-    <div className="panel-head community-life__head"><h2>{panelTitle}</h2>{action}</div>
+    <div className="panel-head community-life__head"><h2 ref={headingRef} tabIndex={headingRef ? -1 : undefined}>{panelTitle}</h2>{action}</div>
     <div className="community-life__body">{children}</div>
   </section>;
 }
 
-// Keep only a selection key. Never retain an open record outside the current projection.
+// Keep only a selection key. Never retain an open record while a fresh projection is loading.
 function useFeedSelection<T extends { id: string }>(items: T[], status: FeedStatus) {
-  const [key, select] = useState<string | null>(null);
-  const item = status === "ready" ? items.find(entry => entry.id === key) : undefined;
+  const [selection, setSelection] = useState<{ key: string; projection: readonly T[] } | null>(null);
+  const item = status === "ready" && selection?.projection === items ? items.find(entry => entry.id === selection.key) : undefined;
+  const select = (key: string | null) => setSelection(key ? { key, projection: items } : null);
   useEffect(() => {
-    if (status !== "loading" && !item) select(null);
-  }, [status, item]);
+    if (selection && (status !== "ready" || !item)) setSelection(null);
+  }, [status, item, selection]);
   return [item, select] as const;
 }
 
-export function ChronicleWidget({ locale = "ru", entries: sourceEntries = chronicleEntries, loadState = "ready" }: { locale?: Locale; entries?: ChronicleEntry[]; loadState?: FeedStatus }) {
+export function ChronicleWidget({ locale = "ru", entries: sourceEntries = chronicleEntries, loadState = "ready" }: { locale?: Locale; entries?: Array<Omit<ChronicleEntry, "kind"> & { kind?: ChronicleEntry["kind"] }>; loadState?: FeedStatus }) {
   const t = copy[locale];
   const [year, setYear] = useState<"all" | number>("all");
-  const entries = filterChronicle(sourceEntries, year);
-  const [selected, setSelected] = useFeedSelection(entries, loadState);
+  const [yearReady, setYearReady] = useState(false);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const detailHeadingRef = useRef<HTMLHeadingElement>(null);
+  const filterRef = useRef<HTMLSelectElement>(null);
+  const triggerRefs = useRef(new Map<string, HTMLButtonElement | null>());
+  const previousSelected = useRef<string | null>(null);
   const years = [...new Set(sourceEntries.map(entry => Number(entry.day.slice(0, 4))).filter(Number.isFinite))].sort((a, b) => b - a);
-  return <Widget title={title(locale, "chronicle")}>
+  const yearsKey = years.join(",");
+  useEffect(() => {
+    const storageKey = "mad.chronicle.year";
+    if (loadState === "restricted" || loadState === "error") {
+      try { sessionStorage.removeItem(storageKey); } catch { /* Storage can be unavailable in private contexts. */ }
+      setYear("all");
+      setYearReady(true);
+      return;
+    }
+    if (loadState !== "ready" && loadState !== "empty") return;
+    let stored: string | null = null;
+    try { stored = sessionStorage.getItem(storageKey); } catch { /* Storage can be unavailable in private contexts. */ }
+    const valid = stored && /^\d{4}$/.test(stored) && years.includes(Number(stored));
+    const next = valid ? Number(stored) : "all";
+    setYear(next);
+    setYearReady(true);
+    if (stored && !valid) {
+      try { sessionStorage.removeItem(storageKey); } catch { /* Ignore unavailable storage. */ }
+    }
+  }, [loadState, yearsKey]);
+  const effectiveYear = yearReady && years.includes(Number(year)) ? year : "all";
+  const entries = useMemo(() => sourceEntries.filter(entry => effectiveYear === "all" || entry.day.startsWith(`${effectiveYear}-`)), [sourceEntries, effectiveYear]);
+  const [selected, setSelected] = useFeedSelection(entries, loadState);
+  useLayoutEffect(() => {
+    if (selected) {
+      previousSelected.current = selected.id;
+      detailHeadingRef.current?.focus();
+    } else if (previousSelected.current) {
+      const key = previousSelected.current;
+      previousSelected.current = null;
+      const trigger = triggerRefs.current.get(key);
+      if (trigger?.isConnected) trigger.focus();
+      else if (document.activeElement === document.body || !document.activeElement?.isConnected) (filterRef.current ?? headingRef.current)?.focus();
+    }
+  }, [selected]);
+  const setYearAndStore = (value: "all" | number) => {
+    setYear(value);
+    try {
+      if (value === "all") sessionStorage.removeItem("mad.chronicle.year");
+      else sessionStorage.setItem("mad.chronicle.year", String(value));
+    } catch { /* The filter still works for this visit if storage is unavailable. */ }
+    setSelected(null);
+  };
+  return <Widget title={title(locale, "chronicle")} headingRef={headingRef}>
     <label className="community-life__filter">{t.filter}
-      <select value={year} onChange={event => { setYear(event.target.value === "all" ? "all" : Number(event.target.value)); setSelected(null); }}>
+      <select ref={filterRef} value={effectiveYear} onChange={event => setYearAndStore(event.target.value === "all" ? "all" : Number(event.target.value))}>
         <option value="all">{t.allYears}</option>{years.map(value => <option value={value} key={value}>{value}</option>)}
       </select>
     </label>
     {selected ? <section className="community-life__detail" aria-live="polite" aria-labelledby="chronicle-detail-heading">
-      <h3 id="chronicle-detail-heading">{t.detail}</h3>
-      <InfoGrid columns={2} className="community-life__facts">
+      <h3 id="chronicle-detail-heading" ref={detailHeadingRef} tabIndex={-1}>{t.detail}</h3>
+      <InfoGrid columns={1} className="community-life__facts">
         <InfoCell label={t.date} value={dateLabel(selected.day, locale)} unknownLabel={locale === "en" ? "No data" : locale === "uk" ? "Немає даних" : "Нет данных"} />
-        <InfoCell label={t.type} value={selected.kind === "milestone" ? t.event : t.status} unknownLabel={locale === "en" ? "No data" : locale === "uk" ? "Немає даних" : "Нет данных"} />
       </InfoGrid>
       <h4>{selected.title[locale]}</h4><p>{selected.description[locale]}</p>
       <button className="button quiet" type="button" onClick={() => setSelected(null)}>{t.back}</button>
     </section> : <>
       {loadState !== "ready" ? <p className="community-life__empty" role={loadState === "error" ? "alert" : "status"}>{feedMessage(loadState, t) ?? t.noRecords}</p> : entries.length === 0 ? <p className="community-life__empty" role="status">{t.noRecords}</p> : <ul className="community-life__list">{entries.map(entry => <li className="community-life__record" key={entry.id}>
         <div><time dateTime={entry.day}>{dateLabel(entry.day, locale)}</time><h3>{entry.title[locale]}</h3><p>{entry.description[locale]}</p></div>
-        <button className="button quiet" type="button" onClick={() => setSelected(entry.id)} aria-label={`${t.open}: ${entry.title[locale]}`}>{t.open}</button>
+        <button className="button quiet" type="button" ref={button => { triggerRefs.current.set(entry.id, button); }} onClick={() => setSelected(entry.id)} aria-label={`${t.open}: ${entry.title[locale]}`}>{t.open}</button>
       </li>)}</ul>}
     </>}
   </Widget>;
@@ -253,15 +299,31 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
 export function AssemblyWidget({ locale = "ru", threads = assemblyThreads, loadState = "ready" }: { locale?: Locale; threads?: AssemblyThread[]; loadState?: FeedStatus }) {
   const t = copy[locale];
   const [thread, setThread] = useFeedSelection(threads, loadState);
-  return <Widget title={title(locale, "assembly")}>
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const detailHeadingRef = useRef<HTMLHeadingElement>(null);
+  const triggerRefs = useRef(new Map<string, HTMLButtonElement | null>());
+  const previousSelected = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (thread) {
+      previousSelected.current = thread.id;
+      detailHeadingRef.current?.focus();
+    } else if (previousSelected.current) {
+      const key = previousSelected.current;
+      previousSelected.current = null;
+      const trigger = triggerRefs.current.get(key);
+      if (trigger?.isConnected) trigger.focus();
+      else if (document.activeElement === document.body || !document.activeElement?.isConnected) headingRef.current?.focus();
+    }
+  }, [thread]);
+  return <Widget title={title(locale, "assembly")} headingRef={headingRef}>
     <p className="community-life__note">{t.discussionOnly}</p>
     {thread ? <section className="community-life__detail" aria-live="polite" aria-labelledby="assembly-discussion-heading">
-      <h3 id="assembly-discussion-heading">{t.discussion}</h3><h4>{thread.title[locale]}</h4><p>{thread.summary[locale]}</p>
+      <h3 id="assembly-discussion-heading" ref={detailHeadingRef} tabIndex={-1}>{t.discussion}</h3><h4>{thread.title[locale]}</h4><p>{thread.summary[locale]}</p>
       <h5>{t.comments}</h5><ul className="community-life__comments">{thread.comments.map((comment, index) => <li key={`${thread.id}-${index}`}>{comment[locale]}</li>)}</ul>
       <button className="button quiet" type="button" onClick={() => setThread(null)}>{t.back}</button>
     </section> : loadState !== "ready" ? <p className="community-life__empty" role={loadState === "error" ? "alert" : "status"}>{feedMessage(loadState, t) ?? t.noRecords}</p> : <ul className="community-life__list">{threads.map(item => <li className="community-life__record" key={item.id}>
       <div><h3>{item.title[locale]}</h3><p>{item.summary[locale]}</p></div>
-      <button className="button quiet" type="button" onClick={() => setThread(item.id)}>{t.openDiscussion}</button>
+      <button className="button quiet" type="button" ref={button => { triggerRefs.current.set(item.id, button); }} onClick={() => setThread(item.id)}>{t.openDiscussion}</button>
     </li>)}</ul>}
   </Widget>;
 }
@@ -318,18 +380,18 @@ type FeedWidgetProps = {
 };
 
 export function CommunityLifeHomeWidgets({ locale, feed, area, onCreate }: FeedWidgetProps) {
+  const chronicleItems = useMemo(() => (feed.chronicle.items ?? []).map(item => ({
+    id: item.key, day: item.date, title: item.event, description: item.description,
+  })), [feed.chronicle.items]);
+  const assemblyItems = useMemo(() => (feed.assembly.items ?? []).map(item => ({
+    id: item.key, title: item.title, summary: item.summary, comments: [...item.discussion],
+  })), [feed.assembly.items]);
   switch (area) {
     case "chronicle": {
-      const entries = (feed.chronicle.items ?? []).map(item => ({
-        id: item.key, day: item.date, kind: "event", title: item.event, description: item.description,
-      }));
-      return <ChronicleWidget locale={locale} entries={entries} loadState={feed.chronicle.status} />;
+      return <ChronicleWidget locale={locale} entries={chronicleItems} loadState={feed.chronicle.status} />;
     }
     case "assembly": {
-      const threads = (feed.assembly.items ?? []).map(item => ({
-        id: item.key, title: item.title, summary: item.summary, comments: [...item.discussion],
-      }));
-      return <AssemblyWidget locale={locale} threads={threads} loadState={feed.assembly.status} />;
+      return <AssemblyWidget locale={locale} threads={assemblyItems} loadState={feed.assembly.status} />;
     }
     case "lobby":
       return <LobbyWidget locale={locale} mode="application" status={feed.lobby.status} />;
