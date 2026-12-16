@@ -124,6 +124,8 @@ export interface MatchReadRepositoryPort {
   recordsForPerson(personId: string): Promise<readonly CanonicalMatchReadRecord[]>;
   /** Optional so repositories without a stable canonical snapshot fail closed for archive summaries. */
   readCanonicalSnapshot?(): Promise<CanonicalMatchReadSnapshot>;
+  /** Optional strict monotone token covering every mutation visible in readCanonicalSnapshot(). */
+  readCanonicalViewRevision?(): Promise<string>;
 }
 
 export type MatchArchiveSummary = {
@@ -481,11 +483,16 @@ export class MatchReadApplication {
       const initialCardAccess = await Promise.all(records.map(decisionsFor));
       if (initialCardAccess.some(decision => !decision || decision.accessRevision !== listDecision.accessRevision)) return { status: 'restricted' };
 
-      const second = await this.matches.readCanonicalSnapshot();
-      const sameSnapshot = first.viewRevision.length > 0 && first.viewRevision === second.viewRevision
-        && first.items.length === second.items.length
-        && first.items.every((record, index) => record.matchId === second.items[index]?.matchId && record.revision === second.items[index]?.revision);
-      if (!sameSnapshot) return { status: 'restricted' };
+      if (this.matches.readCanonicalViewRevision) {
+        const currentViewRevision = await this.matches.readCanonicalViewRevision();
+        if (first.viewRevision.length === 0 || first.viewRevision !== currentViewRevision) return { status: 'restricted' };
+      } else {
+        const second = await this.matches.readCanonicalSnapshot();
+        const sameSnapshot = first.viewRevision.length > 0 && first.viewRevision === second.viewRevision
+          && first.items.length === second.items.length
+          && first.items.every((record, index) => record.matchId === second.items[index]?.matchId && record.revision === second.items[index]?.revision);
+        if (!sameSnapshot) return { status: 'restricted' };
+      }
 
       const finalCardAccess = await Promise.all(records.map(decisionsFor));
       if (finalCardAccess.some((decision, index) => !sameDecision(initialCardAccess[index]!, decision))) return { status: 'restricted' };

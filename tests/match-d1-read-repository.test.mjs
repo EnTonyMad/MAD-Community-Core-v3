@@ -141,6 +141,80 @@ test('D1 indexed canonical pages and profile reads share the comparator across a
   miniflare = undefined;
 });
 
+test('D1 archive summary verifies one full snapshot with the canonical token and fails closed on view or Access change', async t => {
+  const path = await mkdtemp(join(tmpdir(), 'mad-d1-archive-summary-'));
+  t.after(() => rm(path, { recursive: true, force: true }));
+  let miniflare;
+  t.after(async () => { await miniflare?.dispose(); });
+  const opened = await openD1(path);
+  miniflare = opened.miniflare;
+  const { database } = opened;
+  for (const name of ['0001_foundation_event_receipts.sql', '0002_matches_d1_core.sql', '0003_matches_read_view_revision.sql']) {
+    await applyMigration(database, await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
+  }
+  const record = fixture('match-d1-summary-synthetic', {
+    status: 'confirmed', precision: 'date-time', instant: '2026-03-29T00:30:00Z', evidenceRef: 'evidence-summary-synthetic',
+  });
+  await database.batch([
+    database.prepare('INSERT INTO match_canonical_revisions(match_id, revision, expected_revision, record_json, evidence_ref) VALUES(?, ?, NULL, ?, ?)')
+      .bind(record.matchId, record.revision, JSON.stringify(record), 'evidence-summary-synthetic'),
+    database.prepare('INSERT INTO match_canonical_records(match_id, revision, date_sort_key, record_json) VALUES(?, ?, ?, ?)')
+      .bind(record.matchId, record.revision, canonicalMatchRecencyKey(record), JSON.stringify(record)),
+  ]);
+  const fields = ['result', 'completeness', 'playerStatistics', 'matchDate', 'currentMadNickname'];
+  const context = { principalId: 'd1-summary-synthetic-principal', sessionId: 'd1-summary-synthetic-session' };
+  const repository = new D1MatchReadRepository(database);
+  let snapshots = 0;
+  let revisions = 0;
+  const readSnapshot = repository.readCanonicalSnapshot.bind(repository);
+  const readViewRevision = repository.readCanonicalViewRevision.bind(repository);
+  repository.readCanonicalSnapshot = async () => { snapshots++; return readSnapshot(); };
+  repository.readCanonicalViewRevision = async () => { revisions++; return readViewRevision(); };
+  const makeAccess = (getRevision = () => 'd1-summary-access-r1') => ({
+    async authorizeList() { return { allowed: true, accessRevision: getRevision(), fields }; },
+    async authorizeCard() { return { allowed: true, accessRevision: getRevision(), fields }; },
+  });
+
+  const stable = await new MatchReadApplication(makeAccess(), repository).archiveSummary(context, { period: 'all' });
+  assert.equal(stable.status, 'ok');
+  if (stable.status === 'ok') {
+    assert.equal(stable.value.eligibleMatches, 1);
+    assert.equal(stable.value.unknownOutcomeMatches, 1);
+  }
+  assert.equal(snapshots, 1, 'stable D1 response materializes one full canonical snapshot');
+  assert.equal(revisions, 1, 'stable D1 response performs one lightweight view-revision read');
+
+  snapshots = 0;
+  revisions = 0;
+  repository.readCanonicalViewRevision = async () => {
+    revisions++;
+    const changed = { ...record, revision: 'revision-match-d1-summary-synthetic-v2' };
+    await database.prepare('UPDATE match_canonical_records SET revision = ?, record_json = ? WHERE match_id = ?')
+      .bind(changed.revision, JSON.stringify(changed), record.matchId).run();
+    return readViewRevision();
+  };
+  const changedView = await new MatchReadApplication(makeAccess(), repository).archiveSummary(context, { period: 'all' });
+  assert.deepEqual(changedView, { status: 'restricted' }, 'a D1 trigger-advanced token change rejects the summary');
+  assert.equal(snapshots, 1);
+  assert.equal(revisions, 1);
+
+  snapshots = 0;
+  revisions = 0;
+  repository.readCanonicalViewRevision = async () => { revisions++; return readViewRevision(); };
+  let accessRevision = 'd1-summary-access-r1';
+  const changingAccess = new MatchReadApplication(makeAccess(() => accessRevision), repository);
+  const originalRevisionRead = repository.readCanonicalViewRevision;
+  repository.readCanonicalViewRevision = async () => {
+    const token = await originalRevisionRead();
+    accessRevision = 'd1-summary-access-r2';
+    return token;
+  };
+  const changedAccess = await changingAccess.archiveSummary(context, { period: 'all' });
+  assert.deepEqual(changedAccess, { status: 'restricted' }, 'a changed final card grant rejects the summary');
+  assert.equal(snapshots, 1);
+  assert.equal(revisions, 1);
+});
+
 test('D1 atomically stores terminal import receipts and source positions, replays after restart, and rolls back a failed batch', async t => {
   const path = await mkdtemp(join(tmpdir(), 'mad-d1-import-contract-'));
   t.after(() => rm(path, { recursive: true, force: true }));
