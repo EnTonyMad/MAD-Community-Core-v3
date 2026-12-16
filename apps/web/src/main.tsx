@@ -240,8 +240,11 @@ function CommunityLifeRetry({ feed, locale, onRetry }: { feed: CommunityLifeHome
 }
 function HomeConnectedView({ locale, onOpenMatch }: { locale: Locale; onOpenMatch: (cardRef: string) => void }) {
   const { feed, retry } = useCommunityLifeFeed();
-  return <HomeView locale={locale} feed={feed}
-    retry={<CommunityLifeRetry feed={feed} locale={locale} onRetry={retry} />} onOpenMatch={onOpenMatch} />;
+  return <>
+    <SteamJourneyEntry locale={locale} home />
+    <HomeView locale={locale} feed={feed}
+      retry={<CommunityLifeRetry feed={feed} locale={locale} onRetry={retry} />} onOpenMatch={onOpenMatch} />
+  </>;
 }
 function CommunityLifeFeedView({ locale, area }: { locale: Locale; area: "chronicle" | "calendar" | "assembly" }) {
   const { feed, retry } = useCommunityLifeFeed();

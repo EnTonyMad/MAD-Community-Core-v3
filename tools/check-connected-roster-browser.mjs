@@ -22,7 +22,7 @@ async function capture(page, filename) {
 async function waitForArchive(page, filenamePrefix) {
   await page.goto(new URL('/#matches', demo.url).href, { waitUntil: 'networkidle' });
   await page.locator('.match-card').first().waitFor();
-  assert.equal(await page.getByRole('button', { name: 'Войти через Steam' }).isDisabled(), true, 'the static Preview shell has no trusted start-path config and keeps Steam entry disabled');
+  assert.equal(await page.locator('.steam-journey-entry').count(), 0, 'the static Preview shell has no sign-in entry without trusted server bootstrap');
   await capture(page, `${filenamePrefix}-01-archive-list.png`);
   await page.getByRole('button', { name: /Открыть сведения|Open information/ }).first().click();
   await page.locator('.lineup').waitFor();
@@ -46,6 +46,15 @@ async function verifySteamShellBootstrap() {
   });
 
   configuredPath = '/steam/openid/start';
+  await page.goto(`${demo.url}/`, { waitUntil: 'networkidle' });
+  const homeEntry = page.locator('.steam-journey-entry');
+  const homeSignIn = homeEntry.getByRole('link', { name: 'Войти через Steam' });
+  await homeSignIn.waitFor();
+  assert.equal(await homeSignIn.getAttribute('href'), '/steam/openid/start');
+  assert.equal(await homeEntry.getByRole('link', { name: 'Открыть архив' }).getAttribute('href'), '#matches');
+  assert.equal(await homeEntry.getByRole('status').count(), 0, 'the home entry does not claim an authenticated state');
+  assert.doesNotMatch(await homeEntry.innerText(), /доступ подтверждён|сервер вернул разрешённые данные/i);
+
   await page.goto(`${demo.url}/#matches`, { waitUntil: 'networkidle' });
   const entry = page.locator('.steam-journey-entry');
   const signIn = entry.getByRole('link', { name: 'Войти через Steam' });
@@ -64,9 +73,7 @@ async function verifySteamShellBootstrap() {
   for (const [index, pathValue] of invalidPaths.entries()) {
     configuredPath = pathValue;
     await page.goto(`${demo.url}/?bootstrapCase=${index}#matches`, { waitUntil: 'networkidle' });
-    const disabled = page.locator('.steam-journey-entry').getByRole('button', { name: 'Войти через Steam' });
-    await disabled.waitFor();
-    assert.equal(await disabled.isDisabled(), true, `invalid Worker bootstrap path must stay disabled: ${JSON.stringify(pathValue)}`);
+    assert.equal(await page.locator('.steam-journey-entry').count(), 0, `invalid Worker bootstrap path must hide sign-in entry: ${JSON.stringify(pathValue)}`);
     assert.equal(await page.locator('.steam-journey-entry a').count(), 0, 'invalid bootstrap data must not produce a navigable link');
   }
 
@@ -74,7 +81,7 @@ async function verifySteamShellBootstrap() {
   await page.goto(`${demo.url}/?steamStartPath=/untrusted/query#matches`, { waitUntil: 'networkidle' });
   await page.evaluate(() => { localStorage.setItem('steamStartPath', '/untrusted/local'); sessionStorage.setItem('steamStartPath', '/untrusted/session'); });
   await page.reload({ waitUntil: 'networkidle' });
-  assert.equal(await page.locator('.steam-journey-entry').getByRole('button', { name: 'Войти через Steam' }).isDisabled(), true,
+  assert.equal(await page.locator('.steam-journey-entry').count(), 0,
     'query and browser storage cannot enable Steam entry without the trusted shell JSON');
   await page.close();
 }
@@ -283,7 +290,7 @@ try {
   await unavailableArchivePage.goto(`${demo.url}/#matches`, { waitUntil: 'networkidle' });
   await unavailableArchivePage.getByText(/Worker недоступен или не сконфигурирован для чтения \(503 service_unavailable\)/).waitFor();
   assert.equal(await unavailableArchivePage.locator('.match-card').count(), 0, 'Worker service_unavailable clears the archive list');
-  assert.equal(await unavailableArchivePage.getByRole('button', { name: 'Войти через Steam' }).isDisabled(), true, 'Steam entry remains inert without a mounted, ready auth route');
+  assert.equal(await unavailableArchivePage.locator('.steam-journey-entry').count(), 0, 'without trusted Worker bootstrap, no Steam action is shown');
   await unavailableArchivePage.getByRole('button', { name: 'UK', exact: true }).click();
   await unavailableArchivePage.getByText(/Worker недоступний або не сконфігурований для читання/).waitFor();
   await unavailableArchivePage.getByRole('button', { name: 'EN', exact: true }).click();

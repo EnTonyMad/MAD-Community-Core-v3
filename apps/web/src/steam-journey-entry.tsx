@@ -3,10 +3,10 @@ import React from 'react';
 export type SteamJourneyState = 'checking' | 'authorized' | 'denied' | 'worker-unavailable' | 'error';
 type Locale = 'ru' | 'uk' | 'en';
 
-const copy: Record<Locale, { title: string; action: string; disabled: string; checking: string; authorized: string; denied: string; unavailable: string; error: string }> = {
+const copy: Record<Locale, { title: string; action: string; archive: string; next: string; checking: string; authorized: string; denied: string; unavailable: string; error: string }> = {
   ru: {
-    title: 'Доступ к архиву и профилю', action: 'Войти через Steam',
-    disabled: 'Вход через Steam пока не подключён к этому Worker. Кнопка не запускает авторизацию.',
+    title: 'Доступ к архиву и профилю', action: 'Войти через Steam', archive: 'Открыть архив',
+    next: 'После возврата с сервера откройте доступные матчи в архиве.',
     checking: 'Проверяем доступ через текущий серверный запрос.',
     authorized: 'Сервер вернул разрешённые данные. Источник хранения клиенту не сообщается.',
     denied: 'Сервер отказал в доступе (401/403). Защищённые данные очищены.',
@@ -14,8 +14,8 @@ const copy: Record<Locale, { title: string; action: string; disabled: string; ch
     error: 'Не удалось подтвердить доступ. Защищённые данные скрыты.',
   },
   uk: {
-    title: 'Доступ до архіву й профілю', action: 'Увійти через Steam',
-    disabled: 'Вхід через Steam поки не підключено до цього Worker. Кнопка не запускає авторизацію.',
+    title: 'Доступ до архіву й профілю', action: 'Увійти через Steam', archive: 'Відкрити архів',
+    next: 'Після повернення із сервера відкрийте доступні матчі в архіві.',
     checking: 'Перевіряємо доступ поточним серверним запитом.',
     authorized: 'Сервер повернув дозволені дані. Джерело зберігання клієнту не повідомляється.',
     denied: 'Сервер відмовив у доступі (401/403). Захищені дані очищено.',
@@ -23,8 +23,8 @@ const copy: Record<Locale, { title: string; action: string; disabled: string; ch
     error: 'Не вдалося підтвердити доступ. Захищені дані приховано.',
   },
   en: {
-    title: 'Archive and profile access', action: 'Sign in with Steam',
-    disabled: 'Steam sign-in is not connected to this Worker yet. This button does not start authentication.',
+    title: 'Archive and profile access', action: 'Sign in with Steam', archive: 'Open archive',
+    next: 'After returning from the server, open the available matches in the archive.',
     checking: 'Checking access through the current server request.',
     authorized: 'The server returned permitted data. The storage source is not exposed to the client.',
     denied: 'The server denied access (401/403). Protected data was cleared.',
@@ -61,17 +61,21 @@ function trustedSteamStartPath(): string | null {
  * `<script id="mad-runtime-bootstrap" type="application/json">{"steamStartPath":"/auth/steam/start"}</script>`.
  * JSON must be HTML-safe (`<` escaped as `\u003c`). Static Preview HTML has no config and stays inert.
  */
-export function SteamJourneyEntry({ locale, state }: { locale: Locale; state: SteamJourneyState }) {
+export function SteamJourneyEntry({ locale, state, home = false }: { locale: Locale; state?: SteamJourneyState; home?: boolean }) {
   const t = copy[locale];
   const steamStartPath = trustedSteamStartPath();
+  // Static Preview has no trusted server bootstrap, so it must expose no sign-in action.
+  if (!steamStartPath) return null;
   return <section className="steam-journey-entry matches-panel" aria-labelledby="steam-journey-heading">
     <div className="steam-journey-entry__copy">
       <h2 id="steam-journey-heading">{t.title}</h2>
-      <p className="steam-journey-entry__state" role="status">{stateText(locale, state)}</p>
-      {!steamStartPath && <p className="panel-note">{t.disabled}</p>}
+      {home
+        ? <p className="steam-journey-entry__state">{t.next}</p>
+        : state && <p className="steam-journey-entry__state" role="status">{stateText(locale, state)}</p>}
     </div>
-    {steamStartPath
-      ? <a className="button primary" href={steamStartPath}>{t.action}</a>
-      : <button className="button primary" type="button" disabled aria-disabled="true">{t.action}</button>}
+    <div className="steam-journey-entry__actions">
+      <a className="button primary" href={steamStartPath}>{t.action}</a>
+      {home && <a className="home-text-link" href="#matches">{t.archive}</a>}
+    </div>
   </section>;
 }

@@ -173,6 +173,7 @@ h3 { font-size: var(--type-widget); line-height: var(--leading-widget); }
 .steam-journey-entry__state { color: var(--text); font-size: var(--type-secondary); }
 .steam-journey-entry .panel-note { color: var(--muted); font-size: var(--type-caption); }
 .steam-journey-entry .button { flex: 0 0 auto; }
+.steam-journey-entry__actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-sm); }
 .panel-head {
   min-height: var(--header-min); padding: 10px var(--pad);
   display: flex; justify-content: center; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-sm);
