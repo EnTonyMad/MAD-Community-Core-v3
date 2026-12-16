@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFile } from 'node:fs/promises';
 import { createD1SteamCommunityReaders } from '../modules/community/src/persistence/d1-steam-readers.ts';
 import { canonicalMatchRecencyKey } from '../modules/matches/src/application.ts';
-import { createCloudflareApiWorker, createD1SteamAccessComposition, createD1SteamMatchComposition } from '../apps/api/src/index.ts';
+import productionWorker, { createCloudflareApiWorker, createD1SteamAccessComposition, createD1SteamMatchComposition } from '../apps/api/src/index.ts';
 import { OPENID_2_NAMESPACE, STEAM_OPENID_ENDPOINT } from '../apps/api/src/steam-openid-adapter.ts';
 import { D1SteamIdentityStore } from '../apps/api/src/identity/steam-openid-d1-store.ts';
 import {
@@ -279,34 +279,42 @@ test('C binding composes through the existing Worker entry with D1 session reads
 
 test('ordinary Worker entry completes controlled OpenID callback, issues a D1 session, and authorizes then revokes match reads', async () => {
   const db = await databaseWithMember();
+  const originalFetch = globalThis.fetch;
+  const originalDateNow = Date.now;
+  const providerCalls = [];
+  const assetRequests = [];
+  Date.now = () => NOW;
+  globalThis.fetch = async (url, init) => {
+    providerCalls.push({ url, mode: new URLSearchParams(init.body).get('openid.mode') });
+    assert.equal(url, STEAM_OPENID_ENDPOINT);
+    assert.equal(init.method, 'POST');
+    assert.equal(init.redirect, 'error');
+    return new Response(`ns:${OPENID_2_NAMESPACE}\nis_valid:true\n`, {
+      status: 200, headers: { 'content-type': 'text/plain' },
+    });
+  };
   try {
     const database = d1Adapter(db);
     const sessionCookieName = '__Host-mad_session';
-    const providerCalls = [];
-    let composition;
-    const worker = createCloudflareApiWorker(bindings => {
-      composition = createD1SteamMatchComposition(bindings.DB, {
-        authorization: new ApprovedSteamSessionAuthorization(),
-        matchAccessFactory: binding => new SteamInternalMatchReadAccess(binding.sessions, () => NOW),
-        publicOrigin: 'https://mad.example',
-        startPath: '/auth/steam/start',
-        callbackPath: '/auth/steam/callback',
-        successPath: '/matches',
-        sessionCookieName,
-        now: () => NOW,
-        fetchProvider: async (url, init) => {
-          providerCalls.push({ url, mode: new URLSearchParams(init.body).get('openid.mode') });
-          assert.equal(url, STEAM_OPENID_ENDPOINT);
-          assert.equal(init.method, 'POST');
-          assert.equal(init.redirect, 'error');
-          return new Response(`ns:${OPENID_2_NAMESPACE}\nis_valid:true\n`, {
-            status: 200, headers: { 'content-type': 'text/plain' },
-          });
+    const worker = productionWorker;
+    const html = await readFile(new URL('../apps/web/index.html', import.meta.url), 'utf8');
+    const bindings = {
+      DB: database,
+      ASSETS: {
+        async fetch(request) {
+          assetRequests.push(new URL(request.url).pathname);
+          return new Response(html, { headers: {
+            'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=3600', etag: '"cached-shell"',
+          } });
         },
-      });
-      return composition.dependencies;
-    });
-    const bindings = { DB: database };
+      },
+      MAD_ISOLATED_WEB_ENABLED: 'true',
+      MAD_PUBLIC_ORIGIN: 'https://mad.example',
+      MAD_STEAM_START_PATH: '/auth/steam/start',
+      MAD_STEAM_CALLBACK_PATH: '/auth/steam/callback',
+      MAD_STEAM_SUCCESS_PATH: '/',
+      MAD_SESSION_COOKIE_NAME: sessionCookieName,
+    };
 
     const record = {
       matchId: 'match:synthetic-openid-read', revision: 'match-openid-r1', statisticalScope: 'eligible',
@@ -325,12 +333,29 @@ test('ordinary Worker entry completes controlled OpenID callback, issues a D1 se
     db.prepare('INSERT INTO match_participations(match_id, person_id) VALUES(?, ?)').run(record.matchId, PERSON);
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM access_sessions').get().count, 0, 'no session is pre-seeded');
 
-    const health = await worker.fetch(new Request('https://worker.invalid/health'), bindings);
+    const health = await worker.fetch(new Request('https://mad.example/health'), bindings);
     assert.equal(health.status, 200);
-    const ready = await worker.fetch(new Request('https://worker.invalid/ready'), bindings);
+    const ready = await worker.fetch(new Request('https://mad.example/ready'), bindings);
     assert.equal(ready.status, 200);
     assert.deepEqual(await ready.json(), { status: 'ready' });
-    assert.deepEqual(composition.binding.privateRoutes.paths, ['/auth/steam/start', '/auth/steam/callback']);
+    const shell = await worker.fetch(new Request('https://mad.example/'), bindings);
+    assert.equal(shell.status, 200);
+    assert.match(shell.headers.get('cache-control') ?? '', /no-store/);
+    assert.equal(shell.headers.get('etag'), null, 'the transformed HTML cannot reuse the static cache validator');
+    assert.deepEqual(assetRequests, ['/']);
+    const shellText = await shell.text();
+    const bootstrap = shellText.match(/<script id="mad-runtime-bootstrap" type="application\/json">([^<]*)<\/script>/);
+    assert.ok(bootstrap, 'the shell receives a non-executable JSON bootstrap');
+    assert.deepEqual(JSON.parse(bootstrap[1]), { steamStartPath: '/auth/steam/start' });
+    assert.doesNotMatch(shellText, new RegExp(PERSON), 'HTML contains no protected identity data');
+    assert.equal(shell.headers.get('set-cookie'), null);
+    const requestFlagShell = await worker.fetch(new Request('https://mad.example/?steamStartPath=/forged'), bindings);
+    const requestFlagText = await requestFlagShell.text();
+    const requestFlagBootstrap = requestFlagText.match(/<script id="mad-runtime-bootstrap" type="application\/json">([^<]*)<\/script>/);
+    assert.deepEqual(JSON.parse(requestFlagBootstrap[1]), { steamStartPath: '/auth/steam/start' }, 'request query cannot override the trusted route');
+    const crossOriginShell = await worker.fetch(new Request('https://attacker.example/'), bindings);
+    assert.notEqual(crossOriginShell.status, 200);
+    assert.deepEqual(assetRequests, ['/', '/'], 'cross-origin requests cannot reach the asset binding');
 
     const beforeLogin = await worker.fetch(new Request('https://mad.example/api/matches?limit=10', {
       headers: { 'x-mad-principal': PERSON, 'x-mad-role': 'President' },
@@ -363,7 +388,7 @@ test('ordinary Worker entry completes controlled OpenID callback, issues a D1 se
     for (const [key, value] of Object.entries(openIdAssertion)) callback.searchParams.set(key, value);
     const finish = await worker.fetch(new Request(callback, { headers: { cookie: stateCookie } }), bindings);
     assert.equal(finish.status, 303);
-    assert.equal(finish.headers.get('location'), 'https://mad.example/matches');
+    assert.equal(finish.headers.get('location'), 'https://mad.example/');
     const responseCookies = finish.headers.getSetCookie?.() ?? [finish.headers.get('set-cookie') ?? ''];
     const sessionCookie = responseCookies.find(cookie => cookie.startsWith(`${sessionCookieName}=`))?.split(';', 1)[0];
     assert.ok(sessionCookie, 'ordinary callback issued the Secure HttpOnly D1 session cookie');
@@ -374,7 +399,7 @@ test('ordinary Worker entry completes controlled OpenID callback, issues a D1 se
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM access_sessions').get().count, 1);
     assert.deepEqual(providerCalls, [{ url: STEAM_OPENID_ENDPOINT, mode: 'check_authentication' }]);
 
-    const listWithCookie = () => worker.fetch(new Request('https://worker.invalid/api/matches?limit=10', {
+    const listWithCookie = () => worker.fetch(new Request('https://mad.example/api/matches?limit=10', {
       headers: { cookie: sessionCookie },
     }), bindings);
     const allowed = await listWithCookie();
@@ -383,7 +408,7 @@ test('ordinary Worker entry completes controlled OpenID callback, issues a D1 se
     const body = await allowed.json();
     assert.equal(body.items.length, 1);
     assert.equal(body.items[0].result, 'win');
-    const deniedWrite = await worker.fetch(new Request('https://worker.invalid/api/matches', {
+    const deniedWrite = await worker.fetch(new Request('https://mad.example/api/matches', {
       method: 'POST', headers: { cookie: sessionCookie, 'content-type': 'application/json' }, body: '{}',
     }), bindings);
     assert.equal(deniedWrite.status, 405, 'composition remains read-only');
@@ -395,5 +420,9 @@ test('ordinary Worker entry completes controlled OpenID callback, issues a D1 se
     assert.deepEqual(await revoked.json(), { error: 'restricted' });
     assert.match(revoked.headers.get('cache-control') ?? '', /no-store/);
     assert.notEqual(db.prepare('SELECT revoked_at FROM access_sessions').get().revoked_at, null);
-  } finally { db.close(); }
+  } finally {
+    globalThis.fetch = originalFetch;
+    Date.now = originalDateNow;
+    db.close();
+  }
 });

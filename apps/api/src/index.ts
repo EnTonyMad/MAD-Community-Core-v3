@@ -39,7 +39,108 @@ export type AuthorizedApiRuntime = ReturnType<typeof composeUnifiedApplication>;
 export type ApiWorkerBindings<AdditionalBindings extends object = object> = AdditionalBindings & {
   /** Bound by Wrangler/D1; never derived from a request value. */
   DB?: D1Database;
+  /** Static shell binding. It is used only when the isolated web opt-in is enabled. */
+  ASSETS?: Readonly<{ fetch(request: Request): Promise<Response> }>;
+  /** Explicit server binding; absent in the default/public Worker configuration. */
+  MAD_ISOLATED_WEB_ENABLED?: string;
+  MAD_PUBLIC_ORIGIN?: string;
+  MAD_STEAM_START_PATH?: string;
+  MAD_STEAM_CALLBACK_PATH?: string;
+  MAD_STEAM_SUCCESS_PATH?: string;
+  MAD_SESSION_COOKIE_NAME?: string;
 };
+
+type D1SteamWorkerConfiguration = Readonly<{
+  publicOrigin: string;
+  startPath: string;
+  callbackPath: string;
+  successPath: string;
+  sessionCookieName: string;
+}>;
+
+function validWorkerPath(value: unknown): value is string {
+  return typeof value === 'string' && value.startsWith('/') && !value.startsWith('//')
+    && !/[?#\\]/.test(value) && value.length < 256;
+}
+
+function validWorkerOrigin(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && url.origin === value && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+function d1SteamWorkerConfiguration(
+  bindings: ApiWorkerBindings<object> | undefined,
+): D1SteamWorkerConfiguration | null {
+  if (!bindings || bindings.MAD_ISOLATED_WEB_ENABLED !== 'true' || !isD1Database(bindings.DB)
+    || typeof bindings.ASSETS?.fetch !== 'function'
+    || !validWorkerOrigin(bindings.MAD_PUBLIC_ORIGIN)
+    || !validWorkerPath(bindings.MAD_STEAM_START_PATH)
+    || !validWorkerPath(bindings.MAD_STEAM_CALLBACK_PATH)
+    || !validWorkerPath(bindings.MAD_STEAM_SUCCESS_PATH)
+    || bindings.MAD_STEAM_START_PATH === bindings.MAD_STEAM_CALLBACK_PATH
+    || !/^__Host-[A-Za-z0-9_-]{1,80}$/.test(bindings.MAD_SESSION_COOKIE_NAME ?? '')) return null;
+  return Object.freeze({
+    publicOrigin: bindings.MAD_PUBLIC_ORIGIN,
+    startPath: bindings.MAD_STEAM_START_PATH,
+    callbackPath: bindings.MAD_STEAM_CALLBACK_PATH,
+    successPath: bindings.MAD_STEAM_SUCCESS_PATH,
+    sessionCookieName: bindings.MAD_SESSION_COOKIE_NAME!,
+  });
+}
+
+function defaultWorkerDependencies(
+  bindings: Readonly<ApiWorkerBindings<object>>,
+): UnifiedApplicationCompositionDependencies | null {
+  const config = d1SteamWorkerConfiguration(bindings as ApiWorkerBindings<object>);
+  if (!config || !isD1Database(bindings.DB)) return null;
+  return createD1SteamAccessComposition(bindings.DB, config).dependencies;
+}
+
+type IsolatedShellConfiguration = Readonly<{
+  assets: NonNullable<ApiWorkerBindings<object>['ASSETS']>;
+  publicOrigin: string;
+  steamStartPath?: string;
+}>;
+
+function isolatedShellConfiguration(
+  bindings: ApiWorkerBindings<object> | undefined,
+  runtime: AuthorizedApiRuntime,
+): IsolatedShellConfiguration | null {
+  const config = d1SteamWorkerConfiguration(bindings);
+  if (!config || !bindings?.ASSETS || !runtime.privatePaths.includes(config.startPath)) return null;
+  return Object.freeze({ assets: bindings.ASSETS, publicOrigin: config.publicOrigin, steamStartPath: config.startPath });
+}
+
+async function withHtmlBootstrap(response: Response, method: string, steamStartPath?: string): Promise<Response> {
+  const headers = new Headers(response.headers);
+  headers.delete('content-length');
+  headers.delete('content-encoding');
+  headers.delete('content-md5');
+  headers.delete('etag');
+  headers.delete('last-modified');
+  headers.set('cache-control', 'private, no-store, no-cache, max-age=0, must-revalidate');
+  headers.set('pragma', 'no-cache');
+  headers.set('expires', '0');
+  headers.set('x-content-type-options', 'nosniff');
+
+  if (method !== 'GET' || !response.ok || !/^text\/html(?:\s*;|$)/i.test(headers.get('content-type') ?? '')) {
+    return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+  }
+
+  const html = await response.text();
+  if (!steamStartPath) return new Response(html, { status: response.status, statusText: response.statusText, headers });
+  const encoded = JSON.stringify({ steamStartPath }).replaceAll('<', '\\u003c');
+  const bootstrap = `<script id="mad-runtime-bootstrap" type="application/json">${encoded}</script>`;
+  if (!/<\/head>/i.test(html)) return json(503, { error: 'service_unavailable' });
+  return new Response(html.replace(/<\/head>/i, `${bootstrap}</head>`), {
+    status: response.status, statusText: response.statusText, headers,
+  });
+}
 
 /**
  * Builds only server-owned Application dependencies. The request is deliberately
@@ -314,6 +415,16 @@ export function createCloudflareApiWorker<AdditionalBindings extends object = ob
       if (createDependencies && bindings && isD1Database(bindings.DB)) {
         const runtime = await runtimeFor(bindings);
         if (runtime?.privatePaths.includes(url.pathname)) return runtime.fetch(request);
+        const shell = runtime && isolatedShellConfiguration(
+          bindings as ApiWorkerBindings<object>, runtime,
+        );
+        if (shell && (request.method === 'GET' || request.method === 'HEAD') && url.origin === shell.publicOrigin) {
+          const assetResponse = await shell.assets.fetch(request);
+          const shellPath = url.pathname === '/' || url.pathname === '/index.html';
+          return shellPath
+            ? withHtmlBootstrap(assetResponse, request.method, shell.steamStartPath)
+            : assetResponse;
+        }
       }
 
       return healthOnly.fetch(request);
@@ -343,4 +454,4 @@ export { createUnifiedApplicationRouter } from './application-router.ts';
 export { createUnifiedApplicationComposition } from './application-composition.ts';
 
 /** Public Worker has no test principal or read adapter until real dependencies are composed. */
-export default createCloudflareApiWorker();
+export default createCloudflareApiWorker(defaultWorkerDependencies);
