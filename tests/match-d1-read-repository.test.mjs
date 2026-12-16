@@ -141,6 +141,88 @@ test('D1 indexed canonical pages and profile reads share the comparator across a
   miniflare = undefined;
 });
 
+test('D1 list reuses one authorized profile reference per unique confirmed member within the response', async t => {
+  const path = await mkdtemp(join(tmpdir(), 'mad-d1-list-profile-reference-'));
+  t.after(() => rm(path, { recursive: true, force: true }));
+  let miniflare;
+  t.after(async () => { await miniflare?.dispose(); });
+  const opened = await openD1(path);
+  miniflare = opened.miniflare;
+  const { database } = opened;
+  for (const name of ['0001_foundation_event_receipts.sql', '0002_matches_d1_core.sql', '0003_matches_read_view_revision.sql']) {
+    await applyMigration(database, await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
+  }
+  const sharedPersonId = 'person-d1-repeated-synthetic';
+  const records = ['match-d1-shared-a', 'match-d1-shared-b'].map((matchId, index) => {
+    const value = fixture(matchId, {
+      status: 'confirmed', precision: 'date-time', instant: `2026-03-${index + 28}T00:30:00Z`, evidenceRef: `evidence-${matchId}`,
+    }, sharedPersonId);
+    value.participants = [
+      ...value.participants,
+      { personId: 'person-d1-unconfirmed-synthetic', identityStatus: 'unknown', teamId: null, teamAssignment: 'unknown', membershipAtMatch: 'unknown' },
+      { personId: 'person-d1-unknown-membership-synthetic', identityStatus: 'confirmed', teamId: null, teamAssignment: 'unknown', membershipAtMatch: 'unknown' },
+    ];
+    return value;
+  });
+  await database.batch(records.flatMap(record => [
+    database.prepare('INSERT INTO match_canonical_revisions(match_id, revision, expected_revision, record_json, evidence_ref) VALUES(?, ?, NULL, ?, ?)')
+      .bind(record.matchId, record.revision, JSON.stringify(record), `evidence-${record.matchId}`),
+    database.prepare('INSERT INTO match_canonical_records(match_id, revision, date_sort_key, record_json) VALUES(?, ?, ?, ?)')
+      .bind(record.matchId, record.revision, canonicalMatchRecencyKey(record), JSON.stringify(record)),
+  ]));
+
+  let opaqueReferenceQueries = 0;
+  const countedDatabase = {
+    prepare(sql) {
+      if (/\bmatch_opaque_references\b/.test(sql)) opaqueReferenceQueries++;
+      return database.prepare(sql);
+    },
+    batch(statements) { return database.batch(statements); },
+  };
+  const repository = new D1MatchReadRepository(countedDatabase);
+  await repository.profileReferenceFor(sharedPersonId);
+  await repository.profileReferenceFor(sharedPersonId);
+  assert.equal(opaqueReferenceQueries, 4, 'before response-local reuse, a duplicate existing profile ref costs one extra D1 SELECT');
+  await database.prepare("DELETE FROM match_opaque_references WHERE reference_kind = 'profile' AND entity_id = ?").bind(sharedPersonId).run();
+
+  const context = { principalId: 'd1-list-reference-synthetic-principal', sessionId: 'd1-list-reference-synthetic-session' };
+  const grant = ['memberProfile', 'result', 'completeness'];
+  const access = {
+    async authorizeList() { return { allowed: true, accessRevision: 'd1-list-reference-access-r1', fields: grant }; },
+    async authorizeCard() { return { allowed: true, accessRevision: 'd1-list-reference-access-r1', fields: grant }; },
+  };
+  opaqueReferenceQueries = 0;
+  const listed = await new MatchReadApplication(access, repository).list(context, { limit: 10 });
+  assert.equal(listed.status, 'ok');
+  assert.equal(opaqueReferenceQueries, 9, 'the two card refs take six D1 statements and the shared member profile ref takes three once');
+  if (listed.status !== 'ok') return;
+  assert.equal(listed.items.length, 2);
+  const profileRefs = listed.items.map(item => item.fields.participants?.[0]?.profileRef);
+  assert.ok(profileRefs[0]);
+  assert.equal(profileRefs[1], profileRefs[0], 'the same opaque profile reference is projected for both records');
+  assert.equal(listed.items[0].fields.result, 'unknown');
+  assert.equal(listed.items[1].fields.completeness, 'incomplete');
+  for (const item of listed.items) {
+    assert.equal(Object.hasOwn(item.fields.participants?.[1] ?? {}, 'profileRef'), false, 'unconfirmed identity receives no profile link');
+    assert.equal(Object.hasOwn(item.fields.participants?.[2] ?? {}, 'profileRef'), false, 'unknown membership receives no profile link');
+  }
+  assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_opaque_references WHERE reference_kind = ?')
+    .bind('profile').first()).count, 1, 'only the one confirmed, permitted unique person acquired a persisted opaque reference');
+
+  opaqueReferenceQueries = 0;
+  const noMemberProfileGrant = {
+    async authorizeList() { return { allowed: true, accessRevision: 'd1-list-reference-access-r2', fields: ['result', 'completeness'] }; },
+    async authorizeCard() { return { allowed: true, accessRevision: 'd1-list-reference-access-r2', fields: ['result', 'completeness'] }; },
+  };
+  const withoutProfileLinks = await new MatchReadApplication(noMemberProfileGrant, repository).list(context, { limit: 10 });
+  assert.equal(withoutProfileLinks.status, 'ok');
+  assert.equal(opaqueReferenceQueries, 2, 'without memberProfile grant only the two lookups for existing card refs run');
+  if (withoutProfileLinks.status === 'ok') {
+    assert.equal(withoutProfileLinks.items[0].fields.result, 'unknown', 'ordinary allowed fields remain projected');
+    assert.equal(Object.hasOwn(withoutProfileLinks.items[0].fields, 'participants'), false, 'member profile participants remain omitted without the grant');
+  }
+});
+
 test('D1 archive summary verifies one full snapshot with the canonical token and fails closed on view or Access change', async t => {
   const path = await mkdtemp(join(tmpdir(), 'mad-d1-archive-summary-'));
   t.after(() => rm(path, { recursive: true, force: true }));

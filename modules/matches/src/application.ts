@@ -657,7 +657,9 @@ export class MatchReadApplication {
         if (initial.fields.includes('memberProfile')) {
           for (const participant of page.items.flatMap(record => record.participants)) {
             if (participant.personId && participant.identityStatus === 'confirmed' && participant.membershipAtMatch === 'confirmed') {
-              profileReferences.set(participant.personId, await this.matches.profileReferenceFor(participant.personId));
+              if (!profileReferences.has(participant.personId)) {
+                profileReferences.set(participant.personId, await this.matches.profileReferenceFor(participant.personId));
+              }
             }
           }
         }
