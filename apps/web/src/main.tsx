@@ -541,7 +541,18 @@ function App() {
     if (item) void loadCard(item);
   }, [section, status, expanded, details, items]);
   useEffect(() => {
-    if (section === "matches") void loadList(null, expandedAcrossSections.current !== null);
+    if (section === "matches") {
+      const remembered = rememberedProfileContext.current;
+      if (remembered) {
+        // Back starts with the first archive page. Reuse the bounded archive search
+        // so a card selected on a later page can be revalidated before its profile.
+        focusRememberedProfile.current = true;
+        homeTargetCardRef.current = remembered.selection.cardRef;
+        homeTargetPagesRemaining.current = HOME_MATCH_AUTO_PAGE_BUDGET - 1;
+        setHomeTargetSearchLimited(false);
+      }
+      void loadList(null, expandedAcrossSections.current !== null);
+    }
     else {
       homeTargetCardRef.current = null;
       homeTargetPagesRemaining.current = 0;

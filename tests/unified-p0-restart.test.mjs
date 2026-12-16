@@ -440,8 +440,77 @@ async function startBrowserProof(directory) {
       assert.equal(profileRequests[3].searchParams.get('period'), 'all', 'after explicit close a deliberate reopen starts from the default period');
       await page.context().unroute('**/api/matches/profiles/**');
     });
+    await withPage(url, cookie, desktop, async page => {
+      const profileRequests = [];
+      const archiveQueries = [];
+      const sourceResponse = await fetch(new URL('/api/matches?limit=10', url), { headers: { cookie } });
+      assert.equal(sourceResponse.status, 200, 'the controlled page fixture starts from an authorized list projection');
+      const source = await sourceResponse.json();
+      const targetItem = source.items[0];
+      page.on('request', request => {
+        const requestUrl = new URL(request.url());
+        if (requestUrl.pathname.startsWith('/api/matches/profiles/')) profileRequests.push(requestUrl);
+        if (requestUrl.pathname === '/api/matches') archiveQueries.push(requestUrl.searchParams.get('cursor'));
+      });
+      await page.route('**/api/matches?*', async route => {
+        const requestUrl = new URL(route.request().url());
+        if (requestUrl.searchParams.has('cursor')) {
+          assert.equal(requestUrl.searchParams.get('cursor'), 'restore-page-2');
+          return route.fulfill({ status: 200, contentType: 'application/json', headers: { 'cache-control': 'no-store' },
+            body: JSON.stringify({ projectionContext: source.projectionContext, items: [targetItem], nextCursor: null }) });
+        }
+        const decoys = Array.from({ length: 10 }, (_, index) => ({ ...targetItem, cardRef: `synthetic-restore-decoy-${index}` }));
+        return route.fulfill({ status: 200, contentType: 'application/json', headers: { 'cache-control': 'no-store' },
+          body: JSON.stringify({ projectionContext: source.projectionContext, items: decoys, nextCursor: 'restore-page-2' }) });
+      });
+      const waitForProfiles = async count => {
+        const deadline = Date.now() + 8000;
+        while (profileRequests.length < count && Date.now() < deadline) await page.waitForTimeout(20);
+        assert.equal(profileRequests.length, count);
+      };
+      await page.goto(url + '/#matches');
+      await page.locator('.match-result[data-result="win"]').first().waitFor();
+      assert.equal(await page.locator('article.match-card').count(), 10);
+      await page.getByRole('button', { name: 'Следующая страница' }).click();
+      const target = page.locator('article.match-card').filter({ has: page.locator('.match-result[data-result="win"]') }).last();
+      await target.getByRole('button', { name: 'Открыть сведения' }).click();
+      await target.locator('[data-profile-trigger]').first().waitFor();
+      await target.locator('[data-profile-trigger]').first().click();
+      await waitForProfiles(1);
+      await page.locator('#profile-period').selectOption('current-year');
+      await waitForProfiles(2);
+      await page.locator('.profile-statistics[aria-busy="false"]').waitFor();
+      await page.locator('a[href="#calendar"]').click();
+      await page.getByRole('heading', { name: 'Календарь', exact: true }).waitFor();
+      await page.goBack();
+      await page.locator('#profile-period').waitFor();
+      await waitForProfiles(3);
+      assert.equal(profileRequests[2].searchParams.get('period'), 'current-year');
+      assert.deepEqual(archiveQueries, [null, 'restore-page-2', null, 'restore-page-2'],
+        'Back performs the bounded first-page plus later-page archive search before restoring the profile');
+      assert.equal(await page.locator('#profile-period').inputValue(), 'current-year');
+      assert.doesNotMatch(page.url(), /profileRef|current-year/);
+    });
   }
   async function analyticsVisibilityScenario(url, cookie, revokeSession) {
+    await withPage(url, cookie, desktop, async page => {
+      await page.goto(url + '/#analytics?period=current-month');
+      await page.locator('#analytics-player-a').waitFor();
+      await page.getByRole('button', { name: 'Показать статистику' }).waitFor();
+      await page.locator('#analytics-player-a').selectOption({ index: 1 });
+      await page.getByRole('button', { name: 'Показать статистику' }).click();
+      await page.locator('.analytics-results').first().waitFor();
+      assert.equal(await page.locator('.analytics-results').count(), 2, 'the selected month has a comparison and wrapped projection');
+      await page.evaluate(() => { window.location.hash = '#analytics?period=current-year'; });
+      await page.waitForFunction(() => document.querySelector('#analytics-period')?.value === 'current-year');
+      assert.equal(await page.locator('.analytics-results').count(), 0,
+        'a hash period change clears results from the previous range before they can appear under the new period');
+      await page.goBack();
+      await page.waitForFunction(() => document.querySelector('#analytics-period')?.value === 'current-month');
+      assert.equal(await page.locator('.analytics-results').count(), 0,
+        'Back restores the prior filter without reviving its old protected result');
+    });
+
     await withPage(url, cookie, desktop, async page => {
       const counts = { roster: 0, summary: 0 };
       page.on('request', request => {

@@ -106,12 +106,19 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
   const rosterPending = useRef(false);
   const compareSequence = useRef(0);
   const compareAbort = useRef<AbortController | null>(null);
+  const comparePeriodKey = `${period}:${from}:${to}`;
+  const confirmedComparePeriodKey = useRef(comparePeriodKey);
 
   const clearRosterAfterAccessChange = (nextState: 'restricted' | 'error') => {
     rosterSequence.current += 1; rosterAbort.current?.abort(); rosterAbort.current = null; rosterPending.current = false;
     setMembers([]); setFirstRef(''); setSecondRef(''); setListState(nextState);
   };
   const clearCompare = () => { compareSequence.current += 1; compareAbort.current?.abort(); compareAbort.current = null; setProfiles(null); setCompareState('idle'); setMessage(''); };
+  useEffect(() => {
+    if (confirmedComparePeriodKey.current === comparePeriodKey) return;
+    confirmedComparePeriodKey.current = comparePeriodKey;
+    clearCompare();
+  }, [comparePeriodKey]);
   const loadRoster = async (refresh = false) => {
     if (document.visibilityState !== 'visible') return;
     if (rosterUnavailable()) { setListState('unavailable'); return; }
