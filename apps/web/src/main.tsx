@@ -117,6 +117,20 @@ function isCommunityLifeFeed(value: unknown): value is CommunityLifeHomeResponse
     && isCommunityLifeArea(value.assembly, assembly) && isRecord(value.lobby)
     && hasExactKeys(value.lobby, ["status"]) && ["unavailable", "restricted", "error"].includes(String(value.lobby.status));
 }
+const COMMUNITY_LIFE_POLL_INTERVAL_MS = 5000;
+const COMMUNITY_LIFE_INVALID_RETRY_AFTER_MS = 60_000;
+let communityLifeRetryAfterUntil = 0;
+function retryAfterDeadline(value: string | null, now: number): number {
+  const fallback = now + COMMUNITY_LIFE_INVALID_RETRY_AFTER_MS;
+  if (value === null || !value.trim()) return fallback;
+  const header = value.trim();
+  if (/^\d+$/.test(header)) {
+    const delayMs = Number(header) * 1000;
+    return Number.isSafeInteger(delayMs) ? now + Math.max(COMMUNITY_LIFE_POLL_INTERVAL_MS, delayMs) : fallback;
+  }
+  const date = Date.parse(header);
+  return Number.isFinite(date) ? Math.max(now + COMMUNITY_LIFE_POLL_INTERVAL_MS, date) : fallback;
+}
 function useCommunityLifeFeed() {
   const [feed, setFeed] = useState<CommunityLifeHomeFeed>(loadingCommunityLifeFeed);
   const [attempt, setAttempt] = useState(0);
@@ -127,8 +141,19 @@ function useCommunityLifeFeed() {
     let timer: number | undefined;
     let wasHidden = document.visibilityState !== "visible";
     let controller: AbortController | null = null;
+    const scheduleNext = (delayMs: number) => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = undefined;
+      if (disposed || document.visibilityState !== "visible") return;
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        void load();
+      }, Math.min(Math.max(COMMUNITY_LIFE_POLL_INTERVAL_MS, delayMs), 2_147_483_647));
+    };
     const load = async () => {
       if (disposed || document.visibilityState !== "visible") return;
+      const deferredMs = communityLifeRetryAfterUntil - Date.now();
+      if (deferredMs > 0) { scheduleNext(deferredMs); return; }
       controller?.abort();
       const request = new AbortController();
       controller = request;
@@ -138,6 +163,9 @@ function useCommunityLifeFeed() {
       try {
         const response = await fetch("/api/community-life/home", { method: "GET", credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" }, signal: request.signal });
         if (disposed || request.signal.aborted || current !== sequence) return;
+        communityLifeRetryAfterUntil = response.status === 429
+          ? retryAfterDeadline(response.headers.get("Retry-After"), Date.now())
+          : 0;
         if (!response.ok) {
           if (response.status === 401 || response.status === 403) {
             const restricted = failedCommunityLifeFeed("restricted");
@@ -183,7 +211,9 @@ function useCommunityLifeFeed() {
           setFeed(failed);
         }
       } finally {
-        if (!disposed && current === sequence && document.visibilityState === "visible") timer = window.setTimeout(() => { void load(); }, 5000);
+        if (!disposed && current === sequence && document.visibilityState === "visible") {
+          scheduleNext(Math.max(COMMUNITY_LIFE_POLL_INTERVAL_MS, communityLifeRetryAfterUntil - Date.now()));
+        }
       }
     };
     const onVisibilityChange = () => {

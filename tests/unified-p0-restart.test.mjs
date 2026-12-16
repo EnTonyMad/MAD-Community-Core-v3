@@ -292,6 +292,91 @@ async function startBrowserProof(directory) {
       }
     } finally { await context.close(); }
   }
+  const emptyArea = { status: 'empty', items: [] };
+  const rateLimitFeed = title => ({
+    chronicle: emptyArea,
+    calendar: { status: 'ready', items: [{
+      key: 'synthetic-rate-limit-event', date: '2026-12-20',
+      title: { ru: title, uk: title, en: title }, description: { ru: 'Confirmed feed', uk: 'Confirmed feed', en: 'Confirmed feed' },
+      time: { status: 'confirmed', value: '18:00' },
+    }] },
+    assembly: emptyArea,
+    lobby: { status: 'unavailable' },
+  });
+  async function communityLifeRateLimitScenario(page, url, mode) {
+    const context = page.context();
+    let requestCount = 0;
+    let rateLimitRequest = null;
+    let inFlight = 0;
+    let maximumInFlight = 0;
+    let recoveryStartedResolve;
+    const recoveryStarted = new Promise(resolve => { recoveryStartedResolve = resolve; });
+    let releaseRecovery;
+    const waitForRequests = async expected => {
+      const deadline = Date.now() + 8000;
+      while (requestCount < expected && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+      assert.equal(requestCount, expected);
+    };
+    const setVisibility = state => page.evaluate(value => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => value });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, state);
+    try {
+      await page.goto(url + '/#matches');
+      await page.locator('.match-result[data-result="win"]').waitFor();
+      await context.route('**/api/community-life/home', async route => {
+        requestCount += 1;
+        inFlight += 1;
+        if (rateLimitRequest !== null && requestCount >= rateLimitRequest) maximumInFlight = Math.max(maximumInFlight, inFlight);
+        try {
+          if (requestCount === rateLimitRequest) return await route.fulfill({ status: 429, headers: { 'Retry-After': mode === 'valid' ? '15' : 'malformed' }, body: '{}' });
+          if (mode === 'valid' && rateLimitRequest !== null && requestCount === rateLimitRequest + 2) return await route.fulfill({ status: 401, headers: { 'cache-control': 'no-store' }, body: '{}' });
+          if (mode === 'valid' && rateLimitRequest !== null && requestCount === rateLimitRequest + 1) { recoveryStartedResolve(); await new Promise(resolve => { releaseRecovery = resolve; }); }
+          const title = rateLimitRequest !== null && requestCount > rateLimitRequest ? 'Recovered community item' : 'Rate limit confirmed item';
+          await route.fulfill({ status: 200, contentType: 'application/json', headers: { 'cache-control': 'no-store' }, body: JSON.stringify(rateLimitFeed(title)) });
+        } finally { inFlight -= 1; }
+      });
+      await page.goto(url + '/#calendar');
+      await page.getByRole('heading', { name: 'Календарь', exact: true }).waitFor();
+      try { await page.getByText('Rate limit confirmed item', { exact: true }).waitFor(); }
+      catch { throw new Error(`Community Life fixture did not render; requests=${requestCount}; body=${await page.locator('body').innerText()}`); }
+      await new Promise(resolve => setTimeout(resolve, 100));
+      rateLimitRequest = requestCount + 1;
+      const response429 = page.waitForResponse(response => new URL(response.url()).pathname === '/api/community-life/home' && response.status() === 429, { timeout: 15_000 });
+      await page.waitForTimeout(5000);
+      await waitForRequests(rateLimitRequest);
+      await response429;
+      await new Promise(resolve => setTimeout(resolve, 50));
+      assert.equal(await page.getByText('Rate limit confirmed item', { exact: true }).count(), 1,
+        '429 retains the previously confirmed projection');
+      if (mode === 'valid') {
+        await page.waitForTimeout(6500);
+        assert.equal(requestCount, rateLimitRequest, 'Retry-After prevents an early background request');
+        await setVisibility('hidden');
+        await page.waitForTimeout(10_500);
+        assert.equal(requestCount, rateLimitRequest, 'hidden tabs do not poll after the server deadline');
+        await setVisibility('visible');
+        await waitForRequests(rateLimitRequest + 1);
+        await recoveryStarted;
+        await page.waitForTimeout(6000);
+        assert.equal(requestCount, rateLimitRequest + 1, 'the next response is not overlapped by another poll');
+        assert.equal(maximumInFlight, 1);
+        assert.equal(inFlight, 1);
+        releaseRecovery();
+        await page.getByText('Recovered community item', { exact: true }).waitFor();
+        await page.waitForTimeout(5000);
+        await waitForRequests(rateLimitRequest + 2);
+        await page.getByText('Доступ ограничен', { exact: false }).waitFor();
+        assert.equal(await page.getByText('Recovered community item', { exact: true }).count(), 0,
+          'the next 403 immediately clears the previously confirmed projection');
+      } else {
+        await page.waitForTimeout(6000);
+        assert.equal(requestCount, rateLimitRequest, 'an invalid Retry-After uses a conservative one-minute fallback');
+        assert.equal(await page.getByText('Rate limit confirmed item', { exact: true }).count(), 1,
+          'malformed Retry-After does not clear the confirmed projection');
+      }
+    } finally { releaseRecovery?.(); await context.unroute('**/api/community-life/home'); }
+  }
   return {
     beforeImport(url, cookie) {
       return withPage(url, cookie, desktop, async page => {
@@ -314,6 +399,8 @@ async function startBrowserProof(directory) {
           if (phase === 'before-restart' && viewport === desktop) {
             await homeMatchScenario(url, cookie, 'available-on-page-two');
             await homeMatchScenario(url, cookie, 'stale-target');
+            await communityLifeRateLimitScenario(page, url, 'valid');
+            await communityLifeRateLimitScenario(page, url, 'malformed');
             const localeKey = 'mad.ui.locale';
             await page.getByRole('button', { name: 'EN', exact: true }).click();
             assert.equal(await page.evaluate(key => localStorage.getItem(key), localeKey), 'en');
