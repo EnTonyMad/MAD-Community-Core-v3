@@ -4,6 +4,7 @@ import { ArchiveSummaryPanel } from "./archive-summary";
 import { Icon } from "./mad-icon";
 import { MatchSummary } from "./match-summary";
 import { isMatchPage } from "./match-projection";
+import { parseRetryAfterDeadline } from "./retry-after";
 import { isRosterList, rosterUnavailable, rosterUnavailableText } from "./roster-projection";
 import { CommunityLifeHomeWidgets, type CommunityLifeHomeFeed } from "./community-life/community-life";
 import "./home.css";
@@ -11,16 +12,133 @@ import "./home.css";
 type Locale = "ru" | "uk" | "en";
 type State = "loading" | "ready" | "empty" | "error" | "restricted" | "unavailable";
 const words = {
-  ru: { title: "Жизнь MAD", intro: "Главная сообщества", activity: "Активность сообщества", analytics: "Статистика CS2", activityAnalytics: "Сравнение доступной статистики участников CS2.", matches: "Последние матчи", faces: "Лица MAD", record: "Рекорд недели", day: "В этот день", word: "Слово руководства", story: "Моя история", radio: "MAD Radio", unavailable: "Источник пока не подключён", unknown: "Нет данных", loading: "Загрузка…", empty: "Пока нет данных", error: "Не удалось загрузить", restricted: "Доступ ограничен", retry: "Повторить", openMatches: "Все матчи", openRoster: "Открыть ростер", radioInfo: "Радио не подключено в этой сборке", synthetic: "Синтетическая демонстрация" },
-  uk: { title: "Життя MAD", intro: "Головна спільноти", activity: "Активність спільноти", analytics: "Статистика CS2", activityAnalytics: "Порівняння доступної статистики учасників CS2.", matches: "Останні матчі", faces: "Обличчя MAD", record: "Рекорд тижня", day: "Цього дня", word: "Слово керівництва", story: "Моя історія", radio: "MAD Radio", unavailable: "Джерело ще не підключено", unknown: "Немає даних", loading: "Завантаження…", empty: "Поки немає даних", error: "Не вдалося завантажити", restricted: "Доступ обмежено", retry: "Повторити", openMatches: "Усі матчі", openRoster: "Відкрити ростер", radioInfo: "Радіо не підключено в цій збірці", synthetic: "Синтетична демонстрація" },
-  en: { title: "MAD Life", intro: "Community home", activity: "Community activity", analytics: "CS2 statistics", activityAnalytics: "Compare available CS2 member statistics.", matches: "Latest matches", faces: "MAD Faces", record: "Record of the week", day: "On this day", word: "Leadership note", story: "My story", radio: "MAD Radio", unavailable: "Source not connected yet", unknown: "No data", loading: "Loading…", empty: "No data yet", error: "Could not load", restricted: "Access restricted", retry: "Try again", openMatches: "All matches", openRoster: "Open roster", radioInfo: "Radio is not connected in this build", synthetic: "Synthetic demo" },
+  ru: { title: "Жизнь MAD", intro: "Главная сообщества", activity: "Активность сообщества", analytics: "Статистика CS2", activityAnalytics: "Сравнение доступной статистики участников CS2.", matches: "Последние матчи", faces: "Лица MAD", record: "Рекорд недели", day: "В этот день", word: "Слово руководства", story: "Моя история", radio: "MAD Radio", unavailable: "Источник пока не подключён", unknown: "Нет данных", loading: "Загрузка…", empty: "Пока нет данных", error: "Не удалось загрузить", restricted: "Доступ ограничен", retry: "Проверить снова", retryWait: "Повторная проверка временно ограничена", workerUnavailable: "Worker недоступен или не сконфигурирован для чтения (503 service_unavailable). Защищённые карточки очищены.", openMatches: "Все матчи", openRoster: "Открыть ростер", radioInfo: "Радио не подключено в этой сборке", synthetic: "Синтетическая демонстрация" },
+  uk: { title: "Життя MAD", intro: "Головна спільноти", activity: "Активність спільноти", analytics: "Статистика CS2", activityAnalytics: "Порівняння доступної статистики учасників CS2.", matches: "Останні матчі", faces: "Обличчя MAD", record: "Рекорд тижня", day: "Цього дня", word: "Слово керівництва", story: "Моя історія", radio: "MAD Radio", unavailable: "Джерело ще не підключено", unknown: "Немає даних", loading: "Завантаження…", empty: "Поки немає даних", error: "Не вдалося завантажити", restricted: "Доступ обмежено", retry: "Перевірити знову", retryWait: "Повторну перевірку тимчасово обмежено", workerUnavailable: "Worker недоступний або не сконфігурований для читання (503 service_unavailable). Захищені картки очищено.", openMatches: "Усі матчі", openRoster: "Відкрити ростер", radioInfo: "Радіо не підключено в цій збірці", synthetic: "Синтетична демонстрація" },
+  en: { title: "MAD Life", intro: "Community home", activity: "Community activity", analytics: "CS2 statistics", activityAnalytics: "Compare available CS2 member statistics.", matches: "Latest matches", faces: "MAD Faces", record: "Record of the week", day: "On this day", word: "Leadership note", story: "My story", radio: "MAD Radio", unavailable: "Source not connected yet", unknown: "No data", loading: "Loading…", empty: "No data yet", error: "Could not load", restricted: "Access restricted", retry: "Check again", retryWait: "Retry is temporarily limited", workerUnavailable: "Worker is unavailable or not configured for reads (503 service_unavailable). Protected cards were cleared.", openMatches: "All matches", openRoster: "Open roster", radioInfo: "Radio is not connected in this build", synthetic: "Synthetic demo" },
 } as const satisfies Record<Locale, Record<string, string>>;
 type Read<T> = { state: Exclude<State, "ready"> } | { state: "ready"; value: T };
+let homeMatchesRetryNotBefore = 0;
 
-function useHomeList<T extends { items: readonly unknown[] }>(
+function useHomeMatches<T extends { items: readonly unknown[] }>(
   url: string | null,
   valid: (value: unknown) => value is T,
 ) {
+  const [result, setResult] = useState<Read<T>>({ state: url ? "loading" : "unavailable" });
+  const [attempt, setAttempt] = useState(0);
+  const [retryDeadline, setRetryDeadline] = useState(0);
+  const [retryReady, setRetryReady] = useState(true);
+  useEffect(() => {
+    if (!url) return;
+    let controller: AbortController | undefined;
+    let wasHidden = document.visibilityState !== "visible";
+    let hasConfirmedResult = false;
+    let inFlight = false;
+    let sequence = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let retryNotBefore = homeMatchesRetryNotBefore;
+    const current = (id: number, signal: AbortSignal) => id === sequence && !signal.aborted;
+    const setRetryAfter = (header: string | null) => {
+      if (header === null) return;
+      retryNotBefore = parseRetryAfterDeadline(header, Date.now());
+      homeMatchesRetryNotBefore = retryNotBefore;
+      setRetryDeadline(retryNotBefore);
+      setRetryReady(false);
+      if (retryTimer) clearTimeout(retryTimer);
+      const updateRetryReady = () => {
+        const remaining = retryNotBefore - Date.now();
+        if (remaining <= 0) { setRetryReady(true); return; }
+        retryTimer = setTimeout(updateRetryReady, Math.min(remaining, 2_147_000_000));
+      };
+      updateRetryReady();
+    };
+    if (retryNotBefore > Date.now()) {
+      setResult({ state: "error" });
+      setRetryDeadline(retryNotBefore);
+      setRetryReady(false);
+      const updateRetryReady = () => {
+        const remaining = retryNotBefore - Date.now();
+        if (remaining <= 0) { setRetryReady(true); return; }
+        retryTimer = setTimeout(updateRetryReady, Math.min(remaining, 2_147_000_000));
+      };
+      updateRetryReady();
+    } else {
+      retryNotBefore = 0;
+      homeMatchesRetryNotBefore = 0;
+    }
+    const load = async (background = false) => {
+      if (document.visibilityState !== "visible" || inFlight || Date.now() < retryNotBefore) return;
+      inFlight = true;
+      const id = ++sequence;
+      controller = new AbortController();
+      const { signal } = controller;
+      try {
+        const response = await fetch(url, { credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" }, signal });
+        if (!current(id, signal)) return;
+        if (!response.ok) {
+          if (response.status === 429 || response.status === 503) setRetryAfter(response.headers.get("Retry-After"));
+          if (response.status === 401 || response.status === 403) {
+            hasConfirmedResult = false;
+            setResult({ state: "restricted" });
+          } else if (response.status === 503) {
+            let workerUnavailable = false;
+            try {
+              const body: unknown = await response.json();
+              workerUnavailable = !!body && typeof body === "object" && (body as Record<string, unknown>).error === "service_unavailable";
+            } catch { /* A non-contract 503 remains a temporary read error. */ }
+            if (!current(id, signal)) return;
+            if (workerUnavailable) {
+              hasConfirmedResult = false;
+              setResult({ state: "unavailable" });
+            } else {
+              hasConfirmedResult = false;
+              setResult({ state: "error" });
+            }
+          } else {
+            hasConfirmedResult = false;
+            setResult({ state: "error" });
+          }
+          return;
+        }
+        const body: unknown = await response.json();
+        if (!current(id, signal)) return;
+        if (!valid(body)) { hasConfirmedResult = false; setResult({ state: "error" }); return; }
+        hasConfirmedResult = true;
+        retryNotBefore = 0;
+        homeMatchesRetryNotBefore = 0;
+        setRetryDeadline(0);
+        setRetryReady(true);
+        setResult(body.items.length ? { state: "ready", value: body } : { state: "empty" });
+      } catch {
+        if (current(id, signal) && (!background || !hasConfirmedResult)) { hasConfirmedResult = false; setResult({ state: "error" }); }
+      } finally {
+        if (id === sequence) inFlight = false;
+      }
+    };
+    const onHidden = () => {
+      if (document.visibilityState === "hidden") {
+        wasHidden = true;
+        controller?.abort();
+        sequence++;
+        inFlight = false;
+      } else if (wasHidden) { wasHidden = false; void load(true); }
+    };
+    const onFocus = () => { if (document.visibilityState === "visible" && wasHidden) { wasHidden = false; void load(true); } };
+    if (!wasHidden) void load();
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onHidden);
+    return () => {
+      controller?.abort();
+      sequence++;
+      inFlight = false;
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onHidden);
+      if (retryTimer) clearTimeout(retryTimer);
+    };
+  }, [url, valid, attempt]);
+  return { result, retryDeadline, retryReady, retry: () => { if (!retryReady) return; setResult({ state: "loading" }); setAttempt(value => value + 1); } };
+}
+
+function useHomeList<T extends { items: readonly unknown[] }>(url: string | null, valid: (value: unknown) => value is T) {
   const [result, setResult] = useState<Read<T>>({ state: url ? "loading" : "unavailable" });
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -74,19 +192,23 @@ function useHomeList<T extends { items: readonly unknown[] }>(
   return { result, retry: () => { setResult({ state: "loading" }); setAttempt(value => value + 1); } };
 }
 
-function ListMessage({ state, locale, retry }: { state: Exclude<State, "ready">; locale: Locale; retry: () => void }) {
+function ListMessage({ state, locale, retry, retryReady = true, retryDeadline = 0, matches = false }: { state: Exclude<State, "ready">; locale: Locale; retry: () => void; retryReady?: boolean; retryDeadline?: number; matches?: boolean }) {
   const t = words[locale];
+  const retryable = matches && (state === "loading" || state === "restricted" || state === "unavailable" || state === "error");
   return <>
     <p className="home-state" role={state === "error" ? "alert" : "status"}>
-      {state === "unavailable" ? rosterUnavailableText[locale] : t[state]}
+      {matches && state === "unavailable" ? t.workerUnavailable : state === "unavailable" ? rosterUnavailableText[locale] : t[state]}
     </p>
-    {state === "error" && <button className="button quiet" type="button" onClick={retry}>{t.retry}</button>}
+    {retryable && <>
+      {!retryReady && <p className="home-muted" role="status">{t.retryWait}{retryDeadline ? ` (${Math.max(1, Math.ceil((retryDeadline - Date.now()) / 1000))}s)` : ""}</p>}
+      <button className="button quiet" type="button" onClick={retry} disabled={state === "loading" || !retryReady}>{t.retry}</button>
+    </>}
   </>;
 }
 
 function LatestMatches({ locale, onOpenMatch }: { locale: Locale; onOpenMatch: (cardRef: string) => void }) {
   const t = words[locale];
-  const { result, retry } = useHomeList<MatchListResponseDto>("/api/matches?limit=4", isMatchPage);
+  const { result, retry, retryReady, retryDeadline } = useHomeMatches<MatchListResponseDto>("/api/matches?limit=4", isMatchPage);
   return <HomePanel title={t.matches} action={<a className="home-text-link" href="#matches">{t.openMatches}</a>}>
     {result.state === "ready" ? <>
       <ul className="home-match-list">
@@ -98,7 +220,7 @@ function LatestMatches({ locale, onOpenMatch }: { locale: Locale; onOpenMatch: (
         </li>)}
       </ul>
       {result.value.nextCursor && <p className="home-muted">{locale === "ru" ? "По текущей странице архива" : locale === "uk" ? "За поточною сторінкою архіву" : "On the current archive page"}</p>}
-    </> : <ListMessage state={result.state} locale={locale} retry={retry} />}
+    </> : <ListMessage state={result.state} locale={locale} retry={retry} retryReady={retryReady} retryDeadline={retryDeadline} matches />}
   </HomePanel>;
 }
 

@@ -175,7 +175,144 @@ try {
   await page.getByRole('heading', { name: 'Список недоступен' }).waitFor();
   assert.equal(await page.locator('.match-card').count(), 0, 'revoked access clears list and detail content');
   assert.equal(await page.locator('.lineup').count(), 0, 'revoked access shows no protected detail');
-  console.log(JSON.stringify({ browser: 'Chromium', synthetic: true, localizedLabels: ['ru', 'uk', 'en'], homePreservesServerOrder: true, pageTransitions, cursorPagesVerified: baselinePages, smallFinalPage: 6, keyboardLink: true, freshListBeforeDetail: true, archiveCardOpened: true, backToHome: true, cardRefInUrlHistoryOrStorage: false, loadedPageMapAndOutcomeFilters: true, unknownSeparatedFromLoss: true, filteredPagination: true, periodUsesKyivHalfOpenRange: true, periodRemainsLocalToUi: true, noArchiveDateQueryParameterAdded: true, coarseDatesRequireFullContainment: true, unknownDateExplicitlyCounted: true, detailAndProfileFromFilteredResult: true, filtersSurviveSectionNavigation: true, missingTargetFallsBackToArchive: true, incompatibleProjectionFallsBackToArchive: true, revokedAccessClearsProtectedContent: true, trace }));
+  demo.fixture.setGrant({ active: true, revision: 'access-restored' });
+  // F01 Home feed states: distinguish empty, denied, explicit Worker unavailability and temporary throttling.
+  for (const [localeIndex, locale, emptyText, restrictedText, unavailableText] of [
+    [0, 'ru', 'Пока нет данных', 'Доступ ограничен', 'Worker недоступен'],
+    [1, 'uk', 'Поки немає даних', 'Доступ обмежено', 'Worker недоступний'],
+    [2, 'en', 'No data yet', 'Access restricted', 'Worker is unavailable'],
+  ]) {
+    const statePage = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: locale === 'uk' ? 'uk-UA' : locale === 'ru' ? 'ru-RU' : 'en-US' });
+    const matchPanel = statePage.locator('.home-panel:has([href="#matches"])');
+    let mode = 'ready';
+    let reads = 0;
+    let releasePending;
+    await statePage.route('**/api/matches?*', async route => {
+      if (new URL(route.request().url()).searchParams.get('limit') !== '4') return route.continue();
+      reads++;
+      if (mode === 'pending') await new Promise(resolve => { releasePending = resolve; });
+      if (mode === 'ready') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(homeList) });
+      if (mode === 'pending') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(homeList) }).catch(() => {});
+      if (mode === 'empty') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...homeList, items: [], nextCursor: null }) });
+      if (mode === 'restricted') return route.fulfill({ status: 403, contentType: 'application/json', body: '{"error":"restricted"}' });
+      if (mode === 'unavailable') return route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"service_unavailable"}' });
+      if (mode === 'rate-limited') return route.fulfill({ status: 429, headers: { 'Retry-After': '5' }, contentType: 'application/json', body: '{"error":"rate_limited"}' });
+      return route.fulfill({ status: 503, headers: { 'Retry-After': '5' }, contentType: 'application/json', body: '{"error":"internal_error"}' });
+    });
+    const setVisibility = async visibility => statePage.evaluate(value => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, visibility);
+    const refresh = async () => {
+      await setVisibility('hidden');
+      await setVisibility('visible');
+    };
+    mode = 'pending';
+    const navigation = statePage.goto(`${demo.url}/index.html#home`);
+    const pendingRetry = matchPanel.locator('button');
+    await pendingRetry.waitFor();
+    assert.equal(await pendingRetry.isDisabled(), true, `${locale} retry control is disabled during the read`);
+    assert.equal(reads, 1, `${locale} has one request in flight`);
+    releasePending();
+    await navigation;
+    await statePage.locator('.home-match').first().waitFor();
+    mode = 'ready';
+    await statePage.getByRole('button', { name: ['RU', 'UK', 'EN'][localeIndex], exact: true }).click();
+    const beforeHidden = reads;
+    mode = 'empty';
+    await setVisibility('hidden');
+    await statePage.waitForTimeout(100);
+    assert.equal(reads, beforeHidden, `${locale} hidden tab performs no match read`);
+    await setVisibility('visible');
+    await matchPanel.getByText(emptyText, { exact: true }).waitFor();
+    assert.equal(await statePage.locator('.home-match').count(), 0, `${locale} empty feed has no match cards`);
+    mode = 'restricted';
+    await refresh();
+    await matchPanel.getByText(restrictedText, { exact: true }).waitFor();
+    assert.equal(await statePage.locator('.home-match').count(), 0, `${locale} denial clears protected match cards`);
+    const retry = matchPanel.locator('button');
+    mode = 'ready';
+    await retry.click();
+    await statePage.locator('.home-match').first().waitFor();
+    await statePage.locator('.home-match-link').first().click();
+    await statePage.locator('main#matches').waitFor();
+    await statePage.locator('.match-card.expanded .lineup').waitFor();
+    assert.equal(new URL(statePage.url()).hash, '#matches', `${locale} recovered Home navigation keeps the card reference out of the URL`);
+    assert.equal(statePage.url().includes('match-ref-'), false, `${locale} recovered navigation does not expose the opaque card reference`);
+    await statePage.evaluate(() => { location.hash = '#home'; });
+    await statePage.locator('main#home').waitFor();
+    await statePage.locator('.home-match').first().waitFor();
+    mode = 'unavailable';
+    await refresh();
+    await matchPanel.getByText(new RegExp(unavailableText)).waitFor();
+    assert.equal(await statePage.locator('.home-match').count(), 0, `${locale} exact service_unavailable clears cards`);
+    mode = 'ready';
+    await matchPanel.locator('button').click();
+    await statePage.locator('.home-match').first().waitFor();
+    for (const temporaryMode of ['rate-limited', 'temporary-503']) {
+      const before = reads;
+      mode = temporaryMode;
+      await refresh();
+      const temporaryRetry = matchPanel.locator('button');
+      await temporaryRetry.waitFor();
+      assert.equal(await temporaryRetry.isDisabled(), true, `${locale} ${temporaryMode} honors Retry-After`);
+      assert.equal(reads, before + 1, `${locale} ${temporaryMode} issues one request`);
+      await refresh();
+      await statePage.waitForTimeout(100);
+      assert.equal(reads, before + 1, `${locale} ${temporaryMode} cooldown is not bypassed by tab resume`);
+      if (temporaryMode === 'rate-limited') {
+        await statePage.evaluate(() => { location.hash = '#matches'; });
+        await statePage.locator('main#matches').waitFor();
+        await statePage.evaluate(() => { location.hash = '#home'; });
+        await statePage.locator('main#home').waitFor();
+        await statePage.waitForTimeout(100);
+        assert.equal(reads, before + 1, `${locale} Home remount preserves the Retry-After window without another read`);
+      }
+      await statePage.waitForFunction(() => {
+        const button = document.querySelector('.home-panel:has([href="#matches"]) button');
+        return button instanceof HTMLButtonElement && !button.disabled;
+      }, { timeout: 9000 });
+      mode = 'ready';
+      await temporaryRetry.click();
+      await statePage.locator('.home-match').first().waitFor();
+      assert.equal(reads, before + 2, `${locale} ${temporaryMode} allows one explicit retry after the server window`);
+    }
+    assert.ok(reads >= 9, `${locale} exercised ready, empty, denial, unavailable and two temporary errors`);
+    await statePage.close();
+  }
+  const latePage = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: 'en-US' });
+  const latePanel = latePage.locator('.home-panel:has([href="#matches"])');
+  let lateReads = 0;
+  let releaseLate;
+  let lateStarted;
+  const startedLate = new Promise(resolve => { lateStarted = resolve; });
+  await latePage.route('**/api/matches?*', async route => {
+    lateReads++;
+    if (lateReads === 1) {
+      lateStarted();
+      await new Promise(resolve => { releaseLate = resolve; });
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(homeList) }).catch(() => {});
+    }
+    return route.fulfill({ status: 403, contentType: 'application/json', body: '{"error":"restricted"}' });
+  });
+  const lateNavigation = latePage.goto(`${demo.url}/index.html#home`);
+  await startedLate;
+  await latePage.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await latePage.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await latePanel.locator('.home-state').filter({ hasText: /Доступ ограничен|Доступ обмежено|Access restricted/ }).waitFor();
+  releaseLate();
+  await lateNavigation;
+  await latePage.waitForTimeout(50);
+  assert.equal(await latePanel.locator('.home-match').count(), 0, 'a late 200 from the prior request cannot restore cards after 403');
+  assert.equal(lateReads, 2, 'hidden cancellation followed by recovery issues one new read');
+  await latePage.close();
+  console.log(JSON.stringify({ browser: 'Chromium', synthetic: true, localizedLabels: ['ru', 'uk', 'en'], homePreservesServerOrder: true, pageTransitions, cursorPagesVerified: baselinePages, smallFinalPage: 6, keyboardLink: true, freshListBeforeDetail: true, archiveCardOpened: true, backToHome: true, cardRefInUrlHistoryOrStorage: false, loadedPageMapAndOutcomeFilters: true, unknownSeparatedFromLoss: true, filteredPagination: true, periodUsesKyivHalfOpenRange: true, periodRemainsLocalToUi: true, noArchiveDateQueryParameterAdded: true, coarseDatesRequireFullContainment: true, unknownDateExplicitlyCounted: true, detailAndProfileFromFilteredResult: true, filtersSurviveSectionNavigation: true, missingTargetFallsBackToArchive: true, incompatibleProjectionFallsBackToArchive: true, revokedAccessClearsProtectedContent: true, homeFeedStates: ['ready', 'empty', 'restricted', 'service_unavailable', '429 Retry-After', 'temporary 503 Retry-After'], localizedHomeStateChecks: ['ru', 'uk', 'en'], hiddenTabReads: false, lateSuccessAfter403Ignored: true, trace }));
 } finally {
   await browser.close();
   await demo.close();
