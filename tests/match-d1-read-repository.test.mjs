@@ -55,6 +55,7 @@ test('D1 indexed canonical pages and profile reads share the comparator across a
   const foundation = await readFile(new URL('../migrations/0001_foundation_event_receipts.sql', import.meta.url), 'utf8');
   const matches = await readFile(new URL('../migrations/0002_matches_d1_core.sql', import.meta.url), 'utf8');
   const readRevision = await readFile(new URL('../migrations/0003_matches_read_view_revision.sql', import.meta.url), 'utf8');
+  const cursorBoundaryIndex = await readFile(new URL('../migrations/0009_match_read_cursor_boundary.sql', import.meta.url), 'utf8');
   const records = [
     fixture('match-d1-z-exact', { status: 'confirmed', precision: 'date-time', instant: '2026-03-29T00:30:00Z', evidenceRef: 'evidence-exact' }),
     fixture('match-d1-tie-A', { status: 'confirmed', precision: 'date-time', instant: '2026-03-29T00:30:00Z', evidenceRef: 'evidence-exact-tie-A' }),
@@ -72,6 +73,28 @@ test('D1 indexed canonical pages and profile reads share the comparator across a
   await applyMigration(database, foundation);
   await applyMigration(database, matches);
   await applyMigration(database, readRevision);
+  await applyMigration(database, cursorBoundaryIndex);
+  const boundaryArgs = ['canonical-match-list-v1', 1, 100, 'match-d1-boundary', 1];
+  const boundaryPlan = await database.prepare(`EXPLAIN QUERY PLAN
+    SELECT cursor.cursor_id FROM match_read_cursors AS cursor
+    JOIN match_read_state AS state ON state.view_id = cursor.view_id
+    WHERE cursor.view_id = ? AND cursor.view_revision = ? AND cursor.last_date_sort_key IS ?
+      AND cursor.last_match_id = ? AND state.revision = ? LIMIT 1`)
+    .bind(...boundaryArgs).all();
+  const boundaryPlanDetails = boundaryPlan.results.map(row => row.detail).join(' | ');
+  assert.match(boundaryPlanDetails, /match_read_cursors_by_boundary.*last_date_sort_key=\?.*last_match_id=\?/,
+    'the exact-boundary lookup uses all boundary columns of the module-owned index');
+  const deduplicatingInsertPlan = await database.prepare(`EXPLAIN QUERY PLAN
+    INSERT INTO match_read_cursors(cursor_id, view_id, view_revision, last_date_sort_key, last_match_id)
+    SELECT ?, ?, ?, ?, ?
+    WHERE EXISTS (SELECT 1 FROM match_read_state WHERE view_id = ? AND revision = ?)
+      AND NOT EXISTS (SELECT 1 FROM match_read_cursors WHERE view_id = ? AND view_revision = ?
+        AND last_date_sort_key IS ? AND last_match_id = ?)`)
+    .bind('probe-plan-cursor', 'canonical-match-list-v1', 1, 100, 'match-d1-boundary',
+      'canonical-match-list-v1', 1, 'canonical-match-list-v1', 1, 100, 'match-d1-boundary').all();
+  const insertPlanDetails = deduplicatingInsertPlan.results.map(row => row.detail).join(' | ');
+  assert.match(insertPlanDetails, /match_read_cursors_by_boundary.*last_date_sort_key=\?.*last_match_id=\?/,
+    'the atomic deduplicating insert also probes the exact boundary index');
   const statements = records.flatMap(record => [
     database.prepare('INSERT INTO match_canonical_revisions(match_id, revision, expected_revision, record_json, evidence_ref) VALUES(?, ?, NULL, ?, ?)')
       .bind(record.matchId, record.revision, JSON.stringify(record), 'evidence-d1-synthetic-revision'),
