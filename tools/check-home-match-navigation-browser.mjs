@@ -53,10 +53,10 @@ try {
   const target = decodeURIComponent(new URL(trace.find(line => /^GET \/api\/matches\/[^?]+$/.test(line))?.replace(/^GET /, ''), demo.url).pathname.split('/').at(-1));
   assert.equal(await page.locator('.match-card.expanded').count(), 1, 'a fresh list entry opens through the existing archive card');
   assert.equal(await page.locator('.match-card.expanded .lineup').innerText().then(text => /CurrentNickA/.test(text)), true, 'authorized detail projection is rendered by the archive');
-  const navState = await page.evaluate(() => ({ href: location.href, state: history.state, storage: Object.keys(localStorage) }));
+  const navState = await page.evaluate(() => ({ href: location.href, state: history.state, storage: Object.entries(localStorage) }));
   assert.equal(navState.href, `${demo.url}/#matches`, 'the URL contains only the section route');
   assert.equal(JSON.stringify(navState.state).includes(target), false, 'card reference is absent from history state');
-  assert.equal(navState.storage.some(key => localStorage.getItem(key)?.includes(target)), false, 'card reference is absent from local storage');
+  assert.equal(navState.storage.some(([key, value]) => key.includes(target) || String(value).includes(target)), false, 'card reference is absent from local storage');
   assert.ok(trace.findIndex(line => line === 'GET /api/matches?limit=10') < trace.findIndex(line => line === `GET /api/matches/${target}`), `fresh list is fetched before the protected detail: ${JSON.stringify(trace)}`);
   assert.equal(await page.locator('.match-card').count(), 6, 'the small boundary page fits in one ten-row archive read');
   assert.equal(await page.getByRole('button', { name: 'Следующая страница' }).count(), 0, 'no cursor transition is needed when the server confirms a short final page');
@@ -99,14 +99,54 @@ try {
   await page.goBack();
   await page.locator('main#home').waitFor();
 
+  // Archive filters operate only on loaded, access-filtered pages and keep the existing cursor path.
+  await page.route('**/api/matches?limit=10', async route => {
+    const requestUrl = new URL(route.request().url());
+    if (requestUrl.searchParams.has('cursor')) { await route.continue(); return; }
+    await route.fetch({ url: `${requestUrl.origin}${requestUrl.pathname}?limit=2` }).then(response => route.fulfill({ response }));
+  });
+  await page.locator('.nav-button[href="#matches"]').click();
+  await page.locator('.match-card').first().waitFor();
+  assert.equal(await page.locator('.match-card').count(), 2, 'archive filter scenario starts from a two-row server page');
+  const mapSearch = page.getByRole('searchbox', { name: 'Поиск по карте' });
+  await mapSearch.fill('Synthetic Map B');
+  const outcomeSelect = page.locator('.archive-filters select');
+  await outcomeSelect.selectOption('loss');
+  assert.equal(await page.locator('.match-card').count(), 1, 'map and exact loss filters find the loaded match');
+  await outcomeSelect.selectOption('win');
+  assert.equal(await page.locator('.match-card').count(), 0, 'a loss does not match the win filter');
+  await mapSearch.fill('');
+  await outcomeSelect.selectOption('unknown');
+  await page.getByText('Фильтр охватывает только загруженные страницы', { exact: false }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Следующая страница' }).count(), 1, 'filter keeps ordinary pagination available when no loaded row matches');
+  await page.getByRole('button', { name: 'Следующая страница' }).click();
+  await page.locator('.match-card').first().waitFor();
+  await mapSearch.fill('Synthetic Map C');
+  assert.equal(await page.locator('.match-card').count(), 1, 'later-page unknown result matches only its confirmed map');
+  await page.locator('.match-card .details-button').click();
+  await page.locator('.match-card.expanded .lineup').waitFor();
+  await page.getByRole('button', { name: 'Открыть профиль' }).first().click();
+  await page.getByRole('heading', { name: 'CurrentNickA' }).waitFor();
+  await page.locator('.nav-button[href="#home"]').click();
+  await page.locator('main#home').waitFor();
+  await page.locator('.nav-button[href="#matches"]').click();
+  await page.locator('.match-card').first().waitFor();
+  assert.equal(await mapSearch.inputValue(), 'Synthetic Map C', 'map filter survives ordinary section navigation');
+  assert.equal(await outcomeSelect.inputValue(), 'unknown', 'outcome filter survives ordinary section navigation');
+  await page.locator('.match-card').first().waitFor();
+  assert.equal(await page.locator('.match-card').count(), 1, 'returned filter finds the confirmed detail again after bounded authorization refresh');
+  await page.unroute('**/api/matches?limit=10');
+
   // Revocation between the home summary and archive transition clears protected state.
+  await page.locator('.nav-button[href="#home"]').click();
+  await page.locator('.home-match-link').first().waitFor();
   demo.fixture.setGrant({ active: false, revision: 'access-revoked' });
   await page.locator('.home-match-link').first().click();
   await page.locator('main#matches').waitFor();
   await page.getByRole('heading', { name: 'Список недоступен' }).waitFor();
   assert.equal(await page.locator('.match-card').count(), 0, 'revoked access clears list and detail content');
   assert.equal(await page.locator('.lineup').count(), 0, 'revoked access shows no protected detail');
-  console.log(JSON.stringify({ browser: 'Chromium', synthetic: true, localizedLabels: ['ru', 'uk', 'en'], homePreservesServerOrder: true, pageTransitions, cursorPagesVerified: baselinePages, smallFinalPage: 6, keyboardLink: true, freshListBeforeDetail: true, archiveCardOpened: true, backToHome: true, cardRefInUrlHistoryOrStorage: false, missingTargetFallsBackToArchive: true, incompatibleProjectionFallsBackToArchive: true, revokedAccessClearsProtectedContent: true, trace }));
+  console.log(JSON.stringify({ browser: 'Chromium', synthetic: true, localizedLabels: ['ru', 'uk', 'en'], homePreservesServerOrder: true, pageTransitions, cursorPagesVerified: baselinePages, smallFinalPage: 6, keyboardLink: true, freshListBeforeDetail: true, archiveCardOpened: true, backToHome: true, cardRefInUrlHistoryOrStorage: false, loadedPageMapAndOutcomeFilters: true, unknownSeparatedFromLoss: true, filteredPagination: true, detailAndProfileFromFilteredResult: true, filtersSurviveSectionNavigation: true, missingTargetFallsBackToArchive: true, incompatibleProjectionFallsBackToArchive: true, revokedAccessClearsProtectedContent: true, trace }));
 } finally {
   await browser.close();
   await demo.close();

@@ -183,6 +183,10 @@ h3 { font-size: var(--type-widget); line-height: var(--leading-widget); }
 .panel-head > * { min-width: 0; overflow-wrap: anywhere; }
 .panel-note { display: block; margin-top: 2px; }
 .match-list { padding: var(--pad); display: grid; grid-template-columns: minmax(0,1fr); gap: var(--space-sm); }
+.archive-filters { padding: var(--pad); display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-sm); border-bottom: 1px solid var(--line); }
+.archive-filters label { display: grid; gap: 4px; min-width: min(100%, 220px); color: var(--muted); font-size: var(--type-caption); }
+.archive-filters input, .archive-filters select { width: 100%; }
+.archive-filter-status { margin: 0; color: var(--muted); font-size: var(--type-caption); }
 .match-card {
   min-width: 0; border: 1px solid #4a4540; border-top-color: #6d6357;
   border-radius: var(--nested-radius); background: var(--nested); box-shadow: var(--nested-light);
