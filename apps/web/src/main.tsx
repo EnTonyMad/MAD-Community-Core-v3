@@ -19,6 +19,7 @@ import { rosterUnavailable } from "./roster-projection";
 import "./style.css";
 
 type Locale = "ru" | "uk" | "en";
+const HOME_MATCH_AUTO_PAGE_BUDGET = 3;
 const localePreferenceKey = "mad.ui.locale";
 function isLocale(value: string | null): value is Locale {
   return value === "ru" || value === "uk" || value === "en";
@@ -62,9 +63,9 @@ function isProfileResponse(value: unknown): value is MatchProfileResponseDto {
 }
 
 const copy = {
-  ru: { home: "Главная", roster: "Ростер", cs2: "CS2", analytics: "Аналитика", achievements: "Достижения", history: "Хроника", calendar: "Календарь", assembly: "MAD Assembly", eyebrow: "CS2 / МАТЧИ", title: "Архив матчей", subtitle: "Архив матчей сообщества", mock: "Синтетическая демонстрация", all: "Список матчей", loading: "Загружаем матчи…", empty: "Матчей пока нет", emptyBody: "Доступные матчи появятся здесь.", error: "Не удалось загрузить данные", profileError: "Не удалось загрузить профиль", retry: "Повторить", restricted: "Список недоступен", restrictedBody: "Не удалось подтвердить доступ к списку матчей.", stale: "Страница списка устарела. Обновите список.", staleNetwork: "Не удалось подтвердить список. Данные скрыты; обновите список.", next: "Следующая страница", refresh: "Обновить список", result: "Исход", completeness: "Полнота данных", complete: "Полные данные", partial: "Неполные данные", noData: "Нет данных", win: "Победа", draw: "Ничья", loss: "Поражение", match: "Матч", map: "Карта", date: "Дата", format: "Формат", teams: "Команды", score: "Счёт", concession: "Капитуляция", participant: "Игрок", currentNickname: "Текущий ник MAD", role: "Роль", actions: "Действия", openProfile: "Открыть профиль", incompleteCoverage: "неполные", composition: "Состав", side: "Сторона", participants: "участников", details: "Доступные сведения", show: "Открыть сведения", hide: "Свернуть сведения", noFields: "Нет доступных полей для показа.", profilePeriod: "Период", periodAll: "Всё время", periodMonth: "Текущий месяц · Europe/Kyiv", periodYear: "Текущий год · Europe/Kyiv", periodCustom: "Выбрать даты", from: "С даты", to: "По дату (не включая)", back: "Вернуться к матчу", retryProfile: "Повторить загрузку профиля", historyLabel: "История матчей", membershipHistory: "Периоды членства", present: "по настоящее время", matches: "Матчи", wins: "Победы", draws: "Ничьи", losses: "Поражения", kills: "Убийства", deaths: "Смерти", assists: "Помощь", plusMinus: "+/-", kd: "K/D", adr: "ADR", hs: "HS%", winRate: "WIN%", kast: "KAST", rating: "Rating", accuracy: "S.ACC", group: "Комьюнити", line: "MAD Line", pageCount: (n: number) => `На странице: ${n}` },
-  uk: { home: "Головна", roster: "Ростер", cs2: "CS2", analytics: "Аналітика", achievements: "Досягнення", history: "Хроніка", calendar: "Календар", assembly: "MAD Assembly", eyebrow: "CS2 / МАТЧІ", title: "Архів матчів", subtitle: "Архів матчів спільноти", mock: "Синтетична демонстрація", all: "Список матчів", loading: "Завантажуємо матчі…", empty: "Матчів поки немає", emptyBody: "Доступні матчі з’являться тут.", error: "Не вдалося завантажити дані", profileError: "Не вдалося завантажити профіль", retry: "Повторити", restricted: "Список недоступний", restrictedBody: "Не вдалося підтвердити доступ до списку матчів.", stale: "Сторінка списку застаріла. Оновіть список.", staleNetwork: "Не вдалося підтвердити список. Дані приховано; оновіть список.", next: "Наступна сторінка", refresh: "Оновити список", result: "Результат", completeness: "Повнота даних", complete: "Повні дані", partial: "Неповні дані", noData: "Немає даних", win: "Перемога", draw: "Нічия", loss: "Поразка", match: "Матч", map: "Мапа", date: "Дата", format: "Формат", teams: "Команди", score: "Рахунок", concession: "Капітуляція", participant: "Гравець", currentNickname: "Поточний нік MAD", role: "Роль", actions: "Дії", openProfile: "Відкрити профіль", incompleteCoverage: "неповні", composition: "Склад", side: "Сторона", participants: "учасників", details: "Доступні відомості", show: "Відкрити відомості", hide: "Згорнути відомості", noFields: "Немає доступних полів для показу.", profilePeriod: "Період", periodAll: "Увесь час", periodMonth: "Поточний місяць · Europe/Kyiv", periodYear: "Поточний рік · Europe/Kyiv", periodCustom: "Обрати дати", from: "Від дати", to: "До дати (не включно)", back: "Повернутися до матчу", retryProfile: "Повторити завантаження профілю", historyLabel: "Історія матчів", membershipHistory: "Періоди членства", present: "до сьогодні", matches: "Матчі", wins: "Перемоги", draws: "Нічиї", losses: "Поразки", kills: "Убивства", deaths: "Смерті", assists: "Асисти", plusMinus: "+/-", kd: "K/D", adr: "ADR", hs: "HS%", winRate: "WIN%", kast: "KAST", rating: "Rating", accuracy: "S.ACC", group: "Спільнота", line: "MAD Line", pageCount: (n: number) => `На сторінці: ${n}` },
-  en: { home: "Home", roster: "Roster", cs2: "CS2", analytics: "Analytics", achievements: "Achievements", history: "Chronicle", calendar: "Calendar", assembly: "MAD Assembly", eyebrow: "CS2 / MATCHES", title: "Match archive", subtitle: "Community match archive", mock: "Synthetic demo", all: "Match list", loading: "Loading matches…", empty: "No matches yet", emptyBody: "Available matches will appear here.", error: "Could not load data", profileError: "Could not load profile", retry: "Try again", restricted: "List unavailable", restrictedBody: "Could not confirm access to the match list.", stale: "The list page is stale. Refresh the list.", staleNetwork: "Could not verify the list. Data is hidden; refresh the list.", next: "Next page", refresh: "Refresh list", result: "Outcome", completeness: "Data completeness", complete: "Complete data", partial: "Incomplete data", noData: "No data", win: "Win", draw: "Draw", loss: "Loss", match: "Match", map: "Map", date: "Date", format: "Format", teams: "Teams", score: "Score", concession: "Concession", participant: "Player", currentNickname: "Current MAD nickname", role: "Role", actions: "Actions", openProfile: "Open profile", incompleteCoverage: "incomplete", composition: "Composition", side: "Side", participants: "participants", details: "Available information", show: "Open information", hide: "Hide information", noFields: "No fields are available to display.", profilePeriod: "Period", periodAll: "All time", periodMonth: "Current month · Europe/Kyiv", periodYear: "Current year · Europe/Kyiv", periodCustom: "Choose dates", from: "From date", to: "To date (exclusive)", back: "Back to match", retryProfile: "Retry profile read", historyLabel: "Match history", membershipHistory: "Membership periods", present: "current", matches: "Matches", wins: "Wins", draws: "Draws", losses: "Losses", kills: "Kills", deaths: "Deaths", assists: "Assists", plusMinus: "+/-", kd: "K/D", adr: "ADR", hs: "HS%", winRate: "WIN%", kast: "KAST", rating: "Rating", accuracy: "S.ACC", group: "Community", line: "MAD Line", pageCount: (n: number) => `On this page: ${n}` },
+  ru: { home: "Главная", roster: "Ростер", cs2: "CS2", analytics: "Аналитика", achievements: "Достижения", history: "Хроника", calendar: "Календарь", assembly: "MAD Assembly", eyebrow: "CS2 / МАТЧИ", title: "Архив матчей", subtitle: "Архив матчей сообщества", mock: "Синтетическая демонстрация", all: "Список матчей", loading: "Загружаем матчи…", empty: "Матчей пока нет", emptyBody: "Доступные матчи появятся здесь.", error: "Не удалось загрузить данные", profileError: "Не удалось загрузить профиль", retry: "Повторить", restricted: "Список недоступен", restrictedBody: "Не удалось подтвердить доступ к списку матчей.", stale: "Страница списка устарела. Обновите список.", staleNetwork: "Не удалось подтвердить список. Данные скрыты; обновите список.", homeTargetSearchLimited: "Не удалось найти выбранный матч в просмотренных страницах. Архив открыт.", next: "Следующая страница", refresh: "Обновить список", result: "Исход", completeness: "Полнота данных", complete: "Полные данные", partial: "Неполные данные", noData: "Нет данных", win: "Победа", draw: "Ничья", loss: "Поражение", match: "Матч", map: "Карта", date: "Дата", format: "Формат", teams: "Команды", score: "Счёт", concession: "Капитуляция", participant: "Игрок", currentNickname: "Текущий ник MAD", role: "Роль", actions: "Действия", openProfile: "Открыть профиль", incompleteCoverage: "неполные", composition: "Состав", side: "Сторона", participants: "участников", details: "Доступные сведения", show: "Открыть сведения", hide: "Свернуть сведения", noFields: "Нет доступных полей для показа.", profilePeriod: "Период", periodAll: "Всё время", periodMonth: "Текущий месяц · Europe/Kyiv", periodYear: "Текущий год · Europe/Kyiv", periodCustom: "Выбрать даты", from: "С даты", to: "По дату (не включая)", back: "Вернуться к матчу", retryProfile: "Повторить загрузку профиля", historyLabel: "История матчей", membershipHistory: "Периоды членства", present: "по настоящее время", matches: "Матчи", wins: "Победы", draws: "Ничьи", losses: "Поражения", kills: "Убийства", deaths: "Смерти", assists: "Помощь", plusMinus: "+/-", kd: "K/D", adr: "ADR", hs: "HS%", winRate: "WIN%", kast: "KAST", rating: "Rating", accuracy: "S.ACC", group: "Комьюнити", line: "MAD Line", pageCount: (n: number) => `На странице: ${n}` },
+  uk: { home: "Головна", roster: "Ростер", cs2: "CS2", analytics: "Аналітика", achievements: "Досягнення", history: "Хроніка", calendar: "Календар", assembly: "MAD Assembly", eyebrow: "CS2 / МАТЧІ", title: "Архів матчів", subtitle: "Архів матчів спільноти", mock: "Синтетична демонстрація", all: "Список матчів", loading: "Завантажуємо матчі…", empty: "Матчів поки немає", emptyBody: "Доступні матчі з’являться тут.", error: "Не вдалося завантажити дані", profileError: "Не вдалося завантажити профіль", retry: "Повторити", restricted: "Список недоступний", restrictedBody: "Не вдалося підтвердити доступ до списку матчів.", stale: "Сторінка списку застаріла. Оновіть список.", staleNetwork: "Не вдалося підтвердити список. Дані приховано; оновіть список.", homeTargetSearchLimited: "Не вдалося знайти вибраний матч на переглянутих сторінках. Архів відкрито.", next: "Наступна сторінка", refresh: "Оновити список", result: "Результат", completeness: "Повнота даних", complete: "Повні дані", partial: "Неповні дані", noData: "Немає даних", win: "Перемога", draw: "Нічия", loss: "Поразка", match: "Матч", map: "Мапа", date: "Дата", format: "Формат", teams: "Команди", score: "Рахунок", concession: "Капітуляція", participant: "Гравець", currentNickname: "Поточний нік MAD", role: "Роль", actions: "Дії", openProfile: "Відкрити профіль", incompleteCoverage: "неповні", composition: "Склад", side: "Сторона", participants: "учасників", details: "Доступні відомості", show: "Відкрити відомості", hide: "Згорнути відомості", noFields: "Немає доступних полів для показу.", profilePeriod: "Період", periodAll: "Увесь час", periodMonth: "Поточний місяць · Europe/Kyiv", periodYear: "Поточний рік · Europe/Kyiv", periodCustom: "Обрати дати", from: "Від дати", to: "До дати (не включно)", back: "Повернутися до матчу", retryProfile: "Повторити завантаження профілю", historyLabel: "Історія матчів", membershipHistory: "Періоди членства", present: "до сьогодні", matches: "Матчі", wins: "Перемоги", draws: "Нічиї", losses: "Поразки", kills: "Убивства", deaths: "Смерті", assists: "Асисти", plusMinus: "+/-", kd: "K/D", adr: "ADR", hs: "HS%", winRate: "WIN%", kast: "KAST", rating: "Rating", accuracy: "S.ACC", group: "Спільнота", line: "MAD Line", pageCount: (n: number) => `На сторінці: ${n}` },
+  en: { home: "Home", roster: "Roster", cs2: "CS2", analytics: "Analytics", achievements: "Achievements", history: "Chronicle", calendar: "Calendar", assembly: "MAD Assembly", eyebrow: "CS2 / MATCHES", title: "Match archive", subtitle: "Community match archive", mock: "Synthetic demo", all: "Match list", loading: "Loading matches…", empty: "No matches yet", emptyBody: "Available matches will appear here.", error: "Could not load data", profileError: "Could not load profile", retry: "Try again", restricted: "List unavailable", restrictedBody: "Could not confirm access to the match list.", stale: "The list page is stale. Refresh the list.", staleNetwork: "Could not verify the list. Data is hidden; refresh the list.", homeTargetSearchLimited: "The selected match was not found in the pages checked. The archive remains open.", next: "Next page", refresh: "Refresh list", result: "Outcome", completeness: "Data completeness", complete: "Complete data", partial: "Incomplete data", noData: "No data", win: "Win", draw: "Draw", loss: "Loss", match: "Match", map: "Map", date: "Date", format: "Format", teams: "Teams", score: "Score", concession: "Concession", participant: "Player", currentNickname: "Current MAD nickname", role: "Role", actions: "Actions", openProfile: "Open profile", incompleteCoverage: "incomplete", composition: "Composition", side: "Side", participants: "participants", details: "Available information", show: "Open information", hide: "Hide information", noFields: "No fields are available to display.", profilePeriod: "Period", periodAll: "All time", periodMonth: "Current month · Europe/Kyiv", periodYear: "Current year · Europe/Kyiv", periodCustom: "Choose dates", from: "From date", to: "To date (exclusive)", back: "Back to match", retryProfile: "Retry profile read", historyLabel: "Match history", membershipHistory: "Membership periods", present: "current", matches: "Matches", wins: "Wins", draws: "Draws", losses: "Losses", kills: "Kills", deaths: "Deaths", assists: "Assists", plusMinus: "+/-", kd: "K/D", adr: "ADR", hs: "HS%", winRate: "WIN%", kast: "KAST", rating: "Rating", accuracy: "S.ACC", group: "Community", line: "MAD Line", pageCount: (n: number) => `On this page: ${n}` },
 };
 type TextKey = Exclude<keyof typeof copy.ru, "pageCount">;
 
@@ -243,6 +244,8 @@ function App() {
   const [expanded, setExpanded] = useState<string | null>(null);
   const expandedAcrossSections = useRef<string | null>(null);
   const homeTargetCardRef = useRef<string | null>(null);
+  const homeTargetPagesRemaining = useRef(0);
+  const [homeTargetSearchLimited, setHomeTargetSearchLimited] = useState(false);
   const [analyticsPeriod, setAnalyticsPeriod] = useState<"all" | "current-month" | "current-year" | "custom">("all");
   const [analyticsFrom, setAnalyticsFrom] = useState("");
   const [analyticsTo, setAnalyticsTo] = useState("");
@@ -274,6 +277,8 @@ function App() {
 
   const discardProtectedData = (nextStatus: ListStatus = "restricted") => {
     homeTargetCardRef.current = null;
+    homeTargetPagesRemaining.current = 0;
+    setHomeTargetSearchLimited(false);
     expandedAcrossSections.current = null;
     accessEpoch.current += 1;
     listSequence.current += 1;
@@ -288,6 +293,8 @@ function App() {
 
   const discardProtectedDataAfterListFailure = (message: "stale-cursor" | "network") => {
     homeTargetCardRef.current = null;
+    homeTargetPagesRemaining.current = 0;
+    setHomeTargetSearchLimited(false);
     expandedAcrossSections.current = null;
     accessEpoch.current += 1;
     listSequence.current += 1;
@@ -303,6 +310,8 @@ function App() {
 
   const restartForChangedProjection = () => {
     homeTargetCardRef.current = null;
+    homeTargetPagesRemaining.current = 0;
+    setHomeTargetSearchLimited(false);
     expandedAcrossSections.current = null;
     accessEpoch.current += 1;
     listSequence.current += 1;
@@ -354,6 +363,8 @@ function App() {
       const homeTarget = homeTargetCardRef.current;
       if (homeTarget && page.items.some(item => item.cardRef === homeTarget)) {
         homeTargetCardRef.current = null;
+        homeTargetPagesRemaining.current = 0;
+        setHomeTargetSearchLimited(false);
         expandedAcrossSections.current = homeTarget;
         setExpanded(homeTarget);
       }
@@ -379,10 +390,14 @@ function App() {
       projectionContext.current = page.projectionContext;
       setNextCursor(page.nextCursor);
       setStatus(page.items.length === 0 && cursor === null ? "empty" : "ready"); setListMessage(null); setPageLoading(false);
-      if (homeTarget && !page.items.some(item => item.cardRef === homeTarget) && page.nextCursor) {
-        void loadList(page.nextCursor);
-      } else if (homeTarget && !page.items.some(item => item.cardRef === homeTarget) && !page.nextCursor) {
-        homeTargetCardRef.current = null;
+      if (homeTarget && !page.items.some(item => item.cardRef === homeTarget)) {
+        if (page.nextCursor && homeTargetPagesRemaining.current > 0) {
+          homeTargetPagesRemaining.current -= 1;
+          void loadList(page.nextCursor);
+        } else {
+          homeTargetPagesRemaining.current = 0;
+          setHomeTargetSearchLimited(true);
+        }
       }
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") return;
@@ -494,6 +509,8 @@ function App() {
     if (section === "matches") void loadList(null, expandedAcrossSections.current !== null);
     else {
       homeTargetCardRef.current = null;
+      homeTargetPagesRemaining.current = 0;
+      setHomeTargetSearchLimited(false);
       if (expanded) expandedAcrossSections.current = expanded;
       if (profileSelection && projectionContext.current === rememberedProfileContext.current?.projectionContext) focusRememberedProfile.current = true;
       accessEpoch.current += 1; listSequence.current += 1; listAbort.current?.abort();
@@ -581,7 +598,12 @@ function App() {
             <a href="#analytics" className="section-tab" aria-current={section === "analytics" ? "page" : undefined}>{text("analytics")}</a>
           </nav>
         </div>}
-        {section === "home" && <HomeConnectedView locale={locale} onOpenMatch={cardRef => { homeTargetCardRef.current = cardRef; expandedAcrossSections.current = null; }} />}
+        {section === "home" && <HomeConnectedView locale={locale} onOpenMatch={cardRef => {
+          homeTargetCardRef.current = cardRef;
+          homeTargetPagesRemaining.current = HOME_MATCH_AUTO_PAGE_BUDGET - 1;
+          setHomeTargetSearchLimited(false);
+          expandedAcrossSections.current = null;
+        }} />}
         {(section === "roster" || section === "history" || section === "assembly") &&
           <ProductSubnavigation parent={section} nestedView={nestedView} locale={locale} />}
         {nestedView && <ProductUnavailable view={nestedView} locale={locale} />}
@@ -603,6 +625,7 @@ function App() {
               <h2 id="list-heading">{text("all")}</h2>
               {(status === "ready" || status === "empty") && <span className="match-count">{t.pageCount(items.length)}</span>}
             </div>
+            {homeTargetSearchLimited && <div className="notice stale" role="status"><Icon name="error" />{text("homeTargetSearchLimited")}</div>}
             {status === "stale" && <div className="notice stale" role="status"><Icon name="error" />{listMessage === "stale-cursor" ? text("stale") : text("staleNetwork")}</div>}
             {status === "loading" && <div className="match-list" aria-busy="true" aria-label={text("loading")}>{[0, 1].map(i => <div className="skeleton-card" key={i}><div className="skeleton skeleton-date" /><div className="skeleton skeleton-title" /><div className="skeleton skeleton-score" /></div>)}</div>}
             {status === "empty" && <div className="state-card"><span className="state-icon"><Icon name="matches" /></span><h3>{text("empty")}</h3><p>{text("emptyBody")}</p></div>}

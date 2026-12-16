@@ -239,6 +239,59 @@ async function startBrowserProof(directory) {
   const browserCalendarTitle = 'Browser connected synthetic event';
   const statsValue = (root, label, value) => root.locator('.info-cell')
     .filter({ hasText: label }).getByText(String(value), { exact: true });
+  const proofProjectionContext = '00000000-0000-4000-8000-000000000001';
+  const homeTargetRef = 'synthetic-home-target';
+  const listItem = (cardRef, day = '2026-12-14') => ({
+    cardRef, revision: 'synthetic-r1', result: 'win', completeness: 'complete',
+    map: { status: 'confirmed', name: 'de_dust2' },
+    matchDate: { status: 'confirmed', precision: 'day', day },
+  });
+  async function homeMatchScenario(url, cookie, mode) {
+    const context = await browser.newContext({ viewport: desktop });
+    const page = await context.newPage();
+    page.setDefaultTimeout(8000);
+    const [name, value] = cookie.split('=', 2);
+    await context.addCookies([{ name, value, url, httpOnly: true, sameSite: 'Strict' }]);
+    await context.route('**/*', route => new URL(route.request().url()).origin === url ? route.continue() : route.abort());
+    let archiveRequests = 0;
+    await context.route('**/api/matches**', async route => {
+      const requestUrl = new URL(route.request().url());
+      const reply = body => route.fulfill({ status: 200, contentType: 'application/json', headers: { 'cache-control': 'no-store' }, body: JSON.stringify(body) });
+      if (requestUrl.pathname.startsWith('/api/matches/')) {
+        return reply({ projectionContext: proofProjectionContext, revision: 'synthetic-r1', result: 'win', completeness: 'complete', map: { status: 'confirmed', name: 'de_dust2' } });
+      }
+      if (requestUrl.searchParams.get('limit') === '4') {
+        return reply({ projectionContext: proofProjectionContext, items: [listItem(homeTargetRef)], nextCursor: null });
+      }
+      archiveRequests += 1;
+      const cursor = requestUrl.searchParams.get('cursor');
+      const pageNumber = cursor ? Number(cursor.slice('page-'.length)) : 1;
+      const targetFoundPage = mode === 'available-on-page-two' ? 2 : Number.POSITIVE_INFINITY;
+      const items = pageNumber === targetFoundPage
+        ? [listItem(homeTargetRef, '2026-12-13')]
+        : Array.from({ length: 10 }, (_, index) => listItem(`synthetic-archive-${pageNumber}-${index}`, '2026-12-12'));
+      return reply({ projectionContext: proofProjectionContext, items, nextCursor: `page-${pageNumber + 1}` });
+    });
+    try {
+      await page.goto(url + '/#home');
+      await page.locator('.home-match-link').waitFor();
+      await page.locator('.home-match-link').click();
+      await page.getByRole('heading', { name: 'Архив матчей' }).waitFor();
+      if (mode === 'available-on-page-two') {
+        const target = page.locator('article.match-card').filter({ hasText: 'de_dust2' }).filter({ has: page.getByRole('button', { name: 'Свернуть сведения' }) });
+        await target.waitFor();
+        assert.equal(await target.getByRole('button', { name: 'Свернуть сведения' }).getAttribute('aria-expanded'), 'true');
+        assert.equal(archiveRequests, 2, 'the accessible selected match is found on page two');
+      } else {
+        await page.getByRole('status').filter({ hasText: 'Не удалось найти выбранный матч в просмотренных страницах' }).waitFor();
+        assert.equal(archiveRequests, 3, 'automatic search stops after three archive page requests');
+        assert.ok(await page.getByRole('button', { name: 'Следующая страница' }).isVisible(), 'the user can continue ordinary pagination');
+        await page.getByRole('button', { name: 'Следующая страница' }).click();
+        await page.getByText('На странице: 40', { exact: true }).waitFor();
+        assert.equal(archiveRequests, 4, 'manual pagination fetches one more page without automatic chaining');
+      }
+    } finally { await context.close(); }
+  }
   return {
     beforeImport(url, cookie) {
       return withPage(url, cookie, desktop, async page => {
@@ -259,6 +312,8 @@ async function startBrowserProof(directory) {
           await page.goto(url + '/#matches');
           await page.locator('.match-result[data-result="win"]').waitFor();
           if (phase === 'before-restart' && viewport === desktop) {
+            await homeMatchScenario(url, cookie, 'available-on-page-two');
+            await homeMatchScenario(url, cookie, 'stale-target');
             const localeKey = 'mad.ui.locale';
             await page.getByRole('button', { name: 'EN', exact: true }).click();
             assert.equal(await page.evaluate(key => localStorage.getItem(key), localeKey), 'en');
