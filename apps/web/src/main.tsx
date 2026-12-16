@@ -235,11 +235,11 @@ function App() {
   const section = sectionFromHash(hash);
   const nestedView = productNestedView(hash, section);
   const [wrappedPeriod, setWrappedPeriod] = useState<WrappedPeriod>(() => wrappedPeriodFromSearch(window.location.search));
-  const updateWrappedPeriod = (value: "all" | "current-month" | "current-year" | "custom") => {
-    if (value !== "current-month" && value !== "current-year") return;
+  const updateWrappedPeriod = (value: WrappedPeriod) => {
+    if (!["current-month", "current-year", "previous-month", "previous-year"].includes(value)) return;
     const url = new URL(window.location.href);
     url.searchParams.set("wrappedPeriod", value);
-    window.history.replaceState(null, "", url);
+    window.history.pushState(null, "", url);
     setWrappedPeriod(value);
   };
   const [status, setStatus] = useState<ListStatus>("loading");
@@ -276,6 +276,11 @@ function App() {
     };
     window.addEventListener("hashchange", syncSection);
     return () => window.removeEventListener("hashchange", syncSection);
+  }, []);
+  useEffect(() => {
+    const syncWrappedPeriod = () => setWrappedPeriod(wrappedPeriodFromSearch(window.location.search));
+    window.addEventListener("popstate", syncWrappedPeriod);
+    return () => window.removeEventListener("popstate", syncWrappedPeriod);
   }, []);
 
   const discardProtectedData = (nextStatus: ListStatus = "restricted") => {
@@ -591,7 +596,7 @@ function App() {
         {(section === "roster" || section === "history" || section === "assembly") &&
           <ProductSubnavigation parent={section} nestedView={nestedView} locale={locale} />}
         {nestedView && nestedView !== "wrapped" && <ProductUnavailable view={nestedView} locale={locale} />}
-        {section === "history" && nestedView === "wrapped" && <ArchiveSummaryPanel locale={locale} periodState={{ value: wrappedPeriod, setValue: updateWrappedPeriod }} periodOptions={["current-month", "current-year"]} />}
+        {section === "history" && nestedView === "wrapped" && <ArchiveSummaryPanel locale={locale} periodState={{ value: wrappedPeriod, setValue: updateWrappedPeriod }} periodOptions={["current-month", "current-year", "previous-month", "previous-year"]} />}
         {section === "roster" && !nestedView && <RosterView locale={locale} />}
         {section === "analytics" && <Cs2AnalyticsView locale={locale} embedded periodState={{ value: analyticsPeriod, setValue: setAnalyticsPeriod, from: analyticsFrom, setFrom: setAnalyticsFrom, to: analyticsTo, setTo: setAnalyticsTo }} />}
         {section === "achievements" && <ArchiveSummaryPanel locale={locale} mode="records" />}

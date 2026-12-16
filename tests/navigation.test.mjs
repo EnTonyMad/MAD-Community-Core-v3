@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isCs2Section, PRIMARY_NAVIGATION, productNestedView, sectionFromHash, wrappedPeriodFromSearch } from '../apps/web/src/navigation.ts';
+import { completedWrappedRange, isCs2Section, PRIMARY_NAVIGATION, productNestedView, sectionFromHash, wrappedPeriodFromSearch } from '../apps/web/src/navigation.ts';
 
 test('the shared shell keeps seven primary sections and nests analytics under CS2', () => {
   assert.equal(PRIMARY_NAVIGATION.length, 7);
@@ -37,5 +37,16 @@ test('collective Wrapped period is a non-personal URL value with a safe monthly 
   assert.equal(wrappedPeriodFromSearch('?wrappedPeriod=current-year'), 'current-year');
   assert.equal(wrappedPeriodFromSearch('?wrappedPeriod=profile-private-ref'), 'current-month');
   assert.equal(wrappedPeriodFromSearch('?wrappedPeriod=current-year&wrappedPeriod=current-month'), 'current-month');
+  assert.equal(wrappedPeriodFromSearch('?wrappedPeriod=previous-month'), 'previous-month');
+  assert.equal(wrappedPeriodFromSearch('?wrappedPeriod=previous-year'), 'previous-year');
   assert.equal(productNestedView('#history/wrapped?period=current-year', 'history'), 'wrapped');
+});
+
+test('completed Wrapped periods use Europe/Kyiv calendar boundaries, including leap February and year rollover', () => {
+  assert.deepEqual(completedWrappedRange('previous-month', new Date('2024-03-15T12:00:00.000Z')),
+    { from: '2024-02-01', to: '2024-03-01', year: 2024, month: 2 });
+  assert.deepEqual(completedWrappedRange('previous-month', new Date('2025-01-15T12:00:00.000Z')),
+    { from: '2024-12-01', to: '2025-01-01', year: 2024, month: 12 });
+  assert.deepEqual(completedWrappedRange('previous-year', new Date('2025-01-01T00:30:00.000Z')),
+    { from: '2024-01-01', to: '2025-01-01', year: 2024, month: null });
 });

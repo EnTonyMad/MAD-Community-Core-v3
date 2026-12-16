@@ -1,20 +1,23 @@
 import { useEffect, useRef, useState } from 'react';
 import type { MatchArchiveSummaryDto } from '../../../packages/contracts/src/matches-http.js';
 import { InfoCell, InfoGrid } from './info-cell';
+import { completedWrappedRange } from './navigation';
 
 type Locale = 'ru' | 'uk' | 'en';
-type Period = 'all' | 'current-month' | 'current-year' | 'custom';
-type PeriodState = { value: Period; setValue: (value: Period) => void };
+type Period = 'all' | 'current-month' | 'current-year' | 'previous-month' | 'previous-year' | 'custom';
+type WrappedPeriod = 'current-month' | 'current-year' | 'previous-month' | 'previous-year';
+type PeriodState = { value: WrappedPeriod; setValue: (value: WrappedPeriod) => void };
 // Route changes unmount these panels. Keep only the user's filter in this module's
 // in-memory UI state; archive projections and responses remain component-local.
 let rememberedPeriod: Period = 'all';
 let rememberedFrom = '';
 let rememberedTo = '';
 type SummaryState = { status: 'loading' | 'restricted' | 'error' | 'worker-unavailable' | 'invalid' } | { status: 'ready'; value: MatchArchiveSummaryDto; key: string };
+
 const text = {
-  ru: { title: 'MAD Wrapped · сводка доступного архива', loading: 'Загружаем сводку…', restricted: 'Сводка недоступна для текущего доступа.', error: 'Не удалось подтвердить доступную сводку.', invalid: 'Укажите обе даты: начало включительно, конец не включительно.', retry: 'Повторить', refresh: 'Обновить', period: 'Период архива', all: 'Вся доступная история', month: 'Текущий месяц · Europe/Kyiv', year: 'Текущий год · Europe/Kyiv', custom: 'Произвольный диапазон', from: 'С даты (включительно)', to: 'По дату (не включая)', matches: 'Пригодные MAD-матчи', known: 'Известный исход', unknownOutcomes: 'Неизвестный исход', dateUncertain: 'Дата не подтверждена в периоде', wins: 'Победы', draws: 'Ничьи', losses: 'Поражения', winPercent: 'WIN%', kd: 'K/D', adr: 'ADR', hs: 'HS%', rating: 'Rating', coverage: 'Счётчики учитывают только текущие доступные канонические записи; полный охват архива неизвестен. Это не официальный итог MAD.', unknownNote: 'Неизвестный исход не считается поражением или нулём.', dateNote: 'Эти записи видимы, но их дата неизвестна или её точность не позволяет целиком отнести матч к выбранному диапазону.', metricsNote: 'K/D, ADR, HS% и Rating не агрегируются: не утверждены межигроковая выборка и грант на такой агрегат; для Rating также нет правила объединения методик.' },
-  uk: { title: 'MAD Wrapped · зведення доступного архіву', loading: 'Завантажуємо зведення…', restricted: 'Зведення недоступне для поточного доступу.', error: 'Не вдалося підтвердити доступне зведення.', invalid: 'Укажіть обидві дати: початок включно, кінець не включно.', retry: 'Повторити', refresh: 'Оновити', period: 'Період архіву', all: 'Уся доступна історія', month: 'Поточний місяць · Europe/Kyiv', year: 'Поточний рік · Europe/Kyiv', custom: 'Довільний діапазон', from: 'Від дати (включно)', to: 'До дати (не включаючи)', matches: 'Придатні MAD-матчі', known: 'Відомий результат', unknownOutcomes: 'Невідомий результат', dateUncertain: 'Дата не підтверджена в періоді', wins: 'Перемоги', draws: 'Нічиї', losses: 'Поразки', winPercent: 'WIN%', kd: 'K/D', adr: 'ADR', hs: 'HS%', rating: 'Rating', coverage: 'Лічильники враховують лише поточні доступні канонічні записи; повне охоплення невідоме. Це не офіційний підсумок MAD.', unknownNote: 'Невідомий результат не є поразкою або нулем.', dateNote: 'Ці записи видимі, але дата невідома або її точності недостатньо, щоб повністю віднести матч до діапазону.', metricsNote: 'K/D, ADR, HS% і Rating не агрегуються: не затверджено вибірку між гравцями та грант на такий агрегат; для Rating також немає правила поєднання методик.' },
-  en: { title: 'MAD Wrapped · available archive', loading: 'Loading summary…', restricted: 'Summary is unavailable for the current access.', error: 'Could not verify the available summary.', invalid: 'Choose both dates: start inclusive, end exclusive.', retry: 'Retry', refresh: 'Refresh', period: 'Archive period', all: 'All available history', month: 'Current month · Europe/Kyiv', year: 'Current year · Europe/Kyiv', custom: 'Custom range', from: 'From date (inclusive)', to: 'Through date (exclusive)', matches: 'Eligible MAD matches', known: 'Known outcome', unknownOutcomes: 'Unknown outcome', dateUncertain: 'Date uncertain in period', wins: 'Wins', draws: 'Draws', losses: 'Losses', winPercent: 'WIN%', kd: 'K/D', adr: 'ADR', hs: 'HS%', rating: 'Rating', coverage: 'Counts use only currently available canonical records; complete archive coverage is unknown. These are not official MAD totals.', unknownNote: 'An unknown outcome is not a loss or zero.', dateNote: 'These records are visible, but their date is unknown or too imprecise to place the whole match in the selected range.', metricsNote: 'K/D, ADR, HS%, and Rating are not aggregated: no cross-player sample or grant for that aggregate is approved; Rating also lacks a rule for combining methods.' },
+  ru: { title: 'MAD Wrapped · сводка доступного архива', loading: 'Загружаем сводку…', restricted: 'Сводка недоступна для текущего доступа.', error: 'Не удалось подтвердить доступную сводку.', invalid: 'Укажите обе даты: начало включительно, конец не включительно.', retry: 'Повторить', refresh: 'Обновить', period: 'Период архива', all: 'Вся доступная история', month: 'Текущий месяц · Europe/Kyiv', year: 'Текущий год · Europe/Kyiv', previousMonth: 'Завершённый месяц', previousYear: 'Завершённый год', custom: 'Произвольный диапазон', from: 'С даты (включительно)', to: 'По дату (не включая)', matches: 'Пригодные MAD-матчи', known: 'Известный исход', unknownOutcomes: 'Неизвестный исход', dateUncertain: 'Дата не подтверждена в периоде', wins: 'Победы', draws: 'Ничьи', losses: 'Поражения', winPercent: 'WIN%', kd: 'K/D', adr: 'ADR', hs: 'HS%', rating: 'Rating', coverage: 'Счётчики учитывают только текущие доступные канонические записи; полный охват архива неизвестен. Это не официальный итог MAD.', unknownNote: 'Неизвестный исход не считается поражением или нулём.', dateNote: 'Эти записи видимы, но их дата неизвестна или её точность не позволяет целиком отнести матч к выбранному диапазону.', metricsNote: 'K/D, ADR, HS% и Rating не агрегируются: не утверждены межигроковая выборка и грант на такой агрегат; для Rating также нет правила объединения методик.' },
+  uk: { title: 'MAD Wrapped · зведення доступного архіву', loading: 'Завантажуємо зведення…', restricted: 'Зведення недоступне для поточного доступу.', error: 'Не вдалося підтвердити доступне зведення.', invalid: 'Укажіть обидві дати: початок включно, кінець не включно.', retry: 'Повторити', refresh: 'Оновити', period: 'Період архіву', all: 'Уся доступна історія', month: 'Поточний місяць · Europe/Kyiv', year: 'Поточний рік · Europe/Kyiv', previousMonth: 'Завершений місяць', previousYear: 'Завершений рік', custom: 'Довільний діапазон', from: 'Від дати (включно)', to: 'До дати (не включаючи)', matches: 'Придатні MAD-матчі', known: 'Відомий результат', unknownOutcomes: 'Невідомий результат', dateUncertain: 'Дата не підтверджена в періоді', wins: 'Перемоги', draws: 'Нічиї', losses: 'Поразки', winPercent: 'WIN%', kd: 'K/D', adr: 'ADR', hs: 'HS%', rating: 'Rating', coverage: 'Лічильники враховують лише поточні доступні канонічні записи; повне охоплення невідоме. Це не офіційний підсумок MAD.', unknownNote: 'Невідомий результат не є поразкою або нулем.', dateNote: 'Ці записи видимі, але дата невідома або її точності недостатньо, щоб повністю віднести матч до діапазону.', metricsNote: 'K/D, ADR, HS% і Rating не агрегуються: не затверджено вибірку між гравцями та грант на такий агрегат; для Rating також немає правила поєднання методик.' },
+  en: { title: 'MAD Wrapped · available archive', loading: 'Loading summary…', restricted: 'Summary is unavailable for the current access.', error: 'Could not verify the available summary.', invalid: 'Choose both dates: start inclusive, end exclusive.', retry: 'Retry', refresh: 'Refresh', period: 'Archive period', all: 'All available history', month: 'Current month · Europe/Kyiv', year: 'Current year · Europe/Kyiv', previousMonth: 'Completed month', previousYear: 'Completed year', custom: 'Custom range', from: 'From date (inclusive)', to: 'Through date (exclusive)', matches: 'Eligible MAD matches', known: 'Known outcome', unknownOutcomes: 'Unknown outcome', dateUncertain: 'Date uncertain in period', wins: 'Wins', draws: 'Draws', losses: 'Losses', winPercent: 'WIN%', kd: 'K/D', adr: 'ADR', hs: 'HS%', rating: 'Rating', coverage: 'Counts use only currently available canonical records; complete archive coverage is unknown. These are not official MAD totals.', unknownNote: 'An unknown outcome is not a loss or zero.', dateNote: 'These records are visible, but their date is unknown or too imprecise to place the whole match in the selected range.', metricsNote: 'K/D, ADR, HS%, and Rating are not aggregated: no cross-player sample or grant for that aggregate is approved; Rating also lacks a rule for combining methods.' },
 } satisfies Record<Locale, Record<string, string>>;
 const featureText = {
   ru: { title: 'Достижения и рекорды · доступные данные', maximum: 'Максимум подтверждённых K за матч', holders: 'Рекордсмены', chemistry: 'MAD Chemistry', chemistryUnavailable: 'Сервер не вернул данные MAD Chemistry для выбранного периода; причина по этому ответу неизвестна.', chemistryEmpty: 'В доступных данных за выбранный период нет пары, достигшей порога в 5 совместных матчей.', together: 'Совместные матчи', coverage: 'Охват доступной истории неизвестен.', noRecord: 'Подтверждённая запись по доступным данным не найдена; полный охват неизвестен.', recordScope: 'Это максимум среди текущих разрешённых канонических матчей; полный охват истории неизвестен. Значение не является официальным рекордом MAD.' },
@@ -96,13 +99,17 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary', periodSta
   const [chemistryQuery, setChemistryQuery] = useState('');
   const [selectedChemistryRows, setSelectedChemistryRows] = useState<number[]>([]);
   const setPeriod = (value: Period) => {
-    if (periodState) periodState.setValue(value);
+    if (periodState && ['current-month', 'current-year', 'previous-month', 'previous-year'].includes(value)) periodState.setValue(value as WrappedPeriod);
     else { rememberedPeriod = value; setPeriodState(value); }
   };
   const setFrom = (value: string) => { rememberedFrom = value; setFromState(value); setSelectedChemistryRows([]); setChemistryQuery(''); };
   const setTo = (value: string) => { rememberedTo = value; setToState(value); setSelectedChemistryRows([]); setChemistryQuery(''); };
   const lastConfirmedKey = useRef<string | null>(null);
-  const key = `${period}:${from}:${to}`;
+  const completedRange = period === 'previous-month' || period === 'previous-year' ? completedWrappedRange(period) : null;
+  const requestPeriod: Period = completedRange ? 'custom' : period;
+  const requestFrom = completedRange?.from ?? from;
+  const requestTo = completedRange?.to ?? to;
+  const key = `${period}:${requestFrom}:${requestTo}`;
   useEffect(() => { setSelectedChemistryRows([]); setChemistryQuery(''); }, [key]);
   useEffect(() => {
     let disposed = false;
@@ -114,7 +121,7 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary', periodSta
     if (lastConfirmedKey.current !== key) lastConfirmedKey.current = null;
     const refresh = async () => {
       if (disposed || document.visibilityState !== 'visible') return;
-      if (period === 'custom' && (!from || !to || from >= to)) {
+      if (requestPeriod === 'custom' && (!requestFrom || !requestTo || requestFrom >= requestTo)) {
         refreshingRef.current = false;
         setState({ status: 'invalid' });
         setRefreshing(false);
@@ -130,8 +137,8 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary', periodSta
       setRefreshing(true);
       setState(previous => previous.status === 'ready' && previous.key === key ? previous : { status: 'loading' });
       try {
-        const query = new URLSearchParams({ period });
-        if (period === 'custom') { query.set('from', from); query.set('to', to); }
+        const query = new URLSearchParams({ period: requestPeriod });
+        if (requestPeriod === 'custom') { query.set('from', requestFrom); query.set('to', requestTo); }
         const response = await fetch(`/api/matches/summary?${query}`, { method: 'GET', credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' }, signal: AbortSignal.any([request.signal, AbortSignal.timeout(8000)]) });
         if (disposed || request.signal.aborted || current !== sequence) return;
         if (!response.ok) {
@@ -162,7 +169,7 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary', periodSta
         const body: unknown = await response.json();
         // A late body cannot restore a projection after a newer revalidation or unmount.
         if (disposed || request.signal.aborted || current !== sequence) return;
-        if (isSummary(body, period, from, to)) {
+        if (isSummary(body, requestPeriod, requestFrom, requestTo)) {
           lastConfirmedKey.current = key;
           setSelectedChemistryRows([]);
           setChemistryQuery('');
@@ -207,7 +214,7 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary', periodSta
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [attempt, period, from, to, key]);
+  }, [attempt, period, requestPeriod, requestFrom, requestTo, key]);
 
   const number = (value: number) => value.toLocaleString(locale === 'uk' ? 'uk-UA' : locale === 'ru' ? 'ru-RU' : 'en-GB');
   const chemistryRows = state.status === 'ready' && state.key === key ? state.value.chemistry : undefined;
@@ -229,7 +236,16 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary', periodSta
       <div className="archive-summary__period">
         <label htmlFor="archive-summary-period">{t.period}</label>
         <select id="archive-summary-period" value={period} onChange={event => { setSelectedChemistryRows([]); setChemistryQuery(''); setState({ status: 'loading' }); setPeriod(event.target.value as Period); }}>
-          {periodOptions.map(option => <option key={option} value={option}>{option === 'all' ? t.all : option === 'current-month' ? t.month : option === 'current-year' ? t.year : t.custom}</option>)}
+          {periodOptions.map(option => {
+            const completed = option === 'previous-month' || option === 'previous-year' ? completedWrappedRange(option) : null;
+            const monthName = completed?.month ? new Intl.DateTimeFormat(locale === 'uk' ? 'uk-UA' : locale === 'ru' ? 'ru-RU' : 'en-GB', { month: 'long', timeZone: 'Europe/Kyiv' }).format(new Date(Date.UTC(completed.year, completed.month - 1, 1))) : '';
+            const completedLabel = option === 'previous-month'
+              ? `${t.previousMonth} · ${monthName} ${completed?.year} · Europe/Kyiv`
+              : option === 'previous-year' ? `${t.previousYear} · ${completed?.year} · Europe/Kyiv` : '';
+            const label = option === 'all' ? t.all : option === 'current-month' ? t.month : option === 'current-year' ? t.year
+              : option === 'previous-month' || option === 'previous-year' ? completedLabel : t.custom;
+            return <option key={option} value={option}>{label}</option>;
+          })}
         </select>
         {period === 'custom' && <>
           <label htmlFor="archive-summary-from">{t.from}</label><input id="archive-summary-from" type="date" value={from} onChange={event => { setState({ status: 'loading' }); setFrom(event.target.value); }} />
