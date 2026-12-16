@@ -40,7 +40,7 @@ const stateText = (locale: Locale, state: SteamJourneyState) => {
 };
 
 function trustedSteamStartPath(): string | null {
-  const element = document.getElementById('mad-shell-config');
+  const element = document.getElementById('mad-runtime-bootstrap');
   if (!(element instanceof HTMLScriptElement) || element.type !== 'application/json') return null;
   try {
     const config: unknown = JSON.parse(element.textContent ?? '');
@@ -58,7 +58,7 @@ function trustedSteamStartPath(): string | null {
 
 /**
  * Worker shell contract: before the app module, emit
- * `<script id="mad-shell-config" type="application/json">{"steamStartPath":"/auth/steam/start"}</script>`.
+ * `<script id="mad-runtime-bootstrap" type="application/json">{"steamStartPath":"/auth/steam/start"}</script>`.
  * JSON must be HTML-safe (`<` escaped as `\u003c`). Static Preview HTML has no config and stays inert.
  */
 export function SteamJourneyEntry({ locale, state }: { locale: Locale; state: SteamJourneyState }) {
