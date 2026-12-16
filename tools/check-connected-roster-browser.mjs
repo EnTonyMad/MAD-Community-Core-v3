@@ -40,7 +40,7 @@ async function verifySteamShellBootstrap() {
     let html = await response.text();
     if (configuredPath !== undefined) {
       const safeJson = JSON.stringify({ steamStartPath: configuredPath }).replaceAll('<', '\\u003c');
-      html = html.replace('<div id="root"></div>', `<script id="mad-shell-config" type="application/json">${safeJson}</script><div id="root"></div>`);
+      html = html.replace('<div id="root"></div>', `<script id="mad-runtime-bootstrap" type="application/json">${safeJson}</script><div id="root"></div>`);
     }
     await route.fulfill({ response, body: html });
   });
