@@ -19,6 +19,17 @@ async function capture(page, filename) {
   return dimensions;
 }
 
+async function enableTrustedSteamBootstrap(page, origin) {
+  await page.route('**/*', async route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin || url.pathname !== '/') return route.continue();
+    const response = await route.fetch();
+    const html = (await response.text()).replace('<div id="root"></div>',
+      '<script id="mad-runtime-bootstrap" type="application/json">{"steamStartPath":"/auth/steam/start"}</script><div id="root"></div>');
+    await route.fulfill({ response, body: html });
+  });
+}
+
 async function waitForArchive(page, filenamePrefix) {
   await page.goto(new URL('/#matches', demo.url).href, { waitUntil: 'networkidle' });
   await page.locator('.match-card').first().waitFor();
@@ -100,12 +111,13 @@ async function verifyArchiveProfileContext(page, mobile) {
   assert.equal(await page.locator('.lineup .profile-statistics').count(), 0, 'profile back returns to the still-expanded match card');
   await page.locator('.lineup [data-profile-trigger]').first().click();
   await page.locator('#profile-period').waitFor();
-  assert.equal(await page.locator('#profile-period').inputValue(), 'current-month', 'reopening the same profile keeps the chosen period in the active authorized projection');
+  assert.equal(await page.locator('#profile-period').inputValue(), 'all', 'explicitly returning from the profile discards its remembered selection');
+  await page.locator('#profile-period').selectOption('current-month');
+  await page.locator('.profile-statistics .profile-wrapped').waitFor();
 
   await page.getByRole('button', { name: 'EN', exact: true }).click();
   assert.equal(await page.locator('html').getAttribute('lang'), 'en', 'language change is retained while the archive profile is open');
   assert.equal(await page.locator('#profile-period').inputValue(), 'current-month');
-  await page.locator('.profile-statistics .panel-head button').click();
 
   if (mobile) await page.locator('.mobile-nav-toggle').click();
   await page.locator('.main-nav a[href="#home"]').click();
@@ -114,9 +126,9 @@ async function verifyArchiveProfileContext(page, mobile) {
   await page.locator('main#matches .match-card.expanded .lineup').waitFor();
   assert.equal(await page.locator('html').getAttribute('lang'), 'en', 'language is retained after Browser Back to the archive');
   assert.ok(!new URL(page.url()).search && !new URL(page.url()).searchParams.has('profile'), 'profile context is not written to the URL');
-  await page.locator('.lineup [data-profile-trigger]').first().click();
+  await page.locator('.lineup section.profile-statistics.matches-panel').waitFor();
   await page.locator('#profile-period').waitFor();
-  assert.equal(await page.locator('#profile-period').inputValue(), 'current-month', 'period is recovered only after the archive list restores the match context');
+  assert.equal(await page.locator('#profile-period').inputValue(), 'current-month', 'Back reopens the profile only after fresh list and card authorization confirm the same context');
   await page.getByRole('button', { name: 'RU', exact: true }).click();
 }
 
@@ -236,12 +248,20 @@ try {
     const prefix = mobile ? 'mobile' : 'desktop';
     await waitForArchive(page, prefix);
     await verifyArchiveProfileContext(page, mobile);
+    await page.evaluate(() => {
+      const bootstrap = document.createElement('script');
+      bootstrap.id = 'mad-runtime-bootstrap';
+      bootstrap.type = 'application/json';
+      bootstrap.textContent = JSON.stringify({ steamStartPath: '/auth/steam/start' });
+      document.head.append(bootstrap);
+    });
     await visitRoster(page, mobile);
     await visitProfiles(page, mobile);
     await page.close();
   }
   await verifySteamShellBootstrap();
   const localePage = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  await enableTrustedSteamBootstrap(localePage, new URL(demo.url).origin);
   const directRosterMatchReads = [];
   localePage.on('response', response => { if (new URL(response.url()).pathname.startsWith('/api/matches')) directRosterMatchReads.push(response.url()); });
   await localePage.goto(`${demo.url}#roster`, { waitUntil: 'networkidle' });
@@ -283,6 +303,7 @@ try {
   // Existing browser scenario: exact Worker sentinel 503 is distinct from a
   // permission denial and clears protected archive/profile projections.
   const unavailableArchivePage = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  await enableTrustedSteamBootstrap(unavailableArchivePage, new URL(demo.url).origin);
   await unavailableArchivePage.route('**/api/matches**', async route => {
     if (new URL(route.request().url()).pathname !== '/api/matches') return route.continue();
     return route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"service_unavailable"}' });
@@ -290,7 +311,8 @@ try {
   await unavailableArchivePage.goto(`${demo.url}/#matches`, { waitUntil: 'networkidle' });
   await unavailableArchivePage.getByText(/Worker недоступен или не сконфигурирован для чтения \(503 service_unavailable\)/).waitFor();
   assert.equal(await unavailableArchivePage.locator('.match-card').count(), 0, 'Worker service_unavailable clears the archive list');
-  assert.equal(await unavailableArchivePage.locator('.steam-journey-entry').count(), 0, 'without trusted Worker bootstrap, no Steam action is shown');
+  assert.ok((await unavailableArchivePage.locator('.steam-journey-entry__state').innerText()).includes('Worker недоступен или не сконфигурирован для чтения (503 service_unavailable)'),
+    'the trusted connected shell reports Worker unavailability instead of implying authorization');
   await unavailableArchivePage.getByRole('button', { name: 'UK', exact: true }).click();
   await unavailableArchivePage.getByText(/Worker недоступний або не сконфігурований для читання/).waitFor();
   await unavailableArchivePage.getByRole('button', { name: 'EN', exact: true }).click();
@@ -307,6 +329,7 @@ try {
   await unavailableSummaryPage.close();
 
   const unavailableProfilePage = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  await enableTrustedSteamBootstrap(unavailableProfilePage, new URL(demo.url).origin);
   await unavailableProfilePage.goto(`${demo.url}/#roster`, { waitUntil: 'networkidle' });
   await unavailableProfilePage.locator('[data-roster-profile-trigger="0"]').waitFor();
   await unavailableProfilePage.route('**/api/roster/profiles/**', route => route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"service_unavailable"}' }));
