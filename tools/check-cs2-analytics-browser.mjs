@@ -14,6 +14,10 @@ try {
     let summaryFailureStatus = null;
     let delayed503Period = null;
     let chemistryOverride = null;
+    const chemistryPairs = [
+      { members: ['CurrentNickA', 'CurrentNickB'], eligibleMatches: 6, confirmedOutcomes: { wins: 3, draws: 1, losses: 1 }, unknownOutcomeMatches: 1, winPercent: 60, coverage: 'unknown' },
+      { members: ['CurrentNickA', 'MAD-3'], eligibleMatches: 5, confirmedOutcomes: { wins: 2, draws: 1, losses: 1 }, unknownOutcomeMatches: 1, winPercent: 50, coverage: 'unknown' },
+    ];
     page.on('request', request => {
       if (new URL(request.url()).pathname.startsWith('/api/roster/profiles/')) profileReads++;
     });
@@ -41,7 +45,9 @@ try {
         const response = await route.fetch();
         const body = await response.json();
         if (chemistryOverride === 'absent') delete body.chemistry;
-        else body.chemistry = [];
+        else if (chemistryOverride === 'empty') body.chemistry = [];
+        else if (chemistryOverride === 'pairs-short') body.chemistry = chemistryPairs.slice(0, 1);
+        else body.chemistry = chemistryPairs;
         return route.fulfill({ response, json: body });
       }
       return summaryFailureStatus
@@ -72,8 +78,8 @@ try {
     };
     for (const [locale, labels] of Object.entries(chemistryCopy)) {
       await page.getByRole('button', { name: locale, exact: true }).click();
-      for (const [mode, label] of Object.entries(labels)) {
-        chemistryOverride = mode;
+      for (const [state, label] of [['absent', labels.absent], ['empty', labels.empty]]) {
+        chemistryOverride = state;
         const response = page.waitForResponse(value => new URL(value.url()).pathname === '/api/matches/summary' && value.status() === 200);
         await archive.getByRole('button').first().click();
         await response;
@@ -81,6 +87,65 @@ try {
         const dimensions = await page.evaluate(() => ({ width: innerWidth, scrollWidth: document.documentElement.scrollWidth }));
         assert.ok(dimensions.scrollWidth <= dimensions.width, `localized Chemistry text overflows: ${JSON.stringify(dimensions)}`);
       }
+    }
+    chemistryOverride = null;
+    await page.getByRole('button', { name: 'RU', exact: true }).click();
+
+    for (const [locale, searchLabel, selectLabel, compareLabel, noMatches] of [
+      ['ru', 'Поиск пары по нику', 'Выбрать для сравнения', 'Сравнение выбранных пар', 'Совпадений нет.'],
+      ['uk', 'Пошук пари за ніком', 'Вибрати для порівняння', 'Порівняння вибраних пар', 'Збігів немає.'],
+      ['en', 'Search pairs by nickname', 'Select for comparison', 'Selected pair comparison', 'No matches found.'],
+    ]) {
+      await page.getByRole('button', { name: locale.toUpperCase(), exact: true }).click();
+      chemistryOverride = 'pairs';
+      const pairResponse = page.waitForResponse(value => new URL(value.url()).pathname === '/api/matches/summary' && value.status() === 200);
+      await archive.getByRole('button').first().click();
+      await pairResponse;
+      const chemistrySearch = chemistry.getByRole('searchbox', { name: searchLabel });
+      await chemistrySearch.fill('no-such-member');
+      await chemistry.getByText(noMatches, { exact: true }).waitFor();
+      await chemistrySearch.fill('currentnicka');
+      const pairRows = chemistry.locator('.archive-summary__chemistry-row');
+      assert.equal(await pairRows.count(), 2, `${locale} search keeps distinct pairs that share a nickname`);
+      assert.equal(await pairRows.nth(0).locator('h4').innerText(), 'CurrentNickA · CurrentNickB');
+      assert.equal(await pairRows.nth(1).locator('h4').innerText(), 'CurrentNickA · MAD-3');
+      await pairRows.nth(0).getByRole('button', { name: selectLabel }).click();
+      await pairRows.nth(1).getByRole('button', { name: selectLabel }).click();
+      const chemistryCompare = chemistry.getByRole('region', { name: compareLabel });
+      await chemistryCompare.waitFor();
+      if (locale === 'ru') {
+        assert.equal(await cell(chemistryCompare, 'WIN%', '60%').count(), 1, 'the first server-issued WIN% is shown unchanged');
+        assert.equal(await cell(chemistryCompare, 'WIN%', '50%').count(), 1, 'the second server-issued WIN% is shown unchanged');
+        assert.equal(await cell(chemistryCompare, 'Совместные матчи', 6).count(), 1);
+        assert.equal(await cell(chemistryCompare, 'Совместные матчи', 5).count(), 1);
+        assert.equal(await cell(chemistryCompare, 'Победы', 3).count(), 1);
+        assert.equal(await cell(chemistryCompare, 'Победы', 2).count(), 1);
+        assert.equal(await cell(chemistryCompare, 'Ничьи', 1).count(), 2);
+        assert.equal(await cell(chemistryCompare, 'Поражения', 1).count(), 2);
+        assert.equal(await cell(chemistryCompare, 'Неизвестный исход', 1).count(), 2, 'unknown outcomes remain explicit for both pairs');
+      }
+      const chemistryNav = await page.evaluate(() => ({ url: location.href, stored: Object.values(localStorage).join('|') }));
+      assert.doesNotMatch(chemistryNav.url + chemistryNav.stored, /CurrentNickA|CurrentNickB|MAD-3/, 'pair nicknames and selections stay out of URL and storage');
+      const layout = await page.evaluate(() => ({ width: innerWidth, scrollWidth: document.documentElement.scrollWidth }));
+      assert.ok(layout.scrollWidth <= layout.width, `localized pair comparison overflows: ${JSON.stringify(layout)}`);
+      if (locale === 'ru') {
+        const changedPeriod = page.waitForResponse(value => new URL(value.url()).searchParams.get('period') === 'current-month' && value.status() === 200);
+        await archive.getByLabel('Период архива').selectOption('current-month');
+        await changedPeriod;
+        assert.equal(await chemistry.getByRole('region', { name: compareLabel }).count(), 0, 'changing period clears the selected comparison');
+        assert.equal(await chemistry.locator('.archive-summary__chemistry-row [aria-pressed="true"]').count(), 0);
+        assert.equal(await chemistry.getByRole('searchbox', { name: searchLabel }).inputValue(), '');
+        const restoredPeriod = page.waitForResponse(value => new URL(value.url()).searchParams.get('period') === 'all' && value.status() === 200);
+        await archive.getByLabel('Период архива').selectOption('all');
+        await restoredPeriod;
+      }
+      chemistryOverride = 'pairs-short';
+      const shortenedPairs = page.waitForResponse(value => new URL(value.url()).pathname === '/api/matches/summary' && value.status() === 200);
+      await archive.getByRole('button').first().click();
+      await shortenedPairs;
+      assert.equal(await chemistry.getByRole('region', { name: compareLabel }).count(), 0, 'a fresh summary clears a selection no longer present');
+      assert.equal(await chemistry.locator('.archive-summary__chemistry-row [aria-pressed="true"]').count(), 0);
+      assert.equal(await chemistrySearch.inputValue(), '', 'nickname search clears after a fresh protected summary');
     }
     chemistryOverride = null;
     await page.getByRole('button', { name: 'RU', exact: true }).click();
@@ -144,9 +209,18 @@ try {
     await page.waitForTimeout(50);
     assert.equal(profileReads, readsBeforeResume + 2, 'resume revalidates each selected profile once despite a paired focus event');
 
+    chemistryOverride = 'pairs';
+    const selectedPairsResponse = page.waitForResponse(value => new URL(value.url()).pathname === '/api/matches/summary' && value.status() === 200);
+    await archive.getByRole('button').first().click();
+    await selectedPairsResponse;
+    await chemistry.locator('.archive-summary__chemistry-row').nth(0).getByRole('button', { name: 'Выбрать для сравнения' }).click();
+    await chemistry.locator('.archive-summary__chemistry-row').nth(1).getByRole('button', { name: 'Выбрать для сравнения' }).click();
+    await chemistry.getByRole('region', { name: 'Сравнение выбранных пар' }).waitFor();
+    chemistryOverride = null;
     demo.fixture.setGrant({ active: false, revision: 'access-r2' });
     await page.getByText('Ростер недоступен.', { exact: true }).waitFor();
     await archive.getByText('Сводка недоступна для текущего доступа.').waitFor();
+    assert.equal(await chemistry.getByRole('region', { name: 'Сравнение выбранных пар' }).count(), 0, 'revocation clears selected pair comparison');
     assert.equal(await results.count(), 0);
     assert.equal(await page.locator('option').filter({ hasText: 'CurrentNick' }).count(), 0);
     console.log('CS2 analytics: archive period, individual stats, correction, replay, comparison and revocation passed in Chromium');
