@@ -72,18 +72,22 @@ function isSummary(value: unknown, period: Period, from: string, to: string): va
     && (known === 0 ? percentage === null : typeof percentage === 'number' && Number.isFinite(percentage) && Math.abs(percentage - 100 * Number(counts.wins) / known) < 1e-9);
 }
 
-export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { locale?: Locale; mode?: 'summary' | 'records' }) {
+type PeriodState = { value: Period; setValue: (value: Period) => void; from: string; setFrom: (value: string) => void; to: string; setTo: (value: string) => void };
+export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary', periodState }: { locale?: Locale; mode?: 'summary' | 'records'; periodState?: PeriodState }) {
   const t = text[locale];
   const [state, setState] = useState<SummaryState>({ status: 'loading' });
   const [refreshing, setRefreshing] = useState(false);
   const refreshingRef = useRef(false);
   const [attempt, setAttempt] = useState(0);
-  const [period, setPeriodState] = useState<Period>(() => rememberedPeriod);
-  const [from, setFromState] = useState(() => rememberedFrom);
-  const [to, setToState] = useState(() => rememberedTo);
-  const setPeriod = (value: Period) => { rememberedPeriod = value; setPeriodState(value); };
-  const setFrom = (value: string) => { rememberedFrom = value; setFromState(value); };
-  const setTo = (value: string) => { rememberedTo = value; setToState(value); };
+  const [localPeriod, setPeriodState] = useState<Period>(() => rememberedPeriod);
+  const [localFrom, setFromState] = useState(() => rememberedFrom);
+  const [localTo, setToState] = useState(() => rememberedTo);
+  const period = periodState?.value ?? localPeriod;
+  const from = periodState?.from ?? localFrom;
+  const to = periodState?.to ?? localTo;
+  const setPeriod = periodState?.setValue ?? ((value: Period) => { rememberedPeriod = value; setPeriodState(value); });
+  const setFrom = periodState?.setFrom ?? ((value: string) => { rememberedFrom = value; setFromState(value); });
+  const setTo = periodState?.setTo ?? ((value: string) => { rememberedTo = value; setToState(value); });
   const lastConfirmedKey = useRef<string | null>(null);
   const key = `${period}:${from}:${to}`;
   useEffect(() => {

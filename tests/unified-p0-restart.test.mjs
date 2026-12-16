@@ -450,19 +450,42 @@ async function startBrowserProof(directory) {
           await capture('analytics');
 
           if (phase === 'before-restart' && viewport === desktop) {
+            const summaryRequests = [];
+            page.on('request', request => {
+              const requestUrl = new URL(request.url());
+              if (requestUrl.pathname === '/api/matches/summary') summaryRequests.push(requestUrl);
+            });
+            const waitSummaryRequest = async (periodValue, fromValue, toValue, after = 0) => {
+              const matches = () => summaryRequests.slice(after).find(requestUrl => requestUrl.searchParams.get('period') === periodValue
+                && requestUrl.searchParams.get('from') === fromValue && requestUrl.searchParams.get('to') === toValue);
+              const deadline = Date.now() + 5000;
+              while (!matches() && Date.now() < deadline) await page.waitForTimeout(50);
+              assert.ok(matches(), `missing ${periodValue} summary request: ${summaryRequests.map(requestUrl => requestUrl.search).join(', ')}`);
+              return matches();
+            };
             const period = page.getByLabel('Период', { exact: true });
+            const yearSummaryRequests = summaryRequests.length;
             await period.selectOption('current-year');
             assert.equal(new URL(page.url()).hash, '#analytics?period=current-year');
+            await waitSummaryRequest('current-year', null, null, yearSummaryRequests);
+            const yearReloadRequests = summaryRequests.length;
             await page.reload();
             await page.waitForFunction(() => document.querySelector('#analytics-period')?.value === 'current-year');
+            await waitSummaryRequest('current-year', null, null, yearReloadRequests);
             await period.selectOption('custom');
-            await page.getByLabel('С даты', { exact: true }).fill('2026-01-01');
-            await page.getByLabel('По дату (не включая)', { exact: true }).fill('2027-01-01');
+            await page.locator('#analytics-from').fill('2026-01-01');
+            const customSummaryRequests = summaryRequests.length;
+            await page.locator('#analytics-to').fill('2027-01-01');
             assert.equal(new URL(page.url()).hash, '#analytics?period=custom&from=2026-01-01&to=2027-01-01');
+            const customSummaryUrl = await waitSummaryRequest('custom', '2026-01-01', '2027-01-01', customSummaryRequests);
+            assert.equal(customSummaryUrl.searchParams.get('from'), '2026-01-01');
+            assert.equal(customSummaryUrl.searchParams.get('to'), '2027-01-01');
+            const customReloadRequests = summaryRequests.length;
             await page.reload();
             await page.waitForFunction(() => document.querySelector('#analytics-period')?.value === 'custom'
               && document.querySelector('#analytics-from')?.value === '2026-01-01'
               && document.querySelector('#analytics-to')?.value === '2027-01-01');
+            await waitSummaryRequest('custom', '2026-01-01', '2027-01-01', customReloadRequests);
             await page.getByLabel('Игрок A', { exact: true }).selectOption({ label: 'Synthetic President' });
             const customProfileRequest = page.waitForRequest(request => new URL(request.url()).pathname.startsWith('/api/roster/profiles/'));
             await page.getByRole('button', { name: 'Показать статистику' }).click();
@@ -472,14 +495,33 @@ async function startBrowserProof(directory) {
             assert.equal(customProfileUrl.searchParams.get('to'), '2027-01-01',
             'the exclusive upper-date filter is sent through the existing protected profile API');
 
+            const directMonthSummaryRequests = summaryRequests.length;
             await page.goto(url + '/#analytics?period=current-month');
             await page.getByLabel('Период', { exact: true }).waitFor();
             assert.equal(await page.getByLabel('Период', { exact: true }).inputValue(), 'current-month');
+            await waitSummaryRequest('current-month', null, null, directMonthSummaryRequests);
+            await page.getByLabel('Игрок A', { exact: true }).selectOption({ label: 'Synthetic President' });
+            const monthProfileRequest = page.waitForRequest(request => {
+              const requestUrl = new URL(request.url());
+              return requestUrl.pathname.startsWith('/api/roster/profiles/') && requestUrl.searchParams.get('period') === 'current-month';
+            });
+            await page.getByRole('button', { name: 'Показать статистику' }).click();
+            const monthProfileUrl = new URL((await monthProfileRequest).url());
+            assert.equal(monthProfileUrl.searchParams.get('period'), 'current-month');
             await page.getByRole('link', { name: 'CS2', exact: true }).click();
             await page.getByRole('heading', { name: 'Архив матчей' }).waitFor();
+            const monthReturnSummaryRequests = summaryRequests.length;
             await page.goBack();
             await page.waitForFunction(() => location.hash === '#analytics?period=current-month'
               && document.querySelector('#analytics-period')?.value === 'current-month');
+            await waitSummaryRequest('current-month', null, null, monthReturnSummaryRequests);
+            await page.getByLabel('Игрок A', { exact: true }).selectOption({ label: 'Synthetic President' });
+            const monthReturnProfileRequest = page.waitForRequest(request => {
+              const requestUrl = new URL(request.url());
+              return requestUrl.pathname.startsWith('/api/roster/profiles/') && requestUrl.searchParams.get('period') === 'current-month';
+            });
+            await page.getByRole('button', { name: 'Показать статистику' }).click();
+            assert.equal(new URL((await monthReturnProfileRequest).url()).searchParams.get('period'), 'current-month');
             await page.goForward();
             await page.getByRole('heading', { name: 'Архив матчей' }).waitFor();
             await page.goBack();
@@ -499,6 +541,9 @@ async function startBrowserProof(directory) {
             assert.ok(profileRequests.every(requestUrl => requestUrl.searchParams.get('period') === 'all'
               && !requestUrl.searchParams.has('from') && !requestUrl.searchParams.has('to')),
             'invalid date filters cannot be sent to the protected profile API');
+            assert.ok(summaryRequests.some(requestUrl => requestUrl.searchParams.get('period') === 'all'
+              && !requestUrl.searchParams.has('from') && !requestUrl.searchParams.has('to')),
+            'invalid custom links cannot send a malformed archive summary request');
 
             await withPage(url, null, desktop, async anonymous => {
               await anonymous.goto(url + '/#analytics?period=current-year');
