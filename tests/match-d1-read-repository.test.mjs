@@ -540,7 +540,9 @@ test('D1 statistics outbox publishes current classified contributions once and r
   assert.deepEqual(JSON.parse((await database.prepare('SELECT payload_json FROM match_outbox WHERE task_key = ?')
     .bind('statistics-rebuild:match-statistics-synthetic:stats-r1').first()).payload_json),
   { matchId: 'match-statistics-synthetic', revision: 'stats-r1' }, 'consumer validates the existing outbox envelope');
-  assert.deepEqual(await consumer.drain(), [{ taskKey: 'statistics-rebuild:match-statistics-synthetic:stats-r1', status: 'delivered' }]);
+  assert.deepEqual(await consumer.drain(), {
+    outcomes: [{ taskKey: 'statistics-rebuild:match-statistics-synthetic:stats-r1', status: 'delivered' }], nextCursor: null,
+  });
   const first = await consumer.forPerson('person-match-statistics-synthetic-mad-1');
   assert.equal(first.length, 1);
   assert.deepEqual({ revision: first[0].revision, outcome: first[0].outcome, eligible: first[0].eligible, kills: first[0].statistics.kills },
@@ -550,7 +552,7 @@ test('D1 statistics outbox publishes current classified contributions once and r
     { matches: 1, wins: 1, kills: 20 });
 
   assert.equal((await importer.ingest(accepted)).status, 'replay');
-  assert.deepEqual(await consumer.drain(), [], 'replay creates no second outbox generation');
+  assert.deepEqual(await consumer.drain(), { outcomes: [], nextCursor: null }, 'replay creates no second outbox generation');
   assert.equal((await consumer.forPerson('person-match-statistics-synthetic-mad-1')).length, 1);
 
   await miniflare.dispose();
@@ -564,7 +566,9 @@ test('D1 statistics outbox publishes current classified contributions once and r
   const correction = statisticsImport({ matchId: 'match-statistics-synthetic', revision: 'stats-r2', sourceVersion: 'stats-source-v2', digest: 'sha256:stats-v2', sequence: 2, kills: 25 });
   assert.equal(correction.association.expectedRevision, 'stats-r1');
   assert.equal((await importer.ingest(correction)).status, 'accepted');
-  assert.deepEqual(await consumer.drain(), [{ taskKey: 'statistics-rebuild:match-statistics-synthetic:stats-r2', status: 'delivered' }]);
+  assert.deepEqual(await consumer.drain(), {
+    outcomes: [{ taskKey: 'statistics-rebuild:match-statistics-synthetic:stats-r2', status: 'delivered' }], nextCursor: null,
+  });
   const current = await consumer.forPerson('person-match-statistics-synthetic-mad-1');
   assert.equal(current.length, 1, 'replacement does not double-count the prior canonical revision');
   assert.deepEqual({ revision: current[0].revision, matches: aggregateMatchStatistics(current).matches, kills: aggregateMatchStatistics(current).kills },
@@ -572,33 +576,56 @@ test('D1 statistics outbox publishes current classified contributions once and r
   assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_statistics_contributions WHERE match_id = ? AND revision = ?')
     .bind('match-statistics-synthetic', 'stats-r1').first()).count, 0, 'the previous revision contribution set was replaced');
 
-  const incomplete = statisticsImport({ matchId: 'match-incomplete-synthetic', revision: 'incomplete-r1', sourceVersion: 'incomplete-v1', digest: 'sha256:incomplete-v1', sequence: 1, completeness: 'incomplete' });
-  const surrendered = statisticsImport({ matchId: 'match-surrender-synthetic', revision: 'surrender-r1', sourceVersion: 'surrender-v1', digest: 'sha256:surrender-v1', sequence: 1, outcome: 'loss', concession: true });
-  const unknown = statisticsImport({ matchId: 'match-unknown-synthetic', revision: 'unknown-r1', sourceVersion: 'unknown-v1', digest: 'sha256:unknown-v1', sequence: 1, outcome: 'unknown', unknownTeams: true });
-  assert.deepEqual([ (await importer.ingest(incomplete)).status, (await importer.ingest(surrendered)).status, (await importer.ingest(unknown)).status ], ['accepted', 'accepted', 'incomplete']);
-  const exclusions = await consumer.drain();
-  assert.deepEqual(exclusions.map(item => [item.taskKey, item.status]), [
-    ['statistics-rebuild:match-incomplete-synthetic:incomplete-r1', 'delivered'],
-    ['statistics-rebuild:match-surrender-synthetic:surrender-r1', 'delivered'],
-    ['statistics-rebuild:match-unknown-synthetic:unknown-r1', 'unconfirmed'],
-  ]);
-  assert.equal((await consumer.forPerson('person-match-incomplete-synthetic-mad-1')).length, 0);
-  assert.equal((await consumer.forPerson('person-match-surrender-synthetic-mad-1')).length, 0);
-  assert.equal((await consumer.forPerson('person-match-unknown-synthetic-mad-1')).length, 0);
-  assert.equal((await database.prepare('SELECT state FROM match_outbox WHERE task_key = ?').bind('statistics-rebuild:match-unknown-synthetic:unknown-r1').first()).state, 'pending', 'unconfirmed classification is refused without acknowledgement');
+  const unknown = statisticsImport({ matchId: 'match-a-unknown-synthetic', revision: 'unknown-r1', sourceVersion: 'unknown-v1', digest: 'sha256:unknown-v1', sequence: 1, outcome: 'unknown', unknownTeams: true });
+  const eligibleAfterUnknown = statisticsImport({ matchId: 'match-b-eligible-synthetic', revision: 'eligible-r1', sourceVersion: 'eligible-v1', digest: 'sha256:eligible-v1', sequence: 1 });
+  const incomplete = statisticsImport({ matchId: 'match-c-incomplete-synthetic', revision: 'incomplete-r1', sourceVersion: 'incomplete-v1', digest: 'sha256:incomplete-v1', sequence: 1, completeness: 'incomplete' });
+  const surrendered = statisticsImport({ matchId: 'match-d-surrender-synthetic', revision: 'surrender-r1', sourceVersion: 'surrender-v1', digest: 'sha256:surrender-v1', sequence: 1, outcome: 'loss', concession: true });
+  assert.deepEqual([ (await importer.ingest(unknown)).status, (await importer.ingest(eligibleAfterUnknown)).status, (await importer.ingest(incomplete)).status, (await importer.ingest(surrendered)).status ], ['incomplete', 'accepted', 'accepted', 'accepted']);
 
+  const firstPage = await consumer.drain(1);
+  assert.deepEqual(firstPage, {
+    outcomes: [{ taskKey: 'statistics-rebuild:match-a-unknown-synthetic:unknown-r1', status: 'unconfirmed' }],
+    nextCursor: 'statistics-rebuild:match-a-unknown-synthetic:unknown-r1',
+  }, 'unconfirmed earliest task remains pending but yields a bounded continuation cursor');
+  assert.equal((await consumer.forPerson('person-match-c-incomplete-synthetic-mad-1')).length, 0);
+  assert.equal((await consumer.forPerson('person-match-d-surrender-synthetic-mad-1')).length, 0);
+  assert.equal((await consumer.forPerson('person-match-a-unknown-synthetic-mad-1')).length, 0);
+  assert.equal((await database.prepare('SELECT state FROM match_outbox WHERE task_key = ?').bind(firstPage.nextCursor).first()).state, 'pending', 'unconfirmed classification is refused without acknowledgement');
+  const eligiblePage = await consumer.drain(1);
+  assert.deepEqual(eligiblePage, {
+    outcomes: [{ taskKey: 'statistics-rebuild:match-b-eligible-synthetic:eligible-r1', status: 'delivered' }],
+    nextCursor: 'statistics-rebuild:match-b-eligible-synthetic:eligible-r1',
+  }, 'a subsequent bounded call advances past the still-pending unconfirmed task');
+  assert.equal((await consumer.forPerson('person-match-b-eligible-synthetic-mad-1')).length, 1);
+
+  // Simulate a worker restart between pages. The caller resumes from the returned keyset cursor;
+  // no database claim/state is added, and the remaining bounded pages continue.
   await miniflare.dispose();
   opened = await openD1(path);
   miniflare = opened.miniflare;
   database = opened.database;
   importer = createImporter();
   consumer = new D1StatisticsRebuildOutboxConsumer(database);
+  let page = await consumer.drain(1, eligiblePage.nextCursor);
+  assert.equal(page.outcomes[0].status, 'delivered');
+  assert.equal(page.outcomes[0].taskKey, 'statistics-rebuild:match-c-incomplete-synthetic:incomplete-r1');
+  page = await consumer.drain(1, page.nextCursor);
+  assert.equal(page.outcomes[0].status, 'delivered');
+  assert.equal(page.outcomes[0].taskKey, 'statistics-rebuild:match-d-surrender-synthetic:surrender-r1');
+  assert.deepEqual(await consumer.drain(1, page.nextCursor), { outcomes: [], nextCursor: null }, 'end-of-sweep resets the next bounded pass');
+  assert.equal((await consumer.forPerson('person-match-c-incomplete-synthetic-mad-1')).length, 0);
+  assert.equal((await consumer.forPerson('person-match-d-surrender-synthetic-mad-1')).length, 0);
+  assert.equal((await database.prepare('SELECT state FROM match_outbox WHERE task_key = ?').bind(firstPage.nextCursor).first()).state, 'pending');
+
   const restored = await consumer.forPerson('person-match-statistics-synthetic-mad-1');
   assert.equal(restored.length, 1);
   assert.deepEqual({ revision: restored[0].revision, matches: aggregateMatchStatistics(restored).matches, kills: aggregateMatchStatistics(restored).kills },
     { revision: 'stats-r2', matches: 1, kills: 25 }, 'restored current-revision projection remains single-counted');
   assert.equal((await importer.ingest(correction)).status, 'replay');
-  assert.deepEqual(await consumer.drain(), [{ taskKey: 'statistics-rebuild:match-unknown-synthetic:unknown-r1', status: 'unconfirmed' }], 'restart/replay does not double-publish the current set');
+  assert.deepEqual(await consumer.drain(), {
+    outcomes: [{ taskKey: 'statistics-rebuild:match-a-unknown-synthetic:unknown-r1', status: 'unconfirmed' }],
+    nextCursor: null,
+  }, 'restart/replay does not double-publish the current set or acknowledge unknown classification');
   assert.equal((await consumer.forPerson('person-match-statistics-synthetic-mad-1')).length, 1);
   await miniflare.dispose();
   miniflare = undefined;
