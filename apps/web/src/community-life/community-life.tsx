@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { InfoCell, InfoGrid } from "../info-cell";
 import {
   assemblyThreads,
@@ -133,17 +133,28 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
   const [requested, setRequested] = useState<CalendarPeriod | null>(null);
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const appliedDate = useRef<string | null>(null);
+  const pendingDayFocus = useRef<string | null>(null);
   const [agenda, setAgenda] = useState(false);
   const firstDay = events[0]?.date ?? localDay.format(new Date());
   const period = requested ?? { year: Number(firstDay.slice(0, 4)), month: Number(firstDay.slice(5, 7)) - 1 };
   const monthEvents = eventsForMonth(events, period);
   const dates = [...new Set(monthEvents.map(event => event.date))];
   const cells = monthCalendarDays(period.year, period.month);
-  const move = (delta: number) => { setRequested(shiftMonth(period, delta)); setSelectedDay(null); };
+  const move = (delta: number) => { pendingDayFocus.current = null; setRequested(shiftMonth(period, delta)); setSelectedDay(null); };
   const prefix = `${period.year}-${String(period.month + 1).padStart(2, "0")}-`;
-  const activeDay = selectedDay?.startsWith(prefix) && (!agenda || dates.includes(selectedDay)) ? selectedDay : dates[0];
+  const activeDay = selectedDay?.startsWith(prefix) ? selectedDay : dates[0];
+  const agendaDates = activeDay && !dates.includes(activeDay) ? [...dates, activeDay].sort() : dates;
   const activeEvents = monthEvents.filter(event => event.date === activeDay);
   const month = monthLabel(period, locale);
+  useLayoutEffect(() => {
+    const day = pendingDayFocus.current;
+    if (!day) return;
+    if (loadState !== "ready" && loadState !== "empty") { pendingDayFocus.current = null; return; }
+    const target = document.querySelector<HTMLButtonElement>(`[data-date="${day}"]`);
+    if (!target) return;
+    pendingDayFocus.current = null;
+    target.focus();
+  }, [period.year, period.month, selectedDay, agenda, loadState]);
   useEffect(() => {
     if (loadState !== "ready" && loadState !== "empty") return;
     const requestedDate = new URLSearchParams(window.location.search).get("date");
@@ -159,11 +170,12 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
     const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[event.key];
     if (!step) return;
     event.preventDefault();
-    const target = event.currentTarget.closest("table")?.querySelector<HTMLButtonElement>(`[data-day="${day + step}"]`);
-    if (target) {
-      target.focus();
-      setSelectedDay(`${prefix}${String(day + step).padStart(2, "0")}`);
-    }
+    const targetDate = new Date(Date.UTC(period.year, period.month, day + step));
+    const nextDay = targetDate.toISOString().slice(0, 10);
+    pendingDayFocus.current = nextDay;
+    if (targetDate.getUTCFullYear() !== period.year || targetDate.getUTCMonth() !== period.month)
+      setRequested({ year: targetDate.getUTCFullYear(), month: targetDate.getUTCMonth() });
+    setSelectedDay(nextDay);
   };
 
   if (loadState !== "ready" && loadState !== "empty") {
@@ -184,10 +196,10 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
         <div className="community-life__body">
           {agenda && !dates.length ? <p className="community-life__empty" role="status">{t.noEvents}</p> :
             agenda ? <ul className="calendar-agenda" aria-label={month}>
-            {dates.map(date => <li key={date}>
+            {agendaDates.map(date => <li key={date}>
               <button type="button" className="button quiet calendar-agenda__day" aria-pressed={activeDay === date} onClick={() => setSelectedDay(date)}>
                 <time dateTime={date}>{dateLabel(date, locale)}</time>
-                <span>{monthEvents.filter(event => event.date === date).map(event => event.title[locale]).join(" · ")}</span>
+                <span>{monthEvents.filter(event => event.date === date).map(event => event.title[locale]).join(" · ") || t.noDayEvents}</span>
               </button>
             </li>)}
           </ul> : <table className="community-life__calendar" aria-label={month}>
@@ -199,7 +211,7 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
                 const hasEvents = dates.includes(iso);
                 return <td key={column}>
                   <button type="button" className={`button community-life__day${hasEvents ? " community-life__day--event" : ""}`}
-                    data-day={day} aria-pressed={activeDay === iso} tabIndex={activeDay ? (activeDay === iso ? 0 : -1) : day === 1 ? 0 : -1}
+                    data-day={day} data-date={iso} aria-current={activeDay === iso ? "date" : undefined} aria-pressed={activeDay === iso} tabIndex={activeDay ? (activeDay === iso ? 0 : -1) : day === 1 ? 0 : -1}
                     aria-label={hasEvents ? `${dateLabel(iso, locale)}, ${t.event}` : dateLabel(iso, locale)}
                     onKeyDown={event => moveFocus(event, day)} onClick={() => setSelectedDay(iso)}>{day}</button>
                 </td>;
@@ -211,7 +223,10 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
       <section className="matches-panel community-life__event-details" aria-live="polite" aria-labelledby="calendar-detail-heading">
         <div className="panel-head"><h2 id="calendar-detail-heading">{t.eventDetails}</h2></div>
         <div className="community-life__body">
-          {activeEvents.length === 0 ? <p className="community-life__empty">{activeDay ? t.noDayEvents : agenda ? <><span aria-hidden="true">—</span><span className="sr-only">{t.noEvents}</span></> : t.noEvents}</p> :
+          {activeEvents.length === 0 ? <>
+            {activeDay && <time dateTime={activeDay}>{dateLabel(activeDay, locale)}</time>}
+            <p className="community-life__empty" role="status">{activeDay ? t.noDayEvents : agenda ? <><span aria-hidden="true">—</span><span className="sr-only">{t.noEvents}</span></> : t.noEvents}</p>
+          </> :
             activeEvents.map(event => <article className="community-life__event" key={event.id}>
               <time dateTime={event.date}>{dateLabel(event.date, locale)}</time>
               <h3>{event.title[locale]}</h3>
