@@ -459,8 +459,70 @@ async function startBrowserProof(directory) {
         'the foreground retry is singular for both reads');
     });
   }
+  async function archiveSummaryRateLimitScenario(page, url) {
+    const context = page.context();
+    let requestCount = 0;
+    const requestedPeriods = [];
+    const summary = (period, eligibleMatches) => ({
+      period, dateUncertainMatches: 0, eligibleMatches, knownOutcomeMatches: eligibleMatches, unknownOutcomeMatches: 0,
+      confirmedOutcomes: { wins: eligibleMatches, draws: 0, losses: 0 }, winPercent: 100,
+      metrics: { kd: 'unknown', adr: 'unknown', headshotPercent: 'unknown', rating: 'unknown' },
+      coverage: 'unknown', maximumKills: { status: 'unknown' }, chemistry: [],
+    });
+    const setVisibility = async value => {
+      await page.evaluate(state => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+        document.dispatchEvent(new Event('visibilitychange'));
+      }, value);
+    };
+    const waitForCount = async expected => {
+      const deadline = Date.now() + 12_000;
+      while (requestCount < expected && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+      assert.equal(requestCount, expected, `summary requests should reach ${expected} after the Retry-After deadline`);
+    };
+    try {
+      await context.route('**/api/matches/summary*', async route => {
+        requestCount++;
+        const period = new URL(route.request().url()).searchParams.get('period');
+        requestedPeriods.push(period);
+        if (requestCount === 2) return route.fulfill({ status: 429, headers: { 'Retry-After': '10' }, body: '{}' });
+        return route.fulfill({ status: 200, contentType: 'application/json', headers: { 'cache-control': 'no-store' },
+          body: JSON.stringify(summary(period, period === 'current-year' ? 22 : 11)) });
+      });
+      await page.goto(url + '/#analytics?period=current-month');
+      await page.locator('.archive-summary__grid').waitFor();
+      assert.match(await page.locator('.archive-summary__grid').innerText(), /11/);
+      const rateLimited = page.waitForResponse(response => new URL(response.url()).pathname === '/api/matches/summary' && response.status() === 429, { timeout: 15_000 });
+      await page.waitForTimeout(5500);
+      await rateLimited;
+      assert.equal(requestCount, 2);
+      assert.match(await page.locator('.archive-summary__grid').innerText(), /11/, '429 preserves the confirmed same-period summary');
+
+      await page.locator('#analytics-period').selectOption('current-year');
+      await page.waitForTimeout(150);
+      assert.equal(requestCount, 2, 'changing the shared period cannot bypass Retry-After');
+      assert.equal(await page.locator('.archive-summary__grid').count(), 0, 'the prior month projection is not presented as the current year');
+      await page.locator('.archive-summary .panel-head button').click();
+      await page.waitForTimeout(150);
+      assert.equal(requestCount, 2, 'manual refresh cannot bypass Retry-After');
+
+      await setVisibility('hidden');
+      await page.waitForTimeout(100);
+      await setVisibility('visible');
+      await page.waitForTimeout(150);
+      assert.equal(requestCount, 2, 'returning to a visible tab cannot bypass Retry-After');
+      await waitForCount(3);
+      assert.deepEqual(requestedPeriods, ['current-month', 'current-month', 'current-year']);
+      await page.locator('.archive-summary__grid').waitFor();
+      assert.match(await page.locator('.archive-summary__grid').innerText(), /22/, 'the period-specific summary appears after the server deadline');
+      assert.doesNotMatch(await page.locator('.archive-summary__grid').innerText(), /11/);
+    } finally {
+      await context.unroute('**/api/matches/summary*');
+    }
+  }
   return {
     analyticsVisibilityScenario,
+    archiveSummaryRateLimitScenario,
     beforeImport(url, cookie) {
       return withPage(url, cookie, desktop, async page => {
         await page.goto(url + '/#matches');
@@ -484,6 +546,7 @@ async function startBrowserProof(directory) {
             await homeMatchScenario(url, cookie, 'stale-target');
             await communityLifeRateLimitScenario(page, url, 'valid');
             await communityLifeRateLimitScenario(page, url, 'malformed');
+            await archiveSummaryRateLimitScenario(page, url);
             const localeKey = 'mad.ui.locale';
             await page.getByRole('button', { name: 'EN', exact: true }).click();
             assert.equal(await page.evaluate(key => localStorage.getItem(key), localeKey), 'en');

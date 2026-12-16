@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { MatchArchiveSummaryDto } from '../../../packages/contracts/src/matches-http.js';
 import { InfoCell, InfoGrid } from './info-cell';
+import { parseRetryAfterDeadline } from './retry-after';
 
 type Locale = 'ru' | 'uk' | 'en';
 type Period = 'all' | 'current-month' | 'current-year' | 'custom';
@@ -79,6 +80,7 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary', periodSta
   const [refreshing, setRefreshing] = useState(false);
   const refreshingRef = useRef(false);
   const [attempt, setAttempt] = useState(0);
+  const retryAfterUntil = useRef(0);
   const [localPeriod, setPeriodState] = useState<Period>(() => rememberedPeriod);
   const [localFrom, setFromState] = useState(() => rememberedFrom);
   const [localTo, setToState] = useState(() => rememberedTo);
@@ -100,6 +102,12 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary', periodSta
     if (lastConfirmedKey.current !== key) lastConfirmedKey.current = null;
     const refresh = async () => {
       if (disposed || document.visibilityState !== 'visible') return;
+      const deferredMs = retryAfterUntil.current - Date.now();
+      if (deferredMs > 0) {
+        if (timer !== undefined) window.clearTimeout(timer);
+        timer = window.setTimeout(() => { timer = undefined; void refresh(); }, Math.min(Math.max(5000, deferredMs), 2_147_483_647));
+        return;
+      }
       if (period === 'custom' && (!from || !to || from >= to)) {
         refreshingRef.current = false;
         setState({ status: 'invalid' });
@@ -120,6 +128,7 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary', periodSta
         if (period === 'custom') { query.set('from', from); query.set('to', to); }
         const response = await fetch(`/api/matches/summary?${query}`, { method: 'GET', credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' }, signal: AbortSignal.any([request.signal, AbortSignal.timeout(8000)]) });
         if (disposed || request.signal.aborted || current !== sequence) return;
+        if (response.status === 429) retryAfterUntil.current = parseRetryAfterDeadline(response.headers.get('Retry-After'), Date.now());
         if (!response.ok) {
           const denied = response.status === 401 || response.status === 403;
           if (denied) { stopPolling = true; lastConfirmedKey.current = null; setState({ status: 'restricted' }); }
@@ -159,7 +168,10 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary', periodSta
         if (!disposed && current === sequence) {
           refreshingRef.current = false;
           setRefreshing(false);
-          if (!stopPolling && document.visibilityState === 'visible') timer = window.setTimeout(() => { void refresh(); }, 5000);
+          if (!stopPolling && document.visibilityState === 'visible') {
+            const delay = Math.max(5000, retryAfterUntil.current - Date.now());
+            timer = window.setTimeout(() => { timer = undefined; void refresh(); }, Math.min(delay, 2_147_483_647));
+          }
         }
       }
     };
