@@ -224,13 +224,14 @@ async function startBrowserProof(directory) {
     ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}),
   });
   async function withPage(url, cookie, viewport, run) {
-    const page = await browser.newPage({ viewport });
+    const context = await browser.newContext({ viewport });
+    const page = await context.newPage();
     page.setDefaultTimeout(8000);
     const [name, value] = cookie.split('=', 2);
-    await page.context().addCookies([{ name, value, url, httpOnly: true, sameSite: 'Strict' }]);
-    await page.route('**/*', route => new URL(route.request().url()).origin === url ? route.continue() : route.abort());
+    await context.addCookies([{ name, value, url, httpOnly: true, sameSite: 'Strict' }]);
+    await context.route('**/*', route => new URL(route.request().url()).origin === url ? route.continue() : route.abort());
     try { await run(page); }
-    finally { await page.context().close(); }
+    finally { await context.close(); }
   }
   const desktop = { width: 1440, height: 900 };
   const mobile = { width: 390, height: 844 };
@@ -257,6 +258,39 @@ async function startBrowserProof(directory) {
           };
           await page.goto(url + '/#matches');
           await page.locator('.match-result[data-result="win"]').waitFor();
+          if (phase === 'before-restart' && viewport === desktop) {
+            const localeKey = 'mad.ui.locale';
+            await page.getByRole('button', { name: 'EN', exact: true }).click();
+            assert.equal(await page.evaluate(key => localStorage.getItem(key), localeKey), 'en');
+            await page.getByRole('link', { name: 'Calendar', exact: true }).click();
+            await page.getByRole('heading', { name: 'Calendar', exact: true }).waitFor();
+            await page.reload();
+            await page.getByRole('heading', { name: 'Calendar', exact: true }).waitFor();
+            await page.getByRole('link', { name: 'Roster', exact: true }).click();
+            await page.getByRole('heading', { name: 'Roster', exact: true }).waitFor();
+
+            const reopened = await page.context().newPage();
+            await reopened.goto(url + '/#roster');
+            await reopened.getByRole('heading', { name: 'Roster', exact: true }).waitFor();
+            assert.equal(await reopened.evaluate(key => localStorage.getItem(key), localeKey), 'en');
+            await reopened.close();
+
+            await page.evaluate(key => localStorage.setItem(key, 'not-a-locale'), localeKey);
+            await page.reload();
+            await page.getByRole('heading', { name: 'Ростер', exact: true }).waitFor();
+            assert.equal(await page.getByRole('button', { name: 'RU', exact: true }).getAttribute('aria-pressed'), 'true');
+            await page.getByRole('button', { name: 'RU', exact: true }).click();
+
+            const blockedStorage = await page.context().newPage();
+            await blockedStorage.addInitScript(() => Object.defineProperty(window, 'localStorage', {
+              configurable: true, get() { throw new DOMException('Storage unavailable', 'SecurityError'); },
+            }));
+            await blockedStorage.goto(url + '/#calendar');
+            await blockedStorage.getByRole('heading', { name: 'Календарь', exact: true }).waitFor();
+            await blockedStorage.getByRole('button', { name: 'EN', exact: true }).click();
+            await blockedStorage.getByRole('heading', { name: 'Calendar', exact: true }).waitFor();
+            await blockedStorage.close();
+          }
           await capture('archive');
 
           await page.goto(url + '/#roster');

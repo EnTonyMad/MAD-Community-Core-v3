@@ -19,6 +19,21 @@ import { rosterUnavailable } from "./roster-projection";
 import "./style.css";
 
 type Locale = "ru" | "uk" | "en";
+const localePreferenceKey = "mad.ui.locale";
+function isLocale(value: string | null): value is Locale {
+  return value === "ru" || value === "uk" || value === "en";
+}
+function readLocalePreference(): Locale {
+  try {
+    const value = window.localStorage.getItem(localePreferenceKey);
+    return isLocale(value) ? value : "ru";
+  } catch {
+    return "ru";
+  }
+}
+function saveLocalePreference(locale: Locale): void {
+  try { window.localStorage.setItem(localePreferenceKey, locale); } catch { /* Storage is optional. */ }
+}
 type Projection = MatchProjectionDto;
 type MatchListItem = MatchListItemDto;
 type MatchCard = MatchCardResponseDto;
@@ -217,7 +232,7 @@ function CommunityLifeFeedView({ locale, area }: { locale: Locale; area: "chroni
 }
 
 function App() {
-  const [locale, setLocale] = useState<Locale>("ru");
+  const [locale, setLocale] = useState<Locale>(readLocalePreference);
   const [hash, setHash] = useState(() => window.location.hash);
   const section = sectionFromHash(hash);
   const nestedView = productNestedView(hash, section);
@@ -553,7 +568,7 @@ function App() {
       </nav>
       <div className="locale-switch" role="group" aria-label={locale === "en" ? "Language" : locale === "uk" ? "Мова" : "Язык"}>
         {(["ru", "uk", "en"] as Locale[]).map(lang => <button className={`locale-button ${locale === lang ? "is-selected" : ""}`}
-          key={lang} type="button" onClick={() => setLocale(lang)} aria-pressed={locale === lang}>{lang.toUpperCase()}</button>)}
+          key={lang} type="button" onClick={() => { setLocale(lang); saveLocalePreference(lang); }} aria-pressed={locale === lang}>{lang.toUpperCase()}</button>)}
       </div>
       <RadioControl locale={locale} />
     </header>
