@@ -76,8 +76,7 @@ function validWorkerOrigin(value: unknown): value is string {
 function d1SteamWorkerConfiguration(
   bindings: ApiWorkerBindings<object> | undefined,
 ): D1SteamWorkerConfiguration | null {
-  if (!bindings || bindings.MAD_ISOLATED_WEB_ENABLED !== 'true' || !isD1Database(bindings.DB)
-    || typeof bindings.ASSETS?.fetch !== 'function'
+  if (!bindings || !isD1Database(bindings.DB)
     || !validWorkerOrigin(bindings.MAD_PUBLIC_ORIGIN)
     || !validWorkerPath(bindings.MAD_STEAM_START_PATH)
     || !validWorkerPath(bindings.MAD_STEAM_CALLBACK_PATH)
@@ -112,7 +111,8 @@ function isolatedShellConfiguration(
   runtime: AuthorizedApiRuntime,
 ): IsolatedShellConfiguration | null {
   const config = d1SteamWorkerConfiguration(bindings);
-  if (!config || !bindings?.ASSETS || !runtime.privatePaths.includes(config.startPath)) return null;
+  if (!config || bindings?.MAD_ISOLATED_WEB_ENABLED !== 'true'
+    || typeof bindings.ASSETS?.fetch !== 'function' || !runtime.privatePaths.includes(config.startPath)) return null;
   return Object.freeze({ assets: bindings.ASSETS, publicOrigin: config.publicOrigin, steamStartPath: config.startPath });
 }
 

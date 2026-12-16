@@ -315,6 +315,23 @@ test('ordinary Worker entry completes controlled OpenID callback, issues a D1 se
       MAD_STEAM_SUCCESS_PATH: '/',
       MAD_SESSION_COOKIE_NAME: sessionCookieName,
     };
+    const missingConfiguration = { DB: database, ASSETS: bindings.ASSETS };
+    const noConfigHealth = await worker.fetch(new Request('https://mad.example/health'), missingConfiguration);
+    assert.equal(noConfigHealth.status, 200, 'the unconfigured default Worker remains health-only');
+    assert.equal((await worker.fetch(new Request('https://mad.example/ready'), missingConfiguration)).status, 503);
+    assert.equal((await worker.fetch(new Request('https://mad.example/api/matches?limit=10'), missingConfiguration)).status, 503);
+    const noConfigShell = await worker.fetch(new Request('https://mad.example/'), missingConfiguration);
+    assert.notEqual(noConfigShell.status, 200, 'the unconfigured default Worker does not serve the HTML shell');
+    assert.deepEqual(assetRequests, [], 'unconfigured bindings cannot reach static assets');
+
+    const apiOnlyBindings = { ...bindings, ASSETS: undefined, MAD_ISOLATED_WEB_ENABLED: undefined };
+    const apiOnlyReady = await worker.fetch(new Request('https://mad.example/ready'), apiOnlyBindings);
+    assert.equal(apiOnlyReady.status, 200, 'valid D1/Steam bindings compose the ordinary Worker without the isolated web opt-in');
+    const apiOnlyDenied = await worker.fetch(new Request('https://mad.example/api/matches?limit=10'), apiOnlyBindings);
+    assert.equal(apiOnlyDenied.status, 403, 'ordinary Worker API is mounted and denies an anonymous request');
+    const apiOnlyShell = await worker.fetch(new Request('https://mad.example/'), apiOnlyBindings);
+    assert.notEqual(apiOnlyShell.status, 200, 'valid API bindings alone do not serve assets or HTML');
+    assert.deepEqual(assetRequests, [], 'assets are reachable only in isolated web mode');
 
     const record = {
       matchId: 'match:synthetic-openid-read', revision: 'match-openid-r1', statisticalScope: 'eligible',
@@ -402,6 +419,11 @@ test('ordinary Worker entry completes controlled OpenID callback, issues a D1 se
     const listWithCookie = () => worker.fetch(new Request('https://mad.example/api/matches?limit=10', {
       headers: { cookie: sessionCookie },
     }), bindings);
+    const ordinaryAuthorized = await worker.fetch(new Request('https://mad.example/api/matches?limit=10', {
+      headers: { cookie: sessionCookie },
+    }), apiOnlyBindings);
+    assert.equal(ordinaryAuthorized.status, 200, 'the ordinary default Worker uses the same server-owned D1 session and Access readers');
+    assert.match(ordinaryAuthorized.headers.get('cache-control') ?? '', /no-store/);
     const allowed = await listWithCookie();
     assert.equal(allowed.status, 200);
     assert.match(allowed.headers.get('cache-control') ?? '', /no-store/);
