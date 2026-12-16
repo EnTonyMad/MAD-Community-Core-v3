@@ -751,6 +751,66 @@ async function startBrowserProof(directory) {
       await context.unroute('**/api/matches/summary*');
     }
   }
+  async function archiveSummaryTemporary503Scenario(page, url) {
+    const context = page.context();
+    let requestCount = 0;
+    const requests = [];
+    const summary = (period, eligibleMatches, from, to) => ({
+      period, ...(period === 'custom' ? { from, to } : {}),
+      dateUncertainMatches: 0, eligibleMatches, knownOutcomeMatches: eligibleMatches, unknownOutcomeMatches: 0,
+      confirmedOutcomes: { wins: eligibleMatches, draws: 0, losses: 0 }, winPercent: 100,
+      metrics: { kd: 'unknown', adr: 'unknown', headshotPercent: 'unknown', rating: 'unknown' },
+      coverage: 'unknown', maximumKills: { status: 'unknown' }, chemistry: [],
+    });
+    const waitForCount = async expected => {
+      const deadline = Date.now() + 12_000;
+      while (requestCount < expected && Date.now() < deadline) await page.waitForTimeout(20);
+      assert.equal(requestCount, expected, `temporary 503 recovery should produce exactly ${expected} summary requests`);
+    };
+    try {
+      await context.route('**/api/matches/summary*', async route => {
+        requestCount++;
+        const query = new URL(route.request().url()).searchParams;
+        requests.push({ period: query.get('period'), from: query.get('from'), to: query.get('to') });
+        if (requestCount === 2) return route.fulfill({ status: 503, headers: { 'Retry-After': '6' }, body: '{"error":"temporarily_unavailable"}' });
+        return route.fulfill({ status: 200, contentType: 'application/json', headers: { 'cache-control': 'no-store' },
+          body: JSON.stringify(summary(query.get('period'), query.get('period') === 'custom' ? 22 : 11, query.get('from'), query.get('to'))) });
+      });
+      await page.goto(url + '/#analytics?period=current-month');
+      await page.locator('.archive-summary__grid').waitFor();
+      assert.match(await page.locator('.archive-summary__grid').innerText(), /11/);
+      const temporary503 = page.waitForResponse(response => new URL(response.url()).pathname === '/api/matches/summary' && response.status() === 503, { timeout: 15_000 });
+      await page.waitForTimeout(5500);
+      await temporary503;
+      assert.equal(requestCount, 2);
+      assert.match(await page.locator('.archive-summary__grid').innerText(), /11/, 'a temporary 503 keeps the confirmed summary for the same period');
+
+      await page.locator('#analytics-period').selectOption('custom');
+      await page.getByText('Укажите обе даты: начало включительно, конец не включительно.', { exact: true }).waitFor();
+      assert.equal(await page.locator('.archive-summary__grid').count(), 0, 'an old period is hidden while the selected custom range is invalid');
+      assert.equal(requestCount, 2, 'an invalid range cannot issue a query during the retry window');
+      await page.locator('#analytics-from').fill('2026-12-01');
+      await page.locator('#analytics-to').fill('2026-12-20');
+      await page.getByText('Сервер попросил подождать. Проверим выбранный период после разрешённого срока.', { exact: true }).waitFor();
+      await page.waitForTimeout(250);
+      assert.equal(requestCount, 2, 'correcting the range does not bypass Retry-After');
+      assert.equal(await page.locator('.archive-summary__grid').count(), 0, 'the prior month projection stays hidden while the custom range waits');
+
+      await waitForCount(3);
+      assert.deepEqual(requests, [
+        { period: 'current-month', from: null, to: null },
+        { period: 'current-month', from: null, to: null },
+        { period: 'custom', from: '2026-12-01', to: '2026-12-20' },
+      ], 'only the valid selected range is sent after the server window');
+      await page.locator('.archive-summary__grid').waitFor();
+      assert.match(await page.locator('.archive-summary__grid').innerText(), /22/);
+      assert.doesNotMatch(await page.locator('.archive-summary__grid').innerText(), /11/);
+      await page.waitForTimeout(250);
+      assert.equal(requestCount, 3, 'the first recovery read is singular');
+    } finally {
+      await context.unroute('**/api/matches/summary*');
+    }
+  }
   return {
     analyticsVisibilityScenario,
     archiveSummaryRateLimitScenario,
@@ -780,6 +840,7 @@ async function startBrowserProof(directory) {
             await communityLifeRateLimitScenario(page, url, 'valid');
             await communityLifeRateLimitScenario(page, url, 'malformed');
             await archiveSummaryRateLimitScenario(page, url);
+            await archiveSummaryTemporary503Scenario(page, url);
             const localeKey = 'mad.ui.locale';
             await page.getByRole('button', { name: 'EN', exact: true }).click();
             assert.equal(await page.evaluate(key => localStorage.getItem(key), localeKey), 'en');

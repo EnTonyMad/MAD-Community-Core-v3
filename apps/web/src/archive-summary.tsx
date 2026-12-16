@@ -16,6 +16,11 @@ const text = {
   uk: { title: 'MAD Wrapped · зведення доступного архіву', loading: 'Завантажуємо зведення…', restricted: 'Зведення недоступне для поточного доступу.', error: 'Не вдалося підтвердити доступне зведення.', invalid: 'Укажіть обидві дати: початок включно, кінець не включно.', retry: 'Повторити', refresh: 'Оновити', period: 'Період архіву', all: 'Уся доступна історія', month: 'Поточний місяць · Europe/Kyiv', year: 'Поточний рік · Europe/Kyiv', custom: 'Довільний діапазон', from: 'Від дати (включно)', to: 'До дати (не включаючи)', matches: 'Придатні MAD-матчі', known: 'Відомий результат', unknownOutcomes: 'Невідомий результат', dateUncertain: 'Дата не підтверджена в періоді', wins: 'Перемоги', draws: 'Нічиї', losses: 'Поразки', winPercent: 'WIN%', kd: 'K/D', adr: 'ADR', hs: 'HS%', rating: 'Rating', coverage: 'Лічильники враховують лише поточні доступні канонічні записи; повне охоплення невідоме. Це не офіційний підсумок MAD.', unknownNote: 'Невідомий результат не є поразкою або нулем.', dateNote: 'Ці записи видимі, але дата невідома або її точності недостатньо, щоб повністю віднести матч до діапазону.', metricsNote: 'K/D, ADR, HS% і Rating не агрегуються: не затверджено вибірку між гравцями та грант на такий агрегат; для Rating також немає правила поєднання методик.' },
   en: { title: 'MAD Wrapped · available archive', loading: 'Loading summary…', restricted: 'Summary is unavailable for the current access.', error: 'Could not verify the available summary.', invalid: 'Choose both dates: start inclusive, end exclusive.', retry: 'Retry', refresh: 'Refresh', period: 'Archive period', all: 'All available history', month: 'Current month · Europe/Kyiv', year: 'Current year · Europe/Kyiv', custom: 'Custom range', from: 'From date (inclusive)', to: 'Through date (exclusive)', matches: 'Eligible MAD matches', known: 'Known outcome', unknownOutcomes: 'Unknown outcome', dateUncertain: 'Date uncertain in period', wins: 'Wins', draws: 'Draws', losses: 'Losses', winPercent: 'WIN%', kd: 'K/D', adr: 'ADR', hs: 'HS%', rating: 'Rating', coverage: 'Counts use only currently available canonical records; complete archive coverage is unknown. These are not official MAD totals.', unknownNote: 'An unknown outcome is not a loss or zero.', dateNote: 'These records are visible, but their date is unknown or too imprecise to place the whole match in the selected range.', metricsNote: 'K/D, ADR, HS%, and Rating are not aggregated: no cross-player sample or grant for that aggregate is approved; Rating also lacks a rule for combining methods.' },
 } satisfies Record<Locale, Record<string, string>>;
+const retryWaitText: Record<Locale, string> = {
+  ru: 'Сервер попросил подождать. Проверим выбранный период после разрешённого срока.',
+  uk: 'Сервер попросив зачекати. Перевіримо вибраний період після дозволеного часу.',
+  en: 'The server asked us to wait. The selected period will be checked after the allowed delay.',
+};
 const featureText = {
   ru: { title: 'Достижения и рекорды · доступные данные', maximum: 'Максимум подтверждённых K за матч', holders: 'Рекордсмены', chemistry: 'MAD Chemistry', chemistryUnavailable: 'Сервер не вернул данные MAD Chemistry для выбранного периода; причина по этому ответу неизвестна.', chemistryEmpty: 'В доступных данных за выбранный период нет пары, достигшей порога в 5 совместных матчей.', together: 'Совместные матчи', coverage: 'Охват доступной истории неизвестен.', noRecord: 'Подтверждённая запись по доступным данным не найдена; полный охват неизвестен.', recordScope: 'Это максимум среди текущих разрешённых канонических матчей; полный охват истории неизвестен. Значение не является официальным рекордом MAD.' },
   uk: { title: 'Досягнення та рекорди · доступні дані', maximum: 'Максимум підтверджених K за матч', holders: 'Рекордсмени', chemistry: 'MAD Chemistry', chemistryUnavailable: 'Сервер не повернув дані MAD Chemistry для вибраного періоду; з цієї відповіді причина невідома.', chemistryEmpty: 'У доступних даних за вибраний період немає пари, що досягла порога у 5 спільних матчів.', together: 'Спільні матчі', coverage: 'Охоплення доступної історії невідоме.', noRecord: 'Підтверджений запис за доступними даними не знайдено; повне охоплення невідоме.', recordScope: 'Це максимум серед поточних дозволених канонічних матчів; повне охоплення історії невідоме. Значення не є офіційним рекордом MAD.' },
@@ -78,6 +83,7 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary', periodSta
   const t = text[locale];
   const [state, setState] = useState<SummaryState>({ status: 'loading' });
   const [refreshing, setRefreshing] = useState(false);
+  const [waitingForRetry, setWaitingForRetry] = useState(false);
   const refreshingRef = useRef(false);
   const [attempt, setAttempt] = useState(0);
   const retryAfterUntil = useRef(0);
@@ -102,19 +108,25 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary', periodSta
     if (lastConfirmedKey.current !== key) lastConfirmedKey.current = null;
     const refresh = async () => {
       if (disposed || document.visibilityState !== 'visible') return;
-      const deferredMs = retryAfterUntil.current - Date.now();
-      if (deferredMs > 0) {
-        if (timer !== undefined) window.clearTimeout(timer);
-        timer = window.setTimeout(() => { timer = undefined; void refresh(); }, Math.min(Math.max(5000, deferredMs), 2_147_483_647));
-        return;
-      }
       if (period === 'custom' && (!from || !to || from >= to)) {
+        stopPolling = true;
+        if (timer !== undefined) window.clearTimeout(timer);
+        timer = undefined;
+        setWaitingForRetry(false);
         refreshingRef.current = false;
         setState({ status: 'invalid' });
         setRefreshing(false);
         return;
       }
+      const deferredMs = retryAfterUntil.current - Date.now();
+      if (deferredMs > 0) {
+        setWaitingForRetry(true);
+        if (timer !== undefined) window.clearTimeout(timer);
+        timer = window.setTimeout(() => { timer = undefined; void refresh(); }, Math.min(Math.max(5000, deferredMs), 2_147_483_647));
+        return;
+      }
       if (refreshingRef.current) return;
+      setWaitingForRetry(false);
       controller?.abort();
       const request = new AbortController();
       controller = request;
@@ -128,10 +140,13 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary', periodSta
         if (period === 'custom') { query.set('from', from); query.set('to', to); }
         const response = await fetch(`/api/matches/summary?${query}`, { method: 'GET', credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' }, signal: AbortSignal.any([request.signal, AbortSignal.timeout(8000)]) });
         if (disposed || request.signal.aborted || current !== sequence) return;
-        if (response.status === 429) retryAfterUntil.current = parseRetryAfterDeadline(response.headers.get('Retry-After'), Date.now());
+        if (response.status === 429) {
+          retryAfterUntil.current = parseRetryAfterDeadline(response.headers.get('Retry-After'), Date.now());
+          setWaitingForRetry(true);
+        }
         if (!response.ok) {
           const denied = response.status === 401 || response.status === 403;
-          if (denied) { stopPolling = true; lastConfirmedKey.current = null; setState({ status: 'restricted' }); }
+          if (denied) { stopPolling = true; setWaitingForRetry(false); lastConfirmedKey.current = null; setState({ status: 'restricted' }); }
           else if (response.status === 503) {
             const workerUnavailable = await response.clone().json()
               .then((body: unknown) => !!body && typeof body === 'object' && (body as Record<string, unknown>).error === 'service_unavailable')
@@ -139,11 +154,16 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary', periodSta
             if (disposed || request.signal.aborted || current !== sequence) return;
             if (workerUnavailable) {
               stopPolling = true;
+              setWaitingForRetry(false);
               lastConfirmedKey.current = null;
               setState({ status: 'worker-unavailable' });
-            } else if (lastConfirmedKey.current !== key) {
-              lastConfirmedKey.current = null;
-              setState({ status: 'error' });
+            } else {
+              retryAfterUntil.current = parseRetryAfterDeadline(response.headers.get('Retry-After'), Date.now());
+              setWaitingForRetry(true);
+              if (lastConfirmedKey.current !== key) {
+                lastConfirmedKey.current = null;
+                setState({ status: 'error' });
+              }
             }
           }
           else if (!(response.status === 408 || response.status === 429 || response.status >= 500) || lastConfirmedKey.current !== key) {
@@ -215,11 +235,12 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary', periodSta
           <label htmlFor="archive-summary-to">{t.to}</label><input id="archive-summary-to" type="date" value={to} onChange={event => { setState({ status: 'loading' }); setTo(event.target.value); }} />
         </>}
       </div>
-      {(state.status === 'loading' || (state.status === 'ready' && state.key !== key)) && <p className="analytics-state" role="status">{t.loading}</p>}
+      {(state.status === 'loading' || (state.status === 'ready' && state.key !== key)) && !waitingForRetry && <p className="analytics-state" role="status">{t.loading}</p>}
+      {waitingForRetry && <p className="analytics-state" role="status">{retryWaitText[locale]}</p>}
       {state.status === 'invalid' && <p className="analytics-state" role="status">{t.invalid}</p>}
       {state.status === 'restricted' && <p className="analytics-state" role="status">{t.restricted}</p>}
       {state.status === 'worker-unavailable' && <p className="analytics-state" role="status">{locale === 'ru' ? 'Worker недоступен или не сконфигурирован для чтения (503 service_unavailable). Защищённые данные очищены.' : locale === 'uk' ? 'Worker недоступний або не сконфігурований для читання (503 service_unavailable). Захищені дані очищено.' : 'The Worker is unavailable or not configured for reads (503 service_unavailable). Protected data was cleared.'}</p>}
-      {state.status === 'error' && <p className="analytics-state" role="alert">{t.error}</p>}
+      {state.status === 'error' && !waitingForRetry && <p className="analytics-state" role="alert">{t.error}</p>}
       {state.status === 'ready' && state.key === key && <>
         {mode === 'summary' && <InfoGrid columns={2} className="archive-summary__grid">
           <InfoCell label={t.matches} value={number(state.value.eligibleMatches)} numeric unknownLabel={t.unknownNote} />
