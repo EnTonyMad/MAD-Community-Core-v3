@@ -154,7 +154,10 @@ test('authorized loopback import and administration, then recovery in another pr
     for (const area of ['chronicle', 'calendar', 'assembly']) assert.equal(community[area].status, 'ready');
     assert.equal(community.lobby.status, 'unavailable');
     await server.request('/api/community-life/home', 405, { cookie: member, body: {} });
-    await server.request(paths.operations, 200, { cookie: president, body: { operation: 'memberRemove' } });
+    if (browserProof) {
+      await browserProof.analyticsVisibilityScenario(server.url, member,
+        () => server.request(paths.operations, 200, { cookie: president, body: { operation: 'memberRemove' } }));
+    } else await server.request(paths.operations, 200, { cookie: president, body: { operation: 'memberRemove' } });
     await server.request(paths.session, 401, { cookie: member });
     await server.request(listPath, 403, { cookie: member });
     await server.request('/api/roster', 403, { cookie: member });
@@ -379,7 +382,85 @@ async function startBrowserProof(directory) {
       }
     } finally { releaseRecovery?.(); await context.unroute('**/api/community-life/home'); }
   }
+  async function analyticsVisibilityScenario(url, cookie, revokeSession) {
+    await withPage(url, cookie, desktop, async page => {
+      const counts = { roster: 0, summary: 0 };
+      page.on('request', request => {
+        const path = new URL(request.url()).pathname;
+        if (path === '/api/roster') counts.roster += 1;
+        if (path === '/api/matches/summary') counts.summary += 1;
+      });
+      await page.addInitScript(() => Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }));
+      await page.goto(url + '/#analytics?period=current-month');
+      await page.getByLabel('Период', { exact: true }).waitFor();
+      await page.waitForTimeout(200);
+      assert.deepEqual(counts, { roster: 0, summary: 0 }, 'a directly opened hidden Analytics tab sends no initial reads');
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      const waitForCounts = async expected => {
+        const deadline = Date.now() + 5000;
+        while ((counts.roster !== expected || counts.summary !== expected) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+        assert.deepEqual(counts, { roster: expected, summary: expected });
+      };
+      await waitForCounts(1);
+      await page.getByRole('button', { name: 'Показать статистику' }).waitFor();
+      await page.waitForFunction(() => {
+        const summary = document.querySelector('.archive-summary__body')?.textContent ?? '';
+        return !summary.includes('Загружаем сводку…');
+      });
+      await page.waitForTimeout(150);
+      assert.deepEqual(counts, { roster: 1, summary: 1 }, 'returning to the hidden tab starts one current read per block');
+    });
+
+    await withPage(url, cookie, desktop, async page => {
+      await page.addInitScript(() => {
+        const paths = { '/api/roster': 'roster', '/api/matches/summary': 'summary' };
+        const probe = window.__initialAnalyticsReads = { counts: { roster: 0, summary: 0 }, aborts: { roster: 0, summary: 0 }, statuses: {}, releases: {} };
+        const originalFetch = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const path = new URL(typeof input === 'string' ? input : input.url, location.href).pathname;
+          const key = paths[path];
+          if (!key) return originalFetch(input, init);
+          probe.counts[key] += 1;
+          init?.signal?.addEventListener('abort', () => { probe.aborts[key] += 1; }, { once: true });
+          const response = await originalFetch(input, init);
+          probe.statuses[`${key}:${probe.counts[key]}`] = response.status;
+          if (probe.counts[key] === 1) await new Promise(resolve => { probe.releases[key] = resolve; });
+          return response;
+        };
+      });
+      await page.goto(url + '/#analytics?period=current-year');
+      await page.waitForFunction(() => window.__initialAnalyticsReads?.counts.roster === 1 && window.__initialAnalyticsReads?.counts.summary === 1
+        && window.__initialAnalyticsReads?.statuses['roster:1'] !== undefined && window.__initialAnalyticsReads?.statuses['summary:1'] !== undefined);
+      assert.equal(await page.evaluate(() => window.__initialAnalyticsReads.statuses['roster:1']), 200);
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await page.waitForFunction(() => window.__initialAnalyticsReads?.aborts.roster === 1 && window.__initialAnalyticsReads?.aborts.summary === 1);
+      await revokeSession();
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await page.waitForFunction(() => window.__initialAnalyticsReads?.counts.roster === 2 && window.__initialAnalyticsReads?.counts.summary === 2
+        && window.__initialAnalyticsReads?.statuses['roster:2'] === 403 && window.__initialAnalyticsReads?.statuses['summary:2'] === 403);
+      await page.getByRole('status').filter({ hasText: 'Ростер недоступен.' }).waitFor();
+      await page.getByText('Сводка недоступна для текущего доступа.', { exact: true }).waitFor();
+      await page.evaluate(() => Object.values(window.__initialAnalyticsReads.releases).forEach(release => release()));
+      await page.waitForTimeout(200);
+      assert.equal(await page.getByText('Synthetic Removal Target', { exact: true }).count(), 0,
+        'a delayed authorized roster response cannot restore members after the renewed read is denied');
+      await page.getByRole('status').filter({ hasText: 'Ростер недоступен.' }).waitFor();
+      await page.getByText('Сводка недоступна для текущего доступа.', { exact: true }).waitFor();
+      assert.deepEqual(await page.evaluate(() => window.__initialAnalyticsReads.counts), { roster: 2, summary: 2 },
+        'the foreground retry is singular for both reads');
+    });
+  }
   return {
+    analyticsVisibilityScenario,
     beforeImport(url, cookie) {
       return withPage(url, cookie, desktop, async page => {
         await page.goto(url + '/#matches');

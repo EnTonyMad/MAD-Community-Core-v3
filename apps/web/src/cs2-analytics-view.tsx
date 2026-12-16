@@ -103,20 +103,23 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
   const [message, setMessage] = useState('');
   const rosterSequence = useRef(0);
   const rosterAbort = useRef<AbortController | null>(null);
+  const rosterPending = useRef(false);
   const compareSequence = useRef(0);
   const compareAbort = useRef<AbortController | null>(null);
 
   const clearRosterAfterAccessChange = (nextState: 'restricted' | 'error') => {
-    rosterSequence.current += 1; rosterAbort.current?.abort(); rosterAbort.current = null;
+    rosterSequence.current += 1; rosterAbort.current?.abort(); rosterAbort.current = null; rosterPending.current = false;
     setMembers([]); setFirstRef(''); setSecondRef(''); setListState(nextState);
   };
   const clearCompare = () => { compareSequence.current += 1; compareAbort.current?.abort(); compareAbort.current = null; setProfiles(null); setCompareState('idle'); setMessage(''); };
   const loadRoster = async (refresh = false) => {
+    if (document.visibilityState !== 'visible') return;
     if (rosterUnavailable()) { setListState('unavailable'); return; }
     const sequence = ++rosterSequence.current;
     rosterAbort.current?.abort();
     if (!refresh) { clearCompare(); setMembers([]); setFirstRef(''); setSecondRef(''); setListState('loading'); }
     const controller = new AbortController(); rosterAbort.current = controller;
+    rosterPending.current = true;
     try {
       const response = await fetch('/api/roster', { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]) });
       if (sequence !== rosterSequence.current || controller.signal.aborted) return;
@@ -135,6 +138,7 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
       clearCompare(); clearRosterAfterAccessChange('error');
     } finally {
       if (rosterAbort.current === controller) rosterAbort.current = null;
+      if (sequence === rosterSequence.current) rosterPending.current = false;
     }
   };
   const fetchProfile = async (profileRef: string, query: URLSearchParams, signal: AbortSignal): Promise<{ response: Response; result: ProfileResult | null }> => {
@@ -193,7 +197,37 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
       if (compareAbort.current === controller) compareAbort.current = null;
     }
   };
-  useEffect(() => { void loadRoster(); return () => { rosterSequence.current += 1; rosterAbort.current?.abort(); compareSequence.current += 1; compareAbort.current?.abort(); }; }, []);
+  useEffect(() => {
+    let wasHidden = document.visibilityState !== 'visible';
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        wasHidden = true;
+        if (listState === 'loading') {
+          rosterSequence.current += 1;
+          rosterAbort.current?.abort();
+          rosterAbort.current = null;
+          rosterPending.current = false;
+        }
+        return;
+      }
+      if (wasHidden && listState === 'loading') {
+        wasHidden = false;
+        if (!rosterPending.current) void loadRoster();
+      }
+    };
+    if (!wasHidden && listState === 'loading' && !rosterPending.current) void loadRoster();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [listState]);
+  useEffect(() => () => {
+    rosterSequence.current += 1;
+    rosterAbort.current?.abort();
+    rosterAbort.current = null;
+    rosterPending.current = false;
+    compareSequence.current += 1;
+    compareAbort.current?.abort();
+    compareAbort.current = null;
+  }, []);
 
   useEffect(() => {
     if (listState !== 'ready') return;
@@ -220,6 +254,7 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
         if (timer !== undefined) window.clearTimeout(timer);
         timer = undefined;
         rosterAbort.current?.abort(); rosterAbort.current = null; rosterSequence.current += 1;
+        rosterPending.current = false;
         compareAbort.current?.abort(); compareAbort.current = null; compareSequence.current += 1;
         return;
       }
