@@ -80,12 +80,62 @@ test('D1 indexed canonical pages and profile reads share the comparator across a
     ...record.participants.filter(participant => participant.personId).map(participant => database.prepare('INSERT INTO match_participations(match_id, person_id) VALUES(?, ?)').bind(record.matchId, participant.personId)),
   ]);
   await database.batch(statements);
-  const repository = new D1MatchReadRepository(database);
+  const cursorOperations = { reads: 0, insertAttempts: 0, durableWrites: 0 };
+  const measuredDatabase = {
+    prepare(sql) {
+      const statement = database.prepare(sql);
+      return {
+        bind(...values) {
+          const bound = statement.bind(...values);
+          return {
+            all(...args) {
+              if (/\bmatch_read_cursors\b/.test(sql)) cursorOperations.reads++;
+              return bound.all(...args);
+            },
+            first(...args) {
+              if (/\bmatch_read_cursors\b/.test(sql)) cursorOperations.reads++;
+              return bound.first(...args);
+            },
+            async run(...args) {
+              if (/INSERT\s+INTO\s+match_read_cursors/i.test(sql)) cursorOperations.insertAttempts++;
+              const result = await bound.run(...args);
+              if (/INSERT\s+INTO\s+match_read_cursors/i.test(sql)) cursorOperations.durableWrites += result.meta.changes;
+              return result;
+            },
+          };
+        },
+      };
+    },
+  };
+  const repository = new D1MatchReadRepository(measuredDatabase);
   const reference = await repository.referenceFor('match-d1-newest');
   const first = await repository.list({ view: 'canonical-match-list-v1', limit: 2, cursor: null });
   assert.equal(first.status, 'ok');
   if (first.status !== 'ok') return;
   assert.ok(first.nextCursor);
+  const cursorRowsBeforeReplay = await database.prepare('SELECT COUNT(*) AS count FROM match_read_cursors').first();
+  const operationsBeforeReplay = { ...cursorOperations };
+  const replayedFirst = await repository.list({ view: 'canonical-match-list-v1', limit: 2, cursor: null });
+  const cursorRowsAfterReplay = await database.prepare('SELECT COUNT(*) AS count FROM match_read_cursors').first();
+  assert.equal(replayedFirst.status, 'ok');
+  if (replayedFirst.status !== 'ok') return;
+  assert.equal(replayedFirst.nextCursor, first.nextCursor, 'replaying an exact boundary reuses the same opaque cursor');
+  assert.equal(cursorRowsAfterReplay.count, cursorRowsBeforeReplay.count, 'the replay creates no durable cursor row');
+  assert.deepEqual({
+    reads: cursorOperations.reads - operationsBeforeReplay.reads,
+    insertAttempts: cursorOperations.insertAttempts - operationsBeforeReplay.insertAttempts,
+    durableWrites: cursorOperations.durableWrites - operationsBeforeReplay.durableWrites,
+  }, { reads: 2, insertAttempts: 1, durableWrites: 0 }, 'the repeated page performs the boundary read and no durable write');
+  const cursorRowsBeforeConcurrentPage = cursorRowsAfterReplay.count;
+  const concurrentPages = await Promise.all([
+    repository.list({ view: 'canonical-match-list-v1', limit: 3, cursor: null }),
+    repository.list({ view: 'canonical-match-list-v1', limit: 3, cursor: null }),
+  ]);
+  assert.ok(concurrentPages.every(page => page.status === 'ok'));
+  if (concurrentPages[0].status !== 'ok' || concurrentPages[1].status !== 'ok') return;
+  assert.equal(concurrentPages[0].nextCursor, concurrentPages[1].nextCursor, 'concurrent identical boundaries converge on the same opaque cursor');
+  const cursorRowsAfterConcurrentPage = await database.prepare('SELECT COUNT(*) AS count FROM match_read_cursors').first();
+  assert.equal(cursorRowsAfterConcurrentPage.count, cursorRowsBeforeConcurrentPage + 1, 'concurrent replay creates only one durable cursor row');
 
   await miniflare.dispose();
   opened = await openD1(path);
