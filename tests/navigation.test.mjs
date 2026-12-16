@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isCs2Section, PRIMARY_NAVIGATION, productNestedView, sectionFromHash } from '../apps/web/src/navigation.ts';
+import { analyticsPeriodFromHash, analyticsPeriodHash, isCs2Section, PRIMARY_NAVIGATION, productNestedView, sectionFromHash } from '../apps/web/src/navigation.ts';
 
 test('the shared shell keeps seven primary sections and nests analytics under CS2', () => {
   assert.equal(PRIMARY_NAVIGATION.length, 7);
@@ -30,4 +30,23 @@ test('approved nested destinations keep the parent selected and reject unknown r
     assert.equal(productNestedView(hash, 'home'), null);
     assert.equal(sectionFromHash(hash + '/extra'), 'home');
   }
+});
+
+test('analytics period hash restores only valid non-protected filters and keeps legacy links at All', () => {
+  assert.deepEqual(analyticsPeriodFromHash('#analytics'), { period: 'all', from: '', to: '' });
+  assert.equal(sectionFromHash('#analytics?period=current-year'), 'analytics');
+  assert.deepEqual(analyticsPeriodFromHash('#analytics?period=current-month'), { period: 'current-month', from: '', to: '' });
+  const custom = { period: 'custom', from: '2026-03-01', to: '2026-04-01' };
+  const customHash = analyticsPeriodHash(custom);
+  assert.equal(customHash, '#analytics?period=custom&from=2026-03-01&to=2026-04-01');
+  assert.deepEqual(analyticsPeriodFromHash(customHash), custom);
+  for (const invalid of [
+    '#analytics?period=custom',
+    '#analytics?period=custom&from=2026-02-30&to=2026-03-01',
+    '#analytics?period=custom&from=2026-04-01&to=2026-03-01',
+    '#analytics?period=current-month&from=2026-03-01&to=2026-04-01',
+    '#analytics?period=custom&from=2026-03-01&to=2026-04-01&profileRef=private',
+    '#analytics?period=current-month&period=current-year',
+  ]) assert.deepEqual(analyticsPeriodFromHash(invalid), { period: 'all', from: '', to: '' }, invalid);
+  assert.equal(analyticsPeriodHash({ period: 'custom', from: '', to: '' }), '#analytics');
 });

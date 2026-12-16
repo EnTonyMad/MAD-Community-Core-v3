@@ -227,8 +227,10 @@ async function startBrowserProof(directory) {
     const context = await browser.newContext({ viewport });
     const page = await context.newPage();
     page.setDefaultTimeout(8000);
-    const [name, value] = cookie.split('=', 2);
-    await context.addCookies([{ name, value, url, httpOnly: true, sameSite: 'Strict' }]);
+    if (cookie) {
+      const [name, value] = cookie.split('=', 2);
+      await context.addCookies([{ name, value, url, httpOnly: true, sameSite: 'Strict' }]);
+    }
     await context.route('**/*', route => new URL(route.request().url()).origin === url ? route.continue() : route.abort());
     try { await run(page); }
     finally { await context.close(); }
@@ -446,6 +448,66 @@ async function startBrowserProof(directory) {
           await page.getByRole('button', { name: 'Показать статистику' }).click();
           await statsValue(page.locator('.analytics-results'), 'Убийства', 18).waitFor();
           await capture('analytics');
+
+          if (phase === 'before-restart' && viewport === desktop) {
+            const period = page.getByLabel('Период', { exact: true });
+            await period.selectOption('current-year');
+            assert.equal(new URL(page.url()).hash, '#analytics?period=current-year');
+            await page.reload();
+            await page.waitForFunction(() => document.querySelector('#analytics-period')?.value === 'current-year');
+            await period.selectOption('custom');
+            await page.getByLabel('С даты', { exact: true }).fill('2026-01-01');
+            await page.getByLabel('По дату (не включая)', { exact: true }).fill('2027-01-01');
+            assert.equal(new URL(page.url()).hash, '#analytics?period=custom&from=2026-01-01&to=2027-01-01');
+            await page.reload();
+            await page.waitForFunction(() => document.querySelector('#analytics-period')?.value === 'custom'
+              && document.querySelector('#analytics-from')?.value === '2026-01-01'
+              && document.querySelector('#analytics-to')?.value === '2027-01-01');
+            await page.getByLabel('Игрок A', { exact: true }).selectOption({ label: 'Synthetic President' });
+            const customProfileRequest = page.waitForRequest(request => new URL(request.url()).pathname.startsWith('/api/roster/profiles/'));
+            await page.getByRole('button', { name: 'Показать статистику' }).click();
+            const customProfileUrl = new URL((await customProfileRequest).url());
+            assert.equal(customProfileUrl.searchParams.get('period'), 'custom');
+            assert.equal(customProfileUrl.searchParams.get('from'), '2026-01-01');
+            assert.equal(customProfileUrl.searchParams.get('to'), '2027-01-01',
+            'the exclusive upper-date filter is sent through the existing protected profile API');
+
+            await page.goto(url + '/#analytics?period=current-month');
+            await page.getByLabel('Период', { exact: true }).waitFor();
+            assert.equal(await page.getByLabel('Период', { exact: true }).inputValue(), 'current-month');
+            await page.getByRole('link', { name: 'CS2', exact: true }).click();
+            await page.getByRole('heading', { name: 'Архив матчей' }).waitFor();
+            await page.goBack();
+            await page.waitForFunction(() => location.hash === '#analytics?period=current-month'
+              && document.querySelector('#analytics-period')?.value === 'current-month');
+            await page.goForward();
+            await page.getByRole('heading', { name: 'Архив матчей' }).waitFor();
+            await page.goBack();
+
+            const profileRequests = [];
+            page.on('request', request => {
+              const requestUrl = new URL(request.url());
+              if (requestUrl.pathname.startsWith('/api/roster/profiles/')) profileRequests.push(requestUrl);
+            });
+            await page.goto(url + '/#analytics?period=custom&from=2026-02-30&to=2026-01-01');
+            await page.getByLabel('Период', { exact: true }).waitFor();
+            assert.equal(await page.getByLabel('Период', { exact: true }).inputValue(), 'all');
+            await page.getByLabel('Игрок A', { exact: true }).selectOption({ label: 'Synthetic President' });
+            await page.getByRole('button', { name: 'Показать статистику' }).click();
+            await statsValue(page.locator('.analytics-results'), 'Убийства', 18).waitFor();
+            assert.ok(profileRequests.length > 0);
+            assert.ok(profileRequests.every(requestUrl => requestUrl.searchParams.get('period') === 'all'
+              && !requestUrl.searchParams.has('from') && !requestUrl.searchParams.has('to')),
+            'invalid date filters cannot be sent to the protected profile API');
+
+            await withPage(url, null, desktop, async anonymous => {
+              await anonymous.goto(url + '/#analytics?period=current-year');
+              await anonymous.getByRole('status').filter({ hasText: 'Ростер недоступен.' }).waitFor();
+              assert.equal(await anonymous.getByLabel('Период', { exact: true }).inputValue(), 'current-year');
+              assert.equal(await anonymous.getByText('Synthetic President', { exact: true }).count(), 0,
+                'period links do not grant or reveal protected roster data');
+            });
+          }
 
           // Calendar writes are exercised only through the separately labelled
           // isolated synthetic preview; the ordinary connected app stays read-only.

@@ -1,4 +1,38 @@
 export type AppSection = 'home' | 'roster' | 'matches' | 'analytics' | 'achievements' | 'history' | 'calendar' | 'assembly';
+export type AnalyticsPeriod = 'all' | 'current-month' | 'current-year' | 'custom';
+export type AnalyticsPeriodState = Readonly<{ period: AnalyticsPeriod; from: string; to: string }>;
+export const DEFAULT_ANALYTICS_PERIOD: AnalyticsPeriodState = Object.freeze({ period: 'all', from: '', to: '' });
+
+function isValidDay(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(date.valueOf()) && date.toISOString().slice(0, 10) === value;
+}
+
+export function analyticsPeriodFromHash(hash: string): AnalyticsPeriodState {
+  const [route, rawQuery] = hash.split('?', 2);
+  if (route !== '#analytics' || rawQuery === undefined) return DEFAULT_ANALYTICS_PERIOD;
+  const query = new URLSearchParams(rawQuery);
+  if ([...query.keys()].some(key => !['period', 'from', 'to'].includes(key))) return DEFAULT_ANALYTICS_PERIOD;
+  for (const key of ['period', 'from', 'to']) if (query.getAll(key).length > 1) return DEFAULT_ANALYTICS_PERIOD;
+  const period = query.get('period');
+  if (period === 'all' && query.size === 1) return DEFAULT_ANALYTICS_PERIOD;
+  if ((period === 'current-month' || period === 'current-year') && query.size === 1) return { period, from: '', to: '' };
+  if (period === 'custom' && query.size === 3) {
+    const from = query.get('from') ?? '';
+    const to = query.get('to') ?? '';
+    if (isValidDay(from) && isValidDay(to) && from < to) return { period, from, to };
+  }
+  return DEFAULT_ANALYTICS_PERIOD;
+}
+
+export function analyticsPeriodHash(state: AnalyticsPeriodState): string {
+  if (state.period === 'all') return '#analytics';
+  if (state.period === 'current-month' || state.period === 'current-year') return `#analytics?period=${state.period}`;
+  if (!isValidDay(state.from) || !isValidDay(state.to) || state.from >= state.to) return '#analytics';
+  const query = new URLSearchParams({ period: 'custom', from: state.from, to: state.to });
+  return `#analytics?${query.toString()}`;
+}
 
 export const PRIMARY_NAVIGATION = [
   ['home', 'home'],
@@ -11,7 +45,7 @@ export const PRIMARY_NAVIGATION = [
 ] as const;
 
 export function sectionFromHash(hash: string): AppSection {
-  switch (hash) {
+  switch (hash.split('?', 1)[0]) {
     case '#roster/junior':
     case '#roster': return 'roster';
     case '#matches': return 'matches';

@@ -12,7 +12,7 @@ import { HomeView, RadioControl } from "./home";
 import { Cs2AnalyticsView } from "./cs2-analytics-view";
 import { ArchiveSummaryPanel } from "./archive-summary";
 import { CommunityLifeHomeWidgets, type CommunityLifeHomeFeed } from "./community-life/community-life";
-import { PRIMARY_NAVIGATION, isCs2Section, productNestedView, sectionFromHash } from "./navigation";
+import { PRIMARY_NAVIGATION, analyticsPeriodFromHash, analyticsPeriodHash, isCs2Section, productNestedView, sectionFromHash, type AnalyticsPeriodState } from "./navigation";
 import { ProductSubnavigation, ProductUnavailable } from "./product-subsections";
 import { SteamJourneyEntry, type SteamJourneyState } from "./steam-journey-entry";
 import { rosterUnavailable } from "./roster-projection";
@@ -276,9 +276,10 @@ function App() {
   const homeTargetCardRef = useRef<string | null>(null);
   const homeTargetPagesRemaining = useRef(0);
   const [homeTargetSearchLimited, setHomeTargetSearchLimited] = useState(false);
-  const [analyticsPeriod, setAnalyticsPeriod] = useState<"all" | "current-month" | "current-year" | "custom">("all");
-  const [analyticsFrom, setAnalyticsFrom] = useState("");
-  const [analyticsTo, setAnalyticsTo] = useState("");
+  const [analyticsFilter, setAnalyticsFilter] = useState<AnalyticsPeriodState>(() => analyticsPeriodFromHash(window.location.hash));
+  const analyticsPeriod = analyticsFilter.period;
+  const analyticsFrom = analyticsFilter.from;
+  const analyticsTo = analyticsFilter.to;
   const [details, setDetails] = useState<Record<string, DetailLoad>>({});
   const [profileSelection, setProfileSelection] = useState<ProfileSelection | null>(null);
   const [profileLoad, setProfileLoad] = useState<ProfileLoad | null>(null);
@@ -300,10 +301,19 @@ function App() {
     const syncSection = () => {
       setMobileNavOpen(false);
       setHash(window.location.hash);
+      setAnalyticsFilter(analyticsPeriodFromHash(window.location.hash));
     };
     window.addEventListener("hashchange", syncSection);
-    return () => window.removeEventListener("hashchange", syncSection);
+    window.addEventListener("popstate", syncSection);
+    return () => { window.removeEventListener("hashchange", syncSection); window.removeEventListener("popstate", syncSection); };
   }, []);
+
+  const updateAnalyticsFilter = (filter: AnalyticsPeriodState) => {
+    setAnalyticsFilter(filter);
+    if (window.location.hash.split("?", 1)[0] !== "#analytics") return;
+    const nextHash = analyticsPeriodHash(filter);
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}${window.location.search}${nextHash}`);
+  };
 
   const discardProtectedData = (nextStatus: ListStatus = "restricted") => {
     homeTargetCardRef.current = null;
@@ -638,7 +648,14 @@ function App() {
           <ProductSubnavigation parent={section} nestedView={nestedView} locale={locale} />}
         {nestedView && <ProductUnavailable view={nestedView} locale={locale} />}
         {section === "roster" && !nestedView && <RosterView locale={locale} />}
-        {section === "analytics" && <Cs2AnalyticsView locale={locale} embedded periodState={{ value: analyticsPeriod, setValue: setAnalyticsPeriod, from: analyticsFrom, setFrom: setAnalyticsFrom, to: analyticsTo, setTo: setAnalyticsTo }} />}
+        {section === "analytics" && <Cs2AnalyticsView locale={locale} embedded periodState={{
+          value: analyticsPeriod,
+          setValue: value => updateAnalyticsFilter({ ...analyticsFilter, period: value }),
+          from: analyticsFrom,
+          setFrom: from => updateAnalyticsFilter({ ...analyticsFilter, from }),
+          to: analyticsTo,
+          setTo: to => updateAnalyticsFilter({ ...analyticsFilter, to }),
+        }} />}
         {section === "achievements" && <ArchiveSummaryPanel locale={locale} mode="records" />}
         {!nestedView && (section === "history" || section === "calendar" || section === "assembly") &&
           <CommunityLifeRoute title={text(section)} locale={locale}>
