@@ -182,6 +182,7 @@ export type MatchProfileProjection = {
 export type MatchProfileResult = { status: 'found'; projectionContext: string; fields: MatchProfileProjection } | { status: 'not-found' | 'invalid-period' | 'internal-error' };
 
 const selectableFields: readonly MatchReadField[] = ['result', 'completeness', 'map', 'composition', 'matchDate', 'matchFormat', 'teamDisplayNames', 'score', 'concession', 'historicalPlayerNickname', 'currentMadNickname', 'organizationRole', 'playerStatistics', 'memberProfile', 'profileNickname', 'profileRole', 'profileAvatar', 'membershipHistory', 'matchHistory', 'profileStatistics'];
+const profileFinalAccessBatchSize = 16;
 const projectionContexts = new Map<string, string>();
 
 /** Random stable-per-process tag for a granted field set; never encodes Access revision or a client grant. */
@@ -785,7 +786,11 @@ export class MatchReadApplication {
         : { status: 'unknown' as const };
       projection.statistics = { ...aggregate, rating };
     }
-    const current = await Promise.all(profileAccess.map(({ record }) => this.authorize(() => this.access.authorizeCard(context, record.matchId))));
+    const current: ({ accessRevision: string; fields: readonly MatchReadField[] } | null)[] = [];
+    for (let offset = 0; offset < profileAccess.length; offset += profileFinalAccessBatchSize) {
+      const batch = profileAccess.slice(offset, offset + profileFinalAccessBatchSize);
+      current.push(...await Promise.all(batch.map(({ record }) => this.authorize(() => this.access.authorizeCard(context, record.matchId)))));
+    }
     if (current.some(decision => !decision || decision.accessRevision !== baseline.accessRevision || !sameFields(decision.fields, baseline.fields))) return { status: 'not-found' };
     return { status: 'found', projectionContext: projectionContext(context, baseline.accessRevision, baseline.fields), fields: projection };
   }
