@@ -12,7 +12,7 @@ import { HomeView, RadioControl } from "./home";
 import { Cs2AnalyticsView } from "./cs2-analytics-view";
 import { ArchiveSummaryPanel } from "./archive-summary";
 import { CommunityLifeHomeWidgets, type CommunityLifeHomeFeed } from "./community-life/community-life";
-import { PRIMARY_NAVIGATION, isCs2Section, productNestedView, sectionFromHash } from "./navigation";
+import { PRIMARY_NAVIGATION, isCs2Section, productNestedView, sectionFromHash, wrappedPeriodFromSearch, type WrappedPeriod } from "./navigation";
 import { ProductSubnavigation, ProductUnavailable } from "./product-subsections";
 import { SteamJourneyEntry, type SteamJourneyState } from "./steam-journey-entry";
 import { rosterUnavailable } from "./roster-projection";
@@ -234,6 +234,14 @@ function App() {
   const [hash, setHash] = useState(() => window.location.hash);
   const section = sectionFromHash(hash);
   const nestedView = productNestedView(hash, section);
+  const [wrappedPeriod, setWrappedPeriod] = useState<WrappedPeriod>(() => wrappedPeriodFromSearch(window.location.search));
+  const updateWrappedPeriod = (value: "all" | "current-month" | "current-year" | "custom") => {
+    if (value !== "current-month" && value !== "current-year") return;
+    const url = new URL(window.location.href);
+    url.searchParams.set("wrappedPeriod", value);
+    window.history.replaceState(null, "", url);
+    setWrappedPeriod(value);
+  };
   const [status, setStatus] = useState<ListStatus>("loading");
   const [items, setItems] = useState<MatchListItem[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -582,7 +590,8 @@ function App() {
         {section === "home" && <HomeConnectedView locale={locale} onOpenMatch={cardRef => { homeTargetCardRef.current = cardRef; expandedAcrossSections.current = null; }} />}
         {(section === "roster" || section === "history" || section === "assembly") &&
           <ProductSubnavigation parent={section} nestedView={nestedView} locale={locale} />}
-        {nestedView && <ProductUnavailable view={nestedView} locale={locale} />}
+        {nestedView && nestedView !== "wrapped" && <ProductUnavailable view={nestedView} locale={locale} />}
+        {section === "history" && nestedView === "wrapped" && <ArchiveSummaryPanel locale={locale} periodState={{ value: wrappedPeriod, setValue: updateWrappedPeriod }} periodOptions={["current-month", "current-year"]} />}
         {section === "roster" && !nestedView && <RosterView locale={locale} />}
         {section === "analytics" && <Cs2AnalyticsView locale={locale} embedded periodState={{ value: analyticsPeriod, setValue: setAnalyticsPeriod, from: analyticsFrom, setFrom: setAnalyticsFrom, to: analyticsTo, setTo: setAnalyticsTo }} />}
         {section === "achievements" && <ArchiveSummaryPanel locale={locale} mode="records" />}

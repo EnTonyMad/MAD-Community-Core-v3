@@ -11,13 +11,14 @@ export const PRIMARY_NAVIGATION = [
 ] as const;
 
 export function sectionFromHash(hash: string): AppSection {
-  switch (hash) {
+  switch (hash.split('?')[0]) {
     case '#roster/junior':
     case '#roster': return 'roster';
     case '#matches': return 'matches';
     case '#analytics': return 'analytics';
     case '#achievements': return 'achievements';
     case '#history/media':
+    case '#history/wrapped':
     case '#history': return 'history';
     case '#calendar': return 'calendar';
     case '#assembly/charter':
@@ -31,16 +32,24 @@ export function isCs2Section(section: AppSection): boolean {
 }
 
 export const PRODUCT_SUBSECTIONS = {
-  roster: { nestedView: 'junior' },
-  history: { nestedView: 'media' },
-  assembly: { nestedView: 'charter' },
+  roster: { nestedViews: ['junior'] },
+  history: { nestedViews: ['wrapped', 'media'] },
+  assembly: { nestedViews: ['charter'] },
 } as const;
 
 export type ProductParent = keyof typeof PRODUCT_SUBSECTIONS;
-export type ProductNestedView = typeof PRODUCT_SUBSECTIONS[ProductParent]['nestedView'];
+export type ProductNestedView = typeof PRODUCT_SUBSECTIONS[ProductParent]['nestedViews'][number];
 
 export function productNestedView(hash: string, parent: AppSection): ProductNestedView | null {
   if (!Object.hasOwn(PRODUCT_SUBSECTIONS, parent)) return null;
-  const { nestedView } = PRODUCT_SUBSECTIONS[parent as ProductParent];
-  return hash === `#${parent}/${nestedView}` ? nestedView : null;
+  const route = hash.split('?')[0];
+  const { nestedViews } = PRODUCT_SUBSECTIONS[parent as ProductParent];
+  return nestedViews.find(nestedView => route === `#${parent}/${nestedView}`) ?? null;
+}
+
+export type WrappedPeriod = 'current-month' | 'current-year';
+
+export function wrappedPeriodFromSearch(search: string): WrappedPeriod {
+  const values = new URLSearchParams(search).getAll('wrappedPeriod');
+  return values.length === 1 && values[0] === 'current-year' ? 'current-year' : 'current-month';
 }

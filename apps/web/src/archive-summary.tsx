@@ -4,6 +4,7 @@ import { InfoCell, InfoGrid } from './info-cell';
 
 type Locale = 'ru' | 'uk' | 'en';
 type Period = 'all' | 'current-month' | 'current-year' | 'custom';
+type PeriodState = { value: Period; setValue: (value: Period) => void };
 // Route changes unmount these panels. Keep only the user's filter in this module's
 // in-memory UI state; archive projections and responses remain component-local.
 let rememberedPeriod: Period = 'all';
@@ -72,16 +73,25 @@ function isSummary(value: unknown, period: Period, from: string, to: string): va
     && (known === 0 ? percentage === null : typeof percentage === 'number' && Number.isFinite(percentage) && Math.abs(percentage - 100 * Number(counts.wins) / known) < 1e-9);
 }
 
-export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { locale?: Locale; mode?: 'summary' | 'records' }) {
+export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary', periodState, periodOptions = ['all', 'current-month', 'current-year', 'custom'] }: {
+  locale?: Locale;
+  mode?: 'summary' | 'records';
+  periodState?: PeriodState;
+  periodOptions?: readonly Period[];
+}) {
   const t = text[locale];
   const [state, setState] = useState<SummaryState>({ status: 'loading' });
   const [refreshing, setRefreshing] = useState(false);
   const refreshingRef = useRef(false);
   const [attempt, setAttempt] = useState(0);
-  const [period, setPeriodState] = useState<Period>(() => rememberedPeriod);
+  const [localPeriod, setPeriodState] = useState<Period>(() => rememberedPeriod);
+  const period = periodState?.value ?? localPeriod;
   const [from, setFromState] = useState(() => rememberedFrom);
   const [to, setToState] = useState(() => rememberedTo);
-  const setPeriod = (value: Period) => { rememberedPeriod = value; setPeriodState(value); };
+  const setPeriod = (value: Period) => {
+    if (periodState) periodState.setValue(value);
+    else { rememberedPeriod = value; setPeriodState(value); }
+  };
   const setFrom = (value: string) => { rememberedFrom = value; setFromState(value); };
   const setTo = (value: string) => { rememberedTo = value; setToState(value); };
   const lastConfirmedKey = useRef<string | null>(null);
@@ -192,7 +202,7 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { local
       <div className="archive-summary__period">
         <label htmlFor="archive-summary-period">{t.period}</label>
         <select id="archive-summary-period" value={period} onChange={event => { setState({ status: 'loading' }); setPeriod(event.target.value as Period); }}>
-          <option value="all">{t.all}</option><option value="current-month">{t.month}</option><option value="current-year">{t.year}</option><option value="custom">{t.custom}</option>
+          {periodOptions.map(option => <option key={option} value={option}>{option === 'all' ? t.all : option === 'current-month' ? t.month : option === 'current-year' ? t.year : t.custom}</option>)}
         </select>
         {period === 'custom' && <>
           <label htmlFor="archive-summary-from">{t.from}</label><input id="archive-summary-from" type="date" value={from} onChange={event => { setState({ status: 'loading' }); setFrom(event.target.value); }} />

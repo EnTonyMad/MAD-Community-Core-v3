@@ -7,7 +7,7 @@ const copy = {
   ru: {
     navigation: { roster: 'Разделы ростера', history: 'Разделы хроники', assembly: 'Разделы MAD Assembly' },
     roster: 'Профили', history: 'Хроника', assembly: 'Обсуждения',
-    junior: 'MAD Junior', media: 'Медиа', charter: 'Хартия MAD',
+    junior: 'MAD Junior', wrapped: 'MAD Wrapped', media: 'Медиа', charter: 'Хартия MAD',
     unavailable: {
       junior: 'Данные MAD Junior недоступны в этой сборке.',
       media: 'Галерея недоступна в этой сборке.',
@@ -17,7 +17,7 @@ const copy = {
   uk: {
     navigation: { roster: 'Розділи ростеру', history: 'Розділи хроніки', assembly: 'Розділи MAD Assembly' },
     roster: 'Профілі', history: 'Хроніка', assembly: 'Обговорення',
-    junior: 'MAD Junior', media: 'Медіа', charter: 'Хартія MAD',
+    junior: 'MAD Junior', wrapped: 'MAD Wrapped', media: 'Медіа', charter: 'Хартія MAD',
     unavailable: {
       junior: 'Дані MAD Junior недоступні в цій збірці.',
       media: 'Галерея недоступна в цій збірці.',
@@ -27,7 +27,7 @@ const copy = {
   en: {
     navigation: { roster: 'Roster sections', history: 'Chronicle sections', assembly: 'MAD Assembly sections' },
     roster: 'Profiles', history: 'Chronicle', assembly: 'Discussions',
-    junior: 'MAD Junior', media: 'Media', charter: 'MAD Charter',
+    junior: 'MAD Junior', wrapped: 'MAD Wrapped', media: 'Media', charter: 'MAD Charter',
     unavailable: {
       junior: 'MAD Junior data is unavailable in this build.',
       media: 'The gallery is unavailable in this build.',
@@ -40,16 +40,16 @@ export function ProductSubnavigation({ parent, nestedView, locale }: {
   parent: ProductParent; nestedView: ProductNestedView | null; locale: Locale;
 }) {
   const t = copy[locale];
-  const { nestedView: child } = PRODUCT_SUBSECTIONS[parent];
+  const { nestedViews } = PRODUCT_SUBSECTIONS[parent];
   return <div className="cs2-section">
     <nav className="section-tabs" aria-label={t.navigation[parent]}>
       <a href={`#${parent}`} className="section-tab" aria-current={!nestedView ? 'page' : undefined}>{t[parent]}</a>
-      <a href={`#${parent}/${child}`} className="section-tab" aria-current={nestedView === child ? 'page' : undefined}>{t[child]}</a>
+      {nestedViews.map(child => <a key={child} href={`#${parent}/${child}`} className="section-tab" aria-current={nestedView === child ? 'page' : undefined}>{t[child]}</a>)}
     </nav>
   </div>;
 }
 
-export function ProductUnavailable({ view, locale }: { view: ProductNestedView; locale: Locale }) {
+export function ProductUnavailable({ view, locale }: { view: Exclude<ProductNestedView, 'wrapped'>; locale: Locale }) {
   const t = copy[locale];
   return <>
     <header className="page-heading"><h1 id="product-subsection-heading">{t[view]}</h1></header>

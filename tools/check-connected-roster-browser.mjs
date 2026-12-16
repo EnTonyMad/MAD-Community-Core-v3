@@ -234,6 +234,41 @@ try {
     await page.close();
   }
   await verifySteamShellBootstrap();
+
+  const wrappedPage = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await wrappedPage.goto(`${demo.url}/?wrappedPeriod=current-month#history`, { waitUntil: 'networkidle' });
+  await wrappedPage.locator('.section-tabs a[href="#history/wrapped"]').click();
+  await wrappedPage.locator('main#history .archive-summary').waitFor();
+  const wrappedPeriod = wrappedPage.getByLabel('Период архива');
+  assert.deepEqual(await wrappedPeriod.locator('option').evaluateAll(options => options.map(option => option.value)), ['current-month', 'current-year']);
+  assert.equal(await wrappedPeriod.inputValue(), 'current-month', 'the Chronicle entry restores the non-personal month period');
+  await wrappedPeriod.selectOption('current-year');
+  await wrappedPage.locator('.archive-summary__grid').waitFor();
+  assert.equal(new URL(wrappedPage.url()).searchParams.get('wrappedPeriod'), 'current-year');
+  await wrappedPage.locator('.main-nav a[href="#home"]').click();
+  await wrappedPage.locator('main#home').waitFor();
+  await wrappedPage.goBack();
+  await wrappedPage.locator('main#history .archive-summary').waitFor();
+  assert.equal(await wrappedPage.getByLabel('Период архива').inputValue(), 'current-year', 'Back restores the period selection');
+  await wrappedPage.reload({ waitUntil: 'networkidle' });
+  await wrappedPage.locator('main#history .archive-summary').waitFor();
+  assert.equal(await wrappedPage.getByLabel('Период архива').inputValue(), 'current-year', 'reload restores the period selection');
+  for (const [locale, label] of [['UK', 'Період архіву'], ['EN', 'Archive period'], ['RU', 'Период архива']]) {
+    await wrappedPage.getByRole('button', { name: locale, exact: true }).click();
+    assert.equal(await wrappedPage.getByLabel(label).inputValue(), 'current-year');
+  }
+  await wrappedPage.route('**/api/matches/summary**', route => route.fulfill({ status: 403, contentType: 'application/json', body: '{"error":"restricted"}' }), { times: 1 });
+  await wrappedPage.getByRole('button', { name: 'Обновить', exact: true }).click();
+  await wrappedPage.getByText('Сводка недоступна для текущего доступа.', { exact: true }).waitFor();
+  assert.equal(await wrappedPage.locator('.archive-summary__grid').count(), 0, 'revoked summary access clears previously confirmed values');
+  const wrappedMobilePage = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  await wrappedMobilePage.goto(`${demo.url}/?wrappedPeriod=current-month#history/wrapped`, { waitUntil: 'networkidle' });
+  await wrappedMobilePage.locator('main#history .archive-summary').waitFor();
+  const wrappedMobileSize = await wrappedMobilePage.evaluate(() => ({ width: innerWidth, documentWidth: document.documentElement.scrollWidth }));
+  assert.ok(wrappedMobileSize.documentWidth <= wrappedMobileSize.width, `Wrapped view overflows at 390px: ${JSON.stringify(wrappedMobileSize)}`);
+  await wrappedMobilePage.close();
+  await wrappedPage.close();
+
   const localePage = await browser.newPage({ viewport: { width: 390, height: 844 } });
   const directRosterMatchReads = [];
   localePage.on('response', response => { if (new URL(response.url()).pathname.startsWith('/api/matches')) directRosterMatchReads.push(response.url()); });
