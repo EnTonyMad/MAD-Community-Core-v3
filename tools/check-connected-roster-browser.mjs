@@ -22,10 +22,61 @@ async function capture(page, filename) {
 async function waitForArchive(page, filenamePrefix) {
   await page.goto(new URL('/#matches', demo.url).href, { waitUntil: 'networkidle' });
   await page.locator('.match-card').first().waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Войти через Steam' }).isDisabled(), true, 'the static Preview shell has no trusted start-path config and keeps Steam entry disabled');
   await capture(page, `${filenamePrefix}-01-archive-list.png`);
   await page.getByRole('button', { name: /Открыть сведения|Open information/ }).first().click();
   await page.locator('.lineup').waitFor();
   await capture(page, `${filenamePrefix}-02-match-card.png`);
+}
+
+async function verifySteamShellBootstrap() {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  let configuredPath;
+  const origin = new URL(demo.url).origin;
+  await page.route('**/*', async route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin || url.pathname !== '/') return route.continue();
+    const response = await route.fetch();
+    let html = await response.text();
+    if (configuredPath !== undefined) {
+      const safeJson = JSON.stringify({ steamStartPath: configuredPath }).replaceAll('<', '\\u003c');
+      html = html.replace('<div id="root"></div>', `<script id="mad-shell-config" type="application/json">${safeJson}</script><div id="root"></div>`);
+    }
+    await route.fulfill({ response, body: html });
+  });
+
+  configuredPath = '/steam/openid/start';
+  await page.goto(`${demo.url}/#matches`, { waitUntil: 'networkidle' });
+  const entry = page.locator('.steam-journey-entry');
+  const signIn = entry.getByRole('link', { name: 'Войти через Steam' });
+  await signIn.waitFor();
+  assert.equal(await signIn.getAttribute('href'), '/steam/openid/start');
+  assert.equal(new URL(await signIn.getAttribute('href'), page.url()).origin, origin, 'the trusted path resolves only to the current origin');
+  assert.equal(await entry.getByRole('button').count(), 0);
+  assert.doesNotMatch(await entry.innerText(), /steamStartPath|\/steam\/openid\/start/);
+  assert.match(page.url(), /#matches$/, 'the verification inspects the link without starting a login flow');
+
+  const invalidPaths = [
+    'https://evil.example/steam/start', '//evil.example/steam/start',
+    '/steam/start?next=/private', '/steam/start#fragment', '/steam\\start',
+    '/steam/start\nsecond-line', `/steam/${'x'.repeat(250)}`,
+  ];
+  for (const [index, pathValue] of invalidPaths.entries()) {
+    configuredPath = pathValue;
+    await page.goto(`${demo.url}/?bootstrapCase=${index}#matches`, { waitUntil: 'networkidle' });
+    const disabled = page.locator('.steam-journey-entry').getByRole('button', { name: 'Войти через Steam' });
+    await disabled.waitFor();
+    assert.equal(await disabled.isDisabled(), true, `invalid Worker bootstrap path must stay disabled: ${JSON.stringify(pathValue)}`);
+    assert.equal(await page.locator('.steam-journey-entry a').count(), 0, 'invalid bootstrap data must not produce a navigable link');
+  }
+
+  configuredPath = undefined;
+  await page.goto(`${demo.url}/?steamStartPath=/untrusted/query#matches`, { waitUntil: 'networkidle' });
+  await page.evaluate(() => { localStorage.setItem('steamStartPath', '/untrusted/local'); sessionStorage.setItem('steamStartPath', '/untrusted/session'); });
+  await page.reload({ waitUntil: 'networkidle' });
+  assert.equal(await page.locator('.steam-journey-entry').getByRole('button', { name: 'Войти через Steam' }).isDisabled(), true,
+    'query and browser storage cannot enable Steam entry without the trusted shell JSON');
+  await page.close();
 }
 
 async function verifyArchiveProfileContext(page, mobile) {
@@ -182,6 +233,7 @@ try {
     await visitProfiles(page, mobile);
     await page.close();
   }
+  await verifySteamShellBootstrap();
   const localePage = await browser.newPage({ viewport: { width: 390, height: 844 } });
   const directRosterMatchReads = [];
   localePage.on('response', response => { if (new URL(response.url()).pathname.startsWith('/api/matches')) directRosterMatchReads.push(response.url()); });

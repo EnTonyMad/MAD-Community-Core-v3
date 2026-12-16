@@ -39,15 +39,39 @@ const stateText = (locale: Locale, state: SteamJourneyState) => {
     : state === 'worker-unavailable' ? t.unavailable : state === 'error' ? t.error : t.checking;
 };
 
-/** Inert until a documented Steam route and a trusted readiness signal are mounted by the Worker. */
+function trustedSteamStartPath(): string | null {
+  const element = document.getElementById('mad-shell-config');
+  if (!(element instanceof HTMLScriptElement) || element.type !== 'application/json') return null;
+  try {
+    const config: unknown = JSON.parse(element.textContent ?? '');
+    if (!config || typeof config !== 'object' || Array.isArray(config)) return null;
+    const path = (config as Record<string, unknown>).steamStartPath;
+    if (typeof path !== 'string' || path.length === 0 || path.length >= 256
+      || !path.startsWith('/') || path.startsWith('//') || /[?#\\\u0000-\u001f\u007f-\u009f]/.test(path)) return null;
+    const target = new URL(path, window.location.origin);
+    if (target.origin !== window.location.origin || decodeURI(target.pathname) !== path || target.search || target.hash) return null;
+    return path;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Worker shell contract: before the app module, emit
+ * `<script id="mad-shell-config" type="application/json">{"steamStartPath":"/auth/steam/start"}</script>`.
+ * JSON must be HTML-safe (`<` escaped as `\u003c`). Static Preview HTML has no config and stays inert.
+ */
 export function SteamJourneyEntry({ locale, state }: { locale: Locale; state: SteamJourneyState }) {
   const t = copy[locale];
+  const steamStartPath = trustedSteamStartPath();
   return <section className="steam-journey-entry matches-panel" aria-labelledby="steam-journey-heading">
     <div className="steam-journey-entry__copy">
       <h2 id="steam-journey-heading">{t.title}</h2>
       <p className="steam-journey-entry__state" role="status">{stateText(locale, state)}</p>
-      <p className="panel-note">{t.disabled}</p>
+      {!steamStartPath && <p className="panel-note">{t.disabled}</p>}
     </div>
-    <button className="button primary" type="button" disabled aria-disabled="true">{t.action}</button>
+    {steamStartPath
+      ? <a className="button primary" href={steamStartPath}>{t.action}</a>
+      : <button className="button primary" type="button" disabled aria-disabled="true">{t.action}</button>}
   </section>;
 }
