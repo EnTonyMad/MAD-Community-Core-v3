@@ -271,6 +271,8 @@ async function exerciseContent(width, height, lang) {
 
 async function exerciseAccess() {
   const page = await open(390, 844);
+  let communityReads = 0;
+  page.on('request', request => { if (new URL(request.url()).pathname === '/api/community-life/home') communityReads++; });
   const respond = (route, status) => status === 200 ? route.continue() : route.fulfill({ status, body: '' });
   // The ordinary entry does have a roster capability. An unclassified 404 must be a load error.
   await page.goto(`${demo.url}/index.html#home`);
@@ -329,7 +331,11 @@ async function exerciseAccess() {
     assert.equal(await page.evaluate(() => sessionStorage.getItem('mad.chronicle.year')), null, 'restricted feed clears the non-personal year preference');
     assert.equal(await page.evaluate(() => Boolean(document.activeElement?.matches('.community-life__widget .community-life__head h2, .community-life__widget .community-life__filter select'))), true, 'restricted view restores focus to a safe section control');
     status = 200;
-    await page.clock.runFor(5100);
+    const readsBeforeRetry = communityReads;
+    const retryResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/community-life/home' && response.status() === 200);
+    await page.getByRole('button', { name: 'Повторить загрузку', exact: true }).press('Enter');
+    await retryResponse;
+    assert.equal(communityReads, readsBeforeRetry + 1, 'manual retry performs one allowed read after access recovery');
     await page.locator('.community-life__record').first().waitFor();
     assert.equal(await page.locator('.community-life__detail').count(), 0);
   }
