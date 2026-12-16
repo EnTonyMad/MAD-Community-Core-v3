@@ -12,6 +12,12 @@ type CanonicalRow = { revision: string; record_json: string };
 type OutboxRow = { task_key: string; match_id: string; revision: string; payload_json: string };
 type ContributionRow = { contribution_json: string };
 
+export type D1StatisticsOutboxPage = {
+  outcomes: readonly { taskKey: string; status: 'delivered' | 'superseded' | 'unconfirmed' }[];
+  /** Pass to the next bounded drain call. Reset to null only after a page returns null. */
+  nextCursor: string | null;
+};
+
 function rowsOf<T>(result: D1ReadResult<T>): readonly T[] {
   if (result.success !== true || !Array.isArray(result.results)) throw new Error('D1 statistics read outcome is not confirmed');
   return result.results;
@@ -143,10 +149,11 @@ export class D1MatchStatisticsTransactionBoundary implements MatchPersistenceTra
   }
 }
 
-/** D1 consumer for the existing statistics-rebuild outbox; callers may resume by calling drain again. */
+/** D1 consumer for the existing statistics-rebuild outbox. */
 export class D1StatisticsRebuildOutboxConsumer {
   private readonly database: D1Database;
   private readonly repository: MatchStatisticsContributionRepository;
+  private continuationCursor: string | null = null;
 
   constructor(database: D1Database) {
     this.database = database;
@@ -157,13 +164,21 @@ export class D1StatisticsRebuildOutboxConsumer {
     return this.repository.forPerson(personId);
   }
 
-  async drain(limit = 50): Promise<readonly { taskKey: string; status: 'delivered' | 'superseded' | 'unconfirmed' }[]> {
+  /**
+   * Processes one bounded keyset page. Unconfirmed work stays pending and is passed over by the
+   * returned cursor, so later confirmed tasks can progress. The caller owns durable storage of
+   * nextCursor for a resumable sweep; this adapter does not claim or add an outbox disposition.
+   */
+  async drain(limit = 50, afterTaskKey?: string | null): Promise<D1StatisticsOutboxPage> {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new RangeError('statistics outbox limit must be between 1 and 500');
+    const cursor = afterTaskKey === undefined ? this.continuationCursor : afterTaskKey;
     const pending = await this.database.prepare(`SELECT task_key, match_id, revision, payload_json FROM match_outbox
-      WHERE state = 'pending' ORDER BY task_key COLLATE BINARY LIMIT ?`).bind(limit).all<OutboxRow>();
+      WHERE state = 'pending' AND (? IS NULL OR task_key COLLATE BINARY > ?)
+      ORDER BY task_key COLLATE BINARY LIMIT ?`).bind(cursor, cursor, limit).all<OutboxRow>();
     const outcomes: { taskKey: string; status: 'delivered' | 'superseded' | 'unconfirmed' }[] = [];
 
-    for (const task of rowsOf(pending)) {
+    const tasks = rowsOf(pending);
+    for (const task of tasks) {
       let envelope: unknown;
       try { envelope = JSON.parse(task.payload_json); }
       catch { outcomes.push({ taskKey: task.task_key, status: 'unconfirmed' }); continue; }
@@ -205,7 +220,9 @@ export class D1StatisticsRebuildOutboxConsumer {
       if (replacement.status === 'unchanged') await this.setTaskState(task, 'delivered');
       outcomes.push({ taskKey: task.task_key, status: 'delivered' });
     }
-    return outcomes;
+    const nextCursor = tasks.length === limit ? tasks[tasks.length - 1]!.task_key : null;
+    this.continuationCursor = nextCursor;
+    return { outcomes, nextCursor };
   }
 
   private async setTaskState(task: OutboxRow, state: 'delivered' | 'superseded'): Promise<void> {
