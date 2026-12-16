@@ -122,12 +122,15 @@ const COMMUNITY_LIFE_POLL_INTERVAL_MS = 5000;
 let communityLifeRetryAfterUntil = 0;
 function useCommunityLifeFeed() {
   const [feed, setFeed] = useState<CommunityLifeHomeFeed>(loadingCommunityLifeFeed);
+  const [refreshing, setRefreshing] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const lastResolvedFeed = useRef<CommunityLifeHomeFeed | null>(null);
+  const refreshingRef = useRef(false);
   useEffect(() => {
     let disposed = false;
     let sequence = 0;
     let timer: number | undefined;
+    let accessDenied = false;
     let wasHidden = document.visibilityState !== "visible";
     let controller: AbortController | null = null;
     const scheduleNext = (delayMs: number) => {
@@ -140,9 +143,12 @@ function useCommunityLifeFeed() {
       }, Math.min(Math.max(COMMUNITY_LIFE_POLL_INTERVAL_MS, delayMs), 2_147_483_647));
     };
     const load = async () => {
-      if (disposed || document.visibilityState !== "visible") return;
+      if (disposed || document.visibilityState !== "visible" || refreshingRef.current) return;
       const deferredMs = communityLifeRetryAfterUntil - Date.now();
       if (deferredMs > 0) { scheduleNext(deferredMs); return; }
+      refreshingRef.current = true;
+      setRefreshing(true);
+      accessDenied = false;
       controller?.abort();
       const request = new AbortController();
       controller = request;
@@ -157,6 +163,7 @@ function useCommunityLifeFeed() {
           : 0;
         if (!response.ok) {
           if (response.status === 401 || response.status === 403) {
+            accessDenied = true;
             const restricted = failedCommunityLifeFeed("restricted");
             lastResolvedFeed.current = restricted;
             setFeed(restricted);
@@ -200,8 +207,12 @@ function useCommunityLifeFeed() {
           setFeed(failed);
         }
       } finally {
-        if (!disposed && current === sequence && document.visibilityState === "visible") {
-          scheduleNext(Math.max(COMMUNITY_LIFE_POLL_INTERVAL_MS, communityLifeRetryAfterUntil - Date.now()));
+        if (!disposed && current === sequence) {
+          refreshingRef.current = false;
+          setRefreshing(false);
+          if (!accessDenied && document.visibilityState === "visible") {
+            scheduleNext(Math.max(COMMUNITY_LIFE_POLL_INTERVAL_MS, communityLifeRetryAfterUntil - Date.now()));
+          }
         }
       }
     };
@@ -212,6 +223,8 @@ function useCommunityLifeFeed() {
         timer = undefined;
         sequence++;
         controller?.abort();
+        refreshingRef.current = false;
+        setRefreshing(false);
         return;
       }
       if (wasHidden) { wasHidden = false; void load(); }
@@ -227,31 +240,32 @@ function useCommunityLifeFeed() {
       sequence++;
       if (timer !== undefined) window.clearTimeout(timer);
       controller?.abort();
+      refreshingRef.current = false;
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("focus", onFocus);
     };
   }, [attempt]);
-  return { feed, retry: () => setAttempt(value => value + 1) };
+  return { feed, refreshing, retry: () => { if (!refreshingRef.current) setAttempt(value => value + 1); } };
 }
-function CommunityLifeRetry({ feed, locale, onRetry }: { feed: CommunityLifeHomeFeed; locale: Locale; onRetry: () => void }) {
-  const needsRetry = Object.values(feed).some(area => area.status === "error");
+function CommunityLifeRetry({ feed, locale, onRetry, refreshing }: { feed: CommunityLifeHomeFeed; locale: Locale; onRetry: () => void; refreshing: boolean }) {
+  const needsRetry = Object.values(feed).some(area => area.status === "error" || area.status === "restricted");
   if (!needsRetry) return null;
-  return <button className="button quiet" type="button" onClick={onRetry}>{locale === "en" ? "Retry Community Life" : locale === "uk" ? "Повторити завантаження" : "Повторить загрузку"}</button>;
+  return <button className="button quiet" type="button" disabled={refreshing} onClick={onRetry}>{locale === "en" ? "Retry Community Life" : locale === "uk" ? "Повторити завантаження" : "Повторить загрузку"}</button>;
 }
 function HomeConnectedView({ locale, onOpenMatch }: { locale: Locale; onOpenMatch: (cardRef: string) => void }) {
-  const { feed, retry } = useCommunityLifeFeed();
+  const { feed, retry, refreshing } = useCommunityLifeFeed();
   return <>
     <SteamJourneyEntry locale={locale} home />
     <HomeView locale={locale} feed={feed}
-      retry={<CommunityLifeRetry feed={feed} locale={locale} onRetry={retry} />} onOpenMatch={onOpenMatch} />
+      retry={<CommunityLifeRetry feed={feed} locale={locale} onRetry={retry} refreshing={refreshing} />} onOpenMatch={onOpenMatch} />
   </>;
 }
 function CommunityLifeFeedView({ locale, area }: { locale: Locale; area: "chronicle" | "calendar" | "assembly" }) {
-  const { feed, retry } = useCommunityLifeFeed();
+  const { feed, retry, refreshing } = useCommunityLifeFeed();
   // The current read projection does not include an authorized write capability.
   // Keep this connected view read-only until the server supplies one; the separate
   // isolated synthetic preview owns its explicit test-only calendar command path.
-  return <><CommunityLifeHomeWidgets locale={locale} feed={feed} area={area} /><CommunityLifeRetry feed={feed} locale={locale} onRetry={retry} /></>;
+  return <><CommunityLifeHomeWidgets locale={locale} feed={feed} area={area} /><CommunityLifeRetry feed={feed} locale={locale} onRetry={retry} refreshing={refreshing} /></>;
 }
 
 function App() {
