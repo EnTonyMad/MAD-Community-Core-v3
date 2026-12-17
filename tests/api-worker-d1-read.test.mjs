@@ -121,6 +121,9 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   const calendarMigration = await readFile(new URL('../migrations/0007_community_calendar_creations.sql', import.meta.url), 'utf8');
   const lobbyMigration = await readFile(new URL('../migrations/0010_community_lobby_play_intents.sql', import.meta.url), 'utf8');
   const nicknameMigration = await readFile(new URL('../migrations/0011_community_nickname_periods.sql', import.meta.url), 'utf8');
+  const charterMigration = await readFile(new URL('../migrations/0012_community_charter_revisions.sql', import.meta.url), 'utf8');
+  const mediaMigration = await readFile(new URL('../migrations/0013_community_media_items.sql', import.meta.url), 'utf8');
+  const assemblyMigration = await readFile(new URL('../migrations/0014_community_assembly_threads.sql', import.meta.url), 'utf8');
   await applyMigration(database, foundationMigration);
   await applyMigration(database, matchesMigration);
   await applyMigration(database, identityMigration);
@@ -128,6 +131,9 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   await applyMigration(database, calendarMigration);
   await applyMigration(database, lobbyMigration);
   await applyMigration(database, nicknameMigration);
+  await applyMigration(database, charterMigration);
+  await applyMigration(database, mediaMigration);
+  await applyMigration(database, assemblyMigration);
   await database.prepare(`INSERT INTO community_external_account_links (
     account_link_id, provider, subject, person_ref, status, evidence_ref, confirmed_by, valid_from, valid_until
   ) VALUES (?, 'steam', ?, ?, 'confirmed', ?, ?, ?, NULL)`)

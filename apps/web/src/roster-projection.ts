@@ -1,6 +1,20 @@
-import type { RosterListResponseDto, RosterProfileResponseDto } from '../../../packages/contracts/src/roster-http.js';
+import type { RosterListResponseDto, RosterMemberDto, RosterProfileResponseDto } from '../../../packages/contracts/src/roster-http.js';
 
 import { isMetricRatio, isOpaqueProjectionContext, isProjection } from './match-projection.ts';
+
+export const MAD_JUNIOR_ROLE = 'MAD Junior';
+
+/** Selects confirmed MAD Junior members strictly by canonical server-confirmed role, never by nickname. */
+export function isMadJuniorMember(member: RosterMemberDto): boolean {
+  return member.role === MAD_JUNIOR_ROLE;
+}
+
+export function selectRosterMembersForView(
+  members: readonly RosterMemberDto[],
+  mode: 'all' | 'junior',
+): readonly RosterMemberDto[] {
+  return mode === 'junior' ? members.filter(isMadJuniorMember) : members;
+}
 
 // A presentation hint from the guest entry point. Only the API can grant access.
 export function rosterUnavailable() {

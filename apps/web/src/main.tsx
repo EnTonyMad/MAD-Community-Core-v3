@@ -12,8 +12,11 @@ import { HomeView, RadioControl } from "./home";
 import { Cs2AnalyticsView } from "./cs2-analytics-view";
 import { ArchiveSummaryPanel } from "./archive-summary";
 import { CommunityLifeHomeWidgets, type CommunityLifeHomeFeed } from "./community-life/community-life";
+import { CharterView } from "./community-life/charter-view";
+import { MediaView } from "./community-life/media-view";
+import { AssemblyView } from "./community-life/assembly-view";
 import { PRIMARY_NAVIGATION, analyticsPeriodFromHash, analyticsPeriodHash, isCs2Section, productNestedView, sectionFromHash, wrappedPeriodFromHash, wrappedPeriodHash, type AnalyticsPeriodState, type WrappedPeriod } from "./navigation";
-import { ProductSubnavigation, ProductUnavailable } from "./product-subsections";
+import { ProductSubnavigation } from "./product-subsections";
 import { SteamJourneyEntry, type SteamJourneyState } from "./steam-journey-entry";
 import { rosterUnavailable } from "./roster-projection";
 import { parseRetryAfterDeadline } from "./retry-after";
@@ -951,13 +954,15 @@ function App() {
         }} />}
         {(section === "roster" || section === "history" || section === "assembly") &&
           <ProductSubnavigation parent={section} nestedView={nestedView} locale={locale} />}
-        {nestedView && nestedView !== "wrapped" && <ProductUnavailable view={nestedView} locale={locale} />}
+        {section === "history" && nestedView === "media" && <MediaView locale={locale} />}
         {section === "history" && nestedView === "wrapped" && <ArchiveSummaryPanel locale={locale} periodOptions={["current-month", "current-year", "previous-month", "previous-year"]} periodState={{
           value: wrappedPeriod, from: "", to: "", setValue: value => {
             if (value === "current-month" || value === "current-year" || value === "previous-month" || value === "previous-year") updateWrappedPeriod(value);
           }, setFrom: () => {}, setTo: () => {},
         }} />}
-        {section === "roster" && !nestedView && <RosterView locale={locale} />}
+        {section === "roster" && !nestedView && <RosterView key="all" locale={locale} mode="all" />}
+        {section === "roster" && nestedView === "junior" && <RosterView key="junior" locale={locale} mode="junior" />}
+        {section === "assembly" && nestedView === "charter" && <CharterView locale={locale} />}
         {section === "analytics" && <Cs2AnalyticsView locale={locale} embedded periodState={{
           value: analyticsPeriod,
           setValue: value => updateAnalyticsFilter({ ...analyticsFilter, period: value }),
@@ -967,7 +972,8 @@ function App() {
           setTo: to => updateAnalyticsFilter({ ...analyticsFilter, to }),
         }} />}
         {section === "achievements" && <ArchiveSummaryPanel locale={locale} mode="records" />}
-        {!nestedView && (section === "history" || section === "calendar" || section === "assembly") &&
+        {section === "assembly" && !nestedView && <AssemblyView locale={locale} />}
+        {!nestedView && (section === "history" || section === "calendar") &&
           <CommunityLifeRoute title={text(section)} locale={locale}>
             <CommunityLifeFeedView locale={locale} area={section === "history" ? "chronicle" : section} />
           </CommunityLifeRoute>}

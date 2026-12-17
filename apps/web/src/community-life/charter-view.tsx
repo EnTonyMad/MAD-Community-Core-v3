@@ -1,0 +1,388 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { CharterRevisionDto } from '../../../../packages/contracts/src/community-charter-http.js';
+import { compareCharterRevisions, isCommunityCharterResponse } from '../../../../modules/community/src/community-charter';
+import { InfoCell, InfoGrid } from '../info-cell';
+import './community-life.css';
+
+type Locale = 'ru' | 'uk' | 'en';
+type LoadState = 'loading' | 'ready' | 'empty' | 'restricted' | 'worker-unavailable' | 'error';
+
+const copy: Record<Locale, {
+  eyebrow: string; title: string; authorityNote: string; noData: string;
+  currentVersion: string; effectiveDate: string; sectionsCount: string; revisionsCount: string;
+  loading: string; retry: string; restricted: string; workerUnavailable: string; error: string;
+  emptyTitle: string; emptyBody: string;
+  revisionsHeading: string; currentBadge: string; modeRead: string; modeCompare: string;
+  tocHeading: string; searchLabel: string; searchPlaceholder: string; clear: string; noMatches: string;
+  sourceLabel: string; compareHeading: string; compareFrom: string; compareTo: string;
+  compareNeedTwo: string; compareSame: string;
+  added: string; removed: string; changed: string; unchanged: string;
+  diffAddedPrefix: string; diffRemovedPrefix: string;
+}> = {
+  ru: {
+    eyebrow: 'MAD ASSEMBLY / ХАРТИЯ',
+    title: 'Хартия MAD',
+    authorityNote: 'Отображение документа носит справочный характер и не изменяет текст Хартии или организационные полномочия.',
+    noData: 'Нет данных',
+    currentVersion: 'Действующая редакция',
+    effectiveDate: 'Дата вступления в силу',
+    sectionsCount: 'Разделов',
+    revisionsCount: 'Редакций в истории',
+    loading: 'Загружаем редакции Хартии…',
+    retry: 'Проверить снова',
+    restricted: 'Доступ к Хартии ограничен для текущей сессии.',
+    workerUnavailable: 'Сервис Хартии недоступен в текущей конфигурации Worker (503).',
+    error: 'Не удалось загрузить редакции Хартии.',
+    emptyTitle: 'Утверждённая редакция Хартии ещё не загружена',
+    emptyBody: 'В хранилище MAD Core пока нет загруженной официальной редакции Хартии MAD. Интерфейс не подменяет документ вымышленными положениями.',
+    revisionsHeading: 'История редакций',
+    currentBadge: 'Действующая',
+    modeRead: 'Читать редакцию',
+    modeCompare: 'Сравнить редакции',
+    tocHeading: 'Структура разделов',
+    searchLabel: 'Поиск по разделам Хартии',
+    searchPlaceholder: 'Номер или текст раздела',
+    clear: 'Очистить',
+    noMatches: 'Разделов по этому запросу не найдено.',
+    sourceLabel: 'Авторитетный источник',
+    compareHeading: 'Сравнение редакций',
+    compareFrom: 'Базовая редакция',
+    compareTo: 'Сравниваемая редакция',
+    compareNeedTwo: 'Для сравнения требуется как минимум две загруженные редакции.',
+    compareSame: 'Выбрана одна и та же редакция. Выберите две разные редакции для просмотра изменений.',
+    added: 'Добавлено',
+    removed: 'Удалено',
+    changed: 'Изменено',
+    unchanged: 'Без изменений',
+    diffAddedPrefix: 'Добавлено',
+    diffRemovedPrefix: 'Удалено',
+  },
+  uk: {
+    eyebrow: 'MAD ASSEMBLY / ХАРТІЯ',
+    title: 'Хартія MAD',
+    authorityNote: 'Відображення документа має довідковий характер і не змінює текст Хартії або організаційні повноваження.',
+    noData: 'Немає даних',
+    currentVersion: 'Чинна редакція',
+    effectiveDate: 'Дата набуття чинності',
+    sectionsCount: 'Розділів',
+    revisionsCount: 'Редакцій в історії',
+    loading: 'Завантажуємо редакції Хартії…',
+    retry: 'Перевірити знову',
+    restricted: 'Доступ до Хартії обмежено для поточної сесії.',
+    workerUnavailable: 'Сервіс Хартії недоступний у поточній конфігурації Worker (503).',
+    error: 'Не вдалося завантажити редакції Хартії.',
+    emptyTitle: 'Затверджену редакцію Хартії ще не завантажено',
+    emptyBody: 'У сховищі MAD Core поки немає завантаженої офіційної редакції Хартії MAD. Інтерфейс не підміняє документ вигаданими положеннями.',
+    revisionsHeading: 'Історія редакцій',
+    currentBadge: 'Чинна',
+    modeRead: 'Читати редакцію',
+    modeCompare: 'Порівняти редакції',
+    tocHeading: 'Структура розділів',
+    searchLabel: 'Пошук по розділах Хартії',
+    searchPlaceholder: 'Номер або текст розділу',
+    clear: 'Очистити',
+    noMatches: 'Розділів за цим запитом не знайдено.',
+    sourceLabel: 'Авторитетне джерело',
+    compareHeading: 'Порівняння редакцій',
+    compareFrom: 'Базова редакція',
+    compareTo: 'Порівнювана редакція',
+    compareNeedTwo: 'Для порівняння потрібно щонайменше дві завантажені редакції.',
+    compareSame: 'Обрано ту саму редакцію. Оберіть дві різні редакції для перегляду змін.',
+    added: 'Додано',
+    removed: 'Вилучено',
+    changed: 'Змінено',
+    unchanged: 'Без змін',
+    diffAddedPrefix: 'Додано',
+    diffRemovedPrefix: 'Вилучено',
+  },
+  en: {
+    eyebrow: 'MAD ASSEMBLY / CHARTER',
+    title: 'MAD Charter',
+    authorityNote: 'Document display is read-only and never modifies the Charter text or organizational permissions.',
+    noData: 'No data',
+    currentVersion: 'Current revision',
+    effectiveDate: 'Effective date',
+    sectionsCount: 'Sections',
+    revisionsCount: 'Revisions in history',
+    loading: 'Loading Charter revisions…',
+    retry: 'Check again',
+    restricted: 'Charter access is restricted for the current session.',
+    workerUnavailable: 'Charter service is unavailable in this Worker configuration (503).',
+    error: 'Could not load Charter revisions.',
+    emptyTitle: 'No official Charter revision is loaded yet',
+    emptyBody: 'MAD Core does not yet contain a verified official MAD Charter revision. The interface never fabricates Charter clauses.',
+    revisionsHeading: 'Revision history',
+    currentBadge: 'Current',
+    modeRead: 'Read revision',
+    modeCompare: 'Compare revisions',
+    tocHeading: 'Section structure',
+    searchLabel: 'Search Charter sections',
+    searchPlaceholder: 'Section number or text',
+    clear: 'Clear',
+    noMatches: 'No sections match this query.',
+    sourceLabel: 'Authoritative source',
+    compareHeading: 'Revision comparison',
+    compareFrom: 'Base revision',
+    compareTo: 'Target revision',
+    compareNeedTwo: 'At least two loaded revisions are required to compare changes.',
+    compareSame: 'The same revision is selected twice. Choose two different revisions to view changes.',
+    added: 'Added',
+    removed: 'Removed',
+    changed: 'Changed',
+    unchanged: 'Unchanged',
+    diffAddedPrefix: 'Added',
+    diffRemovedPrefix: 'Removed',
+  },
+};
+
+function formatKyivDate(instant: string, locale: Locale): string {
+  const date = new Date(instant);
+  if (!Number.isFinite(date.getTime())) return '—';
+  return new Intl.DateTimeFormat(locale === 'ru' ? 'ru-RU' : locale === 'uk' ? 'uk-UA' : 'en-GB', {
+    year: 'numeric', month: 'short', day: 'numeric', timeZone: 'Europe/Kyiv',
+  }).format(date);
+}
+
+export function CharterView({ locale }: { locale: Locale }) {
+  const t = copy[locale];
+  const [state, setState] = useState<LoadState>('loading');
+  const [revisions, setRevisions] = useState<readonly CharterRevisionDto[]>([]);
+  const [currentRevisionId, setCurrentRevisionId] = useState<string | null>(null);
+  const [selectedRevisionId, setSelectedRevisionId] = useState<string | null>(null);
+  const [mode, setMode] = useState<'read' | 'compare'>('read');
+  const [fromRevisionId, setFromRevisionId] = useState<string>('');
+  const [toRevisionId, setToRevisionId] = useState<string>('');
+  const [search, setSearch] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const sectionRefs = useRef(new Map<string, HTMLElement | null>());
+
+  useEffect(() => {
+    let disposed = false;
+    const controller = new AbortController();
+    setState('loading');
+    void (async () => {
+      try {
+        const response = await fetch('/api/community-life/charter', {
+          method: 'GET',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: { Accept: 'application/json' },
+          signal: controller.signal,
+        });
+        if (disposed || controller.signal.aborted) return;
+        if (response.status === 401 || response.status === 403) {
+          setRevisions([]); setCurrentRevisionId(null); setSelectedRevisionId(null); setState('restricted'); return;
+        }
+        if (response.status === 503) {
+          setRevisions([]); setCurrentRevisionId(null); setSelectedRevisionId(null); setState('worker-unavailable'); return;
+        }
+        if (!response.ok) {
+          setRevisions([]); setCurrentRevisionId(null); setSelectedRevisionId(null); setState('error'); return;
+        }
+        const body: unknown = await response.json();
+        if (disposed || controller.signal.aborted) return;
+        if (!isCommunityCharterResponse(body)) {
+          setRevisions([]); setCurrentRevisionId(null); setSelectedRevisionId(null); setState('error'); return;
+        }
+        if (body.status === 'empty') {
+          setRevisions([]); setCurrentRevisionId(null); setSelectedRevisionId(null); setState('empty'); return;
+        }
+        setRevisions(body.revisions);
+        setCurrentRevisionId(body.currentRevisionId);
+        setSelectedRevisionId(prev => prev && body.revisions.some(r => r.revisionId === prev) ? prev : body.currentRevisionId);
+        if (body.revisions.length >= 2) {
+          setToRevisionId(body.currentRevisionId);
+          const older = body.revisions.find(r => r.revisionId !== body.currentRevisionId) ?? body.revisions[0]!;
+          setFromRevisionId(older.revisionId);
+        }
+        setState('ready');
+      } catch {
+        if (!disposed && !controller.signal.aborted) {
+          setRevisions([]); setCurrentRevisionId(null); setSelectedRevisionId(null); setState('error');
+        }
+      }
+    })();
+    return () => { disposed = true; controller.abort(); };
+  }, [attempt]);
+
+  const activeRevision = useMemo(
+    () => revisions.find(r => r.revisionId === selectedRevisionId) ?? revisions.find(r => r.revisionId === currentRevisionId) ?? null,
+    [revisions, selectedRevisionId, currentRevisionId],
+  );
+  const foldedSearch = search.trim().toLocaleLowerCase(locale === 'ru' ? 'ru-RU' : locale === 'uk' ? 'uk-UA' : 'en-GB');
+  const filteredSections = useMemo(() => {
+    if (!activeRevision) return [];
+    if (!foldedSearch) return activeRevision.sections;
+    const tag = locale === 'ru' ? 'ru-RU' : locale === 'uk' ? 'uk-UA' : 'en-GB';
+    return activeRevision.sections.filter(section =>
+      section.number.toLocaleLowerCase(tag).includes(foldedSearch)
+      || section.heading[locale].toLocaleLowerCase(tag).includes(foldedSearch)
+      || section.paragraphs.some(p => p[locale].toLocaleLowerCase(tag).includes(foldedSearch)));
+  }, [activeRevision, foldedSearch, locale]);
+
+  const diff = useMemo(() => {
+    if (mode !== 'compare' || revisions.length < 2) return null;
+    const fromRev = revisions.find(r => r.revisionId === fromRevisionId);
+    const toRev = revisions.find(r => r.revisionId === toRevisionId);
+    if (!fromRev || !toRev || fromRev.revisionId === toRev.revisionId) return null;
+    return compareCharterRevisions(fromRev, toRev);
+  }, [mode, revisions, fromRevisionId, toRevisionId]);
+
+  const jumpToSection = (sectionId: string) => {
+    const node = sectionRefs.current.get(sectionId);
+    if (!node) return;
+    node.scrollIntoView({ block: 'start' });
+    node.focus({ preventScroll: true });
+  };
+
+  return <section className="charter-section" aria-labelledby="charter-heading">
+    <header className="page-heading">
+      <div><p className="eyebrow">{t.eyebrow}</p><h1 id="charter-heading">{t.title}</h1></div>
+    </header>
+
+    <section className="matches-panel charter-meta-panel" aria-label={t.title}>
+      <div className="home-panel-body">
+        <InfoGrid columns={4}>
+          <InfoCell label={t.currentVersion} value={activeRevision ? activeRevision.versionLabel : '—'} unknown={!activeRevision} unknownLabel={t.noData} />
+          <InfoCell label={t.effectiveDate} value={activeRevision ? formatKyivDate(activeRevision.effectiveAt, locale) : '—'} unknown={!activeRevision} unknownLabel={t.noData} />
+          <InfoCell label={t.sectionsCount} value={activeRevision ? String(activeRevision.sections.length) : '—'} unknown={!activeRevision} unknownLabel={t.noData} numeric />
+          <InfoCell label={t.revisionsCount} value={state === 'ready' || state === 'empty' ? String(revisions.length) : '—'} unknown={state !== 'ready' && state !== 'empty'} unknownLabel={t.noData} numeric />
+        </InfoGrid>
+        <p className="charter-authority-note">{t.authorityNote}</p>
+      </div>
+    </section>
+
+    {state === 'loading' && <section className="matches-panel"><div className="home-panel-body"><p role="status" className="home-muted">{t.loading}</p></div></section>}
+    {state === 'restricted' && <section className="matches-panel"><div className="state-card" role="status"><p>{t.restricted}</p><button type="button" className="button primary" onClick={() => setAttempt(n => n + 1)}>{t.retry}</button></div></section>}
+    {state === 'worker-unavailable' && <section className="matches-panel"><div className="state-card" role="status"><p>{t.workerUnavailable}</p><button type="button" className="button primary" onClick={() => setAttempt(n => n + 1)}>{t.retry}</button></div></section>}
+    {state === 'error' && <section className="matches-panel"><div className="state-card" role="alert"><p>{t.error}</p><button type="button" className="button primary" onClick={() => setAttempt(n => n + 1)}>{t.retry}</button></div></section>}
+    {state === 'empty' && <section className="matches-panel" aria-labelledby="charter-empty-heading">
+      <div className="state-card">
+        <h2 id="charter-empty-heading">{t.emptyTitle}</h2>
+        <p>{t.emptyBody}</p>
+        <button type="button" className="button quiet" onClick={() => setAttempt(n => n + 1)}>{t.retry}</button>
+      </div>
+    </section>}
+
+    {state === 'ready' && activeRevision && <>
+      <section className="matches-panel" aria-labelledby="charter-revisions-heading">
+        <div className="panel-head">
+          <h2 id="charter-revisions-heading">{t.revisionsHeading}</h2>
+          <div className="community-life__actions" role="group" aria-label={t.revisionsHeading}>
+            <button type="button" className={`button compact ${mode === 'read' ? 'is-selected' : 'quiet'}`} aria-pressed={mode === 'read'} onClick={() => setMode('read')}>{t.modeRead}</button>
+            <button type="button" className={`button compact ${mode === 'compare' ? 'is-selected' : 'quiet'}`} aria-pressed={mode === 'compare'} disabled={revisions.length < 2} onClick={() => setMode('compare')}>{t.modeCompare}</button>
+          </div>
+        </div>
+        <div className="community-life__body">
+          <div className="charter-revision-list" role="group" aria-label={t.revisionsHeading}>
+            {revisions.map(rev => {
+              const selected = mode === 'read' && activeRevision.revisionId === rev.revisionId;
+              const isCurrent = rev.revisionId === currentRevisionId;
+              return <button key={rev.revisionId} type="button"
+                className={`button ${selected ? 'is-selected' : 'quiet'}`}
+                aria-pressed={selected}
+                onClick={() => { setSelectedRevisionId(rev.revisionId); setMode('read'); }}>
+                <span>{rev.versionLabel}</span>
+                <span className="charter-revision-date">{formatKyivDate(rev.effectiveAt, locale)}{isCurrent ? ` · ${t.currentBadge}` : ''}</span>
+              </button>;
+            })}
+          </div>
+        </div>
+      </section>
+
+      {mode === 'read' && <div className="charter-layout">
+        <aside className="matches-panel charter-toc" aria-labelledby="charter-toc-heading">
+          <div className="panel-head"><h2 id="charter-toc-heading">{t.tocHeading}</h2></div>
+          <div className="community-life__body">
+            <div className="community-life__filter" role="search">
+              <label htmlFor="charter-section-search">{t.searchLabel}</label>
+              <input id="charter-section-search" type="search" value={search} placeholder={t.searchPlaceholder} onChange={event => setSearch(event.target.value)} />
+              {search && <button type="button" className="button compact quiet" onClick={() => setSearch('')}>{t.clear}</button>}
+            </div>
+            <nav aria-label={t.tocHeading}>
+              <ol className="charter-toc-list">
+                {filteredSections.map(section => <li key={section.sectionId}>
+                  <button type="button" className="button quiet charter-toc-button" onClick={() => jumpToSection(section.sectionId)}>
+                    <span className="charter-section-num">{section.number}</span>
+                    <span>{section.heading[locale]}</span>
+                  </button>
+                </li>)}
+              </ol>
+            </nav>
+          </div>
+        </aside>
+
+        <article className="matches-panel charter-document" aria-labelledby="charter-doc-title">
+          <div className="panel-head">
+            <div>
+              <h2 id="charter-doc-title">{activeRevision.title[locale]}</h2>
+              <span className="panel-note">{activeRevision.versionLabel} · {formatKyivDate(activeRevision.effectiveAt, locale)}</span>
+            </div>
+          </div>
+          <div className="community-life__body">
+            <p className="charter-summary">{activeRevision.summary[locale]}</p>
+            <p className="charter-source">{t.sourceLabel}: <span>{activeRevision.sourceRef}</span></p>
+            {filteredSections.length === 0 ? <p className="community-life__empty" role="status">{t.noMatches}</p> : (
+              <div className="charter-sections">
+                {filteredSections.map(section => <section key={section.sectionId} className="charter-article-section" aria-labelledby={`charter-sec-${section.sectionId}`}>
+                  <h3 id={`charter-sec-${section.sectionId}`} tabIndex={-1} ref={node => { sectionRefs.current.set(section.sectionId, node); }}>
+                    <span className="charter-section-num">{section.number}</span> {section.heading[locale]}
+                  </h3>
+                  {section.paragraphs.map((paragraph, index) => <p key={index}>{paragraph[locale]}</p>)}
+                </section>)}
+              </div>
+            )}
+          </div>
+        </article>
+      </div>}
+
+      {mode === 'compare' && <section className="matches-panel" aria-labelledby="charter-compare-heading">
+        <div className="panel-head"><h2 id="charter-compare-heading">{t.compareHeading}</h2></div>
+        <div className="community-life__body">
+          {revisions.length < 2 ? <p className="community-life__empty" role="status">{t.compareNeedTwo}</p> : <>
+            <div className="charter-compare-controls">
+              <label>{t.compareFrom}
+                <select value={fromRevisionId} onChange={event => setFromRevisionId(event.target.value)}>
+                  {revisions.map(rev => <option key={rev.revisionId} value={rev.revisionId}>{rev.versionLabel} ({formatKyivDate(rev.effectiveAt, locale)})</option>)}
+                </select>
+              </label>
+              <label>{t.compareTo}
+                <select value={toRevisionId} onChange={event => setToRevisionId(event.target.value)}>
+                  {revisions.map(rev => <option key={rev.revisionId} value={rev.revisionId}>{rev.versionLabel} ({formatKyivDate(rev.effectiveAt, locale)})</option>)}
+                </select>
+              </label>
+            </div>
+            {!diff ? <p className="community-life__empty" role="status">{t.compareSame}</p> : <>
+              <InfoGrid columns={4} className="charter-diff-summary">
+                <InfoCell label={t.added} value={String(diff.summary.added)} unknownLabel={t.noData} numeric />
+                <InfoCell label={t.removed} value={String(diff.summary.removed)} unknownLabel={t.noData} numeric />
+                <InfoCell label={t.changed} value={String(diff.summary.changed)} unknownLabel={t.noData} numeric />
+                <InfoCell label={t.unchanged} value={String(diff.summary.unchanged)} unknownLabel={t.noData} numeric />
+              </InfoGrid>
+              <div className="charter-diff-list">
+                {diff.sections.map(sec => {
+                  const statusLabel = sec.kind === 'added' ? t.added : sec.kind === 'removed' ? t.removed : sec.kind === 'changed' ? t.changed : t.unchanged;
+                  const heading = sec.toHeading?.[locale] ?? sec.fromHeading?.[locale] ?? sec.sectionId;
+                  const number = sec.toNumber ?? sec.fromNumber ?? '';
+                  return <article key={sec.sectionId} className={`charter-diff-section charter-diff-section--${sec.kind}`}>
+                    <div className="charter-diff-section__head">
+                      <h3>{number ? `${number} ` : ''}{heading}</h3>
+                      <span className="charter-diff-status">{statusLabel}</span>
+                    </div>
+                    <div className="charter-diff-paragraphs">
+                      {sec.paragraphs.map((paragraph, idx) => <p key={idx} className={`charter-diff-line charter-diff-line--${paragraph.kind}`}>
+                        {paragraph.kind === 'added' && <strong className="charter-diff-marker">+ {t.diffAddedPrefix}: </strong>}
+                        {paragraph.kind === 'removed' && <strong className="charter-diff-marker">− {t.diffRemovedPrefix}: </strong>}
+                        {paragraph.text[locale]}
+                      </p>)}
+                    </div>
+                  </article>;
+                })}
+              </div>
+            </>}
+          </>}
+        </div>
+      </section>}
+    </>}
+  </section>;
+}

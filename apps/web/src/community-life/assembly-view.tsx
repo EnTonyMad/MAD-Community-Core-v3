@@ -1,0 +1,424 @@
+import { useEffect, useMemo, useState } from 'react';
+import type { AssemblyThreadDto, AssemblyThreadStatusDto } from '../../../../packages/contracts/src/community-assembly-http.js';
+import { isCommunityAssemblyListResponse } from '../../../../modules/community/src/community-assembly';
+import { InfoCell, InfoGrid } from '../info-cell';
+import './community-life.css';
+
+type Locale = 'ru' | 'uk' | 'en';
+type LoadState = 'loading' | 'ready' | 'empty' | 'restricted' | 'worker-unavailable' | 'error';
+
+const copy: Record<Locale, {
+  eyebrow: string; title: string; charterNote: string; openCharter: string; noData: string;
+  openCount: string; archivedCount: string; modeLabel: string; modeValue: string;
+  loading: string; retry: string; restricted: string; workerUnavailable: string; error: string;
+  emptyTitle: string; emptyBody: string;
+  proposeToggle: string; proposeClose: string; proposeHeading: string;
+  fieldTitle: string; fieldSummary: string; proposeSend: string; sending: string;
+  proposeSaved: string; proposeDenied: string; proposeError: string;
+  statusOpen: string; statusArchived: string; repliesCount: (n: number) => string;
+  openDiscussion: string; back: string; repliesHeading: string; noReplies: string;
+  replyLabel: string; replySend: string; replySaved: string; replyClosed: string; replyError: string;
+  archiveAction: string; reopenAction: string; statusUpdated: string; statusConflict: string; statusError: string;
+}> = {
+  ru: {
+    eyebrow: 'MAD ASSEMBLY / ОБСУЖДЕНИЯ',
+    title: 'MAD Assembly',
+    charterNote: 'Пространство предложений и обсуждений сообщества без механизма голосования. Организационные процедуры и решения остаются в рамках Хартии MAD.',
+    openCharter: 'Открыть Хартию MAD',
+    noData: 'Нет данных',
+    openCount: 'Открытые темы',
+    archivedCount: 'В архиве',
+    modeLabel: 'Формат раздела',
+    modeValue: 'Без голосования',
+    loading: 'Загружаем обсуждения…',
+    retry: 'Проверить снова',
+    restricted: 'Доступ к обсуждениям MAD Assembly ограничен для текущей сессии.',
+    workerUnavailable: 'Сервис MAD Assembly недоступен в текущей конфигурации Worker (503).',
+    error: 'Не удалось загрузить обсуждения.',
+    emptyTitle: 'Обсуждений пока нет',
+    emptyBody: 'Опубликованных предложений в MAD Assembly пока нет. Авторизованные участники могут открыть новую тему для обсуждения.',
+    proposeToggle: 'Новое предложение',
+    proposeClose: 'Скрыть форму',
+    proposeHeading: 'Создать предложение для обсуждения',
+    fieldTitle: 'Заголовок предложения',
+    fieldSummary: 'Описание и аргументация',
+    proposeSend: 'Опубликовать тему',
+    sending: 'Сохраняем…',
+    proposeSaved: 'Тема обсуждения создана.',
+    proposeDenied: 'Недостаточно прав для создания предложения.',
+    proposeError: 'Не удалось создать тему обсуждения.',
+    statusOpen: 'Открыто',
+    statusArchived: 'Архив',
+    repliesCount: n => `Реплик: ${n}`,
+    openDiscussion: 'Открыть обсуждение',
+    back: 'К списку тем',
+    repliesHeading: 'Обсуждение',
+    noReplies: 'Реплик пока нет.',
+    replyLabel: 'Добавить реплику в обсуждение',
+    replySend: 'Отправить реплику',
+    replySaved: 'Реплика добавлена.',
+    replyClosed: 'Тема перенесена в архив; добавление новых реплик закрыто.',
+    replyError: 'Не удалось добавить реплику.',
+    archiveAction: 'Перенести в архив',
+    reopenAction: 'Открыть снова',
+    statusUpdated: 'Статус темы обновлён.',
+    statusConflict: 'Тема была изменена ранее. Список обновлён.',
+    statusError: 'Не удалось обновить статус темы.',
+  },
+  uk: {
+    eyebrow: 'MAD ASSEMBLY / ОБГОВОРЕННЯ',
+    title: 'MAD Assembly',
+    charterNote: 'Простір пропозицій та обговорень спільноти без механізму голосування. Організаційні процедури та рішення залишаються в межах Хартії MAD.',
+    openCharter: 'Відкрити Хартію MAD',
+    noData: 'Немає даних',
+    openCount: 'Відкриті теми',
+    archivedCount: 'В архіві',
+    modeLabel: 'Формат розділу',
+    modeValue: 'Без голосування',
+    loading: 'Завантажуємо обговорення…',
+    retry: 'Перевірити знову',
+    restricted: 'Доступ до обговорень MAD Assembly обмежено для поточної сесії.',
+    workerUnavailable: 'Сервіс MAD Assembly недоступний у поточній конфігурації Worker (503).',
+    error: 'Не вдалося завантажити обговорення.',
+    emptyTitle: 'Обговорень поки немає',
+    emptyBody: 'Опублікованих пропозицій у MAD Assembly поки немає. Авторизовані учасники можуть відкрити нову тему для обговорення.',
+    proposeToggle: 'Нова пропозиція',
+    proposeClose: 'Сховати форму',
+    proposeHeading: 'Створити пропозицію для обговорення',
+    fieldTitle: 'Заголовок пропозиції',
+    fieldSummary: 'Опис та аргументація',
+    proposeSend: 'Опублікувати тему',
+    sending: 'Зберігаємо…',
+    proposeSaved: 'Тему обговорення створено.',
+    proposeDenied: 'Недостатньо прав для створення пропозиції.',
+    proposeError: 'Не вдалося створити тему обговорення.',
+    statusOpen: 'Відкрито',
+    statusArchived: 'Архів',
+    repliesCount: n => `Реплік: ${n}`,
+    openDiscussion: 'Відкрити обговорення',
+    back: 'До списку тем',
+    repliesHeading: 'Обговорення',
+    noReplies: 'Реплік поки немає.',
+    replyLabel: 'Додати репліку в обговорення',
+    replySend: 'Надіслати репліку',
+    replySaved: 'Репліку додано.',
+    replyClosed: 'Тему перенесено в архів; додавання нових реплік закрито.',
+    replyError: 'Не вдалося додати репліку.',
+    archiveAction: 'Перенести в архів',
+    reopenAction: 'Відкрити знову',
+    statusUpdated: 'Статус теми оновлено.',
+    statusConflict: 'Тему було змінено раніше. Список оновлено.',
+    statusError: 'Не вдалося оновити статус теми.',
+  },
+  en: {
+    eyebrow: 'MAD ASSEMBLY / DISCUSSIONS',
+    title: 'MAD Assembly',
+    charterNote: 'Community proposals and discussions strictly without voting mechanisms. Organizational procedures and decisions remain governed by the MAD Charter.',
+    openCharter: 'Open MAD Charter',
+    noData: 'No data',
+    openCount: 'Open topics',
+    archivedCount: 'Archived',
+    modeLabel: 'Section rule',
+    modeValue: 'Discussion only',
+    loading: 'Loading discussions…',
+    retry: 'Check again',
+    restricted: 'MAD Assembly access is restricted for the current session.',
+    workerUnavailable: 'MAD Assembly service is unavailable in this Worker configuration (503).',
+    error: 'Could not load discussions.',
+    emptyTitle: 'No discussions yet',
+    emptyBody: 'There are no proposals in MAD Assembly yet. Authorized members can start a new discussion thread.',
+    proposeToggle: 'New proposal',
+    proposeClose: 'Hide form',
+    proposeHeading: 'Start a proposal discussion',
+    fieldTitle: 'Proposal title',
+    fieldSummary: 'Summary and rationale',
+    proposeSend: 'Publish topic',
+    sending: 'Saving…',
+    proposeSaved: 'Discussion topic created.',
+    proposeDenied: 'You do not have permission to create a proposal.',
+    proposeError: 'Could not create discussion topic.',
+    statusOpen: 'Open',
+    statusArchived: 'Archived',
+    repliesCount: n => `Replies: ${n}`,
+    openDiscussion: 'Open discussion',
+    back: 'Back to topics',
+    repliesHeading: 'Discussion',
+    noReplies: 'No replies yet.',
+    replyLabel: 'Add a reply to the discussion',
+    replySend: 'Post reply',
+    replySaved: 'Reply posted.',
+    replyClosed: 'This topic is archived; new replies are closed.',
+    replyError: 'Could not post reply.',
+    archiveAction: 'Archive topic',
+    reopenAction: 'Reopen topic',
+    statusUpdated: 'Topic status updated.',
+    statusConflict: 'This topic changed earlier. The list was refreshed.',
+    statusError: 'Could not update topic status.',
+  },
+};
+
+function formatKyivDateTime(instant: string, locale: Locale): string {
+  const date = new Date(instant);
+  if (!Number.isFinite(date.getTime())) return '—';
+  return new Intl.DateTimeFormat(locale === 'ru' ? 'ru-RU' : locale === 'uk' ? 'uk-UA' : 'en-GB', {
+    dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Kyiv',
+  }).format(date);
+}
+
+export function AssemblyView({ locale }: { locale: Locale }) {
+  const t = copy[locale];
+  const [state, setState] = useState<LoadState>('loading');
+  const [threads, setThreads] = useState<readonly AssemblyThreadDto[]>([]);
+  const [permissions, setPermissions] = useState({ canPropose: false, canReply: false, canArchive: false });
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+
+  const [formOpen, setFormOpen] = useState(false);
+  const [title, setTitle] = useState('');
+  const [summary, setSummary] = useState('');
+  const [proposeState, setProposeState] = useState<'idle' | 'sending' | 'saved' | 'denied' | 'error'>('idle');
+
+  const [replyBody, setReplyBody] = useState('');
+  const [replyState, setReplyState] = useState<'idle' | 'sending' | 'saved' | 'error'>('idle');
+  const [statusMessage, setStatusMessage] = useState<'updated' | 'conflict' | 'error' | null>(null);
+  const [statusPending, setStatusPending] = useState(false);
+
+  useEffect(() => {
+    let disposed = false;
+    const controller = new AbortController();
+    setState('loading');
+    void (async () => {
+      try {
+        const response = await fetch('/api/community-life/assembly', {
+          method: 'GET',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: { Accept: 'application/json' },
+          signal: controller.signal,
+        });
+        if (disposed || controller.signal.aborted) return;
+        if (response.status === 401 || response.status === 403) {
+          setThreads([]); setSelectedId(null); setPermissions({ canPropose: false, canReply: false, canArchive: false }); setState('restricted'); return;
+        }
+        if (response.status === 503) {
+          setThreads([]); setSelectedId(null); setPermissions({ canPropose: false, canReply: false, canArchive: false }); setState('worker-unavailable'); return;
+        }
+        if (!response.ok) {
+          setThreads([]); setSelectedId(null); setPermissions({ canPropose: false, canReply: false, canArchive: false }); setState('error'); return;
+        }
+        const body: unknown = await response.json();
+        if (disposed || controller.signal.aborted) return;
+        if (!isCommunityAssemblyListResponse(body)) {
+          setThreads([]); setSelectedId(null); setPermissions({ canPropose: false, canReply: false, canArchive: false }); setState('error'); return;
+        }
+        setThreads(body.threads);
+        setPermissions(body.permissions);
+        setSelectedId(current => current && body.threads.some(item => item.threadId === current) ? current : null);
+        setState(body.status);
+      } catch {
+        if (!disposed && !controller.signal.aborted) {
+          setThreads([]); setSelectedId(null); setPermissions({ canPropose: false, canReply: false, canArchive: false }); setState('error');
+        }
+      }
+    })();
+    return () => { disposed = true; controller.abort(); };
+  }, [attempt]);
+
+  const selected = useMemo(() => threads.find(item => item.threadId === selectedId) ?? null, [threads, selectedId]);
+  const openThreadsCount = useMemo(() => threads.filter(item => item.status === 'open').length, [threads]);
+  const archivedThreadsCount = threads.length - openThreadsCount;
+  const readyOrEmpty = state === 'ready' || state === 'empty';
+
+  const handlePropose = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!permissions.canPropose || proposeState === 'sending') return;
+    setProposeState('sending');
+    try {
+      const response = await fetch('/api/community-life/assembly/threads', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          'Idempotency-Key': `assembly-thread-${crypto.randomUUID()}`,
+        },
+        body: JSON.stringify({ title: title.trim(), summary: summary.trim() }),
+      });
+      if (response.status === 401 || response.status === 403) { setProposeState('denied'); return; }
+      if (!response.ok) { setProposeState('error'); return; }
+      setProposeState('saved');
+      setTitle('');
+      setSummary('');
+      setAttempt(n => n + 1);
+    } catch {
+      setProposeState('error');
+    }
+  };
+
+  const handleReply = async (event: React.FormEvent<HTMLFormElement>, threadId: string) => {
+    event.preventDefault();
+    if (!permissions.canReply || replyState === 'sending') return;
+    setReplyState('sending');
+    try {
+      const response = await fetch(`/api/community-life/assembly/threads/${encodeURIComponent(threadId)}/replies`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          'Idempotency-Key': `assembly-reply-${crypto.randomUUID()}`,
+        },
+        body: JSON.stringify({ body: replyBody.trim() }),
+      });
+      if (!response.ok) { setReplyState('error'); return; }
+      setReplyState('saved');
+      setReplyBody('');
+      setAttempt(n => n + 1);
+    } catch {
+      setReplyState('error');
+    }
+  };
+
+  const handleStatusChange = async (thread: AssemblyThreadDto, nextStatus: AssemblyThreadStatusDto) => {
+    if (!permissions.canArchive || statusPending) return;
+    setStatusPending(true);
+    setStatusMessage(null);
+    try {
+      const response = await fetch(`/api/community-life/assembly/threads/${encodeURIComponent(thread.threadId)}/status`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: nextStatus, expectedRevision: thread.revision }),
+      });
+      if (response.status === 409) { setStatusMessage('conflict'); setAttempt(n => n + 1); return; }
+      if (!response.ok) { setStatusMessage('error'); return; }
+      setStatusMessage('updated');
+      setAttempt(n => n + 1);
+    } catch {
+      setStatusMessage('error');
+    } finally {
+      setStatusPending(false);
+    }
+  };
+
+  return <section className="assembly-section" aria-labelledby="assembly-heading">
+    <header className="page-heading">
+      <div><p className="eyebrow">{t.eyebrow}</p><h1 id="assembly-heading">{t.title}</h1></div>
+      <div className="community-life__actions">
+        <a className="button quiet" href="#assembly/charter">{t.openCharter}</a>
+        {permissions.canPropose && <button type="button" className={`button ${formOpen ? 'is-selected' : 'primary'}`} aria-expanded={formOpen} onClick={() => setFormOpen(open => !open)}>
+          {formOpen ? t.proposeClose : t.proposeToggle}
+        </button>}
+      </div>
+    </header>
+
+    <section className="matches-panel" aria-label={t.title}>
+      <div className="home-panel-body">
+        <InfoGrid columns={3}>
+          <InfoCell label={t.openCount} value={readyOrEmpty ? String(openThreadsCount) : '—'} unknown={!readyOrEmpty} unknownLabel={t.noData} numeric />
+          <InfoCell label={t.archivedCount} value={readyOrEmpty ? String(archivedThreadsCount) : '—'} unknown={!readyOrEmpty} unknownLabel={t.noData} numeric />
+          <InfoCell label={t.modeLabel} value={t.modeValue} unknownLabel={t.noData} />
+        </InfoGrid>
+        <p className="charter-authority-note">{t.charterNote}</p>
+      </div>
+    </section>
+
+    {permissions.canPropose && formOpen && <section className="matches-panel" aria-labelledby="assembly-propose-heading">
+      <div className="panel-head"><h2 id="assembly-propose-heading">{t.proposeHeading}</h2></div>
+      <div className="community-life__body">
+        <form className="community-life__create-form" onSubmit={event => void handlePropose(event)}>
+          <label>{t.fieldTitle}
+            <input type="text" required maxLength={160} value={title} onChange={event => setTitle(event.target.value)} />
+          </label>
+          <label>{t.fieldSummary}
+            <textarea required maxLength={2000} value={summary} onChange={event => setSummary(event.target.value)} />
+          </label>
+          <div className="community-life__actions">
+            <button type="submit" className="button primary" disabled={proposeState === 'sending'}>
+              {proposeState === 'sending' ? t.sending : t.proposeSend}
+            </button>
+          </div>
+          {proposeState === 'saved' && <p role="status" className="community-life__notice">{t.proposeSaved}</p>}
+          {proposeState === 'denied' && <p role="alert">{t.proposeDenied}</p>}
+          {proposeState === 'error' && <p role="alert">{t.proposeError}</p>}
+        </form>
+      </div>
+    </section>}
+
+    {state === 'loading' && <section className="matches-panel"><div className="home-panel-body"><p role="status" className="home-muted">{t.loading}</p></div></section>}
+    {state === 'restricted' && <section className="matches-panel"><div className="state-card" role="status"><p>{t.restricted}</p><button type="button" className="button primary" onClick={() => setAttempt(n => n + 1)}>{t.retry}</button></div></section>}
+    {state === 'worker-unavailable' && <section className="matches-panel"><div className="state-card" role="status"><p>{t.workerUnavailable}</p><button type="button" className="button primary" onClick={() => setAttempt(n => n + 1)}>{t.retry}</button></div></section>}
+    {state === 'error' && <section className="matches-panel"><div className="state-card" role="alert"><p>{t.error}</p><button type="button" className="button primary" onClick={() => setAttempt(n => n + 1)}>{t.retry}</button></div></section>}
+    {state === 'empty' && <section className="matches-panel"><div className="state-card"><h2>{t.emptyTitle}</h2><p>{t.emptyBody}</p></div></section>}
+
+    {state === 'ready' && !selected && <section className="matches-panel" aria-labelledby="assembly-list-heading">
+      <div className="panel-head"><h2 id="assembly-list-heading">{t.repliesHeading}</h2><span className="panel-counter">{String(threads.length).padStart(2, '0')}</span></div>
+      <div className="community-life__body">
+        <ul className="community-life__list">
+          {threads.map(thread => <li key={thread.threadId} className="community-life__record">
+            <div>
+              <time dateTime={thread.updatedAt}>
+                {formatKyivDateTime(thread.updatedAt, locale)} · {thread.status === 'open' ? t.statusOpen : t.statusArchived} · {t.repliesCount(thread.replies.length)}
+              </time>
+              <h3>{thread.title}</h3>
+              <p>{thread.summary}</p>
+            </div>
+            <button type="button" className="button quiet" onClick={() => { setSelectedId(thread.threadId); setReplyState('idle'); setStatusMessage(null); }}>
+              {t.openDiscussion}
+            </button>
+          </li>)}
+        </ul>
+      </div>
+    </section>}
+
+    {state === 'ready' && selected && <section className="matches-panel" aria-labelledby="assembly-detail-heading">
+      <div className="panel-head">
+        <div>
+          <h2 id="assembly-detail-heading">{selected.title}</h2>
+          <span className="panel-note">{selected.status === 'open' ? t.statusOpen : t.statusArchived} · {formatKyivDateTime(selected.createdAt, locale)}</span>
+        </div>
+        <div className="community-life__actions">
+          {permissions.canArchive && <button type="button" className="button compact quiet" disabled={statusPending}
+            onClick={() => void handleStatusChange(selected, selected.status === 'open' ? 'archived' : 'open')}>
+            {selected.status === 'open' ? t.archiveAction : t.reopenAction}
+          </button>}
+          <button type="button" className="button quiet" onClick={() => setSelectedId(null)}>{t.back}</button>
+        </div>
+      </div>
+      <div className="community-life__body">
+        {statusMessage === 'updated' && <p role="status" className="community-life__notice">{t.statusUpdated}</p>}
+        {statusMessage === 'conflict' && <p role="status" className="community-life__notice">{t.statusConflict}</p>}
+        {statusMessage === 'error' && <p role="alert" className="community-life__notice">{t.statusError}</p>}
+        <p className="charter-summary">{selected.summary}</p>
+        <h3>{t.repliesHeading}</h3>
+        {selected.replies.length === 0 ? <p className="community-life__empty" role="status">{t.noReplies}</p> : (
+          <ul className="community-life__list">
+            {selected.replies.map(reply => <li key={reply.replyId} className="community-life__record">
+              <div>
+                <time dateTime={reply.createdAt}>{formatKyivDateTime(reply.createdAt, locale)}</time>
+                <p>{reply.body}</p>
+              </div>
+            </li>)}
+          </ul>
+        )}
+        {selected.status === 'archived' ? <p className="community-life__notice" role="status">{t.replyClosed}</p> : permissions.canReply && (
+          <form className="community-life__create-form" onSubmit={event => void handleReply(event, selected.threadId)}>
+            <label>{t.replyLabel}
+              <textarea required maxLength={2000} value={replyBody} onChange={event => setReplyBody(event.target.value)} />
+            </label>
+            <div className="community-life__actions">
+              <button type="submit" className="button primary" disabled={replyState === 'sending'}>
+                {replyState === 'sending' ? t.sending : t.replySend}
+              </button>
+            </div>
+            {replyState === 'saved' && <p role="status" className="community-life__notice">{t.replySaved}</p>}
+            {replyState === 'error' && <p role="alert">{t.replyError}</p>}
+          </form>
+        )}
+      </div>
+    </section>}
+  </section>;
+}
