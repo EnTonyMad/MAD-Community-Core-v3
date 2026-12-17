@@ -11,5 +11,9 @@
   "0011_community_nickname_periods.sql": "7a84a1e9fe892ce5b03ea5d77b2c15f1849dbee9ae65e1be94e57fe8948db43f",
   "0012_community_charter_revisions.sql": "2d16c5b4cfd8c5d8e9f2a50f325bf38033156edd20d783e22aaa2592e0a00f69",
   "0013_community_media_items.sql": "56eba6cf52e20ed692d047afc007c33c3cd9059ee3e42c4e0ae8b176a70f72b0",
-  "0014_community_assembly_threads.sql": "c2682ffa1b9c41544613d667b9581cc568c7dbedbee104f7c56bad6a4dc60471"
+  "0014_community_assembly_threads.sql": "c2682ffa1b9c41544613d667b9581cc568c7dbedbee104f7c56bad6a4dc60471",
+  "0015_community_chronicle_entries.sql": "69fe284d5ef4cf76d507c4e9d95387db10665c403ac1c70b4e271a4543bfb71f",
+  "0016_community_admin_controls.sql": "097195d6b2777f807eca5fb72cd44d49d30d4e6fb912b098c0781d3979542051",
+  "0017_community_lobby_invitations.sql": "e56d95d72ed8441b9c938e41555bd6ec92c0c212ea223693537c287fd22e5e3e",
+  "0018_community_achievements.sql": "14da87cff37c0c83a2c72e2643ab853edbb4deb83e7fc72752332b190ee22205"
 }

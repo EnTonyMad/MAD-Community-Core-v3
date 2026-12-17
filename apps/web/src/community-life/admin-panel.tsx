@@ -1,0 +1,674 @@
+import React, { useEffect, useRef, useState } from 'react';
+import type { Locale } from './community-life-model.mjs';
+import type {
+  AdminAuditEntryDto,
+  AdminAuditSourceDto,
+  AutomationControlDto,
+  AutomationControlModeDto,
+  CommunityAdminOverviewResponseDto,
+} from '../../../../packages/contracts/src/community-admin-http.ts';
+import {
+  isCommunityAdminAuditResponse,
+  isCommunityAdminOverviewResponse,
+} from '../../../../modules/community/src/community-admin.ts';
+import { InfoCell, InfoGrid } from '../info-cell.tsx';
+import './community-life.css';
+
+const ADMIN_OVERVIEW_PATH = '/api/admin/overview';
+const ADMIN_AUDIT_PATH = '/api/admin/audit';
+
+type Tab = 'automation' | 'grants' | 'audit';
+
+const copy = {
+  ru: {
+    trigger: 'Админ',
+    triggerAria: 'Открыть панель управления администратора',
+    eyebrow: 'F11 · УПРАВЛЕНИЕ И АВТОМАТИЗАЦИЯ',
+    title: 'Панель администратора MAD',
+    subtitle: 'Контроль автоматизации (MAC-01–20), технические полномочия (AUTH-05) и неизменяемый аудит (AUTH-07). Не дублирует контекстное управление в разделах.',
+    close: 'Закрыть',
+    refresh: 'Обновить',
+    tabAutomation: 'Автоматизация',
+    tabGrants: 'Техдоступ',
+    tabAudit: 'Журнал аудита',
+    roleLabel: 'Ваша роль',
+    siteAdminYes: 'Да (Site Administrator)',
+    siteAdminNo: 'Нет',
+    siteAdminLabel: 'Техполномочие',
+    mandatoryBadge: 'Обязательная защита · MAC-06',
+    criticalBadge: 'Критическая настройка · MAC-09',
+    enabled: 'Включено',
+    disabled: 'Выключено',
+    modeLabel: 'Режим',
+    revisionLabel: 'Ревизия',
+    dependsLabel: 'Зависит от',
+    impactLabel: 'Последствия',
+    reasonPlaceholder: 'Причина изменения (для журнала аудита)',
+    confirmCriticalLabel: 'Подтверждаю критическое изменение конфигурации (AUTH-06 / MAC-09)',
+    applyButton: 'Применить',
+    rollbackButton: 'Откатить',
+    readOnlyAutomation: 'Изменение правил автоматизации доступно только MAD DAD и President (MAC-01).',
+    grantsTitle: 'Назначение Site Administrator (AUTH-05)',
+    grantsNote: 'Site Administrator — независимое техническое полномочие (Хроника, технический журнал, интеграции). Не предоставляет организационных прав по Хартии.',
+    grantsActive: 'Действующий Site Administrator',
+    grantsNone: 'Не назначен',
+    grantTargetLabel: 'Активный участник MAD',
+    grantNoteLabel: 'Основание назначения (необязательно)',
+    grantConfirmLabel: 'Подтверждаю назначение технического полномочия Site Administrator (AUTH-06)',
+    grantButton: 'Назначить Site Administrator',
+    noEligibleGrants: 'Нет доступных участников для назначения.',
+    auditTitle: 'Неизменяемый технический журнал (AUTH-07)',
+    auditNote: 'Записи журнала защищены от редактирования и удаления через панель управления.',
+    auditFilter: 'Категория',
+    auditAll: 'Все категории',
+    auditEmpty: 'Записей аудита пока нет.',
+    auditLoading: 'Загружаем журнал аудита…',
+    auditUnavailable: 'Журнал аудита недоступен для текущей роли.',
+    savedOk: 'Изменение сохранено и зафиксировано в журнале аудита.',
+    rolledBackOk: 'Восстановлена предыдущая допустимая конфигурация (MAC-11).',
+    grantedOk: 'Полномочие Site Administrator назначено и записано в журнал аудита.',
+    conflictErr: 'Конфигурация изменилась параллельно (MAC-19). Обновите панель и повторите.',
+    criticalErr: 'Требуется явное подтверждение критического изменения (MAC-09 / AUTH-06).',
+    dependencyErr: 'Операция отклонена проверкой зависимостей автоматизаций (MAC-08).',
+    genericErr: 'Не удалось выполнить операцию.',
+    modes: {
+      enforced: 'Обязательно (неотключаемо)',
+      automatic: 'Автоматически',
+      manual_confirm: 'С подтверждением',
+      manual_verified: 'Ручной контроль с проверкой',
+      disabled: 'Отключено',
+    },
+    sources: {
+      automation_control: 'Автоматизация',
+      technical_grant: 'Техдоступ',
+      chronicle: 'Хроника',
+      media_moderation: 'Медиа',
+      achievements: 'Достижения',
+    },
+  },
+  uk: {
+    trigger: 'Адмін',
+    triggerAria: 'Відкрити панель керування адміністратора',
+    eyebrow: 'F11 · КЕРУВАННЯ ТА АВТОМАТИЗАЦІЯ',
+    title: 'Панель адміністратора MAD',
+    subtitle: 'Контроль автоматизації (MAC-01–20), технічні повноваження (AUTH-05) і незмінний аудит (AUTH-07). Не дублює контекстне керування в розділах.',
+    close: 'Закрити',
+    refresh: 'Оновити',
+    tabAutomation: 'Автоматизація',
+    tabGrants: 'Техдоступ',
+    tabAudit: 'Журнал аудиту',
+    roleLabel: 'Ваша роль',
+    siteAdminYes: 'Так (Site Administrator)',
+    siteAdminNo: 'Ні',
+    siteAdminLabel: 'Техповноваження',
+    mandatoryBadge: 'Обов’язковий захист · MAC-06',
+    criticalBadge: 'Критичне налаштування · MAC-09',
+    enabled: 'Увімкнено',
+    disabled: 'Вимкнено',
+    modeLabel: 'Режим',
+    revisionLabel: 'Ревізія',
+    dependsLabel: 'Залежить від',
+    impactLabel: 'Наслідки',
+    reasonPlaceholder: 'Причина зміни (для журналу аудиту)',
+    confirmCriticalLabel: 'Підтверджую критичну зміну конфігурації (AUTH-06 / MAC-09)',
+    applyButton: 'Застосувати',
+    rollbackButton: 'Відкотити',
+    readOnlyAutomation: 'Зміна правил автоматизації доступна лише MAD DAD та President (MAC-01).',
+    grantsTitle: 'Призначення Site Administrator (AUTH-05)',
+    grantsNote: 'Site Administrator — незалежне технічне повноваження (Хроніка, технічний журнал, інтеграції). Не надає організаційних прав за Хартією.',
+    grantsActive: 'Чинний Site Administrator',
+    grantsNone: 'Не призначено',
+    grantTargetLabel: 'Активний учасник MAD',
+    grantNoteLabel: 'Підстава призначення (необов’язково)',
+    grantConfirmLabel: 'Підтверджую призначення технічного повноваження Site Administrator (AUTH-06)',
+    grantButton: 'Призначити Site Administrator',
+    noEligibleGrants: 'Немає доступних учасників для призначення.',
+    auditTitle: 'Незмінний технічний журнал (AUTH-07)',
+    auditNote: 'Записи журналу захищені від редагування та видалення через панель керування.',
+    auditFilter: 'Категорія',
+    auditAll: 'Усі категорії',
+    auditEmpty: 'Записів аудиту поки немає.',
+    auditLoading: 'Завантажуємо журнал аудиту…',
+    auditUnavailable: 'Журнал аудиту недоступний для поточної ролі.',
+    savedOk: 'Зміну збережено та зафіксовано в журналі аудиту.',
+    rolledBackOk: 'Відновлено попередню допустиму конфігурацію (MAC-11).',
+    grantedOk: 'Повноваження Site Administrator призначено та записано в журнал аудиту.',
+    conflictErr: 'Конфігурація змінилася паралельно (MAC-19). Оновіть панель і повторіть.',
+    criticalErr: 'Потрібне явне підтвердження критичної зміни (MAC-09 / AUTH-06).',
+    dependencyErr: 'Операцію відхилено перевіркою залежностей автоматизацій (MAC-08).',
+    genericErr: 'Не вдалося виконати операцію.',
+    modes: {
+      enforced: 'Обов’язково (невідключно)',
+      automatic: 'Автоматично',
+      manual_confirm: 'З підтвердженням',
+      manual_verified: 'Ручний контроль із перевіркою',
+      disabled: 'Вимкнено',
+    },
+    sources: {
+      automation_control: 'Автоматизація',
+      technical_grant: 'Техдоступ',
+      chronicle: 'Хроніка',
+      media_moderation: 'Медіа',
+      achievements: 'Досягнення',
+    },
+  },
+  en: {
+    trigger: 'Admin',
+    triggerAria: 'Open administrator control panel',
+    eyebrow: 'F11 · ADMINISTRATION & AUTOMATION',
+    title: 'MAD Admin Panel',
+    subtitle: 'Automation control (MAC-01–20), technical grants (AUTH-05), and immutable audit log (AUTH-07). Does not duplicate contextual content management.',
+    close: 'Close',
+    refresh: 'Refresh',
+    tabAutomation: 'Automation',
+    tabGrants: 'Technical Access',
+    tabAudit: 'Audit Log',
+    roleLabel: 'Your role',
+    siteAdminYes: 'Yes (Site Administrator)',
+    siteAdminNo: 'No',
+    siteAdminLabel: 'Technical grant',
+    mandatoryBadge: 'Mandatory security · MAC-06',
+    criticalBadge: 'Critical control · MAC-09',
+    enabled: 'Enabled',
+    disabled: 'Disabled',
+    modeLabel: 'Mode',
+    revisionLabel: 'Revision',
+    dependsLabel: 'Depends on',
+    impactLabel: 'Impact',
+    reasonPlaceholder: 'Change reason (recorded in audit log)',
+    confirmCriticalLabel: 'I confirm this critical configuration change (AUTH-06 / MAC-09)',
+    applyButton: 'Apply',
+    rollbackButton: 'Roll back',
+    readOnlyAutomation: 'Only MAD DAD and President can modify automation controls (MAC-01).',
+    grantsTitle: 'Site Administrator Grants (AUTH-05)',
+    grantsNote: 'Site Administrator is an independent technical grant (Chronicle, audit log, integrations). It does not confer organizational powers under the Charter.',
+    grantsActive: 'Active Site Administrator',
+    grantsNone: 'Not granted',
+    grantTargetLabel: 'Active MAD member',
+    grantNoteLabel: 'Basis / note (optional)',
+    grantConfirmLabel: 'I confirm granting the Site Administrator technical privilege (AUTH-06)',
+    grantButton: 'Grant Site Administrator',
+    noEligibleGrants: 'No eligible members available to grant.',
+    auditTitle: 'Immutable Technical Audit Log (AUTH-07)',
+    auditNote: 'Audit entries cannot be edited or deleted through the control panel.',
+    auditFilter: 'Category',
+    auditAll: 'All categories',
+    auditEmpty: 'No audit entries yet.',
+    auditLoading: 'Loading audit log…',
+    auditUnavailable: 'Audit log is not available for the current role.',
+    savedOk: 'Configuration saved and recorded in the audit log.',
+    rolledBackOk: 'Previous valid configuration restored (MAC-11).',
+    grantedOk: 'Site Administrator grant recorded in the audit log.',
+    conflictErr: 'Configuration changed concurrently (MAC-19). Refresh and retry.',
+    criticalErr: 'Explicit confirmation is required for critical changes (MAC-09 / AUTH-06).',
+    dependencyErr: 'Rejected by automation dependency check (MAC-08).',
+    genericErr: 'Could not complete the operation.',
+    modes: {
+      enforced: 'Enforced (non-disableable)',
+      automatic: 'Automatic',
+      manual_confirm: 'Manual confirmation',
+      manual_verified: 'Manual with verification',
+      disabled: 'Disabled',
+    },
+    sources: {
+      automation_control: 'Automation',
+      technical_grant: 'Technical Grant',
+      chronicle: 'Chronicle',
+      media_moderation: 'Media',
+      achievements: 'Achievements',
+    },
+  },
+} as const;
+
+function createIdempotencyKey(prefix: string): string {
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  return `${prefix}-${Date.now()}-${Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')}`;
+}
+
+export function AdminPanelControl({ locale }: { locale: Locale }) {
+  const t = copy[locale];
+  const [overview, setOverview] = useState<CommunityAdminOverviewResponseDto | null>(null);
+  const [open, setOpen] = useState(false);
+  const [tab, setTab] = useState<Tab>('automation');
+  const [attempt, setAttempt] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<{ kind: 'ok' | 'error'; message: string } | null>(null);
+  const [draftModes, setDraftModes] = useState<Record<string, AutomationControlModeDto>>({});
+  const [draftReasons, setDraftReasons] = useState<Record<string, string>>({});
+  const [criticalChecks, setCriticalChecks] = useState<Record<string, boolean>>({});
+  const [selectedMemberRef, setSelectedMemberRef] = useState('');
+  const [grantNote, setGrantNote] = useState('');
+  const [grantConfirm, setGrantConfirm] = useState(false);
+  const [auditState, setAuditState] = useState<'idle' | 'loading' | 'ready' | 'empty' | 'error'>('idle');
+  const [auditItems, setAuditItems] = useState<readonly AdminAuditEntryDto[]>([]);
+  const [auditFilter, setAuditFilter] = useState<'all' | AdminAuditSourceDto>('all');
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const res = await fetch(ADMIN_OVERVIEW_PATH, {
+          method: 'GET',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: { Accept: 'application/json' },
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        if (!res.ok) {
+          setOverview(null);
+          return;
+        }
+        const body: unknown = await res.json().catch(() => null);
+        if (controller.signal.aborted) return;
+        if (isCommunityAdminOverviewResponse(body)) {
+          setOverview(body);
+          const nextModes: Record<string, AutomationControlModeDto> = {};
+          for (const ctrl of body.controls) nextModes[ctrl.key] = ctrl.mode;
+          setDraftModes(nextModes);
+          const firstCandidate = body.technicalGrants.find(m => !m.hasSiteAdministrator);
+          setSelectedMemberRef(current => current || firstCandidate?.memberRef || '');
+        } else {
+          setOverview(null);
+        }
+      } catch {
+        if (!controller.signal.aborted) setOverview(null);
+      }
+    })();
+    return () => controller.abort();
+  }, [attempt]);
+
+  useEffect(() => {
+    if (!open || tab !== 'audit' || !overview?.permissions.canViewAudit) return;
+    const controller = new AbortController();
+    setAuditState('loading');
+    void (async () => {
+      try {
+        const res = await fetch(ADMIN_AUDIT_PATH, {
+          method: 'GET',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: { Accept: 'application/json' },
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        if (!res.ok) { setAuditState('error'); return; }
+        const body: unknown = await res.json().catch(() => null);
+        if (controller.signal.aborted) return;
+        if (!isCommunityAdminAuditResponse(body)) { setAuditState('error'); return; }
+        setAuditItems(body.items);
+        setAuditState(body.status);
+      } catch {
+        if (!controller.signal.aborted) setAuditState('error');
+      }
+    })();
+    return () => controller.abort();
+  }, [open, tab, overview, attempt]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [open]);
+
+  if (!overview) return null;
+
+  const handleApplyControl = async (ctrl: AutomationControlDto) => {
+    if (busy || !overview.permissions.canManageAutomation || ctrl.mandatory) return;
+    const mode = draftModes[ctrl.key] ?? ctrl.mode;
+    const enabled = mode !== 'disabled';
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await fetch(`/api/admin/automation/${encodeURIComponent(ctrl.key)}`, {
+        method: 'PATCH',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          expectedRevision: ctrl.revision,
+          enabled,
+          mode,
+          confirmCritical: ctrl.critical ? Boolean(criticalChecks[ctrl.key]) : undefined,
+          reason: draftReasons[ctrl.key]?.trim() || undefined,
+        }),
+      });
+      const body = await res.json().catch(() => ({} as Record<string, unknown>)) as Record<string, unknown>;
+      if (res.status === 409) {
+        setFeedback({ kind: 'error', message: t.conflictErr });
+      } else if (res.status === 400 && body.error === 'critical_confirmation_required') {
+        setFeedback({ kind: 'error', message: t.criticalErr });
+      } else if (res.status === 400 && (String(body.error ?? '').startsWith('dependency_') || String(body.error ?? '').startsWith('dependent_'))) {
+        setFeedback({ kind: 'error', message: t.dependencyErr });
+      } else if (!res.ok) {
+        setFeedback({ kind: 'error', message: t.genericErr });
+      } else {
+        setCriticalChecks(prev => ({ ...prev, [ctrl.key]: false }));
+        setDraftReasons(prev => ({ ...prev, [ctrl.key]: '' }));
+        setFeedback({ kind: 'ok', message: t.savedOk });
+        setAttempt(n => n + 1);
+      }
+    } catch {
+      setFeedback({ kind: 'error', message: t.genericErr });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRollbackControl = async (ctrl: AutomationControlDto) => {
+    if (busy || !overview.permissions.canManageAutomation || ctrl.mandatory || !ctrl.canRollback) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await fetch(`/api/admin/automation/${encodeURIComponent(ctrl.key)}/rollback`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          expectedRevision: ctrl.revision,
+          confirmCritical: ctrl.critical ? Boolean(criticalChecks[ctrl.key]) : undefined,
+          reason: draftReasons[ctrl.key]?.trim() || undefined,
+        }),
+      });
+      const body = await res.json().catch(() => ({} as Record<string, unknown>)) as Record<string, unknown>;
+      if (res.status === 409) {
+        setFeedback({ kind: 'error', message: t.conflictErr });
+      } else if (res.status === 400 && body.error === 'critical_confirmation_required') {
+        setFeedback({ kind: 'error', message: t.criticalErr });
+      } else if (res.status === 400 && (String(body.error ?? '').startsWith('dependency_') || String(body.error ?? '').startsWith('dependent_'))) {
+        setFeedback({ kind: 'error', message: t.dependencyErr });
+      } else if (!res.ok) {
+        setFeedback({ kind: 'error', message: t.genericErr });
+      } else {
+        setCriticalChecks(prev => ({ ...prev, [ctrl.key]: false }));
+        setFeedback({ kind: 'ok', message: t.rolledBackOk });
+        setAttempt(n => n + 1);
+      }
+    } catch {
+      setFeedback({ kind: 'error', message: t.genericErr });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleGrantSiteAdmin = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (busy || !overview.permissions.canGrantSiteAdmin || !selectedMemberRef) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/admin/technical-grants/site-administrator', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'Idempotency-Key': createIdempotencyKey('grant-site-admin'),
+        },
+        body: JSON.stringify({
+          memberRef: selectedMemberRef,
+          confirmCritical: grantConfirm,
+          note: grantNote.trim() || undefined,
+        }),
+      });
+      const body = await res.json().catch(() => ({} as Record<string, unknown>)) as Record<string, unknown>;
+      if (res.status === 400 && body.error === 'critical_confirmation_required') {
+        setFeedback({ kind: 'error', message: t.criticalErr });
+      } else if (!res.ok) {
+        setFeedback({ kind: 'error', message: t.genericErr });
+      } else {
+        setGrantNote('');
+        setGrantConfirm(false);
+        setSelectedMemberRef('');
+        setFeedback({ kind: 'ok', message: t.grantedOk });
+        setAttempt(n => n + 1);
+      }
+    } catch {
+      setFeedback({ kind: 'error', message: t.genericErr });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const eligibleMembers = overview.technicalGrants.filter(m => !m.hasSiteAdministrator);
+  const filteredAudit = auditFilter === 'all' ? auditItems : auditItems.filter(a => a.source === auditFilter);
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="button quiet cl-admin-trigger"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-label={t.triggerAria}
+        onClick={() => { setFeedback(null); setOpen(v => !v); }}
+      >
+        {t.trigger}
+      </button>
+
+      {open && (
+        <div className="cl-modal-backdrop" role="presentation" onClick={e => { if (e.target === e.currentTarget) setOpen(false); }}>
+          <section className="cl-modal-panel" role="dialog" aria-modal="true" aria-labelledby="admin-panel-title">
+            <div className="cl-page-head">
+              <div>
+                <span className="cl-eyebrow">{t.eyebrow}</span>
+                <h2 id="admin-panel-title">{t.title}</h2>
+                <p className="cl-subtitle">{t.subtitle}</p>
+              </div>
+              <div className="cl-head-actions">
+                <button type="button" className="button quiet" onClick={() => setAttempt(n => n + 1)}>{t.refresh}</button>
+                <button type="button" className="button quiet" onClick={() => { setOpen(false); triggerRef.current?.focus(); }}>{t.close}</button>
+              </div>
+            </div>
+
+            <InfoGrid columns={2}>
+              <InfoCell label={t.roleLabel} value={overview.permissions.actorRole} unknownLabel="—" />
+              <InfoCell label={t.siteAdminLabel} value={overview.permissions.isSiteAdministrator ? t.siteAdminYes : t.siteAdminNo} unknownLabel="—" />
+            </InfoGrid>
+
+            <div className="cl-tabs" role="tablist">
+              <button type="button" role="tab" aria-selected={tab === 'automation'} className={`button ${tab === 'automation' ? 'primary' : 'quiet'}`} onClick={() => setTab('automation')}>
+                {t.tabAutomation}
+              </button>
+              {(overview.permissions.canGrantSiteAdmin || overview.permissions.canManageAutomation) && (
+                <button type="button" role="tab" aria-selected={tab === 'grants'} className={`button ${tab === 'grants' ? 'primary' : 'quiet'}`} onClick={() => setTab('grants')}>
+                  {t.tabGrants}
+                </button>
+              )}
+              {overview.permissions.canViewAudit && (
+                <button type="button" role="tab" aria-selected={tab === 'audit'} className={`button ${tab === 'audit' ? 'primary' : 'quiet'}`} onClick={() => setTab('audit')}>
+                  {t.tabAudit}
+                </button>
+              )}
+            </div>
+
+            {feedback && (
+              <div className={`cl-feedback ${feedback.kind === 'error' ? 'is-error' : 'is-ok'}`} role={feedback.kind === 'error' ? 'alert' : 'status'}>
+                {feedback.message}
+              </div>
+            )}
+
+            {tab === 'automation' && (
+              <div className="cl-admin-section">
+                {!overview.permissions.canManageAutomation && (
+                  <p className="cl-note">{t.readOnlyAutomation}</p>
+                )}
+                <div className="cl-card-list">
+                  {overview.controls.map(ctrl => {
+                    const selectedMode = draftModes[ctrl.key] ?? ctrl.mode;
+                    return (
+                      <article key={ctrl.key} className="cl-item-card">
+                        <div className="cl-item-head">
+                          <div>
+                            <span className="cl-meta-line">
+                              {ctrl.enabled ? t.enabled : t.disabled} · {t.modes[ctrl.mode]} · {t.revisionLabel} #{ctrl.revision}
+                              {ctrl.mandatory ? ` · ${t.mandatoryBadge}` : ctrl.critical ? ` · ${t.criticalBadge}` : ''}
+                            </span>
+                            <h3>{ctrl.title[locale]}</h3>
+                          </div>
+                        </div>
+                        <p className="cl-item-body">{ctrl.description[locale]}</p>
+                        <p className="cl-note"><strong>{t.impactLabel}:</strong> {ctrl.impact[locale]}</p>
+                        {ctrl.dependsOn.length > 0 && (
+                          <p className="cl-note"><strong>{t.dependsLabel}:</strong> {ctrl.dependsOn.join(', ')}</p>
+                        )}
+                        {overview.permissions.canManageAutomation && !ctrl.mandatory && (
+                          <div className="cl-admin-control-bar">
+                            <label className="cl-field">
+                              <span>{t.modeLabel}</span>
+                              <select
+                                value={selectedMode}
+                                disabled={busy}
+                                onChange={e => setDraftModes(prev => ({ ...prev, [ctrl.key]: e.target.value as AutomationControlModeDto }))}
+                              >
+                                {ctrl.allowedModes.map(m => (
+                                  <option key={m} value={m}>{t.modes[m]}</option>
+                                ))}
+                              </select>
+                            </label>
+                            <label className="cl-field cl-field-grow">
+                              <span>{t.reasonPlaceholder}</span>
+                              <input
+                                type="text"
+                                maxLength={300}
+                                value={draftReasons[ctrl.key] ?? ''}
+                                placeholder={t.reasonPlaceholder}
+                                onChange={e => setDraftReasons(prev => ({ ...prev, [ctrl.key]: e.target.value }))}
+                              />
+                            </label>
+                            {ctrl.critical && (
+                              <label className="cl-checkbox">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(criticalChecks[ctrl.key])}
+                                  onChange={e => setCriticalChecks(prev => ({ ...prev, [ctrl.key]: e.target.checked }))}
+                                />
+                                <span>{t.confirmCriticalLabel}</span>
+                              </label>
+                            )}
+                            <div className="cl-form-actions">
+                              <button type="button" className="button primary" disabled={busy} onClick={() => void handleApplyControl(ctrl)}>
+                                {t.applyButton}
+                              </button>
+                              {ctrl.canRollback && (
+                                <button type="button" className="button quiet" disabled={busy} onClick={() => void handleRollbackControl(ctrl)}>
+                                  {t.rollbackButton}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </article>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {tab === 'grants' && (
+              <div className="cl-admin-section">
+                <h3>{t.grantsTitle}</h3>
+                <p className="cl-note">{t.grantsNote}</p>
+
+                {overview.permissions.canGrantSiteAdmin && (
+                  eligibleMembers.length > 0 ? (
+                    <form className="cl-form-card" onSubmit={handleGrantSiteAdmin}>
+                      <div className="cl-form-row">
+                        <label className="cl-field">
+                          <span>{t.grantTargetLabel}</span>
+                          <select value={selectedMemberRef} onChange={e => setSelectedMemberRef(e.target.value)} required>
+                            {eligibleMembers.map(m => (
+                              <option key={m.memberRef} value={m.memberRef}>{m.nickname} ({m.organizationalRole})</option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="cl-field cl-field-grow">
+                          <span>{t.grantNoteLabel}</span>
+                          <input type="text" maxLength={240} value={grantNote} onChange={e => setGrantNote(e.target.value)} />
+                        </label>
+                      </div>
+                      <label className="cl-checkbox">
+                        <input type="checkbox" checked={grantConfirm} onChange={e => setGrantConfirm(e.target.checked)} />
+                        <span>{t.grantConfirmLabel}</span>
+                      </label>
+                      <div className="cl-form-actions">
+                        <button type="submit" className="button primary" disabled={busy || !selectedMemberRef}>
+                          {t.grantButton}
+                        </button>
+                      </div>
+                    </form>
+                  ) : <p className="cl-state">{t.noEligibleGrants}</p>
+                )}
+
+                <div className="cl-card-list">
+                  {overview.technicalGrants.map(member => (
+                    <article key={member.memberRef} className="cl-item-card">
+                      <div className="cl-item-head">
+                        <div>
+                          <span className="cl-meta-line">{member.organizationalRole} · {member.hasSiteAdministrator ? t.grantsActive : t.grantsNone}</span>
+                          <h4>{member.nickname}</h4>
+                        </div>
+                      </div>
+                      {member.note && <p className="cl-note">{member.note}</p>}
+                    </article>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {tab === 'audit' && (
+              <div className="cl-admin-section">
+                <h3>{t.auditTitle}</h3>
+                <p className="cl-note">{t.auditNote}</p>
+                {!overview.permissions.canViewAudit ? (
+                  <p className="cl-state">{t.auditUnavailable}</p>
+                ) : (
+                  <>
+                    <div className="cl-toolbar">
+                      <label className="cl-field">
+                        <span>{t.auditFilter}</span>
+                        <select value={auditFilter} onChange={e => setAuditFilter(e.target.value as 'all' | AdminAuditSourceDto)}>
+                          <option value="all">{t.auditAll}</option>
+                          <option value="automation_control">{t.sources.automation_control}</option>
+                          <option value="technical_grant">{t.sources.technical_grant}</option>
+                          <option value="chronicle">{t.sources.chronicle}</option>
+                          <option value="media_moderation">{t.sources.media_moderation}</option>
+                          <option value="achievements">{t.sources.achievements}</option>
+                        </select>
+                      </label>
+                    </div>
+                    {auditState === 'loading' && <p className="cl-state" role="status">{t.auditLoading}</p>}
+                    {auditState === 'empty' && <p className="cl-state">{t.auditEmpty}</p>}
+                    {auditState === 'ready' && (
+                      <div className="cl-card-list">
+                        {filteredAudit.length === 0 ? <p className="cl-state">{t.auditEmpty}</p> : filteredAudit.map(row => (
+                          <article key={row.id} className="cl-item-card">
+                            <span className="cl-meta-line">
+                              {t.sources[row.source]} · <strong>{row.action}</strong> · {row.actorNickname} · {row.recordedAt}
+                            </span>
+                            <p className="cl-item-body">
+                              {row.target}: {row.previousState ?? '—'} → {row.nextState}
+                              {row.reason ? ` (${row.reason})` : ''}
+                            </p>
+                          </article>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+    </>
+  );
+}

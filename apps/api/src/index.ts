@@ -23,6 +23,29 @@ import { createCommunityMediaHttpAdapter } from './community-media-http-adapter.
 import { CommunityAssemblyApplication, ASSEMBLY_MODERATOR_ROLES } from '../../../modules/community/src/community-assembly.ts';
 import { createCommunityAssemblyD1Store } from './community-assembly-d1-store.ts';
 import { createCommunityAssemblyHttpAdapter } from './community-assembly-http-adapter.ts';
+import { CommunityChronicleApplication, CHRONICLE_EDITOR_ROLES } from '../../../modules/community/src/community-chronicle.ts';
+import { createCommunityChronicleD1Store } from './community-chronicle-d1-store.ts';
+import { createCommunityChronicleHttpAdapter } from './community-chronicle-http-adapter.ts';
+import {
+  AUTOMATION_MANAGER_ROLES,
+  AUDIT_VIEWER_ROLES,
+  CommunityAdminApplication,
+  SITE_ADMIN_GRANTOR_ROLES,
+} from '../../../modules/community/src/community-admin.ts';
+import {
+  createCommunityAdminD1Store,
+  hasActiveSiteAdministratorGrant,
+} from './community-admin-d1-store.ts';
+import { createCommunityAdminHttpAdapter } from './community-admin-http-adapter.ts';
+import { CommunityLobbyGroupApplication } from '../../../modules/community/src/community-lobby-group.ts';
+import { createCommunityLobbyGroupD1Store } from './community-lobby-group-d1-store.ts';
+import { createCommunityLobbyGroupHttpAdapter } from './community-lobby-group-http-adapter.ts';
+import {
+  ACHIEVEMENTS_MANAGER_ROLES,
+  CommunityAchievementsApplication,
+} from '../../../modules/community/src/community-achievements.ts';
+import { createCommunityAchievementsD1Store } from './community-achievements-d1-store.ts';
+import { createCommunityAchievementsHttpAdapter } from './community-achievements-http-adapter.ts';
 import { STEAM_LOGOUT_PATH } from './steam-openid-adapter.ts';
 import {
   createD1SteamAccessBinding,
@@ -124,6 +147,10 @@ const DEFAULT_WORKER_TABLES = Object.freeze([
   'match_participations', 'match_opaque_references', 'community_lobby_play_intents', 'community_nickname_periods',
   'community_charter_revisions', 'community_media_items', 'community_media_audit',
   'community_assembly_threads', 'community_assembly_replies',
+  'community_chronicle_entries', 'community_chronicle_audit',
+  'community_technical_grants', 'community_automation_controls', 'community_admin_audit',
+  'community_lobby_invitations',
+  'community_achievements', 'community_achievements_audit',
 ]);
 const MATCH_READ_VIEW_ID = 'canonical-match-list-v1';
 
@@ -445,6 +472,96 @@ function createD1CommunityAssemblyRouteMount(
   return { basePath: '/api', application: createCommunityAssemblyHttpAdapter(assemblyApplication, binding.resolvePrincipal) };
 }
 
+function createD1CommunityChronicleRouteMount(
+  database: D1Database,
+  binding: SteamPrivateRouteBinding,
+  now: () => number,
+): { basePath: string; application: Hono } {
+  const chronicleStore = createCommunityChronicleD1Store(database);
+  const community = createD1SteamCommunityReaders(database);
+  const chronicleApplication = new CommunityChronicleApplication({
+    async authorizeChronicle(context) {
+      const resolved = await resolveConfirmedInternalSession(community, binding, context, now());
+      if (!resolved) return { allowed: false };
+      const isSiteAdmin = await hasActiveSiteAdministratorGrant(database, context.principalId);
+      const canEdit = CHRONICLE_EDITOR_ROLES.has(resolved.role) || isSiteAdmin;
+      return {
+        allowed: true,
+        accessRevision: `${resolved.accessRevision}:sa=${isSiteAdmin ? 1 : 0}`,
+        canEdit,
+      };
+    },
+  }, chronicleStore, now);
+  return { basePath: '/api', application: createCommunityChronicleHttpAdapter(chronicleApplication, binding.resolvePrincipal) };
+}
+
+function createD1CommunityAdminRouteMount(
+  database: D1Database,
+  binding: SteamPrivateRouteBinding,
+  now: () => number,
+): { basePath: string; application: Hono } {
+  const adminStore = createCommunityAdminD1Store(database);
+  const community = createD1SteamCommunityReaders(database);
+  const adminApplication = new CommunityAdminApplication({
+    async authorizeAdmin(context) {
+      const resolved = await resolveConfirmedInternalSession(community, binding, context, now());
+      if (!resolved) return { allowed: false };
+      const isSiteAdministrator = await hasActiveSiteAdministratorGrant(database, context.principalId);
+      const canManageAutomation = AUTOMATION_MANAGER_ROLES.has(resolved.role);
+      const canGrantSiteAdmin = SITE_ADMIN_GRANTOR_ROLES.has(resolved.role);
+      const canViewAudit = AUDIT_VIEWER_ROLES.has(resolved.role) || isSiteAdministrator;
+      if (!canManageAutomation && !canGrantSiteAdmin && !canViewAudit) return { allowed: false };
+      return {
+        allowed: true,
+        accessRevision: `${resolved.accessRevision}:sa=${isSiteAdministrator ? 1 : 0}`,
+        actorRole: resolved.role,
+        isSiteAdministrator,
+        canManageAutomation,
+        canGrantSiteAdmin,
+        canViewAudit,
+      };
+    },
+  }, adminStore, now);
+  return { basePath: '/api', application: createCommunityAdminHttpAdapter(adminApplication, binding.resolvePrincipal) };
+}
+
+function createD1CommunityLobbyGroupRouteMount(
+  database: D1Database,
+  binding: SteamPrivateRouteBinding,
+  now: () => number,
+): { basePath: string; application: Hono } {
+  const lobbyGroupStore = createCommunityLobbyGroupD1Store(database);
+  const community = createD1SteamCommunityReaders(database);
+  const lobbyGroupApplication = new CommunityLobbyGroupApplication({
+    async authorizeMember(context) {
+      const resolved = await resolveConfirmedInternalSession(community, binding, context, now());
+      return resolved ? { allowed: true, accessRevision: resolved.accessRevision } : { allowed: false };
+    },
+  }, lobbyGroupStore, now);
+  return { basePath: '/api', application: createCommunityLobbyGroupHttpAdapter(lobbyGroupApplication, binding.resolvePrincipal) };
+}
+
+function createD1CommunityAchievementsRouteMount(
+  database: D1Database,
+  binding: SteamPrivateRouteBinding,
+  now: () => number,
+): { basePath: string; application: Hono } {
+  const achievementsStore = createCommunityAchievementsD1Store(database);
+  const community = createD1SteamCommunityReaders(database);
+  const achievementsApplication = new CommunityAchievementsApplication({
+    async authorizeAchievements(context) {
+      const resolved = await resolveConfirmedInternalSession(community, binding, context, now());
+      if (!resolved) return { allowed: false };
+      return {
+        allowed: true,
+        accessRevision: resolved.accessRevision,
+        canManage: ACHIEVEMENTS_MANAGER_ROLES.has(resolved.role),
+      };
+    },
+  }, achievementsStore, now);
+  return { basePath: '/api', application: createCommunityAchievementsHttpAdapter(achievementsApplication, binding.resolvePrincipal) };
+}
+
 /**
  * Adapts the approved Steam Access binding into the existing unified Worker
  * composition. Identity/session resolution, match Access, and exact private
@@ -468,9 +585,13 @@ export function createD1SteamAccessComposition(
     },
     routeMounts: [
       createD1CommunityLobbyRouteMount(database, access.binding, now),
+      createD1CommunityLobbyGroupRouteMount(database, access.binding, now),
       createD1CommunityCharterRouteMount(database, access.binding, now),
       createD1CommunityMediaRouteMount(database, access.binding, now),
       createD1CommunityAssemblyRouteMount(database, access.binding, now),
+      createD1CommunityChronicleRouteMount(database, access.binding, now),
+      createD1CommunityAdminRouteMount(database, access.binding, now),
+      createD1CommunityAchievementsRouteMount(database, access.binding, now),
     ],
     privateRoutes: access.binding.privateRoutes,
   };
@@ -513,9 +634,13 @@ export function createD1SteamMatchComposition(
   const now = options.now ?? Date.now;
   const routeMounts: NonNullable<UnifiedApplicationCompositionDependencies['routeMounts']>[number][] = [
     createD1CommunityLobbyRouteMount(database, binding, now),
+    createD1CommunityLobbyGroupRouteMount(database, binding, now),
     createD1CommunityCharterRouteMount(database, binding, now),
     createD1CommunityMediaRouteMount(database, binding, now),
     createD1CommunityAssemblyRouteMount(database, binding, now),
+    createD1CommunityChronicleRouteMount(database, binding, now),
+    createD1CommunityAdminRouteMount(database, binding, now),
+    createD1CommunityAchievementsRouteMount(database, binding, now),
   ];
   if (options.communityLife) {
     const calendarOptions = options.communityLife;
