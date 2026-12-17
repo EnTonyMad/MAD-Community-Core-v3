@@ -8,7 +8,8 @@ import { tmpdir } from 'node:os';
 import test from 'node:test';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { chromium } from 'playwright';
-import { createCloudflareApiWorker, createD1SteamMatchComposition } from '../apps/api/src/index.ts';
+import defaultApiWorker from '../apps/api/src/index.ts';
+import { createCloudflareApiWorker, createD1SteamAccessComposition, createD1SteamMatchComposition } from '../apps/api/src/index.ts';
 import { canonicalMatchRecencyKey } from '../modules/matches/src/application.ts';
 import { createD1SteamCommunityReaders } from '../modules/community/src/persistence/d1-steam-readers.ts';
 import { createSyntheticCommunityLifeContent } from '../modules/community/src/community-life-synthetic-content.ts';
@@ -17,6 +18,7 @@ const NOW = Date.parse('2026-12-15T10:00:00Z');
 const SESSION_COOKIE = '__Host-mad_session';
 const STEAM_SUBJECT = '76561198000000001';
 const PERSON_REF = 'server-resolved-person';
+const SECOND_PERSON_REF = 'second-synthetic-player';
 const TECHNICAL_STEAM_SUBJECT = '76561198000000002';
 const TECHNICAL_PERSON_REF = 'technical-only-principal';
 
@@ -35,6 +37,51 @@ function matchRecord() {
     teams: { status: 'unknown' },
     participants: [{ personId: 'canonical-person-private-d1-test', identityStatus: 'confirmed', teamId: 'team-private', teamAssignment: 'confirmed', membershipAtMatch: 'confirmed' }],
     sourceAssociations: [],
+  };
+}
+
+function canonicalAnalyticsMatch({ matchId, outcome, killsA, killsB, excluded = false, duplicateSourceAssociation = false }) {
+  const date = '2026-12-10T18:30:00.000Z';
+  const evidence = `evidence:${matchId}`;
+  const participant = (personId, nickname, kills) => ({
+    personId,
+    identityStatus: 'confirmed',
+    teamId: 'team-analytics-mad',
+    teamAssignment: 'confirmed',
+    membershipAtMatch: 'confirmed',
+    currentMadNickname: { status: 'confirmed', value: nickname, evidenceRef: `${evidence}:${personId}:nickname` },
+    membershipPeriods: [{
+      startsAt: { status: 'confirmed', precision: 'date-time', instant: '2020-01-01T00:00:00.000Z', evidenceRef: 'evidence:membership-start' },
+      endsAt: null,
+    }],
+    statistics: { kills, deaths: 5, assists: 3, damage: 500, roundsPlayed: 20, headshotKills: 2 },
+  });
+  const association = (sourceId, sourceRecordId) => ({
+    sourceId,
+    sourceRecordId,
+    sourceRecordVersion: 'v1',
+    payloadDigest: `sha256:${'a'.repeat(64)}`,
+  });
+  return {
+    matchId,
+    revision: `revision-${matchId}`,
+    statisticalScope: excluded ? 'excluded' : 'eligible',
+    playedAt: { status: 'confirmed', value: { instant: date, precision: 'date-time' }, evidenceRef: `${evidence}:time` },
+    matchDate: { status: 'confirmed', precision: 'date-time', instant: date, evidenceRef: `${evidence}:date` },
+    format: { status: 'confirmed', value: 'CS2', evidenceRef: `${evidence}:format` },
+    map: { status: 'confirmed', value: 'de_mirage', evidenceRef: `${evidence}:map` },
+    outcome,
+    completeness: excluded || outcome === 'unknown' ? 'incomplete' : 'complete',
+    statistics: excluded ? 'excluded' : outcome === 'unknown' ? 'unknown' : 'eligible',
+    teams: { status: 'confirmed', value: [
+      { teamId: 'team-analytics-mad', rosterSize: 5, displayName: { status: 'confirmed', value: 'MAD', evidenceRef: `${evidence}:team-mad` } },
+      { teamId: 'team-analytics-opponent', rosterSize: 5, displayName: { status: 'confirmed', value: 'Opponent', evidenceRef: `${evidence}:team-opponent` } },
+    ], evidenceRef: `${evidence}:teams` },
+    concession: excluded ? { status: 'confirmed', teamId: 'team-analytics-opponent' } : { status: 'unknown' },
+    participants: [participant(PERSON_REF, 'Player A', killsA), participant(SECOND_PERSON_REF, 'Player B', killsB)],
+    sourceAssociations: duplicateSourceAssociation
+      ? [association('source-synthetic-a', `${matchId}-a`), association('source-synthetic-b', `${matchId}-b`)]
+      : [association('source-synthetic-a', `${matchId}-a`)],
   };
 }
 
@@ -500,4 +547,122 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
     console.error('D1 Worker test failed:', error);
     throw error;
   }
+});
+
+test('default Worker returns F05/F06/F21 from unique current D1 canonical matches', { timeout: 30000 }, async t => {
+  const resourcePersistencePath = await mkdtemp(join(tmpdir(), 'mad-cs2-d1-worker-'));
+  const miniflare = new Miniflare(convertV4MiniflareOptions({
+    workers: [{ name: 'mad-cs2-d1-worker-synthetic', modules: true, script: 'export default { fetch() { return new Response("ready"); } };', d1Databases: { DB: 'mad-cs2-d1-worker-synthetic-id' } }],
+    resourcePersistencePath,
+  }));
+  t.after(async () => { await miniflare.dispose(); await rm(resourcePersistencePath, { recursive: true, force: true }); });
+  const database = await miniflare.getD1Database('DB');
+  const scenarioNow = Date.now();
+  const migrationNames = [
+    '0001_foundation_event_receipts.sql',
+    '0002_matches_d1_core.sql',
+    '0003_matches_read_view_revision.sql',
+    '0004_identity_sessions.sql',
+    '0005_community_identity_reads.sql',
+    '0010_community_lobby_play_intents.sql',
+  ];
+  for (const name of migrationNames) await applyMigration(database, await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
+
+  await database.batch([
+    database.prepare(`INSERT INTO community_external_account_links (
+      account_link_id, provider, subject, person_ref, status, evidence_ref, confirmed_by, valid_from, valid_until
+    ) VALUES (?, 'steam', ?, ?, 'confirmed', ?, ?, ?, NULL)`)
+      .bind('link:cs2-synthetic-member', STEAM_SUBJECT, PERSON_REF, 'evidence:cs2-synthetic-link', 'person:synthetic-admin', new Date(scenarioNow - 1000).toISOString()),
+    database.prepare(`INSERT INTO community_roster_members (
+      person_ref, revision, identity_status, membership_status, role_status, role_value
+    ) VALUES (?, 'community-r1', 'confirmed', 'active', 'confirmed', 'Member')`).bind(PERSON_REF),
+    database.prepare(`INSERT INTO community_roster_members (
+      person_ref, revision, identity_status, membership_status, role_status, role_value
+    ) VALUES (?, 'community-r1', 'confirmed', 'active', 'confirmed', 'Member')`).bind(SECOND_PERSON_REF),
+  ]);
+
+  const workerConfig = {
+    DB: database,
+    MAD_PUBLIC_ORIGIN: 'https://mad.example',
+    MAD_STEAM_START_PATH: '/auth/steam/start',
+    MAD_STEAM_CALLBACK_PATH: '/auth/steam/callback',
+    MAD_STEAM_SUCCESS_PATH: '/',
+    MAD_SESSION_COOKIE_NAME: SESSION_COOKIE,
+  };
+  const sessionComposition = createD1SteamAccessComposition(database, {
+    publicOrigin: workerConfig.MAD_PUBLIC_ORIGIN,
+    startPath: workerConfig.MAD_STEAM_START_PATH,
+    callbackPath: workerConfig.MAD_STEAM_CALLBACK_PATH,
+    successPath: workerConfig.MAD_STEAM_SUCCESS_PATH,
+    sessionCookieName: SESSION_COOKIE,
+    now: () => scenarioNow,
+  });
+  const community = createD1SteamCommunityReaders(database);
+  const account = await community.accountLinks.resolveConfirmed({ provider: 'steam', subject: STEAM_SUBJECT, at: scenarioNow });
+  assert.equal(account.status, 'confirmed');
+  if (account.status !== 'confirmed') return;
+  const issued = await sessionComposition.access.binding.sessions.issueSession({
+    personRef: PERSON_REF,
+    provider: 'steam',
+    subject: STEAM_SUBJECT,
+    authenticationMethod: 'steam-openid-2.0',
+    identityRevision: account.identityRevision,
+    expectedCommunityRevision: 'community-r1',
+    notAfter: scenarioNow + 24 * 60 * 60_000,
+  });
+  assert.equal(issued.status, 'issued');
+  if (issued.status !== 'issued') return;
+  const cookie = `${SESSION_COOKIE}=${issued.token}`;
+  const analyticsMatches = [
+    canonicalAnalyticsMatch({ matchId: 'canonical-analytics-win-a', outcome: 'win', killsA: 12, killsB: 8, duplicateSourceAssociation: true }),
+    canonicalAnalyticsMatch({ matchId: 'canonical-analytics-win-b', outcome: 'win', killsA: 25, killsB: 9 }),
+    canonicalAnalyticsMatch({ matchId: 'canonical-analytics-draw', outcome: 'draw', killsA: 16, killsB: 14 }),
+    canonicalAnalyticsMatch({ matchId: 'canonical-analytics-loss', outcome: 'loss', killsA: 11, killsB: 10 }),
+    canonicalAnalyticsMatch({ matchId: 'canonical-analytics-unknown', outcome: 'unknown', killsA: 99, killsB: 98 }),
+    canonicalAnalyticsMatch({ matchId: 'canonical-analytics-closed', outcome: 'loss', killsA: 120, killsB: 118, excluded: true }),
+  ];
+  await database.batch(analyticsMatches.flatMap(analyticsMatch => [
+    database.prepare('INSERT INTO match_canonical_revisions(match_id, revision, expected_revision, record_json, evidence_ref) VALUES(?, ?, NULL, ?, ?)')
+      .bind(analyticsMatch.matchId, analyticsMatch.revision, JSON.stringify(analyticsMatch), `evidence:${analyticsMatch.matchId}:revision`),
+    database.prepare('INSERT INTO match_canonical_records(match_id, revision, date_sort_key, record_json) VALUES(?, ?, ?, ?)')
+      .bind(analyticsMatch.matchId, analyticsMatch.revision, canonicalMatchRecencyKey(analyticsMatch), JSON.stringify(analyticsMatch)),
+    ...analyticsMatch.participants.map(person => database.prepare('INSERT INTO match_participations(match_id, person_id) VALUES(?, ?)')
+      .bind(analyticsMatch.matchId, person.personId)),
+    ...analyticsMatch.sourceAssociations.map(source => database.prepare(`INSERT INTO match_source_associations
+      (source_id, source_record_id, match_id, source_record_version, payload_digest) VALUES(?, ?, ?, ?, ?)`)
+      .bind(source.sourceId, source.sourceRecordId, analyticsMatch.matchId, source.sourceRecordVersion, source.payloadDigest)),
+  ]));
+
+  const worker = defaultApiWorker;
+  const ready = await worker.fetch(new Request('https://mad.example/ready'), workerConfig);
+  assert.equal(ready.status, 200, await ready.clone().text());
+  const summaryResponse = await worker.fetch(new Request('https://mad.example/api/matches/summary', { headers: { cookie } }), workerConfig);
+  assert.equal(summaryResponse.status, 200, await summaryResponse.clone().text());
+  const summary = await summaryResponse.json();
+  assert.equal(summary.eligibleMatches, 5, 'two source records associated to one canonical match yield one eligible match');
+  assert.equal(summary.knownOutcomeMatches, 4);
+  assert.equal(summary.unknownOutcomeMatches, 1);
+  assert.deepEqual(summary.confirmedOutcomes, { wins: 2, draws: 1, losses: 1 }, 'unknown is not a loss');
+  assert.equal(summary.maximumKills.kills, 25, 'unknown-statistics and excluded concession rows cannot set the F06 record');
+  assert.deepEqual(summary.maximumKills.holders, ['Player A']);
+  assert.deepEqual(summary.chemistry, [{
+    members: ['Player A', 'Player B'], eligibleMatches: 5,
+    confirmedOutcomes: { wins: 2, draws: 1, losses: 1 }, unknownOutcomeMatches: 1,
+    winPercent: 50, coverage: 'unknown',
+  }], 'F21 counts current eligible canonical matches once and excludes the concession');
+
+  const rosterResponse = await worker.fetch(new Request('https://mad.example/api/roster', { headers: { cookie } }), workerConfig);
+  assert.equal(rosterResponse.status, 200, await rosterResponse.clone().text());
+  const roster = await rosterResponse.json();
+  assert.equal(roster.items.length, 2);
+  for (const member of roster.items) {
+    const profileResponse = await worker.fetch(new Request(`https://mad.example/api/roster/profiles/${encodeURIComponent(member.profileRef)}?period=all`, { headers: { cookie } }), workerConfig);
+    assert.equal(profileResponse.status, 200, await profileResponse.clone().text());
+    const profile = await profileResponse.json();
+    assert.equal(profile.statistics.matches, 4, 'F05 counts four known-statistics canonical matches per player, without source duplicates');
+    assert.deepEqual([profile.statistics.wins, profile.statistics.draws, profile.statistics.losses], [2, 1, 1]);
+    assert.equal(profile.history.filter(row => row.result === 'unknown').length, 1);
+    assert.equal(profile.history.length, 6, 'the excluded match remains history context but is not part of the statistics result');
+  }
+  assert.doesNotMatch(JSON.stringify(summary), /server-resolved-person|second-synthetic-player|sourceAssociations|evidence:/);
 });
