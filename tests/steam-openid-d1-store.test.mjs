@@ -217,6 +217,30 @@ test('current Access resolution receives the authoritative confirmed organizatio
   } finally { db.close(); }
 });
 
+test('D1 self sign out durably revokes only the presented active session across store restart', async () => {
+  const db = await openDatabase();
+  try {
+    const f = dependencies(db);
+    const first = await f.store.issueSession(issueInput());
+    const second = await f.store.issueSession(issueInput());
+    assert.equal(first.status, 'issued');
+    assert.equal(second.status, 'issued');
+    const firstDigest = createHash('sha256').update(first.token).digest('hex');
+    const secondDigest = createHash('sha256').update(second.token).digest('hex');
+    const firstRow = db.prepare('SELECT session_id FROM access_sessions WHERE token_digest = ?').get(firstDigest);
+    assert.ok(firstRow);
+
+    assert.equal(await f.store.revokeCurrentSession(first.token, NOW + 1), true);
+    assert.equal(db.prepare('SELECT revoked_at FROM access_sessions WHERE session_id = ?').get(firstRow.session_id).revoked_at, NOW + 1);
+    assert.equal(await f.store.revokeCurrentSession(first.token, NOW + 2), false, 'a repeated request cannot claim another revoke');
+
+    const restartedStore = f.newStore();
+    assert.equal(await restartedStore.resolveCurrentSession(first.token, NOW + 3), null, 'old cookie no longer resolves after restart');
+    assert.ok(await restartedStore.resolveCurrentSession(second.token, NOW + 3), 'another session for the same member remains active');
+    assert.equal(db.prepare('SELECT revoked_at FROM access_sessions WHERE token_digest = ?').get(secondDigest).revoked_at, null);
+  } finally { db.close(); }
+});
+
 test('current session fails closed when confirmed membership is revoked during asynchronous Access authorization', async () => {
   const db = await openDatabase();
   try {

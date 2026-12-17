@@ -103,11 +103,31 @@ export class D1MatchReadRepository implements MatchReadRepositoryPort {
       const cursorResult = await this.database.prepare(`
         INSERT INTO match_read_cursors(cursor_id, view_id, view_revision, last_date_sort_key, last_match_id)
         SELECT ?, ?, ?, ?, ?
-        WHERE EXISTS (SELECT 1 FROM match_read_state WHERE view_id = ? AND revision = ?)`)
-        .bind(token, VIEW, context.view_revision, canonicalMatchRecencyKey(last), last.matchId, VIEW, context.view_revision)
+        WHERE EXISTS (SELECT 1 FROM match_read_state WHERE view_id = ? AND revision = ?)
+          AND NOT EXISTS (
+            SELECT 1 FROM match_read_cursors
+            WHERE view_id = ? AND view_revision = ? AND last_date_sort_key IS ? AND last_match_id = ?
+          )`)
+        .bind(token, VIEW, context.view_revision, canonicalMatchRecencyKey(last), last.matchId,
+          VIEW, context.view_revision, VIEW, context.view_revision, canonicalMatchRecencyKey(last), last.matchId)
         .run();
-      if (cursorResult.meta.changes !== 1) return { status: 'stale-cursor' };
-      nextCursor = token as MatchListCursor;
+      if (cursorResult.meta.changes === 1) {
+        nextCursor = token as MatchListCursor;
+      } else {
+        // The insert is conditional and atomic, so concurrent reads converge on one opaque token.
+        // Reuse only the exact boundary in the same canonical view revision; this is not an Access grant.
+        const existing = await this.database.prepare(`
+          SELECT cursor.cursor_id
+          FROM match_read_cursors AS cursor
+          JOIN match_read_state AS state ON state.view_id = cursor.view_id
+          WHERE cursor.view_id = ? AND cursor.view_revision = ? AND cursor.last_date_sort_key IS ?
+            AND cursor.last_match_id = ? AND state.revision = ?
+          LIMIT 1`)
+          .bind(VIEW, context.view_revision, canonicalMatchRecencyKey(last), last.matchId, context.view_revision)
+          .first<{ cursor_id: string }>();
+        if (!existing) return { status: 'stale-cursor' };
+        nextCursor = existing.cursor_id as MatchListCursor;
+      }
     }
     return { status: 'ok', items, nextCursor, viewRevision: viewRevision(context.view_revision) };
   }

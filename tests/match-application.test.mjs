@@ -100,6 +100,33 @@ test('profile periods require date containment in exactly one confirmed membersh
   }
 });
 
+test('profile final Access rechecks are bounded without omitting a candidate match', async () => {
+  const records = Array.from({ length: 40 }, (_, index) => record(`profile-access-${String(index).padStart(2, '0')}`));
+  const repository = new InMemoryMatchReadRepository(records);
+  let checks = 0;
+  let inFlight = 0;
+  let maximumInFlight = 0;
+  const fields = ['memberProfile'];
+  const access = {
+    async authorizeList() { return { allowed: true, accessRevision: 'access-r1', fields }; },
+    async authorizeCard() {
+      checks++;
+      inFlight++;
+      maximumInFlight = Math.max(maximumInFlight, inFlight);
+      try {
+        await new Promise(resolve => setTimeout(resolve, 1));
+        return { allowed: true, accessRevision: 'access-r1', fields };
+      } finally { inFlight--; }
+    },
+  };
+  const app = new MatchReadApplication(access, repository);
+  const reference = await repository.profileReferenceFor('private-person-a');
+  const result = await app.profile(allowedContext, reference, { period: 'all' });
+  assert.equal(result.status, 'found');
+  assert.equal(checks, records.length * 2, 'every candidate receives both initial and final independent Access checks');
+  assert.equal(maximumInFlight, 16, 'the final D1-backed Access pass runs in bounded batches');
+});
+
 test('correct continuation uses opaque cursor and deterministic order in the same view', async () => {
   const repository = new InMemoryMatchReadRepository([
     record('match-private-b', 'match-r2', 'loss'),

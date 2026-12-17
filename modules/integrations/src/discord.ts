@@ -8,6 +8,125 @@ export interface VoicePort {
   current(): Promise<VoiceSnapshot>;
 }
 
+/**
+ * Internal, server-owned Discord Gateway handoff. The runtime adapter is responsible for
+ * authenticating the connection and assigning increasing generations and per-generation
+ * sequence numbers. These values never cross the product DTO boundary.
+ */
+export type VoiceGatewayEvent =
+  | Readonly<{ type: "connection-opened"; generation: number }>
+  | Readonly<{ type: "snapshot"; generation: number; sequence: number; channels: readonly VoiceCount[] }>
+  | Readonly<{ type: "change"; generation: number; sequence: number; channel: string; active: number | null }>
+  | Readonly<{ type: "recovery-started"; generation: number }>
+  | Readonly<{ type: "disconnected"; generation: number }>;
+
+/** Trusted runtime injection point; no Discord client, network, or provider payload is owned here. */
+export interface VoiceGatewayEventPort {
+  subscribe(listener: (event: VoiceGatewayEvent) => void): () => void;
+}
+
+/**
+ * Adapts the owner's normalized event stream to the existing VoicePort.
+ * Only a confirmed snapshot plus a contiguous sequence of changes is current.
+ * Any gap, malformed current-generation event, disconnect, or recovery fence
+ * drops the cached projection until a newer confirmed snapshot arrives.
+ */
+export function createGatewayVoicePort(gateway: VoiceGatewayEventPort): VoicePort & Readonly<{ dispose(): void }> {
+  let generation = 0;
+  let sequence = 0;
+  let connected = false;
+  let confirmed = false;
+  let channels = new Map<string, number>();
+
+  const clearProjection = () => {
+    confirmed = false;
+    channels = new Map();
+  };
+
+  const unsubscribe = gateway.subscribe(event => {
+    if (!event || !Number.isSafeInteger(event.generation) || event.generation < 1) return;
+
+    if (event.type === "connection-opened") {
+      if (event.generation <= generation) return;
+      generation = event.generation;
+      sequence = 0;
+      connected = true;
+      clearProjection();
+      return;
+    }
+
+    if (event.generation !== generation) return;
+
+    if (event.type === "disconnected" || event.type === "recovery-started") {
+      // Recovery must cross a new connection generation before any snapshot can be trusted.
+      connected = false;
+      clearProjection();
+      return;
+    }
+
+    if (!connected || !Number.isSafeInteger(event.sequence) || event.sequence < 1) {
+      clearProjection();
+      return;
+    }
+
+    if (event.type === "snapshot") {
+      if (!Array.isArray(event.channels)) {
+        clearProjection();
+        sequence = Math.max(sequence, event.sequence);
+        return;
+      }
+      if (event.sequence < sequence || (confirmed && event.sequence <= sequence)) return;
+      const next = new Map<string, number>();
+      for (const row of event.channels) {
+        if (!row || typeof row.channel !== "string" || row.channel.trim().length === 0
+          || !Number.isSafeInteger(row.active) || row.active < 0 || next.has(row.channel)) {
+          clearProjection();
+          sequence = Math.max(sequence, event.sequence);
+          return;
+        }
+        next.set(row.channel, row.active);
+      }
+      channels = next;
+      sequence = event.sequence;
+      confirmed = true;
+      return;
+    }
+
+    if (event.type === "change") {
+      if (!confirmed) return;
+      if (event.sequence <= sequence) return; // duplicate or late delivery
+      if (event.sequence !== sequence + 1 || typeof event.channel !== "string"
+        || event.channel.trim().length === 0
+        || (event.active !== null && (!Number.isSafeInteger(event.active) || event.active < 0))) {
+        sequence = event.sequence;
+        clearProjection();
+        return;
+      }
+      if (event.active === null) channels.delete(event.channel);
+      else channels.set(event.channel, event.active);
+      sequence = event.sequence;
+      return;
+    }
+
+    clearProjection();
+  });
+
+  return Object.freeze({
+    async current(): Promise<VoiceSnapshot> {
+      if (!connected || !confirmed) return { status: "unavailable" };
+      return {
+        status: "current",
+        channels: [...channels].map(([channel, active]) => ({ channel, active })),
+      };
+    },
+    dispose(): void {
+      unsubscribe();
+      connected = false;
+      clearProjection();
+    },
+  });
+}
+
 export type DiscordOnlineAccessDecision =
   | { status: "authorized"; channels: ReadonlySet<string> }
   | { status: "denied" };

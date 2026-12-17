@@ -125,7 +125,15 @@ export async function startConnectedMatchesDemo({
       if (!filePath.startsWith(`${webRoot}${path.sep}`)) { outgoing.writeHead(404); outgoing.end(); return; }
       try { if ((await stat(filePath)).isDirectory()) filePath = path.join(filePath, 'index.html'); await access(filePath); }
       catch { filePath = path.join(webRoot, 'index.html'); }
-      const bytes = await readFile(filePath);
+      let bytes = await readFile(filePath);
+      // Only the existing, explicit unified synthetic browser opt-in may expose
+      // the local preview's write form. Public/static Preview keeps its marker.
+      if (requested === '/community-life-preview.html' && process.env.MAD_UNIFIED_ARTIFACTS) {
+        const html = bytes.toString('utf8');
+        const marker = '<p class="public-preview-banner" hidden></p>';
+        if (!html.includes(marker)) throw new Error('Isolated calendar preview marker is missing.');
+        bytes = Buffer.from(html.replace(marker, ''), 'utf8');
+      }
       outgoing.writeHead(200, { 'content-type': contentTypes.get(path.extname(filePath)) ?? 'application/octet-stream', 'x-content-type-options': 'nosniff' });
       outgoing.end(bytes);
     } catch {

@@ -28,3 +28,4 @@ export type {
   CommunityLifeHttpErrorDto,
   CommunityLifeLocaleTextDto,
 } from "./community-life-http.js";
+export type { CommunityLobbyErrorDto, CommunityLobbyIntentDto, CommunityLobbyResponseDto } from "./community-lobby-http.js";

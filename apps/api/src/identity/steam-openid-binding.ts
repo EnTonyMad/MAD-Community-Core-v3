@@ -3,6 +3,7 @@ import {
   resolveSteamSessionPrincipal,
   type SteamAccountLinkResolver,
   type SteamMembershipReader,
+  STEAM_LOGOUT_PATH,
 } from '../steam-openid-adapter.ts';
 import { D1SteamIdentityStore, type SteamSessionAuthorizationPort } from './steam-openid-d1-store.ts';
 
@@ -18,6 +19,8 @@ export type D1SteamOpenIdBindingOptions = Readonly<{
   successPath: string;
   sessionCookieName: string;
   now?: () => number;
+  /** Trusted provider transport override for isolated callback tests; never request-controlled. */
+  fetchProvider?: typeof fetch;
 }>;
 
 export type SteamPrivateRouteBinding = Readonly<{
@@ -50,7 +53,8 @@ export function createD1SteamOpenIdBinding(options: D1SteamOpenIdBindingOptions)
   }
   if (typeof options.publicOrigin !== 'string' || !options.publicOrigin
     || typeof options.startPath !== 'string' || typeof options.callbackPath !== 'string'
-    || typeof options.successPath !== 'string' || typeof options.sessionCookieName !== 'string') {
+    || typeof options.successPath !== 'string' || typeof options.sessionCookieName !== 'string'
+    || options.startPath === STEAM_LOGOUT_PATH || options.callbackPath === STEAM_LOGOUT_PATH) {
     throw new TypeError('Steam OpenID binding requires trusted origin, exact paths, and a session cookie name');
   }
 
@@ -73,9 +77,10 @@ export function createD1SteamOpenIdBinding(options: D1SteamOpenIdBindingOptions)
     memberships: options.memberships,
     access: sessions,
     now,
+    ...(options.fetchProvider ? { fetchProvider: options.fetchProvider } : {}),
   });
   const privateRoutes = Object.freeze({
-    paths: Object.freeze([options.startPath, options.callbackPath]),
+    paths: Object.freeze([options.startPath, options.callbackPath, STEAM_LOGOUT_PATH]),
     fetch: async (request: Request) => adapter.fetch(request),
   });
   const resolvePrincipal = (request: Request) => resolveSteamSessionPrincipal(

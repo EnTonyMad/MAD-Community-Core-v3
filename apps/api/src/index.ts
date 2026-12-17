@@ -2,14 +2,23 @@ import { createUnifiedApplicationComposition, type UnifiedApplicationComposition
 import { createUnifiedApplicationRouter } from './application-router.ts';
 import type { MatchReadFeature } from './application-router.ts';
 import type { createUnifiedApplicationComposition as composeUnifiedApplication } from './application-composition.ts';
-import { MatchReadApplication, type MatchReadAccessPort, type MatchReadContext } from '../../../modules/matches/src/application.ts';
+import { MatchReadApplication, type MatchProfileProjection, type MatchReadAccessPort, type MatchReadContext, type MatchReadField, type OpaqueProfileReference } from '../../../modules/matches/src/application.ts';
 import { D1MatchReadRepository } from '../../../modules/matches/src/persistence/d1-match-read-repository.ts';
+import { RosterReadApplication, type RosterAggregateProfile, type RosterReadAccessPort, type RosterReadContext, type RosterReadField, type RosterProfileRange } from '../../../modules/community/src/roster-application.ts';
+import { D1SteamRosterDirectory, createD1SteamCommunityReaders, type CommunityRosterProfileReferencePort } from '../../../modules/community/src/persistence/d1-steam-readers.ts';
 import {
   createD1SteamOpenIdBinding,
   type D1SteamOpenIdBindingOptions,
   type SteamPrivateRouteBinding,
 } from './identity/steam-openid-binding.ts';
-import { createD1SteamCommunityReaders } from '../../../modules/community/src/persistence/d1-steam-readers.ts';
+import { CommunityLobbyApplication } from '../../../modules/community/src/community-lobby.ts';
+import { createCommunityLobbyD1Store } from './community-lobby-d1-store.ts';
+import { createCommunityLobbyHttpAdapter } from './community-lobby-http-adapter.ts';
+import { STEAM_LOGOUT_PATH } from './steam-openid-adapter.ts';
+import {
+  createD1SteamAccessBinding,
+  type D1SteamAccessBindingOptions,
+} from './identity/steam-session-access-policy.ts';
 import {
   composeCommunityLifeCalendarCommandApplication,
   type CommunityLifeCalendarCommandAccessPort,
@@ -35,7 +44,136 @@ export type AuthorizedApiRuntime = ReturnType<typeof composeUnifiedApplication>;
 export type ApiWorkerBindings<AdditionalBindings extends object = object> = AdditionalBindings & {
   /** Bound by Wrangler/D1; never derived from a request value. */
   DB?: D1Database;
+  /** Static shell binding. It is used only when the isolated web opt-in is enabled. */
+  ASSETS?: Readonly<{ fetch(request: Request): Promise<Response> }>;
+  /** Explicit server binding; absent in the default/public Worker configuration. */
+  MAD_ISOLATED_WEB_ENABLED?: string;
+  MAD_PUBLIC_ORIGIN?: string;
+  MAD_STEAM_START_PATH?: string;
+  MAD_STEAM_CALLBACK_PATH?: string;
+  MAD_STEAM_SUCCESS_PATH?: string;
+  MAD_SESSION_COOKIE_NAME?: string;
 };
+
+type D1SteamWorkerConfiguration = Readonly<{
+  publicOrigin: string;
+  startPath: string;
+  callbackPath: string;
+  successPath: string;
+  sessionCookieName: string;
+}>;
+
+function validWorkerPath(value: unknown): value is string {
+  return typeof value === 'string' && value.startsWith('/') && !value.startsWith('//')
+    && !/[?#\\]/.test(value) && value.length < 256;
+}
+
+function validWorkerOrigin(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && url.origin === value && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+function d1SteamWorkerConfiguration(
+  bindings: ApiWorkerBindings<object> | undefined,
+): D1SteamWorkerConfiguration | null {
+  if (!bindings || !isD1Database(bindings.DB)
+    || !validWorkerOrigin(bindings.MAD_PUBLIC_ORIGIN)
+    || !validWorkerPath(bindings.MAD_STEAM_START_PATH)
+    || !validWorkerPath(bindings.MAD_STEAM_CALLBACK_PATH)
+    || !validWorkerPath(bindings.MAD_STEAM_SUCCESS_PATH)
+    || bindings.MAD_STEAM_START_PATH === bindings.MAD_STEAM_CALLBACK_PATH
+    || !/^__Host-[A-Za-z0-9_-]{1,80}$/.test(bindings.MAD_SESSION_COOKIE_NAME ?? '')) return null;
+  return Object.freeze({
+    publicOrigin: bindings.MAD_PUBLIC_ORIGIN,
+    startPath: bindings.MAD_STEAM_START_PATH,
+    callbackPath: bindings.MAD_STEAM_CALLBACK_PATH,
+    successPath: bindings.MAD_STEAM_SUCCESS_PATH,
+    sessionCookieName: bindings.MAD_SESSION_COOKIE_NAME!,
+  });
+}
+
+function defaultWorkerDependencies(
+  bindings: Readonly<ApiWorkerBindings<object>>,
+): UnifiedApplicationCompositionDependencies | null {
+  const config = d1SteamWorkerConfiguration(bindings as ApiWorkerBindings<object>);
+  if (!config || !isD1Database(bindings.DB)) return null;
+  return createD1SteamAccessComposition(bindings.DB, config).dependencies;
+}
+
+// Readiness represents the mounted default D1 feature set, not merely that the
+// binding can execute a trivial query. These names are the exact tables read by
+// the existing Steam/session, canonical match/roster and Lobby adapters.
+const DEFAULT_WORKER_TABLES = Object.freeze([
+  'steam_sign_in_states', 'access_sessions',
+  'community_external_account_links', 'community_roster_members',
+  'match_read_state', 'match_read_cursors', 'match_canonical_records',
+  'match_participations', 'match_opaque_references', 'community_lobby_play_intents',
+]);
+const MATCH_READ_VIEW_ID = 'canonical-match-list-v1';
+
+async function defaultWorkerReady(bindings: Readonly<ApiWorkerBindings<object>>): Promise<boolean> {
+  if (!isD1Database(bindings.DB)) return false;
+  const tables = await bindings.DB.prepare(`
+    SELECT name FROM sqlite_master
+    WHERE type = 'table' AND name IN (${DEFAULT_WORKER_TABLES.map(() => '?').join(', ')})`)
+    .bind(...DEFAULT_WORKER_TABLES)
+    .all<{ name: string }>();
+  const present = new Set((tables.results ?? []).map(row => row.name));
+  if (!DEFAULT_WORKER_TABLES.every(name => present.has(name))) return false;
+  const view = await bindings.DB.prepare('SELECT revision FROM match_read_state WHERE view_id = ?')
+    .bind(MATCH_READ_VIEW_ID)
+    .first<{ revision: number }>();
+  return view !== null && Number.isSafeInteger(view.revision) && view.revision >= 0;
+}
+
+type IsolatedShellConfiguration = Readonly<{
+  assets: NonNullable<ApiWorkerBindings<object>['ASSETS']>;
+  publicOrigin: string;
+  steamStartPath: string;
+  steamLogoutPath: string;
+}>;
+
+function isolatedShellConfiguration(
+  bindings: ApiWorkerBindings<object> | undefined,
+  runtime: AuthorizedApiRuntime,
+): IsolatedShellConfiguration | null {
+  const config = d1SteamWorkerConfiguration(bindings);
+  if (!config || bindings?.MAD_ISOLATED_WEB_ENABLED !== 'true'
+    || typeof bindings.ASSETS?.fetch !== 'function' || !runtime.privatePaths.includes(config.startPath)
+    || !runtime.privatePaths.includes(STEAM_LOGOUT_PATH)) return null;
+  return Object.freeze({ assets: bindings.ASSETS, publicOrigin: config.publicOrigin, steamStartPath: config.startPath, steamLogoutPath: STEAM_LOGOUT_PATH });
+}
+
+async function withHtmlBootstrap(response: Response, method: string, steamPaths?: Readonly<{ steamStartPath: string; steamLogoutPath: string }>): Promise<Response> {
+  const headers = new Headers(response.headers);
+  headers.delete('content-length');
+  headers.delete('content-encoding');
+  headers.delete('content-md5');
+  headers.delete('etag');
+  headers.delete('last-modified');
+  headers.set('cache-control', 'private, no-store, no-cache, max-age=0, must-revalidate');
+  headers.set('pragma', 'no-cache');
+  headers.set('expires', '0');
+  headers.set('x-content-type-options', 'nosniff');
+
+  if (method !== 'GET' || !response.ok || !/^text\/html(?:\s*;|$)/i.test(headers.get('content-type') ?? '')) {
+    return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+  }
+
+  const html = await response.text();
+  if (!steamPaths) return new Response(html, { status: response.status, statusText: response.statusText, headers });
+  const encoded = JSON.stringify(steamPaths).replaceAll('<', '\\u003c');
+  const bootstrap = `<script id="mad-runtime-bootstrap" type="application/json">${encoded}</script>`;
+  if (!/<\/head>/i.test(html)) return json(503, { error: 'service_unavailable' });
+  return new Response(html.replace(/<\/head>/i, `${bootstrap}</head>`), {
+    status: response.status, statusText: response.statusText, headers,
+  });
+}
 
 /**
  * Builds only server-owned Application dependencies. The request is deliberately
@@ -117,8 +255,11 @@ export type D1CommunityLifeCompositionOptions = Readonly<{
   createId?: () => string;
 }>;
 
-export type D1SteamMatchCompositionOptions = Omit<D1SteamOpenIdBindingOptions, 'db' | 'accountLinks' | 'memberships'> & Readonly<{
-  matchAccess: MatchReadAccessPort;
+type D1SteamMatchAccessOption =
+  | Readonly<{ matchAccess: MatchReadAccessPort; matchAccessFactory?: never }>
+  | Readonly<{ matchAccess?: never; matchAccessFactory(binding: SteamPrivateRouteBinding): MatchReadAccessPort }>;
+
+export type D1SteamMatchCompositionOptions = Omit<D1SteamOpenIdBindingOptions, 'db' | 'accountLinks' | 'memberships'> & D1SteamMatchAccessOption & Readonly<{
   /** Optional and fail-closed: routes are not mounted until all trusted Calendar ports exist. */
   communityLife?: D1CommunityLifeCompositionOptions;
 }>;
@@ -129,6 +270,112 @@ export type D1SteamMatchComposition = Readonly<{
   binding: SteamPrivateRouteBinding;
 }>;
 
+export type D1SteamAccessComposition = Readonly<{
+  /** One server-owned D1 identity/session binding supplies both principal resolution and match Access. */
+  access: ReturnType<typeof createD1SteamAccessBinding>;
+  dependencies: UnifiedApplicationCompositionDependencies;
+}>;
+
+export type D1SteamAccessCompositionOptions = Omit<D1SteamAccessBindingOptions, 'db'>;
+
+const rosterMatchFieldBindings: readonly (readonly [RosterReadField, MatchReadField])[] = [
+  ['memberProfile', 'memberProfile'],
+  ['currentMadNickname', 'currentMadNickname'],
+  ['organizationRole', 'organizationRole'],
+  ['profileNickname', 'profileNickname'],
+  ['profileRole', 'profileRole'],
+  ['membershipHistory', 'membershipHistory'],
+  ['matchHistory', 'matchHistory'],
+  ['profileStatistics', 'profileStatistics'],
+];
+type RosterProfileFields = Extract<RosterAggregateProfile, { status: 'found' }>['fields'];
+
+function mapRosterDecision(decision: Awaited<ReturnType<MatchReadAccessPort['authorizeList']>>) {
+  if (!decision.allowed) return { allowed: false as const, accessRevision: decision.accessRevision };
+  const fields = rosterMatchFieldBindings
+    .filter(([, matchField]) => decision.fields.includes(matchField))
+    .map(([rosterField]) => rosterField);
+  return { allowed: true as const, accessRevision: decision.accessRevision, fields };
+}
+
+function rosterProfileFields(fields: MatchProfileProjection): RosterProfileFields {
+  const output: RosterProfileFields = {};
+  if (fields.nickname !== undefined) output.nickname = fields.nickname;
+  if (fields.role !== undefined) output.role = fields.role;
+  if (fields.history) output.history = fields.history.map(row => ({
+    ...(row.date === undefined ? {} : { date: row.date }),
+    ...(row.result === undefined ? {} : { result: row.result === 'conflicted' ? null : row.result }),
+    ...(row.map === undefined ? {} : { map: row.map }),
+  }));
+  if (fields.membershipHistory !== undefined) output.membershipHistory = fields.membershipHistory;
+  if (fields.statistics !== undefined) output.statistics = fields.statistics;
+  return output;
+}
+
+function createD1SteamRosterFeature(
+  database: D1Database,
+  matchApplication: MatchReadApplication,
+  profileReferences: CommunityRosterProfileReferencePort,
+  access: MatchReadAccessPort,
+  resolvePrincipal: (request: Request) => Promise<RosterReadContext | null>,
+) {
+  const rosterAccess: RosterReadAccessPort = {
+    async authorizeRoster(context) { return mapRosterDecision(await access.authorizeList(context)); },
+    async authorizeProfile(context, _personId) { return mapRosterDecision(await access.authorizeList(context)); },
+  };
+  const directory = new D1SteamRosterDirectory(database, profileReferences);
+  const profiles = {
+    async profile(context: RosterReadContext, profileRef: string, range: RosterProfileRange) {
+      const result = await matchApplication.profile(context, profileRef as OpaqueProfileReference, range);
+      return result.status === 'found' ? { status: 'found' as const, fields: rosterProfileFields(result.fields) } : { status: result.status };
+    },
+  };
+  return { application: new RosterReadApplication(rosterAccess, directory, profiles), resolvePrincipal };
+}
+
+function createD1CommunityLobbyRouteMount(
+  database: D1Database,
+  binding: SteamPrivateRouteBinding,
+  now: () => number,
+): { basePath: string; application: Hono } {
+  const lobbyStore = createCommunityLobbyD1Store(database);
+  const lobbyApplication = new CommunityLobbyApplication({
+    async authorizeMember(context) {
+      const current = await binding.sessions.resolveCurrentSessionForTrustedContext(context, now());
+      if (!current || current.principalId !== context.principalId
+        || (current.accessScope.system !== 'member' && current.accessScope.system !== 'full')) return { allowed: false };
+      return { allowed: true, accessRevision: current.accessRevision };
+    },
+  }, lobbyStore, now);
+  return { basePath: '/api', application: createCommunityLobbyHttpAdapter(lobbyApplication, binding.resolvePrincipal) };
+}
+
+/**
+ * Adapts the approved Steam Access binding into the existing unified Worker
+ * composition. Identity/session resolution, match Access, and exact private
+ * OpenID paths all share one D1 binding; options are trusted server config and
+ * never read from a Request.
+ */
+export function createD1SteamAccessComposition(
+  database: D1Database,
+  options: D1SteamAccessCompositionOptions,
+): D1SteamAccessComposition {
+  if (!isD1Database(database)) throw new TypeError('Steam Access composition requires one Cloudflare D1 binding');
+  const access = createD1SteamAccessBinding({ db: database, ...options });
+  const matchRepository = new D1MatchReadRepository(database);
+  const matchApplication = new MatchReadApplication(access.matchAccess, matchRepository);
+  const rosterFeature = createD1SteamRosterFeature(database, matchApplication, matchRepository, access.matchAccess, access.binding.resolvePrincipal);
+  const dependencies: UnifiedApplicationCompositionDependencies = {
+    reads: {
+      matches: { application: matchApplication, resolvePrincipal: access.binding.resolvePrincipal },
+      roster: rosterFeature,
+    },
+    routeMounts: [createD1CommunityLobbyRouteMount(database, access.binding, options.now ?? Date.now)],
+    privateRoutes: access.binding.privateRoutes,
+  };
+  return Object.freeze({ access, dependencies });
+}
+
 /**
  * Creates the protected match read dependencies for an injected Worker factory.
  * Community Identity/Membership reads and OpenID sessions share the same D1
@@ -138,7 +385,7 @@ export function createD1SteamMatchComposition(
   database: D1Database,
   options: D1SteamMatchCompositionOptions,
 ): D1SteamMatchComposition {
-  if (!isD1Database(database) || !options?.authorization || !options?.matchAccess) {
+  if (!isD1Database(database) || !options?.authorization) {
     throw new TypeError('D1 protected reads require explicit trusted Access and match-read policy ports');
   }
   const community = createD1SteamCommunityReaders(database);
@@ -153,11 +400,18 @@ export function createD1SteamMatchComposition(
     successPath: options.successPath,
     sessionCookieName: options.sessionCookieName,
     ...(options.now ? { now: options.now } : {}),
+    ...(options.fetchProvider ? { fetchProvider: options.fetchProvider } : {}),
   });
+  const matchAccess = options.matchAccessFactory ? options.matchAccessFactory(binding) : options.matchAccess;
+  if (!matchAccess || typeof matchAccess.authorizeList !== 'function' || typeof matchAccess.authorizeCard !== 'function') {
+    throw new TypeError('D1 protected reads require an explicit trusted match Access port');
+  }
   const reads: UnifiedApplicationCompositionDependencies['reads'] = {
-    matches: createD1MatchReadFeature(database, options.matchAccess, binding.resolvePrincipal),
+    matches: createD1MatchReadFeature(database, matchAccess, binding.resolvePrincipal),
   };
-  const routeMounts: NonNullable<UnifiedApplicationCompositionDependencies['routeMounts']>[number][] = [];
+  const routeMounts: NonNullable<UnifiedApplicationCompositionDependencies['routeMounts']>[number][] = [
+    createD1CommunityLobbyRouteMount(database, binding, options.now ?? Date.now),
+  ];
   if (options.communityLife) {
     const calendarOptions = options.communityLife;
     if (!calendarOptions.content?.readSnapshot
@@ -223,6 +477,11 @@ export function createD1SteamMatchComposition(
  */
 export function createCloudflareApiWorker<AdditionalBindings extends object = object>(
   createDependencies?: ApiApplicationDependenciesFactory<AdditionalBindings>,
+  checkReadiness: (bindings: Readonly<ApiWorkerBindings<AdditionalBindings>>) => Promise<boolean> = async bindings => {
+    if (!isD1Database(bindings.DB)) return false;
+    const result = await bindings.DB.prepare('SELECT 1 AS ready').first<{ ready: number }>();
+    return result?.ready === 1;
+  },
 ) {
   const healthOnly = createUnifiedApplicationRouter();
   const runtimes = new WeakMap<object, Promise<AuthorizedApiRuntime | null>>();
@@ -258,8 +517,7 @@ export function createCloudflareApiWorker<AdditionalBindings extends object = ob
         const runtime = await runtimeFor(bindings);
         if (!runtime || !bindings || !isD1Database(bindings.DB)) return notReady();
         try {
-          const result = await bindings.DB.prepare('SELECT 1 AS ready').first<{ ready: number }>();
-          return result?.ready === 1 ? ready() : notReady();
+          return await checkReadiness(bindings) ? ready() : notReady();
         } catch {
           return notReady();
         }
@@ -273,6 +531,16 @@ export function createCloudflareApiWorker<AdditionalBindings extends object = ob
       if (createDependencies && bindings && isD1Database(bindings.DB)) {
         const runtime = await runtimeFor(bindings);
         if (runtime?.privatePaths.includes(url.pathname)) return runtime.fetch(request);
+        const shell = runtime && isolatedShellConfiguration(
+          bindings as ApiWorkerBindings<object>, runtime,
+        );
+        if (shell && (request.method === 'GET' || request.method === 'HEAD') && url.origin === shell.publicOrigin) {
+          const assetResponse = await shell.assets.fetch(request);
+          const shellPath = url.pathname === '/' || url.pathname === '/index.html';
+          return shellPath
+            ? withHtmlBootstrap(assetResponse, request.method, { steamStartPath: shell.steamStartPath, steamLogoutPath: shell.steamLogoutPath })
+            : assetResponse;
+        }
       }
 
       return healthOnly.fetch(request);
@@ -302,4 +570,4 @@ export { createUnifiedApplicationRouter } from './application-router.ts';
 export { createUnifiedApplicationComposition } from './application-composition.ts';
 
 /** Public Worker has no test principal or read adapter until real dependencies are composed. */
-export default createCloudflareApiWorker();
+export default createCloudflareApiWorker(defaultWorkerDependencies, defaultWorkerReady);

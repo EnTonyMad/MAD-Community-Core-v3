@@ -15,7 +15,7 @@ const adapter = () => createReferencePersistenceAdapter({
 });
 
 function rosterAccess() {
-  const fields = ['memberProfile', 'currentMadNickname', 'organizationRole', 'profileNickname', 'matchHistory'];
+  const fields = ['memberProfile', 'currentMadNickname', 'organizationRole', 'profileNickname', 'profileRole', 'matchHistory'];
   return {
     async authorizeRoster() { return { allowed: true, accessRevision: SYNTHETIC_ACCESS_REVISION, fields }; },
     async authorizeProfile() { return { allowed: true, accessRevision: SYNTHETIC_ACCESS_REVISION, fields }; },
@@ -64,11 +64,13 @@ test('roster profile joins only a stable member revision and current match-profi
   const reference = adapter();
   const principal = { principalId: 'synthetic-member', sessionId: 'synthetic-session' };
   const profileRef = await reference.roster.profileReferenceFor(SYNTHETIC_PERSON_ID);
-  const matchingReader = { async profile() { return { status: 'found', fields: { nickname: 'CurrentNickA', history: [{ result: 'win' }] } }; } };
+  const matchingReader = { async profile() { return { status: 'found', fields: { nickname: 'CurrentNickA', role: null, history: [{ result: 'win' }] } }; } };
   const app = new RosterReadApplication(rosterAccess(), reference.roster, matchingReader);
   const profile = await app.profile(principal, profileRef, { period: 'all' });
   assert.equal(profile.status, 'found');
-  if (profile.status === 'found') assert.deepEqual({ nickname: profile.value.nickname, history: profile.value.history }, { nickname: 'CurrentNickA', history: [{ result: 'win' }] });
+  if (profile.status === 'found') assert.deepEqual({ nickname: profile.value.nickname, role: profile.value.role, history: profile.value.history }, {
+    nickname: 'CurrentNickA', role: 'Participant', history: [{ result: 'win' }],
+  }, 'an unknown aggregate role does not overwrite the confirmed current Community role');
 
   const mutatingReader = { async profile() {
     reference.roster.replaceSnapshot({ revision: 'roster-view-r2', items: SYNTHETIC_ROSTER_MEMBERS.map(item => item.personId === SYNTHETIC_PERSON_ID ? { ...item, revision: 'person-r2' } : item) });
