@@ -14,6 +14,19 @@ export const rosterUnavailableText = {
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> { return !!value && typeof value === 'object' && !Array.isArray(value); }
+function isPersonalWrapped(value: unknown): value is NonNullable<RosterProfileResponseDto['statistics']>['wrapped'] {
+  if (!isRecord(value) || Object.keys(value).some(key => !['eligibleMatches', 'knownOutcomeMatches', 'unknownOutcomeMatches', 'confirmedOutcomes', 'winPercent', 'coverage'].includes(key))) return false;
+  if (!['eligibleMatches', 'knownOutcomeMatches', 'unknownOutcomeMatches'].every(key => Number.isSafeInteger(value[key]) && Number(value[key]) >= 0)) return false;
+  const outcomes = value.confirmedOutcomes;
+  if (!isRecord(outcomes) || Object.keys(outcomes).some(key => !['wins', 'draws', 'losses'].includes(key))
+    || !['wins', 'draws', 'losses'].every(key => Number.isSafeInteger(outcomes[key]) && Number(outcomes[key]) >= 0)) return false;
+  const known = Number(value.knownOutcomeMatches);
+  return Number(value.eligibleMatches) === known + Number(value.unknownOutcomeMatches)
+    && known === Number(outcomes.wins) + Number(outcomes.draws) + Number(outcomes.losses)
+    && value.coverage === 'unknown'
+    && (known === 0 ? value.winPercent === null : typeof value.winPercent === 'number'
+      && Number.isFinite(value.winPercent) && value.winPercent >= 0 && value.winPercent <= 100);
+}
 export function isRosterList(value: unknown): value is RosterListResponseDto {
   return isRecord(value) && isOpaqueProjectionContext(value.projectionContext) && Array.isArray(value.items)
     && Object.keys(value).every(key => ['projectionContext', 'items'].includes(key))
@@ -50,10 +63,11 @@ export function isRosterProfile(value: unknown): value is RosterProfileResponseD
   const totals = ['kills', 'deaths', 'assists', 'plusMinus'];
   const ratios = ['kd', 'adr', 'headshotPercent', 'winPercent', 'kast', 'accuracy'];
   const fields = [...counts, ...totals, ...ratios, 'rating', 'plusMinusCoverage', 'completeness'];
-  if (Object.keys(stats).length !== fields.length || !fields.every(key => Object.hasOwn(stats, key))) return false;
+  if (Object.keys(stats).some(key => ![...fields, 'wrapped'].includes(key)) || !fields.every(key => Object.hasOwn(stats, key))) return false;
   if (!counts.every(key => Number.isSafeInteger(stats[key]) && Number(stats[key]) >= 0)
     || !totals.every(key => stats[key] === null || (Number.isSafeInteger(stats[key]) && (key === 'plusMinus' || Number(stats[key]) >= 0)))
     || !ratios.every(key => isMetricRatio(stats[key]))) return false;
+  if (stats.wrapped !== undefined && !isPersonalWrapped(stats.wrapped)) return false;
   const rating = stats.rating;
   return ['complete', 'incomplete'].includes(String(stats.completeness))
     && ['complete', 'incomplete', 'unknown'].includes(String(stats.plusMinusCoverage))

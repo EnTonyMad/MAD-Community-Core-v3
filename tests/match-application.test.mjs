@@ -100,6 +100,86 @@ test('profile periods require date containment in exactly one confirmed membersh
   }
 });
 
+test('personal Wrapped requires result grant and counts deduplicated authorized outcome facts', async () => {
+  const matchDate = { status: 'confirmed', precision: 'date-time', instant: '2026-12-02T18:00:00Z', evidenceRef: 'private-match-date' };
+  const membershipPeriods = [{ startsAt: { status: 'confirmed', precision: 'day', day: '2020-01-01', evidenceRef: 'private-membership' }, endsAt: null }];
+  const makeWrapped = (matchId, outcome, statisticalScope = 'eligible', statistics = 'unknown') => {
+    const value = record(matchId, 'canonical-current', outcome);
+    value.matchDate = matchDate;
+    value.statisticalScope = statisticalScope;
+    value.statistics = statistics;
+    value.participants = value.participants.map((participant, index) => ({
+      ...participant,
+      membershipPeriods: index === 0 ? membershipPeriods : undefined,
+      statistics: index === 0 && statistics === 'eligible' ? { kills: 10, deaths: 5, assists: 2, damage: 1000, roundsPlayed: 20, headshotKills: 4 } : undefined,
+    }));
+    return value;
+  };
+  const repository = new InMemoryMatchReadRepository([
+    makeWrapped('wrapped-win', 'win', 'eligible', 'eligible'),
+    makeWrapped('wrapped-draw', 'draw'),
+    makeWrapped('wrapped-unknown', 'unknown'),
+    makeWrapped('wrapped-excluded', 'loss', 'excluded'),
+    makeWrapped('wrapped-conflicted', 'conflicted', 'conflicted'),
+    makeWrapped('wrapped-win', 'win', 'eligible', 'eligible'),
+  ]);
+  const fields = ['memberProfile', 'profileStatistics', 'matchDate'];
+  const accessWith = grants => ({
+    async authorizeList() { return { allowed: true, accessRevision: 'access-wrapped', fields: [...fields, ...grants] }; },
+    async authorizeCard(_context, matchId) { return { allowed: matchId !== 'wrapped-excluded', accessRevision: 'access-wrapped', fields: [...fields, ...grants] }; },
+  });
+  const reference = await repository.profileReferenceFor('private-person-a');
+  const statsOnly = await new MatchReadApplication(accessWith([]), repository).profile(allowedContext, reference, { period: 'all' });
+  assert.equal(statsOnly.status, 'found');
+  if (statsOnly.status !== 'found') return;
+  assert.equal(statsOnly.fields.statistics.wrapped, undefined, 'profileStatistics alone cannot expose outcomes');
+  const granted = await new MatchReadApplication(accessWith(['result']), repository).profile(allowedContext, reference, { period: 'all' });
+  assert.equal(granted.status, 'found');
+  if (granted.status !== 'found') return;
+  assert.deepEqual(granted.fields.statistics.wrapped, {
+    eligibleMatches: 3, knownOutcomeMatches: 2, unknownOutcomeMatches: 1,
+    confirmedOutcomes: { wins: 1, draws: 1, losses: 0 }, winPercent: 50, coverage: 'unknown',
+  });
+  const unknownRepo = new InMemoryMatchReadRepository([makeWrapped('wrapped-only-unknown', 'unknown')]);
+  const unknownRef = await unknownRepo.profileReferenceFor('private-person-a');
+  const unknown = await new MatchReadApplication(accessWith(['result']), unknownRepo).profile(allowedContext, unknownRef, { period: 'all' });
+  assert.equal(unknown.status, 'found');
+  if (unknown.status === 'found') assert.equal(unknown.fields.statistics.wrapped.winPercent, null, 'WIN% is null without confirmed outcomes');
+  let checks = 0;
+  const revokingAccess = {
+    async authorizeList() { return { allowed: true, accessRevision: 'access-wrapped', fields: [...fields, 'result'] }; },
+    async authorizeCard() { checks++; return checks === 1 ? { allowed: true, accessRevision: 'access-wrapped', fields: [...fields, 'result'] } : { allowed: false, accessRevision: 'revoked' }; },
+  };
+  assert.deepEqual(await new MatchReadApplication(revokingAccess, unknownRepo).profile(allowedContext, unknownRef, { period: 'all' }), { status: 'not-found' });
+});
+
+test('profile final Access rechecks are bounded without omitting a candidate match', async () => {
+  const records = Array.from({ length: 40 }, (_, index) => record(`profile-access-${String(index).padStart(2, '0')}`));
+  const repository = new InMemoryMatchReadRepository(records);
+  let checks = 0;
+  let inFlight = 0;
+  let maximumInFlight = 0;
+  const fields = ['memberProfile'];
+  const access = {
+    async authorizeList() { return { allowed: true, accessRevision: 'access-r1', fields }; },
+    async authorizeCard() {
+      checks++;
+      inFlight++;
+      maximumInFlight = Math.max(maximumInFlight, inFlight);
+      try {
+        await new Promise(resolve => setTimeout(resolve, 1));
+        return { allowed: true, accessRevision: 'access-r1', fields };
+      } finally { inFlight--; }
+    },
+  };
+  const app = new MatchReadApplication(access, repository);
+  const reference = await repository.profileReferenceFor('private-person-a');
+  const result = await app.profile(allowedContext, reference, { period: 'all' });
+  assert.equal(result.status, 'found');
+  assert.equal(checks, records.length * 2, 'every candidate receives both initial and final independent Access checks');
+  assert.equal(maximumInFlight, 16, 'the final D1-backed Access pass runs in bounded batches');
+});
+
 test('correct continuation uses opaque cursor and deterministic order in the same view', async () => {
   const repository = new InMemoryMatchReadRepository([
     record('match-private-b', 'match-r2', 'loss'),

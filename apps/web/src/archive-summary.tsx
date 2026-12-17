@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import type { MatchArchiveSummaryDto } from '../../../packages/contracts/src/matches-http.js';
 import { InfoCell, InfoGrid } from './info-cell';
+import { completedWrappedRange } from './navigation';
+import { parseRetryAfterDeadline } from './retry-after';
 
 type Locale = 'ru' | 'uk' | 'en';
-type Period = 'all' | 'current-month' | 'current-year' | 'custom';
+type Period = 'all' | 'current-month' | 'current-year' | 'previous-month' | 'previous-year' | 'custom';
 // Route changes unmount these panels. Keep only the user's filter in this module's
 // in-memory UI state; archive projections and responses remain component-local.
 let rememberedPeriod: Period = 'all';
@@ -15,10 +17,25 @@ const text = {
   uk: { title: 'MAD Wrapped · зведення доступного архіву', loading: 'Завантажуємо зведення…', restricted: 'Зведення недоступне для поточного доступу.', error: 'Не вдалося підтвердити доступне зведення.', invalid: 'Укажіть обидві дати: початок включно, кінець не включно.', retry: 'Повторити', refresh: 'Оновити', period: 'Період архіву', all: 'Уся доступна історія', month: 'Поточний місяць · Europe/Kyiv', year: 'Поточний рік · Europe/Kyiv', custom: 'Довільний діапазон', from: 'Від дати (включно)', to: 'До дати (не включаючи)', matches: 'Придатні MAD-матчі', known: 'Відомий результат', unknownOutcomes: 'Невідомий результат', dateUncertain: 'Дата не підтверджена в періоді', wins: 'Перемоги', draws: 'Нічиї', losses: 'Поразки', winPercent: 'WIN%', kd: 'K/D', adr: 'ADR', hs: 'HS%', rating: 'Rating', coverage: 'Лічильники враховують лише поточні доступні канонічні записи; повне охоплення невідоме. Це не офіційний підсумок MAD.', unknownNote: 'Невідомий результат не є поразкою або нулем.', dateNote: 'Ці записи видимі, але дата невідома або її точності недостатньо, щоб повністю віднести матч до діапазону.', metricsNote: 'K/D, ADR, HS% і Rating не агрегуються: не затверджено вибірку між гравцями та грант на такий агрегат; для Rating також немає правила поєднання методик.' },
   en: { title: 'MAD Wrapped · available archive', loading: 'Loading summary…', restricted: 'Summary is unavailable for the current access.', error: 'Could not verify the available summary.', invalid: 'Choose both dates: start inclusive, end exclusive.', retry: 'Retry', refresh: 'Refresh', period: 'Archive period', all: 'All available history', month: 'Current month · Europe/Kyiv', year: 'Current year · Europe/Kyiv', custom: 'Custom range', from: 'From date (inclusive)', to: 'Through date (exclusive)', matches: 'Eligible MAD matches', known: 'Known outcome', unknownOutcomes: 'Unknown outcome', dateUncertain: 'Date uncertain in period', wins: 'Wins', draws: 'Draws', losses: 'Losses', winPercent: 'WIN%', kd: 'K/D', adr: 'ADR', hs: 'HS%', rating: 'Rating', coverage: 'Counts use only currently available canonical records; complete archive coverage is unknown. These are not official MAD totals.', unknownNote: 'An unknown outcome is not a loss or zero.', dateNote: 'These records are visible, but their date is unknown or too imprecise to place the whole match in the selected range.', metricsNote: 'K/D, ADR, HS%, and Rating are not aggregated: no cross-player sample or grant for that aggregate is approved; Rating also lacks a rule for combining methods.' },
 } satisfies Record<Locale, Record<string, string>>;
+const completedPeriodText: Record<Locale, { month: string; year: string }> = {
+  ru: { month: 'Завершённый месяц', year: 'Завершённый год' },
+  uk: { month: 'Завершений місяць', year: 'Завершений рік' },
+  en: { month: 'Completed month', year: 'Completed year' },
+};
+const retryWaitText: Record<Locale, string> = {
+  ru: 'Сервер попросил подождать. Проверим выбранный период после разрешённого срока.',
+  uk: 'Сервер попросив зачекати. Перевіримо вибраний період після дозволеного часу.',
+  en: 'The server asked us to wait. The selected period will be checked after the allowed delay.',
+};
 const featureText = {
-  ru: { title: 'Достижения и рекорды · доступные данные', maximum: 'Максимум подтверждённых K за матч', holders: 'Рекордсмены', chemistry: 'MAD Chemistry', together: 'Совместные матчи', coverage: 'Охват доступной истории неизвестен.', noRecord: 'Подтверждённая запись по доступным данным не найдена; полный охват неизвестен.', recordScope: 'Это максимум среди текущих разрешённых канонических матчей; полный охват истории неизвестен. Значение не является официальным рекордом MAD.' },
-  uk: { title: 'Досягнення та рекорди · доступні дані', maximum: 'Максимум підтверджених K за матч', holders: 'Рекордсмени', chemistry: 'MAD Chemistry', together: 'Спільні матчі', coverage: 'Охоплення доступної історії невідоме.', noRecord: 'Підтверджений запис за доступними даними не знайдено; повне охоплення невідоме.', recordScope: 'Це максимум серед поточних дозволених канонічних матчів; повне охоплення історії невідоме. Значення не є офіційним рекордом MAD.' },
-  en: { title: 'Achievements and records · available data', maximum: 'Maximum confirmed K in one match', holders: 'Record holders', chemistry: 'MAD Chemistry', together: 'Matches together', coverage: 'Coverage of available history is unknown.', noRecord: 'No confirmed record was found in the available data; full coverage is unknown.', recordScope: 'This is the maximum among currently authorized canonical matches; full history coverage is unknown. It is not an official MAD record.' },
+  ru: { title: 'Достижения и рекорды · доступные данные', maximum: 'Максимум подтверждённых K за матч', holders: 'Рекордсмены', chemistry: 'MAD Chemistry', chemistryUnavailable: 'Сервер не вернул данные MAD Chemistry для выбранного периода; причина по этому ответу неизвестна.', chemistryEmpty: 'В доступных данных за выбранный период нет пары, достигшей порога в 5 совместных матчей.', together: 'Совместные матчи', coverage: 'Охват доступной истории неизвестен.', noRecord: 'Подтверждённая запись по доступным данным не найдена; полный охват неизвестен.', recordScope: 'Это максимум среди текущих разрешённых канонических матчей; полный охват истории неизвестен. Значение не является официальным рекордом MAD.' },
+  uk: { title: 'Досягнення та рекорди · доступні дані', maximum: 'Максимум підтверджених K за матч', holders: 'Рекордсмени', chemistry: 'MAD Chemistry', chemistryUnavailable: 'Сервер не повернув дані MAD Chemistry для вибраного періоду; з цієї відповіді причина невідома.', chemistryEmpty: 'У доступних даних за вибраний період немає пари, що досягла порога у 5 спільних матчів.', together: 'Спільні матчі', coverage: 'Охоплення доступної історії невідоме.', noRecord: 'Підтверджений запис за доступними даними не знайдено; повне охоплення невідоме.', recordScope: 'Це максимум серед поточних дозволених канонічних матчів; повне охоплення історії невідоме. Значення не є офіційним рекордом MAD.' },
+  en: { title: 'Achievements and records · available data', maximum: 'Maximum confirmed K in one match', holders: 'Record holders', chemistry: 'MAD Chemistry', chemistryUnavailable: 'The server did not return MAD Chemistry data for this period; this response does not establish why.', chemistryEmpty: 'No pair in the available data for this period met the threshold of 5 shared matches.', together: 'Matches together', coverage: 'Coverage of available history is unknown.', noRecord: 'No confirmed record was found in the available data; full coverage is unknown.', recordScope: 'This is the maximum among currently authorized canonical matches; full history coverage is unknown. It is not an official MAD record.' },
+} satisfies Record<Locale, Record<string, string>>;
+const chemistryText = {
+  ru: { search: 'Поиск пары по нику', placeholder: 'Введите ник участника', noMatches: 'Совпадений нет.', select: 'Выбрать для сравнения', remove: 'Убрать из сравнения', limit: 'Выберите не более двух пар.', comparison: 'Сравнение выбранных пар', compareHint: 'Показаны значения сервера за выбранный период без дополнительного расчёта.' },
+  uk: { search: 'Пошук пари за ніком', placeholder: 'Введіть нік учасника', noMatches: 'Збігів немає.', select: 'Вибрати для порівняння', remove: 'Прибрати з порівняння', limit: 'Виберіть не більше двох пар.', comparison: 'Порівняння вибраних пар', compareHint: 'Показано значення сервера за вибраний період без додаткових розрахунків.' },
+  en: { search: 'Search pairs by nickname', placeholder: 'Enter a member nickname', noMatches: 'No matches found.', select: 'Select for comparison', remove: 'Remove from comparison', limit: 'Select up to two pairs.', comparison: 'Selected pair comparison', compareHint: 'Server values for the selected period are shown without further calculations.' },
 } satisfies Record<Locale, Record<string, string>>;
 
 function isSummary(value: unknown, period: Period, from: string, to: string): value is MatchArchiveSummaryDto {
@@ -72,20 +89,36 @@ function isSummary(value: unknown, period: Period, from: string, to: string): va
     && (known === 0 ? percentage === null : typeof percentage === 'number' && Number.isFinite(percentage) && Math.abs(percentage - 100 * Number(counts.wins) / known) < 1e-9);
 }
 
-export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { locale?: Locale; mode?: 'summary' | 'records' }) {
+type PeriodState<T extends Period> = { value: T; setValue: (value: T) => void; from: string; setFrom: (value: string) => void; to: string; setTo: (value: string) => void };
+export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', mode = 'summary', periodState, periodOptions = ['all', 'current-month', 'current-year', 'custom'] }: { locale?: Locale; mode?: 'summary' | 'records'; periodState?: PeriodState<T>; periodOptions?: readonly Period[] }) {
   const t = text[locale];
   const [state, setState] = useState<SummaryState>({ status: 'loading' });
   const [refreshing, setRefreshing] = useState(false);
+  const [waitingForRetry, setWaitingForRetry] = useState(false);
   const refreshingRef = useRef(false);
   const [attempt, setAttempt] = useState(0);
-  const [period, setPeriodState] = useState<Period>(() => rememberedPeriod);
-  const [from, setFromState] = useState(() => rememberedFrom);
-  const [to, setToState] = useState(() => rememberedTo);
-  const setPeriod = (value: Period) => { rememberedPeriod = value; setPeriodState(value); };
-  const setFrom = (value: string) => { rememberedFrom = value; setFromState(value); };
-  const setTo = (value: string) => { rememberedTo = value; setToState(value); };
+  const retryAfterUntil = useRef(0);
+  const [localPeriod, setPeriodState] = useState<Period>(() => rememberedPeriod);
+  const [localFrom, setFromState] = useState(() => rememberedFrom);
+  const [localTo, setToState] = useState(() => rememberedTo);
+  const period = periodState?.value ?? localPeriod;
+  const from = periodState?.from ?? localFrom;
+  const to = periodState?.to ?? localTo;
+  const [chemistryQuery, setChemistryQuery] = useState('');
+  const [selectedChemistryRows, setSelectedChemistryRows] = useState<number[]>([]);
+  const setPeriod = (value: Period) => {
+    if (periodState) periodState.setValue(value as T);
+    else { rememberedPeriod = value; setPeriodState(value); }
+  };
+  const setFrom = (value: string) => { rememberedFrom = value; setFromState(value); periodState?.setFrom(value); setSelectedChemistryRows([]); setChemistryQuery(''); };
+  const setTo = (value: string) => { rememberedTo = value; setToState(value); periodState?.setTo(value); setSelectedChemistryRows([]); setChemistryQuery(''); };
   const lastConfirmedKey = useRef<string | null>(null);
-  const key = `${period}:${from}:${to}`;
+  const completedRange = period === 'previous-month' || period === 'previous-year' ? completedWrappedRange(period) : null;
+  const requestPeriod: Period = completedRange ? 'custom' : period;
+  const requestFrom = completedRange?.from ?? from;
+  const requestTo = completedRange?.to ?? to;
+  const key = `${period}:${requestFrom}:${requestTo}`;
+  useEffect(() => { setSelectedChemistryRows([]); setChemistryQuery(''); }, [key]);
   useEffect(() => {
     let disposed = false;
     let sequence = 0;
@@ -96,13 +129,25 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { local
     if (lastConfirmedKey.current !== key) lastConfirmedKey.current = null;
     const refresh = async () => {
       if (disposed || document.visibilityState !== 'visible') return;
-      if (period === 'custom' && (!from || !to || from >= to)) {
+      if (requestPeriod === 'custom' && (!requestFrom || !requestTo || requestFrom >= requestTo)) {
+        stopPolling = true;
+        if (timer !== undefined) window.clearTimeout(timer);
+        timer = undefined;
+        setWaitingForRetry(false);
         refreshingRef.current = false;
         setState({ status: 'invalid' });
         setRefreshing(false);
         return;
       }
+      const deferredMs = retryAfterUntil.current - Date.now();
+      if (deferredMs > 0) {
+        setWaitingForRetry(true);
+        if (timer !== undefined) window.clearTimeout(timer);
+        timer = window.setTimeout(() => { timer = undefined; void refresh(); }, Math.min(Math.max(5000, deferredMs), 2_147_483_647));
+        return;
+      }
       if (refreshingRef.current) return;
+      setWaitingForRetry(false);
       controller?.abort();
       const request = new AbortController();
       controller = request;
@@ -112,17 +157,37 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { local
       setRefreshing(true);
       setState(previous => previous.status === 'ready' && previous.key === key ? previous : { status: 'loading' });
       try {
-        const query = new URLSearchParams({ period });
-        if (period === 'custom') { query.set('from', from); query.set('to', to); }
+        const query = new URLSearchParams({ period: requestPeriod });
+        if (requestPeriod === 'custom') { query.set('from', requestFrom); query.set('to', requestTo); }
         const response = await fetch(`/api/matches/summary?${query}`, { method: 'GET', credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' }, signal: AbortSignal.any([request.signal, AbortSignal.timeout(8000)]) });
         if (disposed || request.signal.aborted || current !== sequence) return;
+        if (response.status === 429) {
+          retryAfterUntil.current = parseRetryAfterDeadline(response.headers.get('Retry-After'), Date.now());
+          setWaitingForRetry(true);
+        }
         if (!response.ok) {
           const denied = response.status === 401 || response.status === 403;
-          if (denied) { stopPolling = true; lastConfirmedKey.current = null; setState({ status: 'restricted' }); }
-          else if (response.status === 503 && await response.clone().json().then((body: unknown) => !!body && typeof body === 'object' && (body as Record<string, unknown>).error === 'service_unavailable').catch(() => false)) {
-            stopPolling = true;
-            lastConfirmedKey.current = null;
-            setState({ status: 'worker-unavailable' });
+          if (denied) { stopPolling = true; setWaitingForRetry(false); lastConfirmedKey.current = null; setSelectedChemistryRows([]); setChemistryQuery(''); setState({ status: 'restricted' }); }
+          else if (response.status === 503) {
+            const workerUnavailable = await response.clone().json()
+              .then((body: unknown) => !!body && typeof body === 'object' && (body as Record<string, unknown>).error === 'service_unavailable')
+              .catch(() => false);
+            if (disposed || request.signal.aborted || current !== sequence) return;
+            if (workerUnavailable) {
+              stopPolling = true;
+              setWaitingForRetry(false);
+              lastConfirmedKey.current = null;
+              setSelectedChemistryRows([]);
+              setChemistryQuery('');
+              setState({ status: 'worker-unavailable' });
+            } else {
+              retryAfterUntil.current = parseRetryAfterDeadline(response.headers.get('Retry-After'), Date.now());
+              setWaitingForRetry(true);
+              if (lastConfirmedKey.current !== key) {
+                lastConfirmedKey.current = null;
+                setState({ status: 'error' });
+              }
+            }
           }
           else if (!(response.status === 408 || response.status === 429 || response.status >= 500) || lastConfirmedKey.current !== key) {
             lastConfirmedKey.current = null;
@@ -133,11 +198,15 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { local
         const body: unknown = await response.json();
         // A late body cannot restore a projection after a newer revalidation or unmount.
         if (disposed || request.signal.aborted || current !== sequence) return;
-        if (isSummary(body, period, from, to)) {
+        if (isSummary(body, requestPeriod, requestFrom, requestTo)) {
           lastConfirmedKey.current = key;
+          setSelectedChemistryRows([]);
+          setChemistryQuery('');
           setState({ status: 'ready', value: body, key });
         } else {
           lastConfirmedKey.current = null;
+          setSelectedChemistryRows([]);
+          setChemistryQuery('');
           setState({ status: 'error' });
         }
       } catch {
@@ -146,7 +215,10 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { local
         if (!disposed && current === sequence) {
           refreshingRef.current = false;
           setRefreshing(false);
-          if (!stopPolling && document.visibilityState === 'visible') timer = window.setTimeout(() => { void refresh(); }, 5000);
+          if (!stopPolling && document.visibilityState === 'visible') {
+            const delay = Math.max(5000, retryAfterUntil.current - Date.now());
+            timer = window.setTimeout(() => { timer = undefined; void refresh(); }, Math.min(delay, 2_147_483_647));
+          }
         }
       }
     };
@@ -174,27 +246,50 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { local
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [attempt, period, from, to, key]);
+  }, [attempt, period, requestPeriod, requestFrom, requestTo, key]);
 
   const number = (value: number) => value.toLocaleString(locale === 'uk' ? 'uk-UA' : locale === 'ru' ? 'ru-RU' : 'en-GB');
+  const chemistryRows = state.status === 'ready' && state.key === key ? state.value.chemistry : undefined;
+  const normalizedChemistryQuery = chemistryQuery.trim().toLocaleLowerCase(locale === 'uk' ? 'uk-UA' : locale === 'ru' ? 'ru-RU' : 'en-GB');
+  const visibleChemistryRows = chemistryRows?.map((pair, index) => ({ pair, index })).filter(({ pair }) =>
+    pair.members.some(member => member.toLocaleLowerCase(locale === 'uk' ? 'uk-UA' : locale === 'ru' ? 'ru-RU' : 'en-GB').includes(normalizedChemistryQuery)));
+  const selectedChemistryPairs = chemistryRows ? selectedChemistryRows.map(index => chemistryRows[index]).filter((pair): pair is NonNullable<typeof pair> => !!pair) : [];
+  const renderChemistryStats = (pair: NonNullable<typeof chemistryRows>[number]) => <InfoGrid columns={2}>
+    <InfoCell label={featureText[locale].together} value={number(pair.eligibleMatches)} numeric unknownLabel={featureText[locale].coverage} />
+    <InfoCell label={t.unknownOutcomes} value={number(pair.unknownOutcomeMatches)} numeric unknownLabel={t.unknownNote} />
+    <InfoCell label={t.wins} value={number(pair.confirmedOutcomes.wins)} numeric unknownLabel={t.unknownNote} />
+    <InfoCell label={t.draws} value={number(pair.confirmedOutcomes.draws)} numeric unknownLabel={t.unknownNote} />
+    <InfoCell label={t.losses} value={number(pair.confirmedOutcomes.losses)} numeric unknownLabel={t.unknownNote} />
+    <InfoCell label={t.winPercent} value={pair.winPercent === null ? '—' : `${pair.winPercent.toLocaleString(locale === 'uk' ? 'uk-UA' : locale === 'ru' ? 'ru-RU' : 'en-GB', { maximumFractionDigits: 1 })}%`} unknown={pair.winPercent === null} unknownLabel={t.unknownNote} numeric />
+  </InfoGrid>;
   return <section className={`matches-panel archive-summary${mode === 'records' ? ' archive-summary--records' : ''}`} aria-labelledby="archive-summary-heading">
     <div className="panel-head"><h2 id="archive-summary-heading">{mode === 'records' ? featureText[locale].title : t.title}</h2><button className="button quiet" type="button" disabled={state.status === 'loading' || refreshing} onClick={() => { if (!refreshingRef.current) setAttempt(value => value + 1); }}>{state.status === 'error' || state.status === 'restricted' ? t.retry : t.refresh}</button></div>
     <div className="archive-summary__body">
       <div className="archive-summary__period">
         <label htmlFor="archive-summary-period">{t.period}</label>
-        <select id="archive-summary-period" value={period} onChange={event => { setState({ status: 'loading' }); setPeriod(event.target.value as Period); }}>
-          <option value="all">{t.all}</option><option value="current-month">{t.month}</option><option value="current-year">{t.year}</option><option value="custom">{t.custom}</option>
+        <select id="archive-summary-period" value={period} onChange={event => { setSelectedChemistryRows([]); setChemistryQuery(''); setState({ status: 'loading' }); setPeriod(event.target.value as Period); }}>
+          {periodOptions.map(option => {
+            const completed = option === 'previous-month' || option === 'previous-year' ? completedWrappedRange(option) : null;
+            const monthName = completed?.month ? new Intl.DateTimeFormat(locale === 'uk' ? 'uk-UA' : locale === 'ru' ? 'ru-RU' : 'en-GB', { month: 'long', timeZone: 'Europe/Kyiv' }).format(new Date(Date.UTC(completed.year, completed.month - 1, 1))) : '';
+            const completedLabel = option === 'previous-month'
+              ? `${completedPeriodText[locale].month} · ${monthName} ${completed?.year} · Europe/Kyiv`
+              : option === 'previous-year' ? `${completedPeriodText[locale].year} · ${completed?.year} · Europe/Kyiv` : '';
+            const label = option === 'all' ? t.all : option === 'current-month' ? t.month : option === 'current-year' ? t.year
+              : option === 'previous-month' || option === 'previous-year' ? completedLabel : t.custom;
+            return <option key={option} value={option}>{label}</option>;
+          })}
         </select>
         {period === 'custom' && <>
           <label htmlFor="archive-summary-from">{t.from}</label><input id="archive-summary-from" type="date" value={from} onChange={event => { setState({ status: 'loading' }); setFrom(event.target.value); }} />
           <label htmlFor="archive-summary-to">{t.to}</label><input id="archive-summary-to" type="date" value={to} onChange={event => { setState({ status: 'loading' }); setTo(event.target.value); }} />
         </>}
       </div>
-      {(state.status === 'loading' || (state.status === 'ready' && state.key !== key)) && <p className="analytics-state" role="status">{t.loading}</p>}
+      {(state.status === 'loading' || (state.status === 'ready' && state.key !== key)) && !waitingForRetry && <p className="analytics-state" role="status">{t.loading}</p>}
+      {waitingForRetry && <p className="analytics-state" role="status">{retryWaitText[locale]}</p>}
       {state.status === 'invalid' && <p className="analytics-state" role="status">{t.invalid}</p>}
       {state.status === 'restricted' && <p className="analytics-state" role="status">{t.restricted}</p>}
       {state.status === 'worker-unavailable' && <p className="analytics-state" role="status">{locale === 'ru' ? 'Worker недоступен или не сконфигурирован для чтения (503 service_unavailable). Защищённые данные очищены.' : locale === 'uk' ? 'Worker недоступний або не сконфігурований для читання (503 service_unavailable). Захищені дані очищено.' : 'The Worker is unavailable or not configured for reads (503 service_unavailable). Protected data was cleared.'}</p>}
-      {state.status === 'error' && <p className="analytics-state" role="alert">{t.error}</p>}
+      {state.status === 'error' && !waitingForRetry && <p className="analytics-state" role="alert">{t.error}</p>}
       {state.status === 'ready' && state.key === key && <>
         {mode === 'summary' && <InfoGrid columns={2} className="archive-summary__grid">
           <InfoCell label={t.matches} value={number(state.value.eligibleMatches)} numeric unknownLabel={t.unknownNote} />
@@ -217,19 +312,36 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary' }: { local
             <p className="archive-summary__note">{featureText[locale].coverage}</p>
           </> : <p className="analytics-state" role="status">{mode === 'records' ? featureText[locale].noRecord : `— ${featureText[locale].coverage}`}</p>}
         </section>
-        {mode === 'summary' && state.value.chemistry && <section className="archive-summary__details" aria-label={featureText[locale].chemistry}>
+        {mode === 'summary' && <section className="archive-summary__details" aria-label={featureText[locale].chemistry}>
           <h3>{featureText[locale].chemistry}</h3>
-          {state.value.chemistry.length === 0 ? <p className="analytics-state" role="status">—</p> : state.value.chemistry.map((pair, index) => <article key={`${pair.members.join('|')}-${index}`}>
-            <h4>{pair.members.join(' · ')}</h4>
-            <InfoGrid columns={2}>
-              <InfoCell label={featureText[locale].together} value={number(pair.eligibleMatches)} numeric unknownLabel={featureText[locale].coverage} />
-              <InfoCell label={t.unknownOutcomes} value={number(pair.unknownOutcomeMatches)} numeric unknownLabel={t.unknownNote} />
-              <InfoCell label={t.wins} value={number(pair.confirmedOutcomes.wins)} numeric unknownLabel={t.unknownNote} />
-              <InfoCell label={t.draws} value={number(pair.confirmedOutcomes.draws)} numeric unknownLabel={t.unknownNote} />
-              <InfoCell label={t.losses} value={number(pair.confirmedOutcomes.losses)} numeric unknownLabel={t.unknownNote} />
-              <InfoCell label={t.winPercent} value={pair.winPercent === null ? '—' : `${pair.winPercent.toLocaleString(locale === 'uk' ? 'uk-UA' : locale === 'ru' ? 'ru-RU' : 'en-GB', { maximumFractionDigits: 1 })}%`} unknown={pair.winPercent === null} unknownLabel={t.unknownNote} numeric />
-            </InfoGrid><p className="archive-summary__note">{featureText[locale].coverage}</p>
-          </article>)}
+          {state.value.chemistry === undefined ? <p className="analytics-state" role="status">{featureText[locale].chemistryUnavailable}</p> : state.value.chemistry.length === 0 ? <p className="analytics-state" role="status">{featureText[locale].chemistryEmpty}</p> : <>
+            <div className="archive-summary__chemistry-tools">
+              <label htmlFor="chemistry-nickname-search">{chemistryText[locale].search}</label>
+              <input id="chemistry-nickname-search" type="search" value={chemistryQuery} placeholder={chemistryText[locale].placeholder} onChange={event => setChemistryQuery(event.target.value)} />
+              <p className="archive-summary__note" id="chemistry-selection-hint">{chemistryText[locale].limit}</p>
+            </div>
+            {visibleChemistryRows?.length ? visibleChemistryRows.map(({ pair, index }) => {
+              const selected = selectedChemistryRows.includes(index);
+              const selectionFull = selectedChemistryRows.length >= 2 && !selected;
+              return <article className="archive-summary__chemistry-row" key={index}>
+                <div className="archive-summary__chemistry-head">
+                  <h4>{pair.members.join(' · ')}</h4>
+                  <button className="button quiet" type="button" aria-pressed={selected} aria-describedby="chemistry-selection-hint" disabled={selectionFull} onClick={() => setSelectedChemistryRows(current => current.includes(index) ? current.filter(item => item !== index) : current.length < 2 ? [...current, index] : current)}>{selected ? chemistryText[locale].remove : chemistryText[locale].select}</button>
+                </div>
+                {renderChemistryStats(pair)}<p className="archive-summary__note">{featureText[locale].coverage}</p>
+              </article>;
+            }) : <p className="analytics-state" role="status">{chemistryText[locale].noMatches}</p>}
+            {selectedChemistryPairs.length === 2 && <section className="archive-summary__chemistry-compare" aria-label={chemistryText[locale].comparison}>
+              <h4>{chemistryText[locale].comparison}</h4>
+              <p className="archive-summary__note">{chemistryText[locale].compareHint}</p>
+              <div className="archive-summary__chemistry-pairs">
+                {selectedChemistryPairs.map((pair, index) => <article key={selectedChemistryRows[index]}>
+                  <h5>{pair.members.join(' · ')}</h5>
+                  {renderChemistryStats(pair)}
+                </article>)}
+              </div>
+            </section>}
+          </>}
         </section>}
         {mode === 'summary'
           ? <p className="archive-summary__note">{t.coverage} {t.unknownNote} {state.value.dateUncertainMatches > 0 ? t.dateNote : ''} {t.metricsNote}</p>

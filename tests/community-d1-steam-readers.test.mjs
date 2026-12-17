@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFile } from 'node:fs/promises';
-import { createD1SteamCommunityReaders } from '../modules/community/src/persistence/d1-steam-readers.ts';
+import { createD1SteamCommunityReaders, D1SteamRosterDirectory } from '../modules/community/src/persistence/d1-steam-readers.ts';
 import { D1SteamIdentityStore } from '../apps/api/src/identity/steam-openid-d1-store.ts';
 
 const NOW = Date.parse('2026-12-15T19:42:00.000Z');
@@ -116,6 +116,39 @@ test('D1 membership reader preserves current role/revision and keeps former, unk
     assert.deepEqual(await memberships.currentMembership(PERSON), { status: 'unknown' });
     db.prepare('UPDATE community_roster_members SET identity_status = ? WHERE person_ref = ?').run('conflicted', PERSON);
     assert.deepEqual(await memberships.currentMembership(PERSON), { status: 'conflicted' });
+  } finally { db.close(); }
+});
+
+test('D1 roster directory returns confirmed active membership and role while keeping missing nickname unknown', async () => {
+  const db = await openDatabase();
+  try {
+    insertRoster(db, { role: 'President' });
+    const referenceCalls = [];
+    const references = {
+      async profileReferenceFor(personId) { referenceCalls.push(personId); return 'opaque-profile-ref'; },
+      async resolveProfileReference(reference) { return reference === 'opaque-profile-ref' ? PERSON : null; },
+    };
+    const directory = new D1SteamRosterDirectory(d1Adapter(db), references);
+    const snapshot = await directory.listMembers();
+    assert.match(snapshot.revision, /^community-roster-[0-9a-f]{64}$/);
+    assert.deepEqual(snapshot.items, [{
+      personId: PERSON,
+      revision: 'community-r1',
+      identityStatus: 'confirmed',
+      membershipStatus: 'active',
+      nickname: { status: 'unknown' },
+      role: { status: 'confirmed', value: 'President' },
+    }]);
+    assert.equal((await directory.getMember(PERSON)).nickname.status, 'unknown');
+    assert.equal(await directory.getMember('missing-person'), null);
+    assert.equal(await directory.profileReferenceFor(PERSON), 'opaque-profile-ref');
+    assert.equal(await directory.resolveProfileReference('opaque-profile-ref'), PERSON);
+    assert.deepEqual(referenceCalls, [PERSON]);
+    db.prepare('UPDATE community_roster_members SET role_status = ?, role_value = NULL, revision = ? WHERE person_ref = ?')
+      .run('unknown', 'community-r2', PERSON);
+    const changed = await directory.listMembers();
+    assert.notEqual(changed.revision, snapshot.revision, 'the read revision changes when canonical membership projection changes');
+    assert.deepEqual(changed.items[0].role, { status: 'unknown' });
   } finally { db.close(); }
 });
 

@@ -124,6 +124,8 @@ export interface MatchReadRepositoryPort {
   recordsForPerson(personId: string): Promise<readonly CanonicalMatchReadRecord[]>;
   /** Optional so repositories without a stable canonical snapshot fail closed for archive summaries. */
   readCanonicalSnapshot?(): Promise<CanonicalMatchReadSnapshot>;
+  /** Optional strict monotone token covering every mutation visible in readCanonicalSnapshot(). */
+  readCanonicalViewRevision?(): Promise<string>;
 }
 
 export type MatchArchiveSummary = {
@@ -168,7 +170,18 @@ export type MatchCardResult =
   | { status: 'not-found' };
 
 export type MatchProfilePeriod = 'all' | 'current-month' | 'current-year' | 'custom';
-export type MatchProfileStatistics = Omit<ReturnType<typeof aggregateMatchStatistics>, 'rating'> & { rating: { status: 'unknown' } | { status: 'confirmed'; value: number; coverage: 'complete' | 'incomplete' } };
+export type MatchProfileWrapped = {
+  eligibleMatches: number;
+  knownOutcomeMatches: number;
+  unknownOutcomeMatches: number;
+  confirmedOutcomes: { wins: number; draws: number; losses: number };
+  winPercent: number | null;
+  coverage: 'unknown';
+};
+export type MatchProfileStatistics = Omit<ReturnType<typeof aggregateMatchStatistics>, 'rating'> & {
+  rating: { status: 'unknown' } | { status: 'confirmed'; value: number; coverage: 'complete' | 'incomplete' };
+  wrapped?: MatchProfileWrapped;
+};
 export type MatchProfileProjection = {
   nickname?: string | null;
   role?: string | null;
@@ -180,7 +193,23 @@ export type MatchProfileProjection = {
 export type MatchProfileResult = { status: 'found'; projectionContext: string; fields: MatchProfileProjection } | { status: 'not-found' | 'invalid-period' | 'internal-error' };
 
 const selectableFields: readonly MatchReadField[] = ['result', 'completeness', 'map', 'composition', 'matchDate', 'matchFormat', 'teamDisplayNames', 'score', 'concession', 'historicalPlayerNickname', 'currentMadNickname', 'organizationRole', 'playerStatistics', 'memberProfile', 'profileNickname', 'profileRole', 'profileAvatar', 'membershipHistory', 'matchHistory', 'profileStatistics'];
+const profileFinalAccessBatchSize = 16;
+const archiveSummaryAccessBatchSize = 16;
 const projectionContexts = new Map<string, string>();
+
+async function mapConcurrentOrdered<T, R>(items: readonly T[], concurrency: number, map: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const workers = Array.from({ length: Math.min(items.length, concurrency) }, async () => {
+    while (true) {
+      const index = nextIndex++;
+      if (index >= items.length) return;
+      results[index] = await map(items[index]!, index);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
 
 /** Random stable-per-process tag for a granted field set; never encodes Access revision or a client grant. */
 function projectionContext(context: MatchReadContext, accessRevision: string, fields: readonly MatchReadField[]): string {
@@ -478,16 +507,21 @@ export class MatchReadApplication {
         canonical.set(record.matchId, record);
       }
       const records = [...canonical.values()].sort(compareCanonicalMatchRecency);
-      const initialCardAccess = await Promise.all(records.map(decisionsFor));
+      const initialCardAccess = await mapConcurrentOrdered(records, archiveSummaryAccessBatchSize, record => decisionsFor(record));
       if (initialCardAccess.some(decision => !decision || decision.accessRevision !== listDecision.accessRevision)) return { status: 'restricted' };
 
-      const second = await this.matches.readCanonicalSnapshot();
-      const sameSnapshot = first.viewRevision.length > 0 && first.viewRevision === second.viewRevision
-        && first.items.length === second.items.length
-        && first.items.every((record, index) => record.matchId === second.items[index]?.matchId && record.revision === second.items[index]?.revision);
-      if (!sameSnapshot) return { status: 'restricted' };
+      if (this.matches.readCanonicalViewRevision) {
+        const currentViewRevision = await this.matches.readCanonicalViewRevision();
+        if (first.viewRevision.length === 0 || first.viewRevision !== currentViewRevision) return { status: 'restricted' };
+      } else {
+        const second = await this.matches.readCanonicalSnapshot();
+        const sameSnapshot = first.viewRevision.length > 0 && first.viewRevision === second.viewRevision
+          && first.items.length === second.items.length
+          && first.items.every((record, index) => record.matchId === second.items[index]?.matchId && record.revision === second.items[index]?.revision);
+        if (!sameSnapshot) return { status: 'restricted' };
+      }
 
-      const finalCardAccess = await Promise.all(records.map(decisionsFor));
+      const finalCardAccess = await mapConcurrentOrdered(records, archiveSummaryAccessBatchSize, record => decisionsFor(record));
       if (finalCardAccess.some((decision, index) => !sameDecision(initialCardAccess[index]!, decision))) return { status: 'restricted' };
       const currentList = await this.authorize(() => this.access.authorizeList(context));
       if (!currentList || currentList.accessRevision !== listDecision.accessRevision || !sameFields(currentList.fields, listDecision.fields)) return { status: 'restricted' };
@@ -650,7 +684,9 @@ export class MatchReadApplication {
         if (initial.fields.includes('memberProfile')) {
           for (const participant of page.items.flatMap(record => record.participants)) {
             if (participant.personId && participant.identityStatus === 'confirmed' && participant.membershipAtMatch === 'confirmed') {
-              profileReferences.set(participant.personId, await this.matches.profileReferenceFor(participant.personId));
+              if (!profileReferences.has(participant.personId)) {
+                profileReferences.set(participant.personId, await this.matches.profileReferenceFor(participant.personId));
+              }
             }
           }
         }
@@ -774,9 +810,36 @@ export class MatchReadApplication {
       const rating = aggregate.rating.status === 'confirmed'
         ? { status: 'confirmed' as const, value: aggregate.rating.value, coverage: aggregate.rating.coverage }
         : { status: 'unknown' as const };
-      projection.statistics = { ...aggregate, rating };
+      // Personal Wrapped reads outcome facts only when both profile statistics and result
+      // are granted. It does not infer unknown outcomes from the statistics aggregate.
+      const wrapped = baseline.fields.includes('result') ? (() => {
+        const uniqueEligible = new Map<string, CanonicalMatchReadRecord>();
+        for (const { record } of authorized) {
+          if (record.statisticalScope === 'eligible'
+            && ['win', 'draw', 'loss', 'unknown'].includes(record.outcome)
+            && !uniqueEligible.has(record.matchId)) uniqueEligible.set(record.matchId, record);
+        }
+        const wrappedRecords = [...uniqueEligible.values()];
+        const wins = wrappedRecords.filter(record => record.outcome === 'win').length;
+        const draws = wrappedRecords.filter(record => record.outcome === 'draw').length;
+        const losses = wrappedRecords.filter(record => record.outcome === 'loss').length;
+        const knownOutcomeMatches = wins + draws + losses;
+        return {
+          eligibleMatches: wrappedRecords.length,
+          knownOutcomeMatches,
+          unknownOutcomeMatches: wrappedRecords.filter(record => record.outcome === 'unknown').length,
+          confirmedOutcomes: { wins, draws, losses },
+          winPercent: knownOutcomeMatches > 0 ? 100 * wins / knownOutcomeMatches : null,
+          coverage: 'unknown' as const,
+        } satisfies MatchProfileWrapped;
+      })() : undefined;
+      projection.statistics = { ...aggregate, rating, ...(wrapped ? { wrapped } : {}) };
     }
-    const current = await Promise.all(profileAccess.map(({ record }) => this.authorize(() => this.access.authorizeCard(context, record.matchId))));
+    const current: ({ accessRevision: string; fields: readonly MatchReadField[] } | null)[] = [];
+    for (let offset = 0; offset < profileAccess.length; offset += profileFinalAccessBatchSize) {
+      const batch = profileAccess.slice(offset, offset + profileFinalAccessBatchSize);
+      current.push(...await Promise.all(batch.map(({ record }) => this.authorize(() => this.access.authorizeCard(context, record.matchId)))));
+    }
     if (current.some(decision => !decision || decision.accessRevision !== baseline.accessRevision || !sameFields(decision.fields, baseline.fields))) return { status: 'not-found' };
     return { status: 'found', projectionContext: projectionContext(context, baseline.accessRevision, baseline.fields), fields: projection };
   }

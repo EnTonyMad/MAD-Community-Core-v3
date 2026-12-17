@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runCollector } from '../modules/integrations/src/collector.ts';
-import { createDiscordOnlineApplication, deliverDiscordEffect, readDiscordOnline, updateAssignedVoiceMessage } from '../modules/integrations/src/discord.ts';
+import { createDiscordOnlineApplication, createGatewayVoicePort, deliverDiscordEffect, readDiscordOnline, updateAssignedVoiceMessage } from '../modules/integrations/src/discord.ts';
 import { EventDispatcher, MemoryEventReceiptStore } from '../packages/kernel/src/events.ts';
 
 test('IF-09 filters current voice activity and never serves a disconnected snapshot', async () => {
@@ -67,6 +67,75 @@ test('IF-09 reusable application scopes a trusted context and fails closed on re
     authorize: async () => ({ status: 'authorized', channels: new Set(['synthetic-open']) }),
   });
   assert.deepEqual(await unavailable.current(context), { status: 'unavailable' });
+});
+
+test('IF-09 Gateway seam accepts confirmed snapshots and ordered changes, then fails closed across gaps and reconnects', async () => {
+  let listener;
+  const gateway = {
+    subscribe(next) {
+      listener = next;
+      return () => { listener = undefined; };
+    },
+  };
+  const voice = createGatewayVoicePort(gateway);
+  let allowed = new Set(['synthetic-open']);
+  const application = createDiscordOnlineApplication(voice, {
+    async authorize() {
+      return allowed.size > 0 ? { status: 'authorized', channels: allowed } : { status: 'denied' };
+    },
+  });
+  const emit = event => listener?.(event);
+
+  assert.deepEqual(await application.current(undefined), { status: 'unavailable' }, 'no initial snapshot is never presented as current');
+  emit({ type: 'connection-opened', generation: 1 });
+  emit({ type: 'snapshot', generation: 1, sequence: 10, channels: [
+    { channel: 'synthetic-open', active: 2 },
+    { channel: 'synthetic-private', active: 9 },
+  ] });
+  assert.deepEqual(await application.current(undefined), {
+    status: 'current', channels: [{ channel: 'synthetic-open', active: 2 }],
+  });
+
+  const change = { type: 'change', generation: 1, sequence: 11, channel: 'synthetic-open', active: 3 };
+  emit(change);
+  emit(change); // duplicate sequence does not duplicate or replay the change
+  assert.deepEqual(await application.current(undefined), {
+    status: 'current', channels: [{ channel: 'synthetic-open', active: 3 }],
+  });
+
+  emit({ type: 'change', generation: 1, sequence: 13, channel: 'synthetic-open', active: 7 });
+  assert.deepEqual(await application.current(undefined), { status: 'unavailable' }, 'a sequence gap invalidates the cached projection');
+  emit({ type: 'recovery-started', generation: 1 });
+  emit({ type: 'snapshot', generation: 1, sequence: 14, channels: [{ channel: 'synthetic-open', active: 8 }] });
+  assert.deepEqual(await application.current(undefined), { status: 'unavailable' }, 'same-generation recovery cannot confirm a snapshot');
+
+  emit({ type: 'connection-opened', generation: 2 });
+  emit({ type: 'snapshot', generation: 2, sequence: 1, channels: [
+    { channel: 'synthetic-open', active: 4 },
+    { channel: 'synthetic-private', active: 12 },
+  ] });
+  emit({ type: 'snapshot', generation: 1, sequence: 99, channels: [{ channel: 'synthetic-open', active: 99 }] });
+  assert.deepEqual(await application.current(undefined), {
+    status: 'current', channels: [{ channel: 'synthetic-open', active: 4 }],
+  }, 'a stale prior-generation snapshot cannot overwrite the confirmed reconnect snapshot');
+
+  emit({ type: 'snapshot', generation: 2, sequence: 2, channels: [
+    { channel: 'synthetic-open', active: 4 }, { channel: 'synthetic-open', active: 5 },
+  ] });
+  assert.deepEqual(await application.current(undefined), { status: 'unavailable' }, 'malformed current-generation data clears the projection');
+  emit({ type: 'snapshot', generation: 2, sequence: 3, channels: [
+    { channel: 'synthetic-open', active: 4 }, { channel: 'synthetic-private', active: 12 },
+  ] });
+
+  allowed = new Set();
+  assert.deepEqual(await application.current(undefined), { status: 'unavailable' }, 'current audience authorization remains required');
+  allowed = new Set(['synthetic-private']);
+  assert.deepEqual(await application.current(undefined), {
+    status: 'current', channels: [{ channel: 'synthetic-private', active: 12 }],
+  }, 'the same current snapshot is filtered against the newly authorized audience');
+  emit({ type: 'disconnected', generation: 2 });
+  assert.deepEqual(await application.current(undefined), { status: 'unavailable' });
+  voice.dispose();
 });
 
 test('IF-09 edits one assigned compact message and blocks unavailable, unknown, and revoked updates', async () => {

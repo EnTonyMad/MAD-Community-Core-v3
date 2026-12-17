@@ -681,6 +681,10 @@ test('opaque member profile reads reauthorize contributing matches and aggregate
     assert.deepEqual(profile.body.membershipHistory[0], { from: { status: 'confirmed', precision: 'day', day: '2022-01-01' }, to: { status: 'confirmed', precision: 'day', day: '2023-03-15' } });
     assert.deepEqual([profile.body.statistics.matches, profile.body.statistics.wins, profile.body.statistics.draws, profile.body.statistics.losses], [4, 2, 1, 1]);
     assert.deepEqual(profile.body.statistics.winPercent, { status: 'confirmed', numerator: 2, denominator: 4, coverage: 'incomplete' });
+    assert.deepEqual(profile.body.statistics.wrapped, {
+      eligibleMatches: 5, knownOutcomeMatches: 4, unknownOutcomeMatches: 1,
+      confirmedOutcomes: { wins: 2, draws: 1, losses: 1 }, winPercent: 50, coverage: 'unknown',
+    });
     assert.equal(profile.body.statistics.plusMinus, 20);
     assert.equal(profile.body.statistics.plusMinusCoverage, 'incomplete');
     assert.equal(profile.raw.includes('person-private-a'), false);
@@ -722,6 +726,7 @@ test('opaque member profile reads reauthorize contributing matches and aggregate
     const statsOnly = await requestHttp(baseUrl, `/api/matches/profiles/${encodeURIComponent(profileRef)}`);
     assert.equal(statsOnly.status, 200);
     assert.equal(Object.hasOwn(statsOnly.body, 'statistics'), true);
+    assert.equal(Object.hasOwn(statsOnly.body.statistics, 'wrapped'), false, 'profileStatistics without a separate result grant does not expose Wrapped outcome facts');
     for (const field of ['nickname', 'role', 'avatar', 'history', 'membershipHistory']) assert.equal(Object.hasOwn(statsOnly.body, field), false);
     assertMatchesOpenApiResponse('/api/matches/profiles/{profileRef}', 'GET', statsOnly.status, statsOnly.body);
 

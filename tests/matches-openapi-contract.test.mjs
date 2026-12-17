@@ -4,6 +4,15 @@ import { matchOpenApi } from './support/openapi-response-assert.mjs';
 
 const { paths, components, info } = matchOpenApi;
 
+test('Steam sign out contract revokes only the current same-origin session after durable confirmation', () => {
+  const operation = paths['/auth/steam/logout'].post;
+  assert.equal(operation.security.length, 0, 'the prototype does not publish a reusable client auth scheme');
+  assert.match(operation['x-mad-access-boundary'], /never accepts a person or session identifier/i);
+  assert.match(operation.description, /durably revoked/i);
+  assert.deepEqual(Object.keys(operation.responses).sort(), ['204', '403', '405', '503']);
+  assert.equal(operation.responses['204'].headers['Set-Cookie'].description, 'Expires only the configured current session cookie.');
+});
+
 test('match read contract documents its unversioned wire path and versioned schema', () => {
   assert.equal(info.version, '1.0.0');
   assert.match(info.description, /wire paths are unversioned/i);

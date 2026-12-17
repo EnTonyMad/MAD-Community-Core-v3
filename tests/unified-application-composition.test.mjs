@@ -29,6 +29,29 @@ test('public Worker exposes liveness, reports not-ready, and fails closed withou
   assert.equal(syntheticSignIn.status, 404, 'public Worker has no synthetic sign-in route');
 });
 
+test('default Worker requires the complete isolated D1/Steam/assets binding set before serving the shell', async () => {
+  let assetReads = 0;
+  const bindings = {
+    DB: { prepare() { throw new Error('invalid settings must be rejected before D1 reads'); }, batch() { return []; } },
+    ASSETS: { async fetch() { assetReads++; return new Response('<html><head></head></html>', { headers: { 'content-type': 'text/html' } }); } },
+    MAD_ISOLATED_WEB_ENABLED: 'true',
+    MAD_PUBLIC_ORIGIN: 'https://mad.example',
+    MAD_STEAM_START_PATH: '//attacker.example/auth/steam/start',
+    MAD_STEAM_CALLBACK_PATH: '/auth/steam/callback',
+    MAD_STEAM_SUCCESS_PATH: '/',
+    MAD_SESSION_COOKIE_NAME: '__Host-mad_session',
+  };
+
+  assert.equal((await productionEntry.fetch(new Request('https://mad.example/health'), bindings)).status, 200);
+  const ready = await productionEntry.fetch(new Request('https://mad.example/ready'), bindings);
+  assert.equal(ready.status, 503);
+  const api = await productionEntry.fetch(new Request('https://mad.example/api/matches'), bindings);
+  assert.equal(api.status, 503);
+  const shell = await productionEntry.fetch(new Request('https://mad.example/'), bindings);
+  assert.notEqual(shell.status, 200);
+  assert.equal(assetReads, 0, 'invalid trusted route binding cannot expose the isolated shell');
+});
+
 test('Cloudflare composition accepts only a valid server D1 binding and reuses the authorized Application factory', async () => {
   const fixture = createSyntheticMatchesHttpHarness({ scenario: 'archive' });
   let factoryCalls = 0;

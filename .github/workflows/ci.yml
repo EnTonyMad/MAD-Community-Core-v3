@@ -23,11 +23,12 @@ jobs:
       - run: npm run typecheck
       - run: npm run check
       - run: npm run build:web
+      - name: Install Chromium for browser-backed test suites
+        run: npx playwright install --with-deps chromium
       - name: All discovered test suites
         run: npm test
       - name: Verify CS2 analytics in Chromium
         run: |
-          npx playwright install --with-deps chromium
           node tools/check-cs2-analytics-browser.mjs
           MAD_UNIFIED_ARTIFACTS="$RUNNER_TEMP/unified" node --test tests/unified-p0-restart.test.mjs
       - name: Check immutable migrations

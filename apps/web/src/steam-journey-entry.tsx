@@ -3,10 +3,10 @@ import React from 'react';
 export type SteamJourneyState = 'checking' | 'authorized' | 'denied' | 'worker-unavailable' | 'error';
 type Locale = 'ru' | 'uk' | 'en';
 
-const copy: Record<Locale, { title: string; action: string; disabled: string; checking: string; authorized: string; denied: string; unavailable: string; error: string }> = {
+const copy: Record<Locale, { title: string; action: string; logout: string; logoutPending: string; logoutError: string; archive: string; next: string; checking: string; authorized: string; denied: string; unavailable: string; error: string }> = {
   ru: {
-    title: 'Доступ к архиву и профилю', action: 'Войти через Steam',
-    disabled: 'Вход через Steam пока не подключён к этому Worker. Кнопка не запускает авторизацию.',
+    title: 'Доступ к архиву и профилю', action: 'Войти через Steam', logout: 'Выйти из MAD', logoutPending: 'Завершаем сессию…', logoutError: 'Сервер не подтвердил выход. Повторите попытку.', archive: 'Открыть архив',
+    next: 'После возврата с сервера откройте доступные матчи в архиве.',
     checking: 'Проверяем доступ через текущий серверный запрос.',
     authorized: 'Сервер вернул разрешённые данные. Источник хранения клиенту не сообщается.',
     denied: 'Сервер отказал в доступе (401/403). Защищённые данные очищены.',
@@ -14,8 +14,8 @@ const copy: Record<Locale, { title: string; action: string; disabled: string; ch
     error: 'Не удалось подтвердить доступ. Защищённые данные скрыты.',
   },
   uk: {
-    title: 'Доступ до архіву й профілю', action: 'Увійти через Steam',
-    disabled: 'Вхід через Steam поки не підключено до цього Worker. Кнопка не запускає авторизацію.',
+    title: 'Доступ до архіву й профілю', action: 'Увійти через Steam', logout: 'Вийти з MAD', logoutPending: 'Завершуємо сесію…', logoutError: 'Сервер не підтвердив вихід. Спробуйте ще раз.', archive: 'Відкрити архів',
+    next: 'Після повернення із сервера відкрийте доступні матчі в архіві.',
     checking: 'Перевіряємо доступ поточним серверним запитом.',
     authorized: 'Сервер повернув дозволені дані. Джерело зберігання клієнту не повідомляється.',
     denied: 'Сервер відмовив у доступі (401/403). Захищені дані очищено.',
@@ -23,8 +23,8 @@ const copy: Record<Locale, { title: string; action: string; disabled: string; ch
     error: 'Не вдалося підтвердити доступ. Захищені дані приховано.',
   },
   en: {
-    title: 'Archive and profile access', action: 'Sign in with Steam',
-    disabled: 'Steam sign-in is not connected to this Worker yet. This button does not start authentication.',
+    title: 'Archive and profile access', action: 'Sign in with Steam', logout: 'Sign out of MAD', logoutPending: 'Signing out…', logoutError: 'The server did not confirm sign out. Try again.', archive: 'Open archive',
+    next: 'After returning from the server, open the available matches in the archive.',
     checking: 'Checking access through the current server request.',
     authorized: 'The server returned permitted data. The storage source is not exposed to the client.',
     denied: 'The server denied access (401/403). Protected data was cleared.',
@@ -39,15 +39,66 @@ const stateText = (locale: Locale, state: SteamJourneyState) => {
     : state === 'worker-unavailable' ? t.unavailable : state === 'error' ? t.error : t.checking;
 };
 
-/** Inert until a documented Steam route and a trusted readiness signal are mounted by the Worker. */
-export function SteamJourneyEntry({ locale, state }: { locale: Locale; state: SteamJourneyState }) {
+function trustedSteamPaths(): { start: string; logout: string | null } | null {
+  const element = document.getElementById('mad-runtime-bootstrap');
+  if (!(element instanceof HTMLScriptElement) || element.type !== 'application/json') return null;
+  try {
+    const config: unknown = JSON.parse(element.textContent ?? '');
+    if (!config || typeof config !== 'object' || Array.isArray(config)) return null;
+    const configValue = config as Record<string, unknown>;
+    const start = configValue.steamStartPath;
+    const safePath = (path: unknown): path is string => {
+      if (typeof path !== 'string' || path.length === 0 || path.length >= 256
+        || !path.startsWith('/') || path.startsWith('//') || /[?#\\\u0000-\u001f\u007f-\u009f]/.test(path)) return false;
+      const target = new URL(path, window.location.origin);
+      return target.origin === window.location.origin && decodeURI(target.pathname) === path && !target.search && !target.hash;
+    };
+    if (!safePath(start)) return null;
+    const logout = safePath(configValue.steamLogoutPath) ? configValue.steamLogoutPath : null;
+    return { start, logout };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Worker shell contract: before the app module, emit
+ * `<script id="mad-runtime-bootstrap" type="application/json">{"steamStartPath":"/auth/steam/start","steamLogoutPath":"/auth/steam/logout"}</script>`.
+ * JSON must be HTML-safe (`<` escaped as `\u003c`). Static Preview HTML has no config and stays inert.
+ */
+export function SteamJourneyEntry({ locale, state, home = false }: { locale: Locale; state?: SteamJourneyState; home?: boolean }) {
   const t = copy[locale];
+  const paths = trustedSteamPaths();
+  const [logoutPending, setLogoutPending] = React.useState(false);
+  const [logoutError, setLogoutError] = React.useState(false);
+  // Static Preview has no trusted server bootstrap, so it must expose no sign-in action.
+  if (!paths) return null;
+  const signOut = async () => {
+    if (!paths.logout || logoutPending) return;
+    setLogoutPending(true);
+    setLogoutError(false);
+    try {
+      const response = await fetch(paths.logout, { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' } });
+      if (response.status !== 204) { setLogoutError(true); setLogoutPending(false); return; }
+      window.location.reload();
+    } catch {
+      setLogoutError(true);
+      setLogoutPending(false);
+    }
+  };
   return <section className="steam-journey-entry matches-panel" aria-labelledby="steam-journey-heading">
     <div className="steam-journey-entry__copy">
       <h2 id="steam-journey-heading">{t.title}</h2>
-      <p className="steam-journey-entry__state" role="status">{stateText(locale, state)}</p>
-      <p className="panel-note">{t.disabled}</p>
+      {home
+        ? <p className="steam-journey-entry__state">{t.next}</p>
+        : state && <p className="steam-journey-entry__state" role="status">{stateText(locale, state)}</p>}
     </div>
-    <button className="button primary" type="button" disabled aria-disabled="true">{t.action}</button>
+    <div className="steam-journey-entry__actions">
+      {state === 'authorized' && paths.logout
+        ? <button className="button secondary" type="button" disabled={logoutPending} aria-busy={logoutPending} onClick={() => void signOut()}>{logoutPending ? t.logoutPending : t.logout}</button>
+        : <a className="button primary" href={paths.start}>{t.action}</a>}
+      {logoutError && <span className="steam-journey-entry__state" role="alert">{t.logoutError}</span>}
+      {home && <a className="home-text-link" href="#matches">{t.archive}</a>}
+    </div>
   </section>;
 }

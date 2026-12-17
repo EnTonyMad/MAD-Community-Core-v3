@@ -1,17 +1,24 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { extname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import test from 'node:test';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
+import { chromium } from 'playwright';
 import { createCloudflareApiWorker, createD1SteamMatchComposition } from '../apps/api/src/index.ts';
 import { canonicalMatchRecencyKey } from '../modules/matches/src/application.ts';
 import { createD1SteamCommunityReaders } from '../modules/community/src/persistence/d1-steam-readers.ts';
+import { createSyntheticCommunityLifeContent } from '../modules/community/src/community-life-synthetic-content.ts';
 
 const NOW = Date.parse('2026-12-15T10:00:00Z');
 const SESSION_COOKIE = '__Host-mad_session';
 const STEAM_SUBJECT = '76561198000000001';
 const PERSON_REF = 'server-resolved-person';
+const TECHNICAL_STEAM_SUBJECT = '76561198000000002';
+const TECHNICAL_PERSON_REF = 'technical-only-principal';
 
 function matchRecord() {
   return {
@@ -36,14 +43,67 @@ async function applyMigration(database, source) {
   for (const statement of statements) await database.prepare(statement).run();
 }
 
-test('Cloudflare Worker composes an authorized D1 match read with the server session resolver and denies a revoked session', { timeout: 15000 }, async t => {
+async function startWorkerUiServer(worker, getBindings) {
+  const webRoot = resolve(fileURLToPath(new URL('../apps/web/dist/', import.meta.url)));
+  const contentTypes = new Map([['.html', 'text/html; charset=utf-8'], ['.js', 'text/javascript; charset=utf-8'], ['.css', 'text/css; charset=utf-8'], ['.svg', 'image/svg+xml'], ['.woff2', 'font/woff2']]);
+  const server = createServer(async (incoming, outgoing) => {
+    try {
+      const url = new URL(incoming.url ?? '/', 'http://127.0.0.1');
+      if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
+        const headers = new Headers();
+        for (const [name, value] of Object.entries(incoming.headers)) {
+          if (Array.isArray(value)) for (const item of value) headers.append(name, item);
+          else if (value !== undefined) headers.set(name, value);
+        }
+        const chunks = [];
+        if (!['GET', 'HEAD'].includes(incoming.method ?? 'GET')) for await (const chunk of incoming) chunks.push(Buffer.from(chunk));
+        const body = Buffer.concat(chunks);
+        const request = new Request(`https://worker.invalid${url.pathname}${url.search}`, {
+          method: incoming.method ?? 'GET', headers, ...(body.length ? { body, duplex: 'half' } : {}),
+        });
+        const response = await worker.fetch(request, getBindings());
+        outgoing.writeHead(response.status, Object.fromEntries(response.headers.entries()));
+        outgoing.end(Buffer.from(await response.arrayBuffer()));
+        return;
+      }
+      const requested = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname);
+      let filename = resolve(webRoot, `.${requested}`);
+      if (!filename.startsWith(`${webRoot}${process.platform === 'win32' ? '\\' : '/'}`)) { outgoing.writeHead(404); outgoing.end(); return; }
+      try { if ((await stat(filename)).isDirectory()) filename = join(filename, 'index.html'); }
+      catch { filename = join(webRoot, 'index.html'); }
+      outgoing.writeHead(200, { 'content-type': contentTypes.get(extname(filename)) ?? 'application/octet-stream', 'x-content-type-options': 'nosniff' });
+      outgoing.end(await readFile(filename));
+    } catch {
+      outgoing.writeHead(500, { 'content-type': 'application/json', 'cache-control': 'private, no-store' });
+      outgoing.end('{"error":"test_worker_failure"}');
+    }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Worker UI server did not bind a local TCP port');
+  return { server, url: `http://127.0.0.1:${address.port}` };
+}
+
+test('Cloudflare Worker composes D1 match and Lobby flows with current session Access', { timeout: 30000 }, async t => {
   const resourcePersistencePath = await mkdtemp(join(tmpdir(), 'mad-api-worker-d1-'));
   let miniflare;
+  let uiServer;
+  let browser;
+  let browserPage;
+  const lobbyMutations = [];
   t.after(async () => {
+    await browser?.close();
+    if (uiServer) {
+      const closed = new Promise((resolve, reject) => uiServer.server.close(error => error ? reject(error) : resolve()));
+      uiServer.server.closeAllConnections();
+      await closed;
+    }
     await miniflare?.dispose();
     await rm(resourcePersistencePath, { recursive: true, force: true });
   });
-  miniflare = new Miniflare(convertV4MiniflareOptions({
+  try {
+  const startMiniflare = () => new Miniflare(convertV4MiniflareOptions({
     workers: [{
       name: 'mad-api-worker-d1-read-test',
       modules: true,
@@ -52,15 +112,20 @@ test('Cloudflare Worker composes an authorized D1 match read with the server ses
     }],
     resourcePersistencePath,
   }));
-  const database = await miniflare.getD1Database('DB');
+  miniflare = startMiniflare();
+  let database = await miniflare.getD1Database('DB');
   const foundationMigration = await readFile(new URL('../migrations/0001_foundation_event_receipts.sql', import.meta.url), 'utf8');
   const matchesMigration = await readFile(new URL('../migrations/0002_matches_d1_core.sql', import.meta.url), 'utf8');
   const identityMigration = await readFile(new URL('../migrations/0004_identity_sessions.sql', import.meta.url), 'utf8');
   const communityMigration = await readFile(new URL('../migrations/0005_community_identity_reads.sql', import.meta.url), 'utf8');
+  const calendarMigration = await readFile(new URL('../migrations/0007_community_calendar_creations.sql', import.meta.url), 'utf8');
+  const lobbyMigration = await readFile(new URL('../migrations/0010_community_lobby_play_intents.sql', import.meta.url), 'utf8');
   await applyMigration(database, foundationMigration);
   await applyMigration(database, matchesMigration);
   await applyMigration(database, identityMigration);
   await applyMigration(database, communityMigration);
+  await applyMigration(database, calendarMigration);
+  await applyMigration(database, lobbyMigration);
   await database.prepare(`INSERT INTO community_external_account_links (
     account_link_id, provider, subject, person_ref, status, evidence_ref, confirmed_by, valid_from, valid_until
   ) VALUES (?, 'steam', ?, ?, 'confirmed', ?, ?, ?, NULL)`)
@@ -68,6 +133,13 @@ test('Cloudflare Worker composes an authorized D1 match read with the server ses
   await database.prepare(`INSERT INTO community_roster_members (
     person_ref, revision, identity_status, membership_status, role_status, role_value
   ) VALUES (?, 'community-r1', 'confirmed', 'active', 'confirmed', 'Member')`).bind(PERSON_REF).run();
+  await database.prepare(`INSERT INTO community_external_account_links (
+    account_link_id, provider, subject, person_ref, status, evidence_ref, confirmed_by, valid_from, valid_until
+  ) VALUES (?, 'steam', ?, ?, 'confirmed', ?, ?, ?, NULL)`)
+    .bind('link:synthetic-technical', TECHNICAL_STEAM_SUBJECT, TECHNICAL_PERSON_REF, 'evidence:technical-link', 'person:synthetic-admin', '2026-12-01T00:00:00.000Z').run();
+  await database.prepare(`INSERT INTO community_roster_members (
+    person_ref, revision, identity_status, membership_status, role_status, role_value
+  ) VALUES (?, 'community-tech-r1', 'confirmed', 'active', 'confirmed', 'Warden')`).bind(TECHNICAL_PERSON_REF).run();
 
   const record = matchRecord();
   await database.batch([
@@ -80,9 +152,17 @@ test('Cloudflare Worker composes an authorized D1 match read with the server ses
   ]);
 
   let sessionAllowed = true;
+  let clock = NOW;
   const community = createD1SteamCommunityReaders(database);
   const sessionAuthorization = {
     async authorizeNewSession({ personRef, identityRevision, communityRevision, organizationalRole, accessScope }) {
+      if (personRef === TECHNICAL_PERSON_REF) {
+        assert.match(identityRevision, /^identity-[0-9a-f]{64}$/);
+        assert.equal(communityRevision, 'community-tech-r1');
+        assert.deepEqual(organizationalRole, { status: 'confirmed', value: 'Warden' });
+        assert.equal(accessScope.system, 'policy-managed');
+        return { status: 'allowed', principalId: TECHNICAL_PERSON_REF, accessRevision: 'access-technical-r1' };
+      }
       assert.equal(personRef, PERSON_REF);
       assert.match(identityRevision, /^identity-[0-9a-f]{64}$/);
       assert.equal(communityRevision, 'community-r1');
@@ -91,6 +171,13 @@ test('Cloudflare Worker composes an authorized D1 match read with the server ses
       return { status: 'allowed', principalId: PERSON_REF, accessRevision: 'access-r1' };
     },
     async authorizeCurrentSession(input) {
+      if (input.personRef === TECHNICAL_PERSON_REF) {
+        assert.deepEqual(input.organizationalRole, { status: 'confirmed', value: 'Warden' });
+        assert.equal(input.accessScope.system, 'policy-managed');
+        return sessionAllowed
+          ? { status: 'allowed', principalId: TECHNICAL_PERSON_REF, accessRevision: 'access-technical-r1' }
+          : { status: 'denied' };
+      }
       assert.equal(input.personRef, PERSON_REF);
       assert.deepEqual(input.organizationalRole, { status: 'confirmed', value: 'Member' });
       assert.equal(input.accessScope.system, 'member');
@@ -100,6 +187,10 @@ test('Cloudflare Worker composes an authorized D1 match read with the server ses
     },
   };
   let matchAllowed = true;
+  let calendarReadAllowed = true;
+  let calendarCommandAllowed = true;
+  let calendarAudienceAllowed = true;
+  const calendarAudience = 'synthetic-event-audience';
   const access = {
     async authorizeList(context) {
       assert.equal(context.principalId, 'server-resolved-person');
@@ -117,7 +208,7 @@ test('Cloudflare Worker composes an authorized D1 match read with the server ses
   };
   let composition;
   let compositionCalls = 0;
-  const worker = createCloudflareApiWorker(bindings => {
+  const createWorker = () => createCloudflareApiWorker(bindings => {
     compositionCalls++;
     composition = createD1SteamMatchComposition(bindings.DB, {
       authorization: sessionAuthorization,
@@ -127,11 +218,36 @@ test('Cloudflare Worker composes an authorized D1 match read with the server ses
       callbackPath: '/auth/steam/callback',
       successPath: '/',
       sessionCookieName: SESSION_COOKIE,
-      now: () => NOW,
+      now: () => clock,
+      communityLife: {
+        content: createSyntheticCommunityLifeContent(),
+        access: {
+          async authorize(context, area) {
+            const allowed = context.principalId === 'server-resolved-person'
+              && area === 'calendar' && calendarReadAllowed;
+            return allowed
+              ? { allowed: true, accessRevision: 'calendar-access-r1', fields: ['date', 'title', 'description', 'time'] }
+              : { allowed: false, accessRevision: 'calendar-access-r2' };
+          },
+        },
+        calendarCommandAccess: {
+          async authorizeEventOrganization(context, event) {
+            const allowed = context.principalId === 'server-resolved-person'
+              && sessionAllowed && calendarCommandAllowed && event.audience === calendarAudience;
+            return { allowed, accessRevision: allowed ? 'calendar-access-r1' : 'calendar-access-r2' };
+          },
+        },
+        canReadAudience(audience) {
+          return calendarAudienceAllowed && audience === calendarAudience;
+        },
+        now: () => clock,
+        createId: () => 'synthetic-calendar-api-worker-event',
+      },
     });
     return composition.dependencies;
   });
-  const bindings = { DB: database };
+  let worker = createWorker();
+  let bindings = { DB: database };
 
   const health = await worker.fetch(new Request('https://worker.invalid/health'));
   assert.equal(health.status, 200);
@@ -158,10 +274,70 @@ test('Cloudflare Worker composes an authorized D1 match read with the server ses
     authenticationMethod: 'steam-openid-2.0',
     identityRevision: confirmedLink.identityRevision,
     expectedCommunityRevision: 'community-r1',
-    notAfter: NOW + 60_000,
+    notAfter: NOW + 24 * 60 * 60_000,
   });
   assert.equal(issued.status, 'issued');
   const cookie = `${SESSION_COOKIE}=${issued.token}`;
+  const technicalLink = await community.accountLinks.resolveConfirmed({ provider: 'steam', subject: TECHNICAL_STEAM_SUBJECT, at: clock });
+  assert.equal(technicalLink.status, 'confirmed');
+  if (technicalLink.status !== 'confirmed') return;
+  const technicalSession = await composition.binding.sessions.issueSession({
+    personRef: TECHNICAL_PERSON_REF, provider: 'steam', subject: TECHNICAL_STEAM_SUBJECT,
+    authenticationMethod: 'steam-openid-2.0', identityRevision: technicalLink.identityRevision,
+    expectedCommunityRevision: 'community-tech-r1', notAfter: NOW + 24 * 60 * 60_000,
+  });
+  assert.equal(technicalSession.status, 'issued');
+  const technicalLobby = await worker.fetch(new Request('https://worker.invalid/api/community-life/lobby/intent', {
+    headers: { cookie: `${SESSION_COOKIE}=${technicalSession.token}` },
+  }), bindings);
+  assert.equal(technicalLobby.status, 403, 'an active technical-only role is not made a Lobby member by its administrative scope');
+
+  const lobbyPath = 'https://worker.invalid/api/community-life/lobby/intent';
+  const lobbyRequest = (method = 'GET', body, requestCookie = cookie, extraHeaders = {}) => worker.fetch(new Request(lobbyPath, {
+    method,
+    headers: { ...(requestCookie ? { cookie: requestCookie } : {}), ...extraHeaders, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  }), bindings);
+  const anonymousLobby = await lobbyRequest('GET', undefined, null);
+  assert.equal(anonymousLobby.status, 401, 'Lobby state requires a current trusted session');
+  const forgedLobby = await lobbyRequest('POST', { personRef: 'attacker', expiresAt: '2099-01-01T00:00:00Z' }, null, {
+    'x-mad-principal': PERSON_REF, 'x-mad-role': 'Member',
+  });
+  assert.equal(forgedLobby.status, 401, 'request identity and role headers cannot authorize a Lobby write');
+  const invalidLobby = await lobbyRequest('POST', { personRef: 'attacker' });
+  assert.equal(invalidLobby.status, 400, 'the command accepts no caller-selected participant or expiry');
+  const ownLobbyBefore = await lobbyRequest();
+  assert.equal(ownLobbyBefore.status, 200);
+  assert.deepEqual(await ownLobbyBefore.json(), { status: 'ready', intent: { status: 'none' } });
+  const joinedLobby = await lobbyRequest('POST', {});
+  assert.equal(joinedLobby.status, 200);
+  assert.match(joinedLobby.headers.get('cache-control') ?? '', /no-store/);
+  const firstLobbyIntent = await joinedLobby.json();
+  assert.equal(firstLobbyIntent.status, 'ready');
+  assert.deepEqual(firstLobbyIntent.intent, { status: 'active', expiresAt: new Date(clock + 7_200_000).toISOString() });
+  assert.doesNotMatch(JSON.stringify(firstLobbyIntent), new RegExp(`${PERSON_REF}|${STEAM_SUBJECT}`));
+  clock += 15 * 60_000;
+  const repeatedLobby = await lobbyRequest('POST', {});
+  assert.deepEqual((await repeatedLobby.json()).intent, firstLobbyIntent.intent,
+    'a repeated active intent keeps its original expiry instead of extending it');
+  assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM community_lobby_play_intents').first()).count, 1,
+    'one member can have at most one durable current intent row');
+  clock = Date.parse(firstLobbyIntent.intent.expiresAt);
+  const expiredLobby = await lobbyRequest();
+  assert.deepEqual((await expiredLobby.json()).intent, { status: 'expired', expiresAt: firstLobbyIntent.intent.expiresAt });
+  const renewedLobby = await lobbyRequest('POST', {});
+  const renewedIntent = (await renewedLobby.json()).intent;
+  assert.deepEqual(renewedIntent, { status: 'active', expiresAt: new Date(clock + 7_200_000).toISOString() },
+    'an explicit action after expiry starts a new two-hour intent');
+  const withdrawnLobby = await lobbyRequest('DELETE');
+  assert.deepEqual((await withdrawnLobby.json()).intent, { status: 'withdrawn', expiresAt: renewedIntent.expiresAt });
+
+  // Replace the Worker composition while retaining its durable D1 binding.
+  worker = createWorker();
+  const lobbyAfterWorkerRestart = await lobbyRequest();
+  assert.equal(lobbyAfterWorkerRestart.status, 200, 'the authenticated worker starts against the same isolated D1 file');
+  assert.deepEqual((await lobbyAfterWorkerRestart.json()).intent, { status: 'withdrawn', expiresAt: renewedIntent.expiresAt },
+    'the own intent and withdrawal state survive Worker restart');
 
   const anonymous = await worker.fetch(new Request('https://worker.invalid/api/matches?limit=1'), bindings);
   assert.equal(anonymous.status, 403);
@@ -184,17 +360,128 @@ test('Cloudflare Worker composes an authorized D1 match read with the server ses
   assert.match(cardResponse.headers.get('cache-control') ?? '', /no-store/);
   assert.equal((await cardResponse.json()).result, 'unknown');
 
+  const calendarInput = {
+    title: 'Synthetic API composition event',
+    time: '2026-12-20T23:30:00+02:00',
+    description: 'Synthetic Worker composition check',
+    audience: calendarAudience,
+  };
+  const unauthenticatedCalendarWrite = await worker.fetch(new Request('https://worker.invalid/api/community-life/calendar/events', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'idempotency-key': 'calendar-anonymous' }, body: JSON.stringify(calendarInput),
+  }), bindings);
+  assert.equal(unauthenticatedCalendarWrite.status, 401);
+  assert.match(unauthenticatedCalendarWrite.headers.get('cache-control') ?? '', /no-store/);
+  const forgedCalendarWrite = await worker.fetch(new Request('https://worker.invalid/api/community-life/calendar/events', {
+    method: 'POST', headers: {
+      'content-type': 'application/json', 'idempotency-key': 'calendar-forged',
+      'x-mad-role': 'President', 'x-mad-principal': 'server-resolved-person',
+    }, body: JSON.stringify(calendarInput),
+  }), bindings);
+  assert.equal(forgedCalendarWrite.status, 401, 'client role/principal headers cannot create a server session');
+  const createdCalendar = await worker.fetch(new Request('https://worker.invalid/api/community-life/calendar/events', {
+    method: 'POST', headers: { cookie, 'content-type': 'application/json', 'idempotency-key': 'calendar-worker-create' },
+    body: JSON.stringify(calendarInput),
+  }), bindings);
+  assert.equal(createdCalendar.status, 201, await createdCalendar.clone().text());
+  assert.match(createdCalendar.headers.get('cache-control') ?? '', /no-store/);
+  const calendarEvent = (await createdCalendar.json()).event;
+  assert.equal(calendarEvent.id, 'synthetic-calendar-api-worker-event');
+  const replayedCalendar = await worker.fetch(new Request('https://worker.invalid/api/community-life/calendar/events', {
+    method: 'POST', headers: { cookie, 'content-type': 'application/json', 'idempotency-key': 'calendar-worker-create' },
+    body: JSON.stringify(calendarInput),
+  }), bindings);
+  assert.equal(replayedCalendar.status, 200);
+  assert.equal((await replayedCalendar.json()).event.id, calendarEvent.id);
+  const home = await worker.fetch(new Request('https://worker.invalid/api/community-life/home', { headers: { cookie } }), bindings);
+  assert.equal(home.status, 200);
+  assert.match(home.headers.get('cache-control') ?? '', /no-store/);
+  const homeBody = await home.json();
+  assert.equal(homeBody.calendar.status, 'ready');
+  assert.equal(homeBody.calendar.items.some(item => item.key === calendarEvent.id && item.date === '2026-12-20'), true);
+  assert.equal(homeBody.calendar.items.some(item => item.key === 'synthetic-calendar-2026-a'), true,
+    'D1-created rows are appended to, not substituted for, the existing calendar source');
+
+  const withoutCalendarPolicy = createCloudflareApiWorker(noCalendarBindings => createD1SteamMatchComposition(noCalendarBindings.DB, {
+    authorization: sessionAuthorization,
+    matchAccess: access,
+    publicOrigin: 'https://mad.example',
+    startPath: '/auth/steam/start',
+    callbackPath: '/auth/steam/callback',
+    successPath: '/',
+    sessionCookieName: SESSION_COOKIE,
+    now: () => NOW,
+  }).dependencies);
+  const uncomposedCalendarRead = await withoutCalendarPolicy.fetch(new Request('https://worker.invalid/api/community-life/home', { headers: { cookie } }), bindings);
+  assert.equal(uncomposedCalendarRead.status, 404, 'the Calendar route is absent without explicit trusted read/write/audience policy');
+  const uncomposedCalendarWrite = await withoutCalendarPolicy.fetch(new Request('https://worker.invalid/api/community-life/calendar/events', {
+    method: 'POST', headers: { cookie, 'content-type': 'application/json', 'idempotency-key': 'calendar-no-policy' }, body: JSON.stringify(calendarInput),
+  }), bindings);
+  assert.equal(uncomposedCalendarWrite.status, 404);
+
+  calendarAudienceAllowed = false;
+  const audienceFiltered = await worker.fetch(new Request('https://worker.invalid/api/community-life/home', { headers: { cookie } }), bindings);
+  const audienceBody = await audienceFiltered.json();
+  assert.equal(audienceBody.calendar.items.some(item => item.key === calendarEvent.id), false);
+  assert.equal(audienceBody.calendar.items.some(item => item.key === 'synthetic-calendar-2026-a'), true);
+  calendarAudienceAllowed = true;
+  calendarCommandAllowed = false;
+  const deniedCalendarWrite = await worker.fetch(new Request('https://worker.invalid/api/community-life/calendar/events', {
+    method: 'POST', headers: { cookie, 'content-type': 'application/json', 'idempotency-key': 'calendar-denied' },
+    body: JSON.stringify({ ...calendarInput, title: 'Denied synthetic event' }),
+  }), bindings);
+  assert.equal(deniedCalendarWrite.status, 403);
+  calendarCommandAllowed = true;
+
+  uiServer = await startWorkerUiServer(worker, () => bindings);
+  browser = await chromium.launch({ headless: true, ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}) });
+  browserPage = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  browserPage.on('request', request => {
+    const url = new URL(request.url());
+    if (url.pathname === '/api/community-life/lobby/intent' && request.method() !== 'GET') lobbyMutations.push(request.method());
+  });
+  await browserPage.route('**/api/**', route => route.fetch({
+    headers: { ...route.request().headers(), cookie },
+  }).then(response => route.fulfill({ response })));
+  await browserPage.goto(`${uiServer.url}/community-life-preview.html`, { waitUntil: 'domcontentloaded' });
+  const previewLobby = browserPage.locator('section[aria-label="MAD Lobby"]');
+  await previewLobby.waitFor();
+  assert.equal(await previewLobby.getByRole('button').count(), 0, 'the public read-only Preview has no Lobby write form');
+  assert.deepEqual(lobbyMutations, [], 'the public Preview does not send Lobby mutations');
+
+  await browserPage.goto(`${uiServer.url}/#home`, { waitUntil: 'domcontentloaded' });
+  const lobby = browserPage.locator('section[aria-label="MAD Lobby"]');
+  await lobby.getByText(/Намерение отозвано/).waitFor();
+  await lobby.getByRole('button', { name: 'Хочу играть' }).click();
+  await lobby.getByText(/Ваше намерение активно до/).waitFor();
+  await lobby.getByRole('button', { name: 'Отозвать намерение' }).click();
+  await lobby.getByText('Намерение отозвано', { exact: true }).waitFor();
+  assert.deepEqual(lobbyMutations, ['POST', 'DELETE'], 'the member UI sends one join and one self-withdrawal');
+  await browserPage.reload();
+  await browserPage.locator('section[aria-label="MAD Lobby"]').getByText('Намерение отозвано', { exact: true }).waitFor();
+  assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM community_lobby_play_intents').first()).count, 1);
+  assert.notEqual((await database.prepare('SELECT withdrawn_at FROM community_lobby_play_intents WHERE person_ref = ?').bind(PERSON_REF).first()).withdrawn_at, null,
+    'the browser withdrawal is persisted in the isolated D1 row');
+
   matchAllowed = false;
   const forbidden = await worker.fetch(new Request('https://worker.invalid/api/matches?limit=1', { headers: { cookie } }), bindings);
   assert.equal(forbidden.status, 403);
   assert.deepEqual(await forbidden.json(), { error: 'restricted' });
   assert.match(forbidden.headers.get('cache-control') ?? '', /no-store/);
 
+  calendarReadAllowed = false;
+  const restrictedHome = await worker.fetch(new Request('https://worker.invalid/api/community-life/home', { headers: { cookie } }), bindings);
+  assert.equal(restrictedHome.status, 200);
+  assert.deepEqual((await restrictedHome.json()).calendar, { status: 'restricted' });
+  calendarReadAllowed = true;
+
   matchAllowed = true;
   sessionAllowed = false;
   const revoked = await worker.fetch(new Request('https://worker.invalid/api/matches?limit=1', { headers: { cookie } }), bindings);
   assert.equal(revoked.status, 403);
   assert.match(revoked.headers.get('cache-control') ?? '', /no-store/);
+  const revokedCommunityLife = await worker.fetch(new Request('https://worker.invalid/api/community-life/home', { headers: { cookie } }), bindings);
+  assert.equal(revokedCommunityLife.status, 403);
+  assert.deepEqual(await revokedCommunityLife.json(), { error: 'restricted' });
   sessionAllowed = true;
   await database.prepare(`UPDATE community_roster_members SET membership_status = 'former' WHERE person_ref = ?`).bind(PERSON_REF).run();
   const removedMember = await worker.fetch(new Request('https://worker.invalid/api/matches?limit=1', { headers: { cookie } }), bindings);
@@ -205,4 +492,12 @@ test('Cloudflare Worker composes an authorized D1 match read with the server ses
   const unconfirmedLink = await worker.fetch(new Request('https://worker.invalid/api/matches?limit=1', { headers: { cookie } }), bindings);
   assert.equal(unconfirmedLink.status, 403, 'an unknown or disputed current Steam link cannot continue an old session');
   assert.match(unconfirmedLink.headers.get('cache-control') ?? '', /no-store/);
+  const revokedLobby = browserPage.locator('section[aria-label="MAD Lobby"]');
+  await revokedLobby.getByText('Доступ ограничен.', { exact: true }).waitFor({ timeout: 8000 });
+  assert.equal(await revokedLobby.getByRole('button', { name: 'Отозвать намерение' }).count(), 0,
+    'a current-session denial clears the protected intent and removes its action');
+  } catch (error) {
+    console.error('D1 Worker test failed:', error);
+    throw error;
+  }
 });

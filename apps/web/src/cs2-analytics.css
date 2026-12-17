@@ -9,6 +9,17 @@
 .archive-summary__grid { --info-columns: 2; }
 .archive-summary__period { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
 .archive-summary__period label { color: var(--muted); font-size: var(--type-caption); }
+.archive-summary__chemistry-tools { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-xs); margin-bottom: var(--space-sm); }
+.archive-summary__chemistry-tools label { color: var(--muted); font-size: var(--type-caption); }
+.archive-summary__chemistry-tools input { width: 100%; }
+.archive-summary__chemistry-row { min-width: 0; padding-block: var(--space-sm); border-top: 1px solid var(--line); }
+.archive-summary__chemistry-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-sm); margin-bottom: var(--space-sm); }
+.archive-summary__chemistry-head h4, .archive-summary__chemistry-compare h4, .archive-summary__chemistry-pairs h5 { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.archive-summary__chemistry-head .button { flex: 0 0 auto; }
+.archive-summary__chemistry-compare { margin-top: var(--gap); padding-top: var(--space-sm); border-top: 1px solid var(--line); }
+.archive-summary__chemistry-pairs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap); margin-top: var(--space-sm); }
+.archive-summary__chemistry-pairs article { min-width: 0; }
+.archive-summary__chemistry-pairs h5 { margin-bottom: var(--space-sm); font-size: var(--type-secondary); }
 
 .archive-summary__note { margin: var(--space-sm) 0 0; color: var(--muted); font-size: var(--type-caption); line-height: 1.5; }
 .archive-summary__body > .button { margin-top: 10px; }
@@ -41,6 +52,7 @@
   .analytics-actions { grid-column: auto; }
   .analytics-player-heads { gap: 6px; }
   .analytics-compare { padding: 8px; }
+  .archive-summary__chemistry-pairs { grid-template-columns: minmax(0, 1fr); gap: var(--space-sm); }
 }
 .analytics-shell--embedded { min-height: 0; padding: 0; background: none; }
 .analytics-shell--embedded .analytics-topline { margin-top: 2px; }
