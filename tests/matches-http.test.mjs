@@ -563,10 +563,25 @@ test('explicit active-roster comparison reads the same authorized aggregate and 
     }
     assert.ok(first.body.projectionContext && second.body.projectionContext, 'each profile response has an opaque request projection context');
     assert.equal(first.body.statistics.completeness, 'incomplete');
+    const wrappedAll = await requestHttp(baseUrl, `/api/roster/profiles/${encodeURIComponent(selected[0].profileRef)}?period=all`);
+    assert.equal(wrappedAll.status, 200);
+    assertNoStore(wrappedAll);
+    assert.deepEqual(wrappedAll.body.statistics.wrapped, {
+      eligibleMatches: 5, knownOutcomeMatches: 4, unknownOutcomeMatches: 1,
+      confirmedOutcomes: { wins: 2, draws: 1, losses: 1 }, winPercent: 50, coverage: 'unknown',
+    }, 'personal Wrapped is returned on the existing profile endpoint when the outcome field grant is present');
     const matchProfile = await requestHttp(baseUrl, `/api/matches/profiles/${encodeURIComponent(selected[0].profileRef)}?${query}`);
     assert.equal(matchProfile.status, 200);
     assertNoStore(matchProfile);
     assert.deepEqual(first.body.statistics, matchProfile.body.statistics, 'roster and match-card profile surfaces return the same authorized aggregate');
+
+    fixture.setGrant({ active: true, revision: 'access-analytics-no-result', fields: ['memberProfile', 'profileNickname', 'profileRole', 'matchHistory', 'profileStatistics', 'matchDate'] });
+    const withoutResult = await requestHttp(baseUrl, `/api/roster/profiles/${encodeURIComponent(selected[0].profileRef)}?${query}`);
+    assert.equal(withoutResult.status, 200);
+    assertNoStore(withoutResult);
+    assert.equal(Object.hasOwn(withoutResult.body.statistics, 'wrapped'), false, 'profileStatistics without the separate result grant does not expose the new outcome-derived Wrapped projection');
+    assert.ok(withoutResult.body.history.every(row => !Object.hasOwn(row, 'result')), 'the same missing result grant omits outcomes from profile history');
+    assert.ok(withoutResult.body.statistics.matches > 0, 'the existing profile-statistics aggregate remains unchanged');
 
     fixture.setGrant({ active: true, revision: 'access-analytics-no-stats', fields: ['memberProfile', 'profileNickname', 'profileRole', 'matchHistory'] });
     const withoutStatistics = await requestHttp(baseUrl, `/api/roster/profiles/${encodeURIComponent(selected[0].profileRef)}?${query}`);

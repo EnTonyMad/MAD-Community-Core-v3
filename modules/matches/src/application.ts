@@ -178,7 +178,7 @@ export type MatchProfileWrapped = {
 };
 export type MatchProfileStatistics = Omit<ReturnType<typeof aggregateMatchStatistics>, 'rating'> & {
   rating: { status: 'unknown' } | { status: 'confirmed'; value: number; coverage: 'complete' | 'incomplete' };
-  wrapped: MatchProfileWrapped;
+  wrapped?: MatchProfileWrapped;
 };
 export type MatchProfileProjection = {
   nickname?: string | null;
@@ -752,21 +752,29 @@ export class MatchReadApplication {
         : { status: 'unknown' as const };
       // Personal Wrapped counts only directly classified outcomes from this already-authorized
       // member/date projection. It must not infer unknowns from the unrelated game-statistics subset.
-      const wrappedRecords = authorized.map(({ record }) => record).filter(record => record.statisticalScope === 'eligible'
-        && ['win', 'draw', 'loss', 'unknown'].includes(record.outcome));
-      const wins = wrappedRecords.filter(record => record.outcome === 'win').length;
-      const draws = wrappedRecords.filter(record => record.outcome === 'draw').length;
-      const losses = wrappedRecords.filter(record => record.outcome === 'loss').length;
-      const knownOutcomeMatches = wins + draws + losses;
-      const wrapped: MatchProfileWrapped = {
-        eligibleMatches: wrappedRecords.length,
-        knownOutcomeMatches,
-        unknownOutcomeMatches: wrappedRecords.filter(record => record.outcome === 'unknown').length,
-        confirmedOutcomes: { wins, draws, losses },
-        winPercent: knownOutcomeMatches > 0 ? 100 * wins / knownOutcomeMatches : null,
-        coverage: 'unknown',
-      };
-      projection.statistics = { ...aggregate, rating, wrapped };
+      // Keep existing profile-statistics fields as-is. Wrapped reads outcome facts directly,
+      // so it additionally requires the separate result grant; without it, omit the new summary.
+      const wrapped = baseline.fields.includes('result') ? (() => {
+        const uniqueEligible = new Map<string, CanonicalMatchReadRecord>();
+        for (const { record } of authorized) {
+          if (record.statisticalScope === 'eligible' && ['win', 'draw', 'loss', 'unknown'].includes(record.outcome)
+            && !uniqueEligible.has(record.matchId)) uniqueEligible.set(record.matchId, record);
+        }
+        const wrappedRecords = [...uniqueEligible.values()];
+        const wins = wrappedRecords.filter(record => record.outcome === 'win').length;
+        const draws = wrappedRecords.filter(record => record.outcome === 'draw').length;
+        const losses = wrappedRecords.filter(record => record.outcome === 'loss').length;
+        const knownOutcomeMatches = wins + draws + losses;
+        return {
+          eligibleMatches: wrappedRecords.length,
+          knownOutcomeMatches,
+          unknownOutcomeMatches: wrappedRecords.filter(record => record.outcome === 'unknown').length,
+          confirmedOutcomes: { wins, draws, losses },
+          winPercent: knownOutcomeMatches > 0 ? 100 * wins / knownOutcomeMatches : null,
+          coverage: 'unknown' as const,
+        } satisfies MatchProfileWrapped;
+      })() : undefined;
+      projection.statistics = { ...aggregate, rating, ...(wrapped ? { wrapped } : {}) };
     }
     const current = await Promise.all(profileAccess.map(({ record }) => this.authorize(() => this.access.authorizeCard(context, record.matchId))));
     if (current.some(decision => !decision || decision.accessRevision !== baseline.accessRevision || !sameFields(decision.fields, baseline.fields))) return { status: 'not-found' };

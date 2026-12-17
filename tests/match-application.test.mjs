@@ -123,21 +123,25 @@ test('personal Wrapped counts known and unknown outcomes directly from authorize
     make('wrapped-conflicted-outcome', 'conflicted', 'conflicted'),
   ]);
   const fields = ['memberProfile', 'profileStatistics', 'matchDate'];
-  const access = {
-    async authorizeList() { return { allowed: true, accessRevision: 'access-wrapped', fields }; },
+  const accessWith = grants => ({
+    async authorizeList() { return { allowed: true, accessRevision: 'access-wrapped', fields: [...fields, ...grants] }; },
     async authorizeCard(_context, matchId) {
       return matchId === 'wrapped-excluded-match'
         ? { allowed: false, accessRevision: 'access-wrapped' }
-        : { allowed: true, accessRevision: 'access-wrapped', fields };
+        : { allowed: true, accessRevision: 'access-wrapped', fields: [...fields, ...grants] };
     },
-  };
-  const app = new MatchReadApplication(access, repository);
+  });
+  const app = new MatchReadApplication(accessWith([]), repository);
   const reference = await repository.profileReferenceFor('private-person-a');
   const result = await app.profile(allowedContext, reference, { period: 'all' });
   assert.equal(result.status, 'found');
   if (result.status !== 'found') return;
   assert.equal(result.fields.statistics.matches, 1, 'game-statistics aggregation has a narrower sample');
-  assert.deepEqual(result.fields.statistics.wrapped, {
+  assert.equal(result.fields.statistics.wrapped, undefined, 'profileStatistics alone does not grant a new outcome-derived Wrapped projection');
+  const resultGranted = await new MatchReadApplication(accessWith(['result']), repository).profile(allowedContext, reference, { period: 'all' });
+  assert.equal(resultGranted.status, 'found');
+  if (resultGranted.status !== 'found') return;
+  assert.deepEqual(resultGranted.fields.statistics.wrapped, {
     eligibleMatches: 3,
     knownOutcomeMatches: 2,
     unknownOutcomeMatches: 1,
@@ -146,9 +150,21 @@ test('personal Wrapped counts known and unknown outcomes directly from authorize
     coverage: 'unknown',
   });
 
+  const replayedCanonical = new InMemoryMatchReadRepository([
+    make('wrapped-replayed-canonical', 'win', 'eligible'),
+    make('wrapped-replayed-canonical', 'win', 'eligible'),
+  ]);
+  const replayedRef = await replayedCanonical.profileReferenceFor('private-person-a');
+  const replayed = await new MatchReadApplication(accessWith(['result']), replayedCanonical).profile(allowedContext, replayedRef, { period: 'all' });
+  assert.equal(replayed.status, 'found');
+  if (replayed.status === 'found') assert.deepEqual(replayed.fields.statistics.wrapped, {
+    eligibleMatches: 1, knownOutcomeMatches: 1, unknownOutcomeMatches: 0,
+    confirmedOutcomes: { wins: 1, draws: 0, losses: 0 }, winPercent: 100, coverage: 'unknown',
+  }, 'replayed rows for one canonical match contribute once to Wrapped');
+
   const unknownOnly = new InMemoryMatchReadRepository([make('wrapped-unknown-only', 'unknown', 'unknown')]);
   const unknownRef = await unknownOnly.profileReferenceFor('private-person-a');
-  const zeroDenominator = await new MatchReadApplication(access, unknownOnly).profile(allowedContext, unknownRef, { period: 'all' });
+  const zeroDenominator = await new MatchReadApplication(accessWith(['result']), unknownOnly).profile(allowedContext, unknownRef, { period: 'all' });
   assert.equal(zeroDenominator.status, 'found');
   if (zeroDenominator.status === 'found') assert.deepEqual(zeroDenominator.fields.statistics.wrapped, {
     eligibleMatches: 1, knownOutcomeMatches: 0, unknownOutcomeMatches: 1,
@@ -157,11 +173,11 @@ test('personal Wrapped counts known and unknown outcomes directly from authorize
 
   let authorizationChecks = 0;
   const revokingAccess = {
-    async authorizeList() { return { allowed: true, accessRevision: 'access-wrapped', fields }; },
+    async authorizeList() { return { allowed: true, accessRevision: 'access-wrapped', fields: [...fields, 'result'] }; },
     async authorizeCard() {
       authorizationChecks += 1;
       return authorizationChecks === 1
-        ? { allowed: true, accessRevision: 'access-wrapped', fields }
+        ? { allowed: true, accessRevision: 'access-wrapped', fields: [...fields, 'result'] }
         : { allowed: false, accessRevision: 'access-revoked' };
     },
   };

@@ -239,7 +239,7 @@ try {
   await wrappedPage.locator('.section-tabs a[href="#history/wrapped"]').click();
   await wrappedPage.locator('main#history .archive-summary').waitFor();
   const wrappedPeriod = wrappedPage.getByLabel('Период архива');
-  assert.deepEqual(await wrappedPeriod.locator('option').evaluateAll(options => options.map(option => option.value)), ['current-month', 'current-year']);
+  assert.deepEqual(await wrappedPeriod.locator('option').evaluateAll(options => options.map(option => option.value)), ['current-month', 'current-year', 'previous-month', 'previous-year']);
   assert.equal(await wrappedPeriod.inputValue(), 'current-month', 'the Chronicle entry restores the non-personal month period');
   await wrappedPeriod.selectOption('current-year');
   await wrappedPage.locator('.archive-summary__grid').waitFor();
