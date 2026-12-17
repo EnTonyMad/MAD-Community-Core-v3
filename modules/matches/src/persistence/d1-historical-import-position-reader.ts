@@ -14,17 +14,15 @@ export class D1HistoricalImportPositionReader {
 
   async readContiguousPosition(sourceId: string): Promise<number> {
     if (!sourceId) throw new TypeError('sourceId is required');
-    const { results } = await this.database.prepare(`
+    const statement = this.database.prepare(`
       SELECT sequence, disposition
       FROM match_source_positions
-      WHERE source_id = ?
-      ORDER BY sequence ASC`)
-      .bind(sourceId)
-      .all<SourcePositionRow>();
+      WHERE source_id = ? AND sequence = ?`);
 
     let contiguous = 0;
-    for (const row of results) {
-      if (!Number.isSafeInteger(row.sequence) || row.sequence !== contiguous + 1 || !terminalDispositions.has(row.disposition)) break;
+    while (true) {
+      const row = await statement.bind(sourceId, contiguous + 1).first<SourcePositionRow>();
+      if (!row || !Number.isSafeInteger(row.sequence) || row.sequence !== contiguous + 1 || !terminalDispositions.has(row.disposition)) break;
       contiguous = row.sequence;
     }
     return contiguous;

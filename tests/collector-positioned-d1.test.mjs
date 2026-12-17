@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { runCollector } from '../modules/integrations/src/collector.ts';
 import { D1HistoricalImportPositionReader } from '../modules/matches/src/persistence/d1-historical-import-position-reader.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -43,11 +42,14 @@ function source(records) {
 test('positioned Collector reads the D1 terminal prefix, resumes after restart, replays without duplicates, and rolls back failed writes', async t => {
   const writerPath = path.join(root, 'modules/matches/src/persistence/d1-historical-import-transaction.ts');
   const repositoryPath = path.join(root, 'modules/matches/src/persistence/historical-import-repository.ts');
-  if (!existsSync(path.join(root, 'migrations/0002_matches_d1_core.sql')) || !existsSync(writerPath) || !('positionedCollectorIngestion' in await import('../modules/integrations/src/collector.ts'))) {
-    t.skip('requires the already-integrated D1 import writer and positioned Collector from the selected integration base');
+  const collectorModule = await import('../modules/integrations/src/collector.ts');
+  if (!existsSync(path.join(root, 'migrations/0002_matches_d1_core.sql')) || !existsSync(writerPath)
+    || typeof collectorModule.positionedCollectorIngestion !== 'function' || typeof collectorModule.runPositionedCollectorComposition !== 'function') {
+    t.skip('requires the already-integrated D1 import writer and positioned Collector composition from the selected integration base');
     return;
   }
-  const [{ HistoricalImportRepository }, { D1HistoricalImportTransactionBoundary }, collectorModule] = await Promise.all([import(repositoryPath), import(writerPath), import('../modules/integrations/src/collector.ts')]);
+  const [{ HistoricalImportRepository }, { D1HistoricalImportTransactionBoundary }] = await Promise.all([import(repositoryPath), import(writerPath)]);
+  const runPositionedCollectorComposition = collectorModule.runPositionedCollectorComposition;
   const positionedCollectorIngestion = collectorModule.positionedCollectorIngestion;
   const directory = mkdtempSync(path.join(tmpdir(), 'mad-collector-local-d1-'));
   const persistPath = path.join(directory, 'persist');
@@ -83,9 +85,7 @@ test('positioned Collector reads the D1 terminal prefix, resumes after restart, 
   const reader = new D1HistoricalImportPositionReader(database);
   const repository = new HistoricalImportRepository(new D1HistoricalImportTransactionBoundary(database), () => `local-id-${++ids}`);
   const allow = async sourceId => sourceId === 'local-d1-approved-synthetic';
-  const connect = ingest => positionedCollectorIngestion({ readContiguousPosition: sourceId => reader.readContiguousPosition(sourceId), ingest }, allow);
-
-  assert.deepEqual((await runCollector([source([firstUnknown, secondKnown])], connect(input => repository.ingest(input)))).map(run => run.status), ['complete']);
+  assert.deepEqual((await runPositionedCollectorComposition([source([firstUnknown, secondKnown])], positionedCollectorIngestion, repository, reader, allow)).map(run => run.status), ['complete']);
   assert.equal(await reader.readContiguousPosition('local-d1-approved-synthetic'), 2);
   assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_canonical_records').first()).count, 2);
   const firstStored = await database.prepare('SELECT record_json FROM match_canonical_records WHERE match_id = ?').bind('match-1').first();
@@ -96,11 +96,11 @@ test('positioned Collector reads the D1 terminal prefix, resumes after restart, 
   ({ platform, database } = await open());
   const resumedReader = new D1HistoricalImportPositionReader(database);
   const resumedRepository = new HistoricalImportRepository(new D1HistoricalImportTransactionBoundary(database), () => `local-id-${++ids}`);
-  assert.deepEqual((await runCollector([source([firstUnknown, secondKnown])], positionedCollectorIngestion({ readContiguousPosition: sourceId => resumedReader.readContiguousPosition(sourceId), ingest: input => resumedRepository.ingest(input) }, allow))).map(run => run.status), ['complete']);
+  assert.deepEqual((await runPositionedCollectorComposition([source([firstUnknown, secondKnown])], positionedCollectorIngestion, resumedRepository, resumedReader, allow)).map(run => run.status), ['complete']);
   assert.equal(await resumedReader.readContiguousPosition('local-d1-approved-synthetic'), 2, 'restart reads the saved D1 source position');
 
   await database.exec(`CREATE TRIGGER fail_position_five BEFORE INSERT ON match_source_positions WHEN NEW.sequence = 5 BEGIN SELECT RAISE(ABORT, 'synthetic atomic-write failure'); END;`);
-  assert.deepEqual((await runCollector([source([repeatSecond, third, failing])], positionedCollectorIngestion({ readContiguousPosition: sourceId => resumedReader.readContiguousPosition(sourceId), ingest: input => resumedRepository.ingest(input) }, allow))).map(run => run.status), ['pending']);
+  assert.deepEqual((await runPositionedCollectorComposition([source([repeatSecond, third, failing])], positionedCollectorIngestion, resumedRepository, resumedReader, allow)).map(run => run.status), ['pending']);
   const afterRollback = await resumedReader.readContiguousPosition('local-d1-approved-synthetic');
   assert.equal(afterRollback, 4, 'failed D1 batch does not advance the prefix');
   assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_canonical_records').first()).count, 3, 'failed batch rolls back its canonical row');
@@ -108,7 +108,7 @@ test('positioned Collector reads the D1 terminal prefix, resumes after restart, 
   assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_source_positions WHERE source_id = ? AND sequence = 5').bind('local-d1-approved-synthetic').first()).count, 0);
   await database.exec('DROP TRIGGER fail_position_five;');
 
-  assert.deepEqual((await runCollector([source([failing])], positionedCollectorIngestion({ readContiguousPosition: sourceId => resumedReader.readContiguousPosition(sourceId), ingest: input => resumedRepository.ingest(input) }, allow))).map(run => run.status), ['complete']);
+  assert.deepEqual((await runPositionedCollectorComposition([source([failing])], positionedCollectorIngestion, resumedRepository, resumedReader, allow)).map(run => run.status), ['complete']);
   assert.equal(await resumedReader.readContiguousPosition('local-d1-approved-synthetic'), 5);
   assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_canonical_records').first()).count, 4);
   assert.equal((await database.prepare('SELECT disposition FROM match_source_positions WHERE source_id = ? AND sequence = 3').bind('local-d1-approved-synthetic').first()).disposition, 'replay');

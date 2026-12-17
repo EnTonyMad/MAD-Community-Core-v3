@@ -35,6 +35,27 @@ export async function runCollector<T>(
   return results;
 }
 
+/** Composes the existing positioned-import bridge with owner-injected repository and position ports. */
+export function runPositionedCollectorComposition<T extends { identity: { sourceId: string } }>(
+  sources: readonly CollectorSource<T>[],
+  bridge: (
+    imports: {
+      readContiguousPosition(sourceId: string): Promise<number>;
+      ingest(input: T & { sourcePosition: Readonly<{ sourceId: string; sequence: number }> }): Promise<{ status: string }>;
+    },
+    allowed: (sourceId: string) => Promise<boolean>,
+  ) => IngestionPort<T>,
+  repository: { ingest(input: T & { sourcePosition: Readonly<{ sourceId: string; sequence: number }> }): Promise<{ status: string }> },
+  positions: { readContiguousPosition(sourceId: string): Promise<number> },
+  allowed: (sourceId: string) => Promise<boolean>,
+): Promise<SourceRun[]> {
+  const imports = {
+    readContiguousPosition: (sourceId: string) => positions.readContiguousPosition(sourceId),
+    ingest: (input: T & { sourcePosition: Readonly<{ sourceId: string; sequence: number }> }) => repository.ingest(input),
+  };
+  return runCollector(sources, bridge(imports, allowed));
+}
+
 async function runSource<T>(
   source: CollectorSource<T>,
   ingestion: IngestionPort<T>,
