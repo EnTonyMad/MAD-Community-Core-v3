@@ -268,6 +268,84 @@ paths:
         '403': { $ref: '#/components/responses/Restricted' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /api/community-life/lobby/intent:
+    get:
+      operationId: getOwnLobbyIntent
+      summary: Read the current member's own MAD Lobby play intent
+      security: []
+      x-mad-access-boundary: The server resolves the session and verifies a current member/full Access scope; request identity is never accepted.
+      description: >-
+        Returns only the caller's own intent and server-derived two-hour expiry. Candidate, guest,
+        public-card and technical-only scopes are denied. No composition, other participants or
+        invitation state is returned. The route is unavailable unless the trusted D1 Worker
+        composition is active. Responses are never cached.
+      responses:
+        '200':
+          description: Own intent status for a currently authorized member.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+            Pragma: { $ref: '#/components/headers/PragmaNoCache' }
+            Expires: { $ref: '#/components/headers/ExpiresNoCache' }
+            Vary: { $ref: '#/components/headers/VaryIdentity' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyIntentResponse' }
+        '401': { $ref: '#/components/responses/CommunityLobbyUnauthenticated' }
+        '403': { $ref: '#/components/responses/CommunityLobbyRestricted' }
+        '400': { $ref: '#/components/responses/CommunityLobbyInvalid' }
+        '405': { $ref: '#/components/responses/CommunityLobbyInvalid' }
+        '503': { $ref: '#/components/responses/CommunityLobbyUnavailable' }
+    post:
+      operationId: createOwnLobbyIntent
+      summary: Mark the current member as wanting to play
+      security: []
+      x-mad-access-boundary: Server derives participant and exactly two-hour expiry; repeating an active request does not extend it.
+      description: >-
+        The only accepted body is an empty object. The current server session and active member
+        scope determine the participant. One row per person makes repeated requests idempotent;
+        an active row retains its original expiry. This endpoint does not assemble groups or send
+        invitations/notifications.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        '200':
+          description: Current own intent after the idempotent operation.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+            Pragma: { $ref: '#/components/headers/PragmaNoCache' }
+            Expires: { $ref: '#/components/headers/ExpiresNoCache' }
+            Vary: { $ref: '#/components/headers/VaryIdentity' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyIntentResponse' }
+        '400': { $ref: '#/components/responses/CommunityLobbyInvalid' }
+        '401': { $ref: '#/components/responses/CommunityLobbyUnauthenticated' }
+        '403': { $ref: '#/components/responses/CommunityLobbyRestricted' }
+        '503': { $ref: '#/components/responses/CommunityLobbyUnavailable' }
+    delete:
+      operationId: withdrawOwnLobbyIntent
+      summary: Withdraw the current member's own play intent
+      security: []
+      x-mad-access-boundary: The session can withdraw only its own current-member intent; no target identifier is accepted.
+      responses:
+        '200':
+          description: Current own intent after withdrawal.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+            Pragma: { $ref: '#/components/headers/PragmaNoCache' }
+            Expires: { $ref: '#/components/headers/ExpiresNoCache' }
+            Vary: { $ref: '#/components/headers/VaryIdentity' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyIntentResponse' }
+        '401': { $ref: '#/components/responses/CommunityLobbyUnauthenticated' }
+        '403': { $ref: '#/components/responses/CommunityLobbyRestricted' }
+        '503': { $ref: '#/components/responses/CommunityLobbyUnavailable' }
   /api/roster/profiles/{profileRef}:
     get:
       operationId: getActiveRosterMemberProfile
@@ -337,6 +415,33 @@ components:
         type: string
         const: 'authorization, cookie'
   schemas:
+    CommunityLobbyIntentResponse:
+      type: object
+      additionalProperties: false
+      required: [status, intent]
+      properties:
+        status:
+          type: string
+          const: ready
+        intent:
+          type: object
+          additionalProperties: false
+          required: [status]
+          properties:
+            status:
+              type: string
+              enum: [none, active, expired, withdrawn]
+            expiresAt:
+              type: string
+              format: date-time
+    CommunityLobbyError:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [unauthenticated, restricted, invalid, unavailable]
     MatchResult:
       type: string
       enum: [win, draw, loss, unknown]
@@ -832,6 +937,46 @@ components:
           type: string
           const: internal_error
   responses:
+    CommunityLobbyUnauthenticated:
+      description: No current trusted session was resolved.
+      headers:
+        Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+        Pragma: { $ref: '#/components/headers/PragmaNoCache' }
+        Expires: { $ref: '#/components/headers/ExpiresNoCache' }
+        Vary: { $ref: '#/components/headers/VaryIdentity' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/CommunityLobbyError' }
+    CommunityLobbyRestricted:
+      description: Current session is not authorized as an active MAD member.
+      headers:
+        Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+        Pragma: { $ref: '#/components/headers/PragmaNoCache' }
+        Expires: { $ref: '#/components/headers/ExpiresNoCache' }
+        Vary: { $ref: '#/components/headers/VaryIdentity' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/CommunityLobbyError' }
+    CommunityLobbyInvalid:
+      description: Unsupported method, query or request body.
+      headers:
+        Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+        Pragma: { $ref: '#/components/headers/PragmaNoCache' }
+        Expires: { $ref: '#/components/headers/ExpiresNoCache' }
+        Vary: { $ref: '#/components/headers/VaryIdentity' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/CommunityLobbyError' }
+    CommunityLobbyUnavailable:
+      description: Trusted Worker or D1 operation was not available or could not be confirmed.
+      headers:
+        Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+        Pragma: { $ref: '#/components/headers/PragmaNoCache' }
+        Expires: { $ref: '#/components/headers/ExpiresNoCache' }
+        Vary: { $ref: '#/components/headers/VaryIdentity' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/CommunityLobbyError' }
     InvalidQuery:
       description: This read endpoint does not accept query parameters.
       headers:

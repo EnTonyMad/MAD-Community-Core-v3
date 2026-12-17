@@ -10,6 +10,9 @@ import {
   type SteamPrivateRouteBinding,
 } from './identity/steam-openid-binding.ts';
 import { createD1SteamCommunityReaders } from '../../../modules/community/src/persistence/d1-steam-readers.ts';
+import { CommunityLobbyApplication } from '../../../modules/community/src/community-lobby.ts';
+import { createCommunityLobbyD1Store } from './community-lobby-d1-store.ts';
+import { createCommunityLobbyHttpAdapter } from './community-lobby-http-adapter.ts';
 import {
   createD1SteamAccessBinding,
   type D1SteamAccessBindingOptions,
@@ -245,6 +248,23 @@ export type D1SteamAccessComposition = Readonly<{
 
 export type D1SteamAccessCompositionOptions = Omit<D1SteamAccessBindingOptions, 'db'>;
 
+function createD1CommunityLobbyRouteMount(
+  database: D1Database,
+  binding: SteamPrivateRouteBinding,
+  now: () => number,
+): { basePath: string; application: Hono } {
+  const lobbyStore = createCommunityLobbyD1Store(database);
+  const lobbyApplication = new CommunityLobbyApplication({
+    async authorizeMember(context) {
+      const current = await binding.sessions.resolveCurrentSessionForTrustedContext(context, now());
+      if (!current || current.principalId !== context.principalId
+        || (current.accessScope.system !== 'member' && current.accessScope.system !== 'full')) return { allowed: false };
+      return { allowed: true, accessRevision: current.accessRevision };
+    },
+  }, lobbyStore, now);
+  return { basePath: '/api', application: createCommunityLobbyHttpAdapter(lobbyApplication, binding.resolvePrincipal) };
+}
+
 /**
  * Adapts the approved Steam Access binding into the existing unified Worker
  * composition. Identity/session resolution, match Access, and exact private
@@ -261,6 +281,7 @@ export function createD1SteamAccessComposition(
     reads: {
       matches: createD1MatchReadFeature(database, access.matchAccess, access.binding.resolvePrincipal),
     },
+    routeMounts: [createD1CommunityLobbyRouteMount(database, access.binding, options.now ?? Date.now)],
     privateRoutes: access.binding.privateRoutes,
   };
   return Object.freeze({ access, dependencies });
@@ -299,7 +320,9 @@ export function createD1SteamMatchComposition(
   const reads: UnifiedApplicationCompositionDependencies['reads'] = {
     matches: createD1MatchReadFeature(database, matchAccess, binding.resolvePrincipal),
   };
-  const routeMounts: NonNullable<UnifiedApplicationCompositionDependencies['routeMounts']>[number][] = [];
+  const routeMounts: NonNullable<UnifiedApplicationCompositionDependencies['routeMounts']>[number][] = [
+    createD1CommunityLobbyRouteMount(database, binding, options.now ?? Date.now),
+  ];
   if (options.communityLife) {
     const calendarOptions = options.communityLife;
     if (!calendarOptions.content?.readSnapshot
