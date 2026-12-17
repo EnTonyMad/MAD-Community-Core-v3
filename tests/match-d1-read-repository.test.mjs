@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
-import { HistoricalImportRepository } from '../modules/matches/src/persistence/historical-import-repository.ts';
+import { HistoricalImportRepository, preflightHistoricalImport } from '../modules/matches/src/persistence/historical-import-repository.ts';
 import { compareCanonicalMatchRecency, canonicalMatchRecencyKey, MatchReadApplication } from '../modules/matches/src/application.ts';
 import { aggregateMatchStatistics, assessMatch } from '../modules/matches/src/domain.ts';
 import { D1HistoricalImportTransactionBoundary } from '../modules/matches/src/persistence/d1-historical-import-transaction.ts';
@@ -491,6 +491,20 @@ test('D1 atomically stores terminal import receipts and source positions, replay
   })), /lacks canonicalReadRecord/, 'the persistence boundary still fails closed when Application supplies no projection');
   assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_import_receipts').first()).count, 2);
   assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_source_positions').first()).count, 4);
+
+  const projectedCanonicalRecord = preflightHistoricalImport(canonicalImport).canonicalReadRecord;
+  const invalidCanonicalRecords = [
+    { record: { ...projectedCanonicalRecord, matchId: 'other-canonical-match' }, message: /must match the approved match association and revision/ },
+    { record: { ...projectedCanonicalRecord, revision: 'other-canonical-revision' }, message: /must match the approved match association and revision/ },
+    { record: { ...projectedCanonicalRecord, sourceAssociations: projectedCanonicalRecord.sourceAssociations.map(source => ({ ...source, payloadDigest: 'sha256:wrong-source-digest' })) }, message: /exact imported source association/ },
+  ];
+  for (const [index, invalid] of invalidCanonicalRecords.entries()) {
+    await assert.rejects(new D1HistoricalImportTransactionBoundary(database).run(transaction => transaction.commitImport({
+      ...canonicalImport, canonicalReadRecord: invalid.record, receiptId: `direct-invalid-projection-${index}`, observationId: `direct-invalid-observation-${index}`, processingKey: `direct-invalid-key-${index}`,
+    })), invalid.message, `the D1 persistence boundary rejects invalid canonical match/revision/source case ${index + 1}`);
+    assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_import_receipts').first()).count, 2, 'invalid canonical input stages no receipt');
+    assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_source_positions').first()).count, 4, 'invalid canonical input does not advance the source position');
+  }
 
   const noConfirmedFacts = importInput({
     identity: { ...canonicalImport.identity, sourceId: 'source-synthetic-empty', sourceRecordId: 'empty-record', payloadDigest: 'sha256:empty-fields' },

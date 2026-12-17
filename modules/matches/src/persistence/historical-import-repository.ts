@@ -179,6 +179,45 @@ function projectConservativeCanonicalReadRecord(input: ImportCommitInput & { ass
   };
 }
 
+type WithoutReceiptIdentity<T> = T extends unknown ? Omit<T, 'receiptId' | 'processingKey'> : never;
+type HistoricalImportPreflightFailure = WithoutReceiptIdentity<
+  Extract<ImportDisposition, { status: 'rejected' | 'quarantined' }>
+>;
+
+type HistoricalImportPreflight =
+  | { disposition: HistoricalImportPreflightFailure; association: ImportCommitInput['association']; canonicalReadRecord: null }
+  | { disposition: null; association: Extract<ImportCommitInput['association'], { status: 'accepted' }>; canonicalReadRecord: CanonicalMatchReadRecord };
+
+/**
+ * Read-only classification of the existing import input contract. It reuses the same static
+ * checks as ingest and exposes the already-approved canonical/statistics fields for an outer
+ * preflight. A null disposition is not permission to persist: SourceAdmission carries no
+ * separate receive/reprocess/transfer basis, this function has no current suppression or receipt
+ * reader, and it does not confirm that expectedRevision is still current.
+ */
+export function preflightHistoricalImport(input: ImportCommitInput): HistoricalImportPreflight {
+  if (!input.admission.allowed) {
+    return { disposition: { status: 'rejected', reason: 'source-not-admitted' }, association: input.association, canonicalReadRecord: null };
+  }
+  if (!validObservation(input)) {
+    return { disposition: { status: 'quarantined', reason: 'invalid-structure' }, association: input.association, canonicalReadRecord: null };
+  }
+  if (input.admission.retentionClass === 'permitted-match-archive' && input.admission.archiveRights !== 'confirmed') {
+    return { disposition: { status: 'rejected', reason: 'archive-rights-unconfirmed' }, association: input.association, canonicalReadRecord: null };
+  }
+  if (input.observed.participants.some(item => item.identity === 'conflicted')) {
+    return { disposition: { status: 'quarantined', reason: 'identity-conflict' }, association: input.association, canonicalReadRecord: null };
+  }
+  if (input.association.status !== 'accepted') {
+    return { disposition: { status: 'quarantined', reason: input.association.reason }, association: input.association, canonicalReadRecord: null };
+  }
+  const canonicalReadRecord = input.canonicalReadRecord ?? projectConservativeCanonicalReadRecord({ ...input, association: input.association });
+  if (!canonicalReadRecord) {
+    return { disposition: { status: 'quarantined', reason: 'insufficient-match-evidence' }, association: input.association, canonicalReadRecord: null };
+  }
+  return { disposition: null, association: input.association, canonicalReadRecord };
+}
+
 /** Persists a disposition by source identity and processing version. Digest remains a separate integrity value. */
 export class HistoricalImportRepository implements HistoricalImportRepositoryPort {
   private readonly transactions: HistoricalImportTransactionBoundaryPort;
