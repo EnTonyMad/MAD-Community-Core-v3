@@ -94,6 +94,8 @@ async function exerciseShell(width, height, lang) {
   await navigate(page, 'home');
   await page.locator('.community-life__record').first().waitFor();
   await page.locator('.home-match').first().waitFor();
+  assert.equal(await page.locator('.home-heading .demo-badge').count(), 0, 'Home does not assign a data mode without a trusted provenance signal');
+  assert.match(await page.locator('.public-preview-banner').innerText(), /только синтетические данные/, 'the Preview shell retains its explicit synthetic-only marker');
   await page.locator('.archive-summary .analytics-state').waitFor();
   await layout(page);
   assert.deepEqual(await page.locator('.home-match time').evaluateAll(times => times.map(t => t.dateTime.slice(0, 10))),
