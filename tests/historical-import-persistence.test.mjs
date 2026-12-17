@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { HistoricalImportRepository } from '../modules/matches/src/persistence/historical-import-repository.ts';
+import { HistoricalImportRepository, preflightHistoricalImport } from '../modules/matches/src/persistence/historical-import-repository.ts';
 import { InMemoryHistoricalImportTransactionBoundary } from '../modules/matches/src/testing/in-memory-historical-import-transaction.ts';
 import { EXPECTED_FIRST_IMPORT, importInput } from './support/persistence/historical-import-fixtures.mjs';
 
@@ -10,6 +10,46 @@ function setup() {
   const repository = new HistoricalImportRepository(boundary, () => `synthetic-import-${++id}`);
   return { boundary, repository };
 }
+
+test('no-write legacy preflight separates missing archive basis, ambiguous association, and existing canonical target', async () => {
+  const { boundary } = setup();
+  const before = await boundary.snapshot();
+  const existingTarget = importInput({
+    association: { status: 'accepted', canonicalMatchId: 'match-stable-opaque-1', expectedRevision: 'match-revision-1', evidenceRef: 'evidence:reviewed-source-link' },
+    canonicalRevision: 'match-revision-2',
+  });
+  const existing = preflightHistoricalImport(existingTarget);
+  assert.equal(existing.disposition, null);
+  assert.equal(existing.association.status, 'accepted');
+  if (existing.association.status === 'accepted') assert.equal(existing.association.expectedRevision, 'match-revision-1');
+  assert.equal(existing.canonicalReadRecord?.matchId, 'match-stable-opaque-1');
+  assert.equal(existing.canonicalReadRecord?.statisticalScope, 'unknown', 'the conservative input projection has no confirmed format/team eligibility');
+  assert.equal(existing.canonicalReadRecord?.statistics, 'unknown');
+  assert.deepEqual(existing.canonicalReadRecord?.sourceAssociations, [{
+    sourceId: existingTarget.identity.sourceId,
+    sourceRecordId: existingTarget.identity.sourceRecordId,
+    sourceRecordVersion: existingTarget.identity.sourceRecordVersion,
+    payloadDigest: existingTarget.identity.payloadDigest,
+  }], 'preflight exposes the existing provenance reference without persisting it');
+
+  const unknownOutcome = preflightHistoricalImport(importInput({
+    observed: { ...importInput().observed, outcome: { status: 'unknown' } },
+  }));
+  assert.equal(unknownOutcome.canonicalReadRecord?.outcome, 'unknown');
+  assert.equal(unknownOutcome.canonicalReadRecord?.statistics, 'unknown', 'unknown result never becomes a zero or a loss');
+
+  const noArchiveBasis = preflightHistoricalImport(importInput({
+    admission: { ...importInput().admission, archiveRights: 'unknown' },
+  }));
+  assert.deepEqual(noArchiveBasis.disposition, { status: 'rejected', reason: 'archive-rights-unconfirmed' });
+
+  const ambiguous = preflightHistoricalImport(importInput({
+    association: { status: 'quarantine', reason: 'insufficient-match-evidence' },
+  }));
+  assert.deepEqual(ambiguous.disposition, { status: 'quarantined', reason: 'insufficient-match-evidence' });
+
+  assert.deepEqual(await boundary.snapshot(), before, 'read-only preflight writes no receipts, dispositions, or canonical rows');
+});
 
 test('synthetic historical import normalizes provenance and keeps unknown participants unknown', async () => {
   const { boundary, repository } = setup();
