@@ -437,6 +437,7 @@ export function LobbyWidget({ locale = "ru", mode = "application" }: { locale?: 
   const pollingPausedRef = useRef(false);
   const retryDeadlineRef = useRef(0);
   const retryExpectedRef = useRef<"active" | "none" | null>(null);
+  const reconcileOnResumeRef = useRef(false);
   const refreshRef = useRef<(manual?: boolean, afterMs?: number) => void>(() => {});
   const clearPollRef = useRef<() => void>(() => {});
   const run = (action: "interest" | "compose" | "accept-invite") => setDemo(current => updateLobbyDemo(current, action));
@@ -513,8 +514,11 @@ export function LobbyWidget({ locale = "ru", mode = "application" }: { locale?: 
           sequenceRef.current += 1; activeReadRef.current = false;
           readControllerRef.current?.abort(); readControllerRef.current = null;
         }
-      } else if (!pendingRef.current && (!pollingPausedRef.current || retryExpectedRef.current !== null)) {
-        read?.(retryExpectedRef.current !== null, retryExpectedRef.current ?? undefined);
+      } else if (!pendingRef.current) {
+        if (reconcileOnResumeRef.current) {
+          reconcileOnResumeRef.current = false;
+          read?.(true, retryExpectedRef.current ?? undefined);
+        } else if (!pollingPausedRef.current) read?.(false, retryExpectedRef.current ?? undefined);
       }
     };
     refreshRef.current = (manual, afterMs = 0) => {
@@ -534,6 +538,7 @@ export function LobbyWidget({ locale = "ru", mode = "application" }: { locale?: 
     if (mode !== "application" || pendingRef.current || document.visibilityState !== "visible") return;
     clearPollRef.current();
     pendingRef.current = true; setPending(true); sequenceRef.current += 1; readControllerRef.current?.abort(); readControllerRef.current = null; activeReadRef.current = false;
+    reconcileOnResumeRef.current = false;
     const sequence = sequenceRef.current;
     const expected: "active" | "none" = method === "POST" ? "active" : "none";
     const controller = new AbortController();
@@ -574,7 +579,10 @@ export function LobbyWidget({ locale = "ru", mode = "application" }: { locale?: 
     } finally {
       window.clearTimeout(timeout);
       pendingRef.current = false; setPending(false);
-      if (sequence === sequenceRef.current && reconcile && document.visibilityState === "visible") refreshRef.current(true);
+      if (sequence === sequenceRef.current && reconcile) {
+        if (document.visibilityState === "visible") refreshRef.current(true);
+        else reconcileOnResumeRef.current = true;
+      }
     }
   };
   if (mode === "read-only") return <Widget title={title(locale, "lobby")}><p className="community-life__empty" role="status">{t.unavailable}</p></Widget>;
