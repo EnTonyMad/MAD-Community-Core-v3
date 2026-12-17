@@ -39,6 +39,63 @@ LEFT JOIN match_canonical_records AS match ON (
 ORDER BY match.date_sort_key DESC, match.match_id COLLATE BINARY ASC
 LIMIT ?`;
 
+// Keep the first page as a forward scan from the head of the recent index. For
+// continuation pages, split confirmed dates from the unknown-date tail so the
+// date predicate can seek into the existing (date_sort_key DESC, match_id ASC)
+// index instead of scanning and discarding every newer row before the cursor.
+const CURSOR_LIST_SQL = `
+WITH context AS (
+  SELECT state.revision AS view_revision,
+    cursor.cursor_id,
+    cursor.view_revision AS cursor_view_revision,
+    cursor.last_date_sort_key,
+    cursor.last_match_id
+  FROM match_read_state AS state
+  LEFT JOIN match_read_cursors AS cursor
+    ON cursor.cursor_id = ? AND cursor.view_id = state.view_id
+  WHERE state.view_id = ?
+), dated AS (
+  SELECT match.match_id, match.revision, match.date_sort_key, match.record_json
+  FROM context
+  CROSS JOIN match_canonical_records AS match
+  WHERE context.cursor_id IS NOT NULL
+    AND context.cursor_view_revision = context.view_revision
+    AND context.last_date_sort_key IS NOT NULL
+    AND match.date_sort_key <= context.last_date_sort_key
+    AND (
+      match.date_sort_key < context.last_date_sort_key
+      OR (match.date_sort_key = context.last_date_sort_key
+        AND match.match_id COLLATE BINARY > context.last_match_id COLLATE BINARY)
+    )
+  ORDER BY match.date_sort_key DESC, match.match_id COLLATE BINARY ASC
+  LIMIT ?
+), undated AS (
+  SELECT match.match_id, match.revision, match.date_sort_key, match.record_json
+  FROM context
+  CROSS JOIN match_canonical_records AS match
+  WHERE context.cursor_id IS NOT NULL
+    AND context.cursor_view_revision = context.view_revision
+    AND match.date_sort_key IS NULL
+    AND (context.last_date_sort_key IS NOT NULL
+      OR match.match_id COLLATE BINARY > context.last_match_id COLLATE BINARY)
+  ORDER BY match.match_id COLLATE BINARY ASC
+  LIMIT ?
+), candidates AS (
+  SELECT * FROM dated
+  UNION ALL
+  SELECT * FROM undated
+), page AS (
+  SELECT * FROM candidates
+  ORDER BY date_sort_key DESC, match_id COLLATE BINARY ASC
+  LIMIT ?
+)
+SELECT context.view_revision, context.cursor_id, context.cursor_view_revision,
+  context.last_date_sort_key, context.last_match_id,
+  page.match_id, page.revision, page.date_sort_key, page.record_json
+FROM context
+LEFT JOIN page ON 1 = 1
+ORDER BY page.date_sort_key DESC, page.match_id COLLATE BINARY ASC`;
+
 const SNAPSHOT_SQL = `
 WITH state AS (SELECT revision AS view_revision FROM match_read_state WHERE view_id = ?)
 SELECT state.view_revision, match.match_id, match.revision, match.record_json
@@ -83,8 +140,12 @@ export class D1MatchReadRepository implements MatchReadRepositoryPort {
   async list(input: { view: string; limit: number; cursor: MatchListCursor | null }): Promise<RepositoryMatchListPage | { status: 'invalid-cursor' | 'stale-cursor' }> {
     if (input.view !== VIEW) return { status: 'invalid-cursor' };
     if (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 100) throw new TypeError('Match list page limit must be between 1 and 100');
-    const result = await this.database.prepare(LIST_SQL)
-      .bind(input.cursor, VIEW, input.cursor, input.limit + 1)
+    const result = input.cursor === null
+      ? await this.database.prepare(LIST_SQL)
+        .bind(null, VIEW, null, input.limit + 1)
+        .all<ReadRow>()
+      : await this.database.prepare(CURSOR_LIST_SQL)
+        .bind(input.cursor, VIEW, input.limit + 1, input.limit + 1, input.limit + 1)
       .all<ReadRow>();
     const rows = result.results;
     const context = rows[0];
