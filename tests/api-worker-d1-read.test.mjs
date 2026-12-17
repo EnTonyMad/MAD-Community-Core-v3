@@ -400,6 +400,8 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   const homeBody = await home.json();
   assert.equal(homeBody.calendar.status, 'ready');
   assert.equal(homeBody.calendar.items.some(item => item.key === calendarEvent.id && item.date === '2026-12-20'), true);
+  assert.equal(homeBody.calendar.items.find(item => item.key === calendarEvent.id).revision, 'synthetic-r1',
+    'the D1-owned event carries its server revision through the protected read projection');
   assert.equal(homeBody.calendar.items.some(item => item.key === 'synthetic-calendar-2026-a'), true,
     'D1-created rows are appended to, not substituted for, the existing calendar source');
 
@@ -444,6 +446,61 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   await browserPage.route('**/api/**', route => route.fetch({
     headers: { ...route.request().headers(), cookie },
   }).then(response => route.fulfill({ response })));
+  await browserPage.goto(`${uiServer.url}/#calendar`, { waitUntil: 'domcontentloaded' });
+  await browserPage.getByRole('button', { name: 'Повестка' }).click();
+  await browserPage.getByRole('button', { name: 'Synthetic API composition event' }).click();
+  try { await browserPage.getByRole('button', { name: 'Изменить событие', exact: true }).waitFor({ timeout: 3000 }); }
+  catch { throw new Error(`Calendar edit was not rendered; feed=${JSON.stringify(homeBody.calendar)}; page=${await browserPage.locator('body').innerText()}`); }
+  await browserPage.getByRole('button', { name: 'Изменить событие', exact: true }).click();
+  const editForm = browserPage.locator('form.community-life__create-form');
+  await editForm.locator('input').nth(0).fill('Synthetic event edited in Worker UI');
+  await editForm.locator('textarea').fill('Updated through the authorized calendar form');
+  await editForm.locator('input[type="datetime-local"]').fill('2026-12-22T18:15');
+  const editedResponse = browserPage.waitForResponse(response => new URL(response.url()).pathname === `/api/community-life/calendar/events/${calendarEvent.id}`
+    && response.request().method() === 'PATCH');
+  await browserPage.getByRole('button', { name: 'Сохранить изменения', exact: true }).click();
+  const editResponse = await editedResponse;
+  const editBody = await editResponse.json();
+  assert.equal(editResponse.status(), 200, JSON.stringify(editBody));
+  assert.equal(editBody.event.revision, 'synthetic-r2');
+  try { await browserPage.getByText('Изменение сохранено', { exact: true }).waitFor({ timeout: 3000 }); }
+  catch { throw new Error(`Calendar edit result was not shown; response=${JSON.stringify(editBody)}; page=${await browserPage.locator('body').innerText()}`); }
+  await browserPage.reload();
+  await browserPage.getByRole('button', { name: 'Повестка' }).click();
+  await browserPage.getByRole('button', { name: /Synthetic event edited in Worker UI/ }).waitFor();
+  await browserPage.getByRole('button', { name: /Synthetic event edited in Worker UI/ }).click();
+  assert.equal(await browserPage.getByText('Updated through the authorized calendar form', { exact: true }).count(), 1,
+    'the D1-backed edit is shown once after reloading the normal app');
+  assert.equal(new URL(browserPage.url()).hash, '#calendar', 'the internal event reference is not added to browser navigation');
+
+  calendarCommandAllowed = false;
+  await browserPage.getByRole('button', { name: 'Изменить событие', exact: true }).click();
+  await editForm.locator('input').nth(0).fill('Denied edit must not persist');
+  const deniedEditResponse = browserPage.waitForResponse(response => new URL(response.url()).pathname === `/api/community-life/calendar/events/${calendarEvent.id}`
+    && response.request().method() === 'PATCH');
+  await browserPage.getByRole('button', { name: 'Сохранить изменения', exact: true }).click();
+  assert.equal((await deniedEditResponse).status(), 403);
+  await browserPage.getByRole('alert').filter({ hasText: 'Нет права менять это событие' }).waitFor();
+  calendarCommandAllowed = true;
+  const storedCalendarHistory = await database.prepare(`
+    SELECT actor_id, event_json FROM community_calendar_creations
+    WHERE json_extract(event_json, '$.id') = ?
+    ORDER BY CAST(substr(json_extract(event_json, '$.revision'), 12) AS INTEGER)
+  `).bind(calendarEvent.id).all();
+  assert.equal(storedCalendarHistory.results.length, 2, 'one creation and one authorized update are persisted');
+  assert.ok(storedCalendarHistory.results.every(row => row.actor_id === PERSON_REF
+    && JSON.parse(row.event_json).audience === calendarAudience));
+  assert.equal(JSON.parse(storedCalendarHistory.results[1].event_json).revision, 'synthetic-r2');
+  assert.equal(JSON.parse(storedCalendarHistory.results[1].event_json).title, 'Synthetic event edited in Worker UI',
+    'the denied edit did not alter the canonical D1 record');
+
+  await browserPage.goto(`${uiServer.url}/public-preview.html#calendar`, { waitUntil: 'domcontentloaded' });
+  await browserPage.getByRole('heading', { name: 'Календарь', exact: true }).waitFor();
+  assert.equal(await browserPage.getByRole('button', { name: 'Изменить событие', exact: true }).count(), 0,
+    'the public read-only Preview has no calendar edit action');
+  assert.equal(await browserPage.locator('form.community-life__create-form').count(), 0,
+    'the public read-only Preview has no calendar write form');
+
   await browserPage.goto(`${uiServer.url}/community-life-preview.html`, { waitUntil: 'domcontentloaded' });
   const previewLobby = browserPage.locator('section[aria-label="MAD Lobby"]');
   await previewLobby.waitFor();

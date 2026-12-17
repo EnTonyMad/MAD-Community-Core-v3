@@ -162,9 +162,12 @@ function isCommunityLifeFeed(value: unknown): value is CommunityLifeHomeResponse
     && typeof item.key === "string" && /^synthetic-[a-z0-9-]{1,80}$/.test(item.key)
     && typeof item.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(item.date)
     && isLocalizedText(item.event) && isLocalizedText(item.description);
-  const calendar = (item: unknown) => isRecord(item) && hasExactKeys(item, ["key", "date", "title", "description", "time"])
+  const calendar = (item: unknown) => isRecord(item)
+    && (hasExactKeys(item, ["key", "date", "title", "description", "time"])
+      || hasExactKeys(item, ["key", "date", "title", "description", "revision", "time"]))
     && typeof item.key === "string" && /^synthetic-[a-z0-9-]{1,80}$/.test(item.key)
     && typeof item.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(item.date)
+    && (item.revision === undefined || typeof item.revision === "string" && /^synthetic-r[1-9][0-9]*$/.test(item.revision))
     && isLocalizedText(item.title) && isLocalizedText(item.description) && isRecord(item.time)
     && (item.time.status === "unknown" ? hasExactKeys(item.time, ["status"]) : item.time.status === "confirmed" && hasExactKeys(item.time, ["status", "value"]) && typeof item.time.value === "string" && item.time.value.length <= 40);
   const assembly = (item: unknown) => isRecord(item) && hasExactKeys(item, ["key", "title", "summary", "discussion"])
@@ -318,9 +321,8 @@ function HomeConnectedView({ locale, onOpenMatch }: { locale: Locale; onOpenMatc
 }
 function CommunityLifeFeedView({ locale, area }: { locale: Locale; area: "chronicle" | "calendar" | "assembly" }) {
   const { feed, retry, refreshing } = useCommunityLifeFeed();
-  // The current read projection does not include an authorized write capability.
-  // Keep this connected view read-only until the server supplies one; the separate
-  // isolated synthetic preview owns its explicit test-only calendar command path.
+  // Calendar edits are offered only for records carrying a server-owned revision;
+  // the Worker independently rechecks organizer rights and the current revision.
   return <><CommunityLifeHomeWidgets locale={locale} feed={feed} area={area} /><CommunityLifeRetry feed={feed} locale={locale} onRetry={retry} refreshing={refreshing} /></>;
 }
 

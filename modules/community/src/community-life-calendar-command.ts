@@ -38,7 +38,23 @@ export type CommunityLifeCalendarCommand = Readonly<{
   accessRevision: string;
   event: CommunityLifeCalendarEventInput;
 }>;
+export type CommunityLifeCalendarEventSnapshot = Readonly<Pick<CommunityLifeCalendarEvent, 'revision' | 'title' | 'time' | 'description'>>;
+export type CommunityLifeCalendarUpdateCommand = Readonly<{
+  commandId: string;
+  digest: string;
+  actorId: string;
+  sessionId: string;
+  accessRevision: string;
+  eventId: string;
+  expected: CommunityLifeCalendarEventSnapshot;
+  /** Audience is copied from the persisted event; clients cannot change it. */
+  event: CommunityLifeCalendarEventInput;
+}>;
 export type CommunityLifeCalendarCommitResult =
+  | Readonly<{ status: 'committed' | 'replayed'; event: CommunityLifeCalendarEvent }>
+  | Readonly<{ status: 'conflict' }>
+  | Readonly<{ status: 'denied' }>;
+export type CommunityLifeCalendarUpdateCommitResult =
   | Readonly<{ status: 'committed' | 'replayed'; event: CommunityLifeCalendarEvent }>
   | Readonly<{ status: 'conflict' }>
   | Readonly<{ status: 'denied' }>;
@@ -51,10 +67,17 @@ export type CommunityLifeCalendarCommitResult =
  */
 export interface CommunityLifeCalendarCommandPort {
   commit(command: CommunityLifeCalendarCommand): Promise<CommunityLifeCalendarCommitResult>;
+  /** Server-internal ownership read; only returns the actor's own current event. */
+  readOwnedEvent(actorId: string, eventId: string): Promise<CommunityLifeCalendarEvent | null>;
+  /** Compare-and-append one change to the existing event; event identity/audience stay fixed. */
+  update(command: CommunityLifeCalendarUpdateCommand): Promise<CommunityLifeCalendarUpdateCommitResult>;
 }
 
 export type CommunityLifeCalendarCommandResult =
   | Readonly<{ status: 'created' | 'replayed'; event: CommunityLifeCalendarEvent; cachePolicy: 'private-no-store' }>
+  | Readonly<{ status: 'denied' | 'invalid' | 'conflict' | 'unavailable'; cachePolicy: 'private-no-store' }>;
+export type CommunityLifeCalendarUpdateResult =
+  | Readonly<{ status: 'updated' | 'replayed'; event: CommunityLifeCalendarEvent; cachePolicy: 'private-no-store' }>
   | Readonly<{ status: 'denied' | 'invalid' | 'conflict' | 'unavailable'; cachePolicy: 'private-no-store' }>;
 
 const text = (value: unknown, limit: number): string | null => {
@@ -78,6 +101,19 @@ async function canonicalDigest(input: CommunityLifeCalendarEventInput): Promise<
   const bytes = new TextEncoder().encode(canonical);
   const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
   return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+async function canonicalUpdateDigest(eventId: string, expected: CommunityLifeCalendarEventSnapshot, event: CommunityLifeCalendarEventInput): Promise<string> {
+  const canonical = JSON.stringify([eventId, expected.revision, expected.title, expected.time, expected.description, event.title, event.time, event.description, event.audience]);
+  const bytes = new TextEncoder().encode(canonical);
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
+  const actual = Object.keys(value).sort();
+  const expected = [...keys].sort();
+  return actual.length === expected.length && actual.every((key, index) => key === expected[index]);
 }
 
 export class CommunityLifeCalendarCommandApplication {
@@ -132,6 +168,74 @@ export class CommunityLifeCalendarCommandApplication {
       if (committed.status === 'denied') return { status: 'denied', cachePolicy: 'private-no-store' };
       if (committed.status === 'conflict') return { status: 'conflict', cachePolicy: 'private-no-store' };
       return { status: committed.status === 'replayed' ? 'replayed' : 'created', event: committed.event, cachePolicy: 'private-no-store' };
+    } catch {
+      return { status: 'unavailable', cachePolicy: 'private-no-store' };
+    }
+  }
+
+  async updateEvent(
+    context: CommunityLifeCommandContext,
+    commandId: string,
+    eventId: string,
+    raw: unknown,
+  ): Promise<CommunityLifeCalendarUpdateResult> {
+    const id = text(commandId, 120);
+    if (!text(context?.principalId, 160) || !text(context?.sessionId, 160)
+      || !id || !/^[A-Za-z0-9._:-]+$/.test(id)
+      || typeof eventId !== 'string' || !/^synthetic-[a-z0-9-]{1,80}$/.test(eventId)
+      || !raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return { status: 'invalid', cachePolicy: 'private-no-store' };
+    }
+    const value = raw as Record<string, unknown>;
+    if (!hasExactKeys(value, ['expected', 'title', 'time', 'description'])
+      || !value.expected || typeof value.expected !== 'object' || Array.isArray(value.expected)) {
+      return { status: 'invalid', cachePolicy: 'private-no-store' };
+    }
+    const expectedValue = value.expected as Record<string, unknown>;
+    if (!hasExactKeys(expectedValue, ['revision', 'title', 'time', 'description'])) return { status: 'invalid', cachePolicy: 'private-no-store' };
+    const expectedRevision = text(expectedValue.revision, 40);
+    if (!expectedRevision || !/^synthetic-r[1-9][0-9]*$/.test(expectedRevision)) return { status: 'invalid', cachePolicy: 'private-no-store' };
+    const expectedTitle = text(expectedValue.title, 160);
+    const expectedTime = calendarTime(expectedValue.time);
+    const expectedDescription = text(expectedValue.description, 1000);
+    const title = text(value.title, 160);
+    const time = calendarTime(value.time);
+    const description = text(value.description, 1000);
+    if (!expectedTitle || !expectedTime || !expectedDescription || !title || !time || !description) {
+      return { status: 'invalid', cachePolicy: 'private-no-store' };
+    }
+    const expected = { revision: expectedRevision, title: expectedTitle, time: expectedTime, description: expectedDescription };
+
+    try {
+      // Ownership is derived from the trusted actor that created the existing event.
+      const existing = await this.commands.readOwnedEvent(context.principalId, eventId);
+      if (!existing || existing.id !== eventId) return { status: 'denied', cachePolicy: 'private-no-store' };
+      const currentEvent: CommunityLifeCalendarEventInput = {
+        title: existing.title, time: existing.time, description: existing.description, audience: existing.audience,
+      };
+      const event: CommunityLifeCalendarEventInput = {
+        title, time, description, audience: existing.audience,
+      };
+      const initial = await this.access.authorizeEventOrganization(context, currentEvent);
+      if (!initial.allowed || !initial.accessRevision) return { status: 'denied', cachePolicy: 'private-no-store' };
+      const current = await this.access.authorizeEventOrganization(context, event);
+      if (!current.allowed || !current.accessRevision || current.accessRevision !== initial.accessRevision) {
+        return { status: 'denied', cachePolicy: 'private-no-store' };
+      }
+      const digest = await canonicalUpdateDigest(eventId, expected, event);
+      const committed = await this.commands.update({
+        commandId: id,
+        digest,
+        actorId: context.principalId,
+        sessionId: context.sessionId,
+        accessRevision: current.accessRevision,
+        eventId,
+        expected,
+        event,
+      });
+      if (committed.status === 'denied') return { status: 'denied', cachePolicy: 'private-no-store' };
+      if (committed.status === 'conflict') return { status: 'conflict', cachePolicy: 'private-no-store' };
+      return { status: committed.status === 'replayed' ? 'replayed' : 'updated', event: committed.event, cachePolicy: 'private-no-store' };
     } catch {
       return { status: 'unavailable', cachePolicy: 'private-no-store' };
     }

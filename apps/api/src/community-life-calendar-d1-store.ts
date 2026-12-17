@@ -3,6 +3,8 @@ import type {
   CommunityLifeCalendarCommandPort,
   CommunityLifeCalendarCommitResult,
   CommunityLifeCalendarEvent,
+  CommunityLifeCalendarUpdateCommand,
+  CommunityLifeCalendarUpdateCommitResult,
 } from '../../../modules/community/src/community-life-calendar-command.ts';
 import type {
   CommunityLifeCalendarRecord,
@@ -47,11 +49,23 @@ function isEvent(value: unknown): value is CommunityLifeCalendarEvent {
   if (!value || typeof value !== 'object') return false;
   const row = value as Partial<CommunityLifeCalendarEvent>;
   return typeof row.id === 'string' && /^synthetic-[a-z0-9-]{1,80}$/.test(row.id)
-    && typeof row.revision === 'string' && row.revision.length > 0 && row.synthetic === true
+    && typeof row.revision === 'string' && /^synthetic-r[1-9][0-9]*$/.test(row.revision) && row.synthetic === true
     && typeof row.title === 'string' && row.title.length > 0 && row.title.length <= 160
     && typeof row.description === 'string' && row.description.length > 0 && row.description.length <= 1000
     && typeof row.audience === 'string' && row.audience.length > 0 && row.audience.length <= 120
     && typeof row.time === 'string' && Number.isFinite(Date.parse(row.time));
+}
+
+function eventVersion(event: CommunityLifeCalendarEvent): number {
+  const match = /^synthetic-r([1-9][0-9]*)$/.exec(event.revision);
+  if (!match) throw new Error('Stored calendar revision is invalid');
+  const value = Number(match[1]);
+  if (!Number.isSafeInteger(value)) throw new Error('Stored calendar revision is invalid');
+  return value;
+}
+
+function eventSnapshotMatches(event: CommunityLifeCalendarEvent, expected: CommunityLifeCalendarUpdateCommand['expected']): boolean {
+  return event.revision === expected.revision && event.title === expected.title && event.time === expected.time && event.description === expected.description;
 }
 
 function eventFrom(row: StoredCreation): CommunityLifeCalendarEvent {
@@ -134,17 +148,150 @@ export class CommunityLifeCalendarD1Store implements CommunityLifeCalendarComman
       : { status: 'replayed', event: committedEvent };
   }
 
+  private async rowsForEvent(eventId: string): Promise<readonly StoredCreation[]> {
+    const result = await this.db.prepare(`
+      SELECT actor_id, command_id, digest, access_revision, created_at, event_json
+      FROM community_calendar_creations
+      WHERE json_extract(event_json, '$.id') = ?
+      ORDER BY CAST(substr(json_extract(event_json, '$.revision'), 12) AS INTEGER),
+        created_at COLLATE BINARY, actor_id COLLATE BINARY, command_id COLLATE BINARY
+    `).bind(eventId).all<StoredCreation>();
+    return rowsOf(result);
+  }
+
+  private eventHistory(rows: readonly StoredCreation[], eventId: string): { ownerId: string; latest: CommunityLifeCalendarEvent } | null {
+    if (rows.length === 0) return null;
+    let ownerId = '';
+    let latest: CommunityLifeCalendarEvent | null = null;
+    for (const row of rows) {
+      const event = eventFrom(row);
+      if (event.id !== eventId) throw new Error('Stored calendar event reference is inconsistent');
+      if (!ownerId) ownerId = row.actor_id;
+      if (!ownerId || row.actor_id !== ownerId) throw new Error('Calendar event ownership history is inconsistent');
+      if (!latest) {
+        if (eventVersion(event) !== 1) throw new Error('Calendar event history has no initial version');
+        latest = event;
+        continue;
+      }
+      if (event.audience !== latest.audience || eventVersion(event) !== eventVersion(latest) + 1) {
+        throw new Error('Calendar event history is inconsistent');
+      }
+      latest = event;
+    }
+    if (!latest) throw new Error('Calendar event history is empty');
+    return { ownerId, latest };
+  }
+
+  async readOwnedEvent(actorId: string, eventId: string): Promise<CommunityLifeCalendarEvent | null> {
+    const history = this.eventHistory(await this.rowsForEvent(eventId), eventId);
+    return history?.ownerId === actorId ? history.latest : null;
+  }
+
+  async update(command: CommunityLifeCalendarUpdateCommand): Promise<CommunityLifeCalendarUpdateCommitResult> {
+    const accessCommand: CommunityLifeCalendarCommand = {
+      commandId: command.commandId,
+      digest: command.digest,
+      actorId: command.actorId,
+      sessionId: command.sessionId,
+      accessRevision: command.accessRevision,
+      event: command.event,
+    };
+    if (await this.canCommit(accessCommand) !== true) return { status: 'denied' };
+
+    const priorResult = await this.db.prepare(`
+      SELECT actor_id, command_id, digest, access_revision, created_at, event_json
+      FROM community_calendar_creations
+      WHERE actor_id = ? AND command_id = ?
+    `).bind(command.actorId, command.commandId).all<StoredCreation>();
+    const priorRows = rowsOf(priorResult);
+    if (priorRows.length > 1) throw new Error('Calendar update receipt is not unique');
+    if (priorRows[0]) {
+      if (priorRows[0].digest !== command.digest) return { status: 'conflict' };
+      const replayed = eventFrom(priorRows[0]);
+      return replayed.id === command.eventId ? { status: 'replayed', event: replayed } : { status: 'conflict' };
+    }
+
+    const historyRows = await this.rowsForEvent(command.eventId);
+    const history = this.eventHistory(historyRows, command.eventId);
+    if (!history || history.ownerId !== command.actorId) return { status: 'denied' };
+    const current = history.latest;
+    if (current.audience !== command.event.audience || !eventSnapshotMatches(current, command.expected)) return { status: 'conflict' };
+    const version = eventVersion(current);
+    if (version >= Number.MAX_SAFE_INTEGER) throw new Error('Calendar event revision is exhausted');
+    const event: CommunityLifeCalendarEvent = { ...command.event, id: current.id, revision: `synthetic-r${version + 1}`, synthetic: true };
+    const createdAt = new Date(this.now()).toISOString();
+    const results = await this.db.batch([
+      this.db.prepare(`
+        INSERT OR IGNORE INTO community_calendar_creations
+          (actor_id, command_id, digest, access_revision, created_at, event_json)
+        SELECT ?, ?, ?, ?, ?, ?
+        WHERE EXISTS (
+          SELECT 1 FROM community_calendar_creations current
+          WHERE current.actor_id = ?
+            AND json_extract(current.event_json, '$.id') = ?
+            AND json_extract(current.event_json, '$.revision') = ?
+            AND json_extract(current.event_json, '$.title') = ?
+            AND json_extract(current.event_json, '$.time') = ?
+            AND json_extract(current.event_json, '$.description') = ?
+            AND json_extract(current.event_json, '$.audience') = ?
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM community_calendar_creations newer
+          WHERE json_extract(newer.event_json, '$.id') = ?
+            AND CAST(substr(json_extract(newer.event_json, '$.revision'), 12) AS INTEGER) > ?
+        )
+      `).bind(
+        command.actorId, command.commandId, command.digest, command.accessRevision, createdAt, JSON.stringify(event),
+        command.actorId, command.eventId, current.revision, command.expected.title, command.expected.time,
+        command.expected.description, current.audience, command.eventId, version,
+      ),
+      this.db.prepare(`
+        SELECT actor_id, command_id, digest, access_revision, created_at, event_json
+        FROM community_calendar_creations
+        WHERE actor_id = ? AND command_id = ?
+      `).bind(command.actorId, command.commandId),
+    ]);
+    if (!Array.isArray(results) || results.length !== 2) throw new Error('D1 calendar update batch outcome is not confirmed');
+    const changes = confirmedChanges(results[0] as D1WriteResult);
+    const receipts = rowsOf(results[1] as D1Rows<StoredCreation>);
+    if (receipts.length === 0) return { status: 'conflict' };
+    if (receipts.length !== 1 || !receipts[0]) throw new Error('D1 calendar update receipt is not unique');
+    const receipt = receipts[0];
+    if (receipt.digest !== command.digest) return { status: 'conflict' };
+    const saved = eventFrom(receipt);
+    return changes === 1
+      ? { status: 'committed', event: saved }
+      : saved.id === command.eventId ? { status: 'replayed', event: saved } : { status: 'conflict' };
+  }
+
   async readSnapshot(areas: readonly ('chronicle' | 'calendar' | 'assembly')[]): Promise<{ revision: string; value: CommunityLifeSnapshot }> {
     const base = await this.baseContent.readSnapshot(areas);
     if (!areas.includes('calendar')) return base;
     const result = await this.db.prepare(`
       SELECT actor_id, command_id, digest, access_revision, created_at, event_json
       FROM community_calendar_creations
-      ORDER BY created_at COLLATE BINARY, actor_id COLLATE BINARY, command_id COLLATE BINARY
+      ORDER BY json_extract(event_json, '$.id') COLLATE BINARY,
+        CAST(substr(json_extract(event_json, '$.revision'), 12) AS INTEGER),
+        created_at COLLATE BINARY, actor_id COLLATE BINARY, command_id COLLATE BINARY
     `).all<StoredCreation>();
-    const records: CommunityLifeCalendarRecord[] = [];
+    const latestById = new Map<string, { ownerId: string; event: CommunityLifeCalendarEvent }>();
     for (const row of rowsOf(result)) {
       const event = eventFrom(row);
+      const previous = latestById.get(event.id);
+      if (previous) {
+        const priorVersion = eventVersion(previous.event);
+        const currentVersion = eventVersion(event);
+        if (previous.ownerId !== row.actor_id || previous.event.audience !== event.audience || currentVersion === priorVersion) {
+          throw new Error('Calendar event history is inconsistent');
+        }
+        if (currentVersion > priorVersion) latestById.set(event.id, { ownerId: row.actor_id, event });
+      } else {
+        if (eventVersion(event) !== 1) throw new Error('Calendar event history has no initial version');
+        latestById.set(event.id, { ownerId: row.actor_id, event });
+      }
+    }
+    const records: CommunityLifeCalendarRecord[] = [];
+    for (const { event } of latestById.values()) {
       if (await this.canReadAudience(event.audience) !== true) continue;
       const date = kyivDate(event.time);
       if (!date) throw new Error('Stored calendar time is invalid');
@@ -153,6 +300,7 @@ export class CommunityLifeCalendarD1Store implements CommunityLifeCalendarComman
         date,
         title: localized(event.title),
         description: localized(event.description),
+        revision: event.revision,
         time: { status: 'confirmed', value: event.time },
       });
     }

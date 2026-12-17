@@ -297,6 +297,32 @@ paths:
         '403': { $ref: '#/components/responses/Restricted' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /api/community-life/home:
+    get:
+      operationId: getCommunityLifeHome
+      summary: Read authorized Community Life projections
+      security: []
+      x-mad-access-boundary: Trusted server composition resolves the actor; access and freshness are rechecked around the private no-store read.
+      description: >-
+        Chronicle, Calendar and Assembly are projected independently from current field grants. Missing
+        access is returned as restricted; no actor, role, access grant or audience claim is accepted from
+        the request. Calendar revisions are opaque optimistic concurrency tokens for owner-managed events.
+        Responses are never cached.
+      responses:
+        '200':
+          description: Independent private area states for the current trusted actor.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+            Pragma: { $ref: '#/components/headers/PragmaNoCache' }
+            Expires: { $ref: '#/components/headers/ExpiresNoCache' }
+            Vary: { $ref: '#/components/headers/VaryIdentity' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLifeHomeResponse' }
+        '400': { $ref: '#/components/responses/CommunityLifeInvalidQuery' }
+        '403': { $ref: '#/components/responses/CommunityLifeRestricted' }
+        '405': { $ref: '#/components/responses/CommunityLifeMethodNotAllowed' }
+        '500': { $ref: '#/components/responses/CommunityLifeInternalError' }
   /api/community-life/lobby/intent:
     get:
       operationId: getOwnLobbyIntent
@@ -375,6 +401,79 @@ paths:
         '401': { $ref: '#/components/responses/CommunityLobbyUnauthenticated' }
         '403': { $ref: '#/components/responses/CommunityLobbyRestricted' }
         '503': { $ref: '#/components/responses/CommunityLobbyUnavailable' }
+  /api/community-life/calendar/events/{eventId}:
+    patch:
+      operationId: updateOwnCalendarEvent
+      summary: Update the current actor's previously created calendar event
+      security: []
+      x-mad-access-boundary: >-
+        The Worker resolves the actor from its trusted current session. The actor must own the existing event
+        and retain current organizer permission for the unchanged audience. Client role, actor, audience and
+        access revision claims are never accepted.
+      description: >-
+        Updates only title, time and description. Event ID and audience are immutable. The required expected
+        revision is compared before append; a stale revision returns conflict without mutation. Repeating the
+        same idempotency key and body returns the prior result after current authorization is rechecked.
+        Responses are private and not stored by caches.
+      parameters:
+        - name: eventId
+          in: path
+          required: true
+          description: Stable event identifier returned by the existing calendar source.
+          schema: { type: string, pattern: '^synthetic-[a-z0-9-]{1,80}$' }
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: Stable key for this one event-update command; an exact retry returns its prior result.
+          schema: { type: string, minLength: 1, maxLength: 120, pattern: '^[A-Za-z0-9._:-]+$' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CommunityLifeCalendarUpdateRequest' }
+      responses:
+        '200':
+          description: The event was updated, or this exact command was replayed.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CommunityLifeNoStore' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLifeCalendarUpdateResponse' }
+        '400':
+          description: Request body or idempotency key is invalid.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CommunityLifeNoStore' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLifeCalendarCommandError' }
+        '401':
+          description: No trusted current session could be resolved.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CommunityLifeNoStore' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLifeCalendarCommandError' }
+        '403':
+          description: Actor does not own the event or lacks current organizer permission.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CommunityLifeNoStore' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLifeCalendarCommandError' }
+        '409':
+          description: Expected revision is stale or the idempotency key conflicts with another body.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CommunityLifeNoStore' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLifeCalendarCommandError' }
+        '503':
+          description: The local write result could not be confirmed.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CommunityLifeNoStore' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLifeCalendarCommandError' }
   /api/roster/profiles/{profileRef}:
     get:
       operationId: getActiveRosterMemberProfile
@@ -423,6 +522,11 @@ paths:
         '500': { $ref: '#/components/responses/InternalError' }
 components:
   headers:
+    CommunityLifeNoStore:
+      description: This private feature response must not be stored.
+      schema:
+        type: string
+        const: 'private, no-store'
     CacheControlNoStore:
       description: The response is private and must not be stored.
       schema:
@@ -444,6 +548,145 @@ components:
         type: string
         const: 'authorization, cookie'
   schemas:
+    CommunityLifeHomeResponse:
+      type: object
+      additionalProperties: false
+      required: [chronicle, calendar, assembly, lobby]
+      properties:
+        chronicle: { $ref: '#/components/schemas/CommunityLifeChronicleArea' }
+        calendar: { $ref: '#/components/schemas/CommunityLifeCalendarArea' }
+        assembly: { $ref: '#/components/schemas/CommunityLifeAssemblyArea' }
+        lobby:
+          type: object
+          additionalProperties: false
+          required: [status]
+          properties:
+            status: { type: string, enum: [unavailable, restricted, error] }
+    CommunityLifeChronicleArea:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: { type: string, enum: [ready, empty, restricted, error] }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/CommunityLifeChronicleItem' }
+    CommunityLifeChronicleItem:
+      type: object
+      additionalProperties: false
+      required: [key, date, event, description]
+      properties:
+        key: { type: string }
+        date: { type: string, format: date }
+        event: { $ref: '#/components/schemas/CommunityLifeLocaleText' }
+        description: { $ref: '#/components/schemas/CommunityLifeLocaleText' }
+    CommunityLifeCalendarArea:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: { type: string, enum: [ready, empty, restricted, error] }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/CommunityLifeCalendarItem' }
+    CommunityLifeCalendarItem:
+      type: object
+      additionalProperties: false
+      required: [key, date, title, description, time]
+      properties:
+        key: { type: string }
+        date: { type: string, format: date }
+        title: { $ref: '#/components/schemas/CommunityLifeLocaleText' }
+        description: { $ref: '#/components/schemas/CommunityLifeLocaleText' }
+        revision: { type: string, pattern: '^synthetic-r[1-9][0-9]*$' }
+        time:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [status, value]
+              properties:
+                status: { type: string, const: confirmed }
+                value: { type: string, format: date-time }
+            - type: object
+              additionalProperties: false
+              required: [status]
+              properties:
+                status: { type: string, const: unknown }
+    CommunityLifeAssemblyArea:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: { type: string, enum: [ready, empty, restricted, error] }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/CommunityLifeAssemblyItem' }
+    CommunityLifeAssemblyItem:
+      type: object
+      additionalProperties: false
+      required: [key, title, summary, discussion]
+      properties:
+        key: { type: string }
+        title: { $ref: '#/components/schemas/CommunityLifeLocaleText' }
+        summary: { $ref: '#/components/schemas/CommunityLifeLocaleText' }
+        discussion:
+          type: array
+          items: { $ref: '#/components/schemas/CommunityLifeLocaleText' }
+    CommunityLifeLocaleText:
+      type: object
+      additionalProperties: false
+      required: [ru, uk, en]
+      properties:
+        ru: { type: string }
+        uk: { type: string }
+        en: { type: string }
+    CommunityLifeReadError:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error: { type: string, enum: [restricted, invalid_query, method_not_allowed, not_found, internal_error] }
+    CommunityLifeCalendarUpdateRequest:
+      type: object
+      additionalProperties: false
+      required: [expected, title, description, time]
+      properties:
+        expected:
+          type: object
+          additionalProperties: false
+          required: [revision, title, description, time]
+          properties:
+            revision: { type: string, pattern: '^synthetic-r[1-9][0-9]*$' }
+            title: { type: string, minLength: 1, maxLength: 160 }
+            description: { type: string, minLength: 1, maxLength: 1000 }
+            time: { type: string, format: date-time }
+        title: { type: string, minLength: 1, maxLength: 160 }
+        description: { type: string, minLength: 1, maxLength: 1000 }
+        time: { type: string, format: date-time }
+    CommunityLifeCalendarUpdateResponse:
+      type: object
+      additionalProperties: false
+      required: [status, event]
+      properties:
+        status: { type: string, enum: [updated, replayed] }
+        event:
+          type: object
+          additionalProperties: false
+          required: [id, revision, title, description, audience, time, synthetic]
+          properties:
+            id: { type: string, pattern: '^synthetic-[a-z0-9-]{1,80}$' }
+            revision: { type: string, pattern: '^synthetic-r[1-9][0-9]*$' }
+            title: { type: string, minLength: 1, maxLength: 160 }
+            description: { type: string, minLength: 1, maxLength: 1000 }
+            audience: { type: string, minLength: 1, maxLength: 120 }
+            time: { type: string, format: date-time }
+            synthetic: { type: boolean, const: true }
+    CommunityLifeCalendarCommandError:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: { type: string, enum: [unauthenticated, denied, invalid, conflict, unavailable] }
     CommunityLobbyIntentResponse:
       type: object
       additionalProperties: false
@@ -984,6 +1227,46 @@ components:
           type: string
           const: internal_error
   responses:
+    CommunityLifeInvalidQuery:
+      description: This read endpoint does not accept query parameters.
+      headers:
+        Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+        Pragma: { $ref: '#/components/headers/PragmaNoCache' }
+        Expires: { $ref: '#/components/headers/ExpiresNoCache' }
+        Vary: { $ref: '#/components/headers/VaryIdentity' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/CommunityLifeReadError' }
+    CommunityLifeRestricted:
+      description: No current trusted actor could be resolved.
+      headers:
+        Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+        Pragma: { $ref: '#/components/headers/PragmaNoCache' }
+        Expires: { $ref: '#/components/headers/ExpiresNoCache' }
+        Vary: { $ref: '#/components/headers/VaryIdentity' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/CommunityLifeReadError' }
+    CommunityLifeMethodNotAllowed:
+      description: Unsupported method for this read endpoint.
+      headers:
+        Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+        Pragma: { $ref: '#/components/headers/PragmaNoCache' }
+        Expires: { $ref: '#/components/headers/ExpiresNoCache' }
+        Vary: { $ref: '#/components/headers/VaryIdentity' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/CommunityLifeReadError' }
+    CommunityLifeInternalError:
+      description: Read could not be safely completed.
+      headers:
+        Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+        Pragma: { $ref: '#/components/headers/PragmaNoCache' }
+        Expires: { $ref: '#/components/headers/ExpiresNoCache' }
+        Vary: { $ref: '#/components/headers/VaryIdentity' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/CommunityLifeReadError' }
     CommunityLobbyUnauthenticated:
       description: No current trusted session was resolved.
       headers:

@@ -12,7 +12,7 @@ import {
 } from "./community-life-model.mjs";
 import type { AssemblyThread, CalendarEvent, CalendarPeriod, ChronicleEntry, Locale } from "./community-life-model.mjs";
 import type { CommunityLobbyIntentDto, CommunityLobbyResponseDto } from "../../../../packages/contracts/src/community-lobby-http.js";
-import { createCalendarEvent } from "./community-life-calendar-client";
+import { createCalendarEvent, updateCalendarEvent } from "./community-life-calendar-client";
 import "./community-life.css";
 
 const copy = {
@@ -26,7 +26,7 @@ type FeedStatus = "loading" | "ready" | "empty" | "restricted" | "error";
 type FeedArea<T> = { status: FeedStatus; items?: readonly T[] };
 export type CommunityLifeHomeFeed = {
   chronicle: FeedArea<{ key: string; date: string; event: Record<Locale, string>; description: Record<Locale, string> }>;
-  calendar: FeedArea<{ key: string; date: string; title: Record<Locale, string>; description: Record<Locale, string>; time: { status: "confirmed"; value: string } | { status: "unknown" } }>;
+  calendar: FeedArea<{ key: string; date: string; title: Record<Locale, string>; description: Record<Locale, string>; revision?: string; time: { status: "confirmed"; value: string } | { status: "unknown" } }>;
   assembly: FeedArea<{ key: string; title: Record<Locale, string>; summary: Record<Locale, string>; discussion: readonly Record<Locale, string>[] }>;
   lobby: { status: "loading" | "unavailable" | "restricted" | "error" };
 };
@@ -139,6 +139,37 @@ export function ChronicleWidget({ locale = "ru", entries: sourceEntries = chroni
 
 type CalendarProps = { locale: Locale; events: CalendarEvent[]; loadState: FeedStatus; onCreate?: (input: { title: string; description: string; time: string }) => Promise<void> };
 const localDay = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Kyiv", year: "numeric", month: "2-digit", day: "2-digit" });
+const kyivDateTime = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Kyiv", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const editCopy = {
+  ru: { edit: "Изменить событие", save: "Сохранить изменения", cancel: "Отмена", saving: "Сохраняем…", saved: "Изменение сохранено", denied: "Нет права менять это событие. Изменения не сохранены.", conflict: "Событие уже изменено. Обновите список и повторите правку.", error: "Не удалось изменить событие. Изменения не сохранены.", title: "Название", description: "Описание", time: "Дата и время · Europe/Kyiv" },
+  uk: { edit: "Змінити подію", save: "Зберегти зміни", cancel: "Скасувати", saving: "Збереження…", saved: "Зміни збережено", denied: "Немає права змінювати цю подію. Зміни не збережено.", conflict: "Подію вже змінено. Оновіть список і повторіть редагування.", error: "Не вдалося змінити подію. Зміни не збережено.", title: "Назва", description: "Опис", time: "Дата і час · Europe/Kyiv" },
+  en: { edit: "Change event", save: "Save changes", cancel: "Cancel", saving: "Saving…", saved: "Change saved", denied: "You cannot change this event. Nothing was saved.", conflict: "The event has changed. Refresh the list before editing again.", error: "Could not change the event. Nothing was saved.", title: "Title", description: "Description", time: "Date and time · Europe/Kyiv" },
+} as const;
+
+function kyivInputValue(instant: string): string {
+  const date = new Date(instant);
+  if (!Number.isFinite(date.getTime())) return "";
+  const parts = Object.fromEntries(kyivDateTime.formatToParts(date).map(part => [part.type, part.value]));
+  return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
+}
+
+function kyivInputInstant(value: string): string | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value);
+  if (!match) return null;
+  const [, year, month, day, hour, minute] = match;
+  const requested = Date.UTC(Number(year), Number(month) - 1, Number(day), Number(hour), Number(minute));
+  if (!Number.isFinite(requested)) return null;
+  let candidate = requested;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const parts = Object.fromEntries(kyivDateTime.formatToParts(new Date(candidate)).map(part => [part.type, part.value]));
+    if (`${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}` === value) return new Date(candidate).toISOString();
+    const renderedAsUtc = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour), Number(parts.minute));
+    candidate = requested - (renderedAsUtc - candidate);
+  }
+  return null;
+}
+
+function localizedText(value: string): CalendarEvent["title"] { return { ru: value, uk: value, en: value }; }
 
 function UpcomingEvents({ locale, events, loadState }: CalendarProps) {
   const t = copy[locale];
@@ -165,17 +196,56 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
   const showCreateForm = !!onCreate && !document.querySelector(".public-preview-banner");
   const t = copy[locale];
   const [createdEvents, setCreatedEvents] = useState<CalendarEvent[]>([]);
+  const [updatedEvents, setUpdatedEvents] = useState<Record<string, CalendarEvent>>({});
   const [submitState, setSubmitState] = useState<"idle" | "sending" | "saved" | "denied" | "conflict" | "error">("idle");
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editExpected, setEditExpected] = useState<{ revision: string; title: string; description: string; time: string } | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [editDescription, setEditDescription] = useState("");
+  const [editTime, setEditTime] = useState("");
+  const [editState, setEditState] = useState<"idle" | "sending" | "saved" | "denied" | "conflict" | "error">("idle");
+  const editLabels = editCopy[locale];
+  const publicPreview = !!document.querySelector(".public-preview-banner");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [time, setTime] = useState("");
-  const events = [...sourceEvents, ...createdEvents];
+  const events = [...sourceEvents.map(event => updatedEvents[event.id] ?? event), ...createdEvents];
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!showCreateForm || !onCreate || submitState === "sending") return;
     setSubmitState("sending");
     try { await onCreate({ title: title.trim(), description: description.trim(), time: new Date(time).toISOString().replace(/\.000Z$/, "Z") }); setSubmitState("saved"); setTitle(""); setDescription(""); setTime(""); }
     catch (error) { setSubmitState(error instanceof Error && error.message === "conflict" ? "conflict" : error instanceof Error && error.message === "denied" ? "denied" : "error"); }
+  }
+  function beginEdit(event: CalendarEvent) {
+    if (publicPreview || !event.revision || event.time?.status !== "confirmed") return;
+    const expected = { revision: event.revision, title: event.title[locale], description: event.description[locale], time: event.time.value };
+    setEditingId(event.id);
+    setEditExpected(expected);
+    setEditTitle(expected.title);
+    setEditDescription(expected.description);
+    setEditTime(kyivInputValue(expected.time));
+    setEditState("idle");
+  }
+  async function submitEdit(formEvent: React.FormEvent<HTMLFormElement>, eventId: string) {
+    formEvent.preventDefault();
+    if (publicPreview || !editExpected || editState === "sending") return;
+    const time = kyivInputInstant(editTime);
+    if (!time) { setEditState("error"); return; }
+    setEditState("sending");
+    const result = await updateCalendarEvent({ eventId, expected: editExpected, title: editTitle.trim(), description: editDescription.trim(), time: new Date(time).toISOString().replace(/\.000Z$/, "Z") });
+    if (result.status !== "updated" && result.status !== "replayed") {
+      setEditState(result.status === "denied" || result.status === "unauthenticated" ? "denied" : result.status === "conflict" ? "conflict" : "error");
+      return;
+    }
+    const date = localDay.format(new Date(result.event.time));
+    setUpdatedEvents(current => ({ ...current, [eventId]: { id: eventId, date, revision: result.event.revision, title: localizedText(result.event.title), description: localizedText(result.event.description), time: { status: "confirmed", value: result.event.time } } }));
+    setSelectedDay(date);
+    setEditExpected({ revision: result.event.revision, title: result.event.title, description: result.event.description, time: result.event.time });
+    setEditTitle(result.event.title);
+    setEditDescription(result.event.description);
+    setEditTime(kyivInputValue(result.event.time));
+    setEditState("saved");
   }
   const [requested, setRequested] = useState<CalendarPeriod | null>(null);
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
@@ -280,6 +350,15 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
               {event.category && <p>{event.category[locale]}</p>}
               <p>{event.description[locale]}</p>
               <p className="community-life__unknown">{event.time?.status === "confirmed" ? event.time.value : t.unknownTime}</p>
+              {!publicPreview && event.revision && event.time?.status === "confirmed" && <button className="button quiet" type="button" onClick={() => beginEdit(event)}>{editLabels.edit}</button>}
+              {editingId === event.id && editExpected && <form className="community-life__create-form" onSubmit={formEvent => void submitEdit(formEvent, event.id)}>
+                <label>{editLabels.title}<input required maxLength={160} value={editTitle} onChange={formEvent => setEditTitle(formEvent.target.value)} /></label>
+                <label>{editLabels.description}<textarea required maxLength={1000} value={editDescription} onChange={formEvent => setEditDescription(formEvent.target.value)} /></label>
+                <label>{editLabels.time}<input required type="datetime-local" value={editTime} onChange={formEvent => setEditTime(formEvent.target.value)} /></label>
+                <button className="button primary" type="submit" disabled={editState === "sending"}>{editState === "sending" ? editLabels.saving : editLabels.save}</button>
+                <button className="button quiet" type="button" disabled={editState === "sending"} onClick={() => { setEditingId(null); setEditExpected(null); setEditState("idle"); }}>{editLabels.cancel}</button>
+                {editState !== "idle" && <p role={editState === "denied" || editState === "conflict" || editState === "error" ? "alert" : "status"}>{editState === "saved" ? editLabels.saved : editState === "denied" ? editLabels.denied : editState === "conflict" ? editLabels.conflict : editState === "error" ? editLabels.error : ""}</p>}
+              </form>}
             </article>)}
         </div>
       </section>
@@ -454,7 +533,7 @@ export function CommunityLifePreview({ locale = "ru" }: { locale?: Locale }) {
     if (result.status === "conflict") throw new Error("conflict");
     if (result.status !== "created" && result.status !== "replayed") throw new Error("unavailable");
     const date = result.event.time.slice(0, 10);
-    setEvents(current => current.some(item => item.id === result.event.id) ? current : [...current, { id: result.event.id, date, title: { ru: result.event.title, uk: result.event.title, en: result.event.title }, description: { ru: result.event.description, uk: result.event.description, en: result.event.description }, time: { status: "confirmed", value: result.event.time } }]);
+    setEvents(current => current.some(item => item.id === result.event.id) ? current : [...current, { id: result.event.id, date, revision: result.event.revision, title: { ru: result.event.title, uk: result.event.title, en: result.event.title }, description: { ru: result.event.description, uk: result.event.description, en: result.event.description }, time: { status: "confirmed", value: result.event.time } }]);
   }
   return <div className="community-life-preview__grid">
     <ChronicleWidget locale={locale} /><CalendarWidget locale={locale} events={events} onCreate={createEvent} /><AssemblyWidget locale={locale} /><LobbyWidget locale={locale} mode="read-only" />
@@ -492,7 +571,7 @@ export function CommunityLifeHomeWidgets({ locale, feed, area, onCreate }: FeedW
     case "upcoming":
     case "calendar": {
       const events = (feed.calendar.items ?? []).map(item => ({
-        id: item.key, date: item.date, title: item.title, description: item.description, time: item.time,
+        id: item.key, date: item.date, title: item.title, description: item.description, ...(item.revision ? { revision: item.revision } : {}), time: item.time,
       })).sort((a, b) => a.date.localeCompare(b.date));
       if (area === "upcoming") return <UpcomingEvents locale={locale} events={events} loadState={feed.calendar.status} />;
       return <CalendarWidget locale={locale} events={events} loadState={feed.calendar.status} {...(onCreate ? { onCreate } : {})} />;
