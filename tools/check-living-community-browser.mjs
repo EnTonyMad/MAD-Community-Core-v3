@@ -43,12 +43,16 @@ async function layout(page) {
 }
 
 async function navigate(page, section) {
+  const priorSection = await page.locator('main').getAttribute('id');
   const toggle = page.locator('.mobile-nav-toggle');
   if (await toggle.isVisible()) await toggle.press('Enter');
   await page.locator(`.main-nav a[href="#${section}"]`).press('Enter');
   await page.locator(`main#${section}`).waitFor();
   assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
   assert.equal(await page.locator('.main-nav [aria-current="page"]').getAttribute('href'), `#${section}`);
+  if (priorSection !== section) {
+    assert.equal(await page.evaluate(() => document.activeElement === document.querySelector('main')), true, 'explicit primary navigation moves focus to the new main content');
+  }
 }
 
 async function exerciseShell(width, height, lang) {
@@ -57,7 +61,19 @@ async function exerciseShell(width, height, lang) {
   page.on('request', r => { if (new URL(r.url()).pathname === '/api/roster') rosterReads.push(r.url()); });
   await page.goto(entry);
   await page.locator('main#matches .match-card').first().waitFor();
+  const initialHash = await page.evaluate(() => location.hash);
+  assert.equal(await page.evaluate(() => document.activeElement === document.querySelector('main')), false, 'initial load does not move focus into main');
+  const skipLink = page.locator('.skip-link');
+  await page.keyboard.press('Tab');
+  assert.equal(await skipLink.evaluate(el => el === document.activeElement), true, 'skip link is the first keyboard stop');
+  const skipRect = await skipLink.boundingBox();
+  assert.ok(skipRect && skipRect.y >= 0 && skipRect.y + skipRect.height <= height, 'focused skip link is visibly within the viewport');
+  assert.equal(await skipLink.innerText(), { ru: 'Перейти к основному содержимому', uk: 'Перейти до основного вмісту', en: 'Skip to main content' }[lang]);
+  await page.keyboard.press('Enter');
+  assert.equal(await page.evaluate(() => document.activeElement === document.querySelector('main')), true, 'skip link focuses main content');
+  assert.equal(await page.evaluate(() => location.hash), initialHash, 'skip link does not alter route or history');
   await page.getByRole('button', { name: lang.toUpperCase(), exact: true }).click();
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), lang.toUpperCase(), 'language change keeps focus on its control');
   await page.locator(`html[lang="${lang}"]`).waitFor({ state: 'attached' });
   const toggle = page.locator('.mobile-nav-toggle');
   assert.equal(await toggle.isVisible(), width <= 700);
@@ -81,6 +97,8 @@ async function exerciseShell(width, height, lang) {
   await navigate(page, 'home');
   await page.locator('.community-life__record').first().waitFor();
   await page.locator('.home-match').first().waitFor();
+  await page.clock.runFor(5100);
+  assert.equal(await page.evaluate(() => document.activeElement === document.querySelector('main')), true, 'automatic feed refresh does not steal focus');
   await page.locator('.archive-summary .analytics-state').waitFor();
   await layout(page);
   assert.deepEqual(await page.locator('.home-match time').evaluateAll(times => times.map(t => t.dateTime.slice(0, 10))),
@@ -129,7 +147,9 @@ async function exerciseShell(width, height, lang) {
   await layout(page);
   await navigate(page, 'history');
   const chronicleYear = page.locator('.community-life__filter select');
+  await chronicleYear.focus();
   await chronicleYear.selectOption('2025');
+  assert.equal(await chronicleYear.evaluate(el => el === document.activeElement), true, 'internal period change does not steal focus');
   assert.equal(await page.locator('.community-life__record').count(), 1);
   const chronicleTrigger = page.locator('.community-life__record button').first();
   const chronicleTriggerName = await chronicleTrigger.getAttribute('aria-label');
@@ -180,6 +200,13 @@ async function exerciseShell(width, height, lang) {
   await page.locator('.community-life__detail button').press('Enter');
   assert.equal(await page.locator('.community-life__record button').first().evaluate(el => el === document.activeElement), true);
   await layout(page);
+  await page.locator('main').evaluate(el => el.blur());
+  await page.goBack();
+  await page.locator('main#history').waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement === document.querySelector('main')), false, 'browser Back does not trigger route-selection focus');
+  await page.goForward();
+  await page.locator('main#assembly').waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement === document.querySelector('main')), false, 'browser Forward does not trigger route-selection focus');
   assert.deepEqual(rosterReads, [], 'guest build should not retry an unmounted source');
   await page.close();
   console.log('PASS shell', lang, width, 'Lobby', lane.width, 'calendar', gridBox.width, infoBox.width);

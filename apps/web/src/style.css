@@ -137,6 +137,8 @@ h3 { font-size: var(--type-widget); line-height: var(--leading-widget); }
 .main-nav { gap: var(--space-sm); flex: 1; justify-content: center; flex-wrap: wrap; }
 .nav-button { white-space: nowrap; }
 .topbar .mobile-nav-toggle { display: none; }
+.skip-link { position: fixed; z-index: 1000; top: 8px; left: 8px; transform: translateY(calc(-100% - 16px)); }
+.skip-link:focus { transform: translateY(0); }
 .mobile-menu-label { color: var(--muted); font-size: var(--type-caption); }
 .locale-switch { gap: var(--space-xs); }
 .locale-button { min-width: 36px; }
