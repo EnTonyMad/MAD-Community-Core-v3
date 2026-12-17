@@ -21,6 +21,11 @@ import { archivePeriodBounds, classifyArchiveMatchDate } from "./archive-period-
 import "./style.css";
 
 type Locale = "ru" | "uk" | "en";
+const shellCopy: Record<Locale, { skipToContent: string; mainContent: string }> = {
+  ru: { skipToContent: "Перейти к основному содержимому", mainContent: "Основное содержимое" },
+  uk: { skipToContent: "Перейти до основного вмісту", mainContent: "Основний вміст" },
+  en: { skipToContent: "Skip to main content", mainContent: "Main content" },
+};
 const HOME_MATCH_AUTO_PAGE_BUDGET = 3;
 const localePreferenceKey = "mad.ui.locale";
 type ArchiveOutcomeFilter = "all" | "win" | "draw" | "loss" | "unknown";
@@ -371,6 +376,14 @@ function App() {
     : 0;
   const archiveFilterActive = normalizedMapSearch.length > 0 || archiveOutcomeFilter !== "all" || archivePeriod.period !== "all";
   const mobileNavToggleRef = useRef<HTMLButtonElement>(null);
+  const mainContentRef = useRef<HTMLElement>(null);
+  const pendingMainFocus = useRef<ReturnType<typeof sectionFromHash> | null>(null);
+  const focusMainContent = () => {
+    const main = mainContentRef.current;
+    if (!main) return;
+    main.tabIndex = -1;
+    main.focus({ preventScroll: true });
+  };
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const accessEpoch = useRef(0);
   const listSequence = useRef(0);
@@ -428,6 +441,11 @@ function App() {
     window.addEventListener("popstate", syncSection);
     return () => { window.removeEventListener("hashchange", syncSection); window.removeEventListener("popstate", syncSection); };
   }, []);
+  useEffect(() => {
+    if (pendingMainFocus.current !== section) return;
+    pendingMainFocus.current = null;
+    focusMainContent();
+  }, [section]);
 
   const updateAnalyticsFilter = (filter: AnalyticsPeriodState) => {
     setAnalyticsFilter(filter);
@@ -883,6 +901,10 @@ function App() {
   </>;
   const sectionLabel = text(isCs2Section(section) ? "cs2" : section);
   return <div className="app-shell">
+    <a className="skip-link button quiet" href={`#${section}`} onClick={event => {
+      event.preventDefault();
+      focusMainContent();
+    }}>{shellCopy[locale].skipToContent}</a>
     <header className={`topbar ${mobileNavOpen ? "mobile-nav-open" : ""}`}>
       <a className="brand" href="#home" aria-label="M.A.D. — Democracy and Humiliation"><img className="brand-logo" src="/assets/mad-original-logo.png" alt="" /></a>
       <button ref={mobileNavToggleRef} type="button" className="mobile-nav-toggle button" aria-expanded={mobileNavOpen} aria-controls="main-nav-list"
@@ -894,8 +916,13 @@ function App() {
         {PRIMARY_NAVIGATION.map(([key, icon]) => {
           const selected = key === section || (key === "cs2" && isCs2Section(section));
           return <a key={key} className={`nav-button ${selected ? "is-selected" : ""}`} href={`#${key === "cs2" ? "matches" : key}`}
-            aria-current={selected ? "page" : undefined} onClick={() => {
-              if (mobileNavOpen) { setMobileNavOpen(false); mobileNavToggleRef.current?.focus(); }
+            aria-current={selected ? "page" : undefined} onClick={event => {
+              const targetSection = sectionFromHash(event.currentTarget.hash);
+              if (targetSection !== section) pendingMainFocus.current = targetSection;
+              if (mobileNavOpen) {
+                setMobileNavOpen(false);
+                if (targetSection === section) mobileNavToggleRef.current?.focus();
+              }
             }}>
             <Icon name={icon} /><span>{text(key)}</span>
           </a>;
@@ -908,7 +935,7 @@ function App() {
       <RadioControl locale={locale} />
     </header>
     <div className="workspace">
-      <main className="content" id={section}>
+      <main ref={mainContentRef} className="content" id={section} aria-label={`${shellCopy[locale].mainContent}: ${sectionLabel}`} onBlur={event => event.currentTarget.removeAttribute("tabindex")}>
         {isCs2Section(section) && <div className="cs2-section">
           <span className="cs2-pill"><Icon name="cs2" />{text("cs2")}</span>
           <nav className="section-tabs" aria-label={locale === "en" ? "CS2 sections" : locale === "uk" ? "Розділи CS2" : "Разделы CS2"}>
