@@ -15,6 +15,8 @@ export type CommunityLifeCalendarItemDto = Readonly<{
   date: string;
   title: CommunityLifeLocaleTextDto;
   description: CommunityLifeLocaleTextDto;
+  /** Optional opaque optimistic concurrency token for events managed by this source. */
+  revision?: string;
   time: { status: 'confirmed'; value: string } | { status: 'unknown' };
 }>;
 export type CommunityLifeAssemblyItemDto = Readonly<{

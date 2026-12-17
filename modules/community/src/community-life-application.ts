@@ -18,6 +18,8 @@ export type CommunityLifeCalendarRecord = Readonly<{
   date: string;
   title: CommunityLifeLocaleText;
   description: CommunityLifeLocaleText;
+  /** Optional owner-store revision used for optimistic updates; base sources may omit it. */
+  revision?: string;
   time: { status: 'confirmed'; value: string } | { status: 'unknown' };
 }>;
 export type CommunityLifeAssemblyRecord = Readonly<{
@@ -106,10 +108,13 @@ function projectCalendar(rows: readonly CommunityLifeCalendarRecord[], fields: r
   const projected = rows.flatMap(row => {
     const key = safeKey(row.key); const date = safeDate(row.date);
     const title = safeLocalized(row.title); const description = safeLocalized(row.description);
+    const revision = row.revision === undefined ? undefined
+      : typeof row.revision === 'string' && /^synthetic-r[1-9][0-9]*$/.test(row.revision) ? row.revision : null;
     const time = row.time?.status === 'confirmed' && safeText(row.time.value, 40)
       ? { status: 'confirmed' as const, value: safeText(row.time.value, 40)! }
       : { status: 'unknown' as const };
-    return key && date && title && description ? [{ key, date, title, description, time }] : [];
+    return key && date && title && description && revision !== null
+      ? [{ key, date, title, description, ...(revision ? { revision } : {}), time }] : [];
   });
   // Project one canonical calendar order regardless of source or storage order.
   // Unknown times stay unknown: they are grouped after confirmed instants for
