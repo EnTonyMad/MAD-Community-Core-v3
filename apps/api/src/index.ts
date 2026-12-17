@@ -14,6 +14,15 @@ import {
 import { CommunityLobbyApplication } from '../../../modules/community/src/community-lobby.ts';
 import { createCommunityLobbyD1Store } from './community-lobby-d1-store.ts';
 import { createCommunityLobbyHttpAdapter } from './community-lobby-http-adapter.ts';
+import { CommunityCharterApplication } from '../../../modules/community/src/community-charter.ts';
+import { createCommunityCharterD1Store } from './community-charter-d1-store.ts';
+import { createCommunityCharterHttpAdapter } from './community-charter-http-adapter.ts';
+import { CommunityMediaApplication, MEDIA_MODERATOR_ROLES } from '../../../modules/community/src/community-media.ts';
+import { createCommunityMediaD1Store } from './community-media-d1-store.ts';
+import { createCommunityMediaHttpAdapter } from './community-media-http-adapter.ts';
+import { CommunityAssemblyApplication, ASSEMBLY_MODERATOR_ROLES } from '../../../modules/community/src/community-assembly.ts';
+import { createCommunityAssemblyD1Store } from './community-assembly-d1-store.ts';
+import { createCommunityAssemblyHttpAdapter } from './community-assembly-http-adapter.ts';
 import { STEAM_LOGOUT_PATH } from './steam-openid-adapter.ts';
 import {
   createD1SteamAccessBinding,
@@ -113,6 +122,8 @@ const DEFAULT_WORKER_TABLES = Object.freeze([
   'community_external_account_links', 'community_roster_members',
   'match_read_state', 'match_read_cursors', 'match_canonical_records',
   'match_participations', 'match_opaque_references', 'community_lobby_play_intents', 'community_nickname_periods',
+  'community_charter_revisions', 'community_media_items', 'community_media_audit',
+  'community_assembly_threads', 'community_assembly_replies',
 ]);
 const MATCH_READ_VIEW_ID = 'canonical-match-list-v1';
 
@@ -350,6 +361,90 @@ function createD1CommunityLobbyRouteMount(
   return { basePath: '/api', application: createCommunityLobbyHttpAdapter(lobbyApplication, binding.resolvePrincipal) };
 }
 
+const INTERNAL_COMMUNITY_ROLES: ReadonlySet<string> = new Set([
+  'MAD DAD', 'President', 'Vice-President', 'Main Warden', 'Warden', 'Game Warden',
+  'Ancient', 'Legend', 'Member', 'MAD Junior',
+]);
+
+async function resolveConfirmedInternalSession(
+  community: ReturnType<typeof createD1SteamCommunityReaders>,
+  binding: SteamPrivateRouteBinding,
+  context: { principalId: string; sessionId: string },
+  now: number,
+) {
+  const current = await binding.sessions.resolveCurrentSessionForTrustedContext(context, now);
+  if (!current || current.principalId !== context.principalId || current.accessScope.system === 'public-card') return null;
+  const membership = await community.memberships.currentMembership(current.principalId);
+  if (membership.status !== 'active' || membership.organizationalRole.status !== 'confirmed') return null;
+  const role = membership.organizationalRole.value;
+  if (!INTERNAL_COMMUNITY_ROLES.has(role)) return null;
+  return {
+    role,
+    accessRevision: `${current.accessRevision}:${membership.communityRevision}`,
+  };
+}
+
+function createD1CommunityCharterRouteMount(
+  database: D1Database,
+  binding: SteamPrivateRouteBinding,
+  now: () => number,
+): { basePath: string; application: Hono } {
+  const charterStore = createCommunityCharterD1Store(database);
+  const community = createD1SteamCommunityReaders(database);
+  const charterApplication = new CommunityCharterApplication({
+    async authorizeCharterRead(context) {
+      const resolved = await resolveConfirmedInternalSession(community, binding, context, now());
+      return resolved ? { allowed: true, accessRevision: resolved.accessRevision } : { allowed: false };
+    },
+  }, charterStore);
+  return { basePath: '/api', application: createCommunityCharterHttpAdapter(charterApplication, binding.resolvePrincipal) };
+}
+
+function createD1CommunityMediaRouteMount(
+  database: D1Database,
+  binding: SteamPrivateRouteBinding,
+  now: () => number,
+): { basePath: string; application: Hono } {
+  const mediaStore = createCommunityMediaD1Store(database);
+  const community = createD1SteamCommunityReaders(database);
+  const mediaApplication = new CommunityMediaApplication({
+    async authorizeMedia(context) {
+      const resolved = await resolveConfirmedInternalSession(community, binding, context, now());
+      if (!resolved) return { allowed: false };
+      return {
+        allowed: true,
+        accessRevision: resolved.accessRevision,
+        canSubmit: true,
+        canModerate: MEDIA_MODERATOR_ROLES.has(resolved.role),
+      };
+    },
+  }, mediaStore, now);
+  return { basePath: '/api', application: createCommunityMediaHttpAdapter(mediaApplication, binding.resolvePrincipal) };
+}
+
+function createD1CommunityAssemblyRouteMount(
+  database: D1Database,
+  binding: SteamPrivateRouteBinding,
+  now: () => number,
+): { basePath: string; application: Hono } {
+  const assemblyStore = createCommunityAssemblyD1Store(database);
+  const community = createD1SteamCommunityReaders(database);
+  const assemblyApplication = new CommunityAssemblyApplication({
+    async authorizeAssembly(context) {
+      const resolved = await resolveConfirmedInternalSession(community, binding, context, now());
+      if (!resolved) return { allowed: false };
+      return {
+        allowed: true,
+        accessRevision: resolved.accessRevision,
+        canPropose: true,
+        canReply: true,
+        canArchive: ASSEMBLY_MODERATOR_ROLES.has(resolved.role),
+      };
+    },
+  }, assemblyStore, now);
+  return { basePath: '/api', application: createCommunityAssemblyHttpAdapter(assemblyApplication, binding.resolvePrincipal) };
+}
+
 /**
  * Adapts the approved Steam Access binding into the existing unified Worker
  * composition. Identity/session resolution, match Access, and exact private
@@ -365,12 +460,18 @@ export function createD1SteamAccessComposition(
   const matchRepository = new D1MatchReadRepository(database);
   const matchApplication = new MatchReadApplication(access.matchAccess, matchRepository);
   const rosterFeature = createD1SteamRosterFeature(database, matchApplication, matchRepository, access.matchAccess, access.binding.resolvePrincipal);
+  const now = options.now ?? Date.now;
   const dependencies: UnifiedApplicationCompositionDependencies = {
     reads: {
       matches: { application: matchApplication, resolvePrincipal: access.binding.resolvePrincipal },
       roster: rosterFeature,
     },
-    routeMounts: [createD1CommunityLobbyRouteMount(database, access.binding, options.now ?? Date.now)],
+    routeMounts: [
+      createD1CommunityLobbyRouteMount(database, access.binding, now),
+      createD1CommunityCharterRouteMount(database, access.binding, now),
+      createD1CommunityMediaRouteMount(database, access.binding, now),
+      createD1CommunityAssemblyRouteMount(database, access.binding, now),
+    ],
     privateRoutes: access.binding.privateRoutes,
   };
   return Object.freeze({ access, dependencies });
@@ -409,8 +510,12 @@ export function createD1SteamMatchComposition(
   const reads: UnifiedApplicationCompositionDependencies['reads'] = {
     matches: createD1MatchReadFeature(database, matchAccess, binding.resolvePrincipal),
   };
+  const now = options.now ?? Date.now;
   const routeMounts: NonNullable<UnifiedApplicationCompositionDependencies['routeMounts']>[number][] = [
-    createD1CommunityLobbyRouteMount(database, binding, options.now ?? Date.now),
+    createD1CommunityLobbyRouteMount(database, binding, now),
+    createD1CommunityCharterRouteMount(database, binding, now),
+    createD1CommunityMediaRouteMount(database, binding, now),
+    createD1CommunityAssemblyRouteMount(database, binding, now),
   ];
   if (options.communityLife) {
     const calendarOptions = options.communityLife;

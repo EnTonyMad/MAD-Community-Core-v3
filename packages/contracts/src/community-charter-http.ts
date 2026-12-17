@@ -1,0 +1,27 @@
+export type CharterLocaleTextDto = Readonly<{ ru: string; uk: string; en: string }>;
+
+export type CharterSectionDto = Readonly<{
+  sectionId: string;
+  number: string;
+  heading: CharterLocaleTextDto;
+  paragraphs: readonly CharterLocaleTextDto[];
+}>;
+
+export type CharterRevisionDto = Readonly<{
+  revisionId: string;
+  versionLabel: string;
+  effectiveAt: string;
+  sourceRef: string;
+  title: CharterLocaleTextDto;
+  summary: CharterLocaleTextDto;
+  sections: readonly CharterSectionDto[];
+}>;
+
+/** Read-only official MAD Charter projection; display never alters Charter text or organizational permissions. */
+export type CommunityCharterResponseDto =
+  | Readonly<{ status: 'ready'; currentRevisionId: string; revisions: readonly CharterRevisionDto[] }>
+  | Readonly<{ status: 'empty'; currentRevisionId: null; revisions: readonly [] }>;
+
+export type CommunityCharterErrorDto = Readonly<{
+  error: 'unauthenticated' | 'restricted' | 'invalid_query' | 'method_not_allowed' | 'not_found' | 'unavailable';
+}>;

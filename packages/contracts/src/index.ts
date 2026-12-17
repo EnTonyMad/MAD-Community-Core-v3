@@ -29,3 +29,37 @@ export type {
   CommunityLifeLocaleTextDto,
 } from "./community-life-http.js";
 export type { CommunityLobbyErrorDto, CommunityLobbyIntentDto, CommunityLobbyResponseDto } from "./community-lobby-http.js";
+export type {
+  CharterLocaleTextDto,
+  CharterRevisionDto,
+  CharterSectionDto,
+  CommunityCharterErrorDto,
+  CommunityCharterResponseDto,
+} from "./community-charter-http.js";
+export type {
+  CommunityMediaErrorDto,
+  CommunityMediaListResponseDto,
+  CommunityMediaModerationRequestDto,
+  CommunityMediaModerationResponseDto,
+  CommunityMediaPermissionsDto,
+  CommunityMediaSubmitRequestDto,
+  CommunityMediaSubmitResponseDto,
+  MediaCategoryDto,
+  MediaItemDto,
+  MediaModerationActionDto,
+  MediaSourceKindDto,
+} from "./community-media-http.js";
+export type {
+  AssemblyReplyDto,
+  AssemblyThreadDto,
+  AssemblyThreadStatusDto,
+  CommunityAssemblyCreateReplyRequestDto,
+  CommunityAssemblyCreateReplyResponseDto,
+  CommunityAssemblyCreateThreadRequestDto,
+  CommunityAssemblyCreateThreadResponseDto,
+  CommunityAssemblyErrorDto,
+  CommunityAssemblyListResponseDto,
+  CommunityAssemblyPermissionsDto,
+  CommunityAssemblyStatusRequestDto,
+  CommunityAssemblyStatusResponseDto,
+} from "./community-assembly-http.js";

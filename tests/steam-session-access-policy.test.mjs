@@ -47,6 +47,9 @@ async function databaseWithMember(role = 'Member', revision = 'community-policy-
     '0005_community_identity_reads.sql',
     '0010_community_lobby_play_intents.sql',
     '0011_community_nickname_periods.sql',
+    '0012_community_charter_revisions.sql',
+    '0013_community_media_items.sql',
+    '0014_community_assembly_threads.sql',
   ]) db.exec(await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
   db.prepare(`INSERT INTO community_external_account_links (
     account_link_id, provider, subject, person_ref, status, evidence_ref, confirmed_by, valid_from, valid_until
@@ -585,7 +588,12 @@ test('default Worker readiness is fail-closed until mounted D1 Identity, Communi
 
     const missingNicknameSchema = await productionWorker.fetch(new Request('https://mad.example/ready'), bindings);
     assert.equal(missingNicknameSchema.status, 503, 'the Worker does not report ready before the canonical nickname reader schema is mounted');
-    db.exec(await readFile(new URL('../migrations/0011_community_nickname_periods.sql', import.meta.url), 'utf8'));
+    for (const name of [
+      '0011_community_nickname_periods.sql',
+      '0012_community_charter_revisions.sql',
+      '0013_community_media_items.sql',
+      '0014_community_assembly_threads.sql',
+    ]) db.exec(await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
     const readyResponse = await productionWorker.fetch(new Request('https://mad.example/ready'), bindings);
     assert.equal(readyResponse.status, 200, 'readiness follows the schema consumed by the real default adapters');
     assert.deepEqual(await readyResponse.json(), { status: 'ready' });

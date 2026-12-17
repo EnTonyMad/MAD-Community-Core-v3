@@ -1,6 +1,7 @@
-import { isRosterList, isRosterProfile, rosterPeriodQuery, rosterUnavailable, rosterUnavailableText } from './roster-projection';
+import { isRosterList, isRosterProfile, rosterPeriodQuery, rosterUnavailable, rosterUnavailableText, selectRosterMembersForView } from './roster-projection';
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import type { RosterMemberDto, RosterProfileResponseDto } from '../../../packages/contracts/src/roster-http.js';
+import { InfoCell, InfoGrid } from './info-cell';
 import { MatchProfileDisplay, ActiveMemberRoster } from './roster-profile';
 import { MemberRemovalAdmin } from './member-removal-admin';
 import { MemberAdmissionAdmin } from './member-admission-admin';
@@ -20,9 +21,72 @@ type Copy = {
   win: string; draw: string; loss: string;
 };
 const copy: Record<Locale, Copy> = {
-  ru: { title: 'Ростер', eyebrow: 'MAD / УЧАСТНИКИ', mock: 'Синтетическая демонстрация', list: 'Активные участники', loading: 'Загружаем ростер…', empty: 'Ростер пуст', emptyBody: 'Подтверждённые активные участники пока не отображаются.', error: 'Не удалось подтвердить ростер', retry: 'Обновить ростер', restricted: 'Доступ к ростеру запрещён (403).', unknown: 'Нет данных', role: 'Ростер участников', open: 'Открыть профиль', back: 'Вернуться к ростеру', period: 'Период статистики', all: 'Всё время', month: 'Текущий месяц · Europe/Kyiv', year: 'Текущий год · Europe/Kyiv', custom: 'Выбрать даты', from: 'С даты', to: 'По дату (не включая)', profileUnavailable: 'Профиль недоступен', profileError: 'Не удалось загрузить профиль', noData: 'Нет данных', incomplete: 'неполные', matches: 'Матчи', wins: 'Победы', draws: 'Ничьи', losses: 'Поражения', kills: 'Убийства', deaths: 'Смерти', assists: 'Помощь', plusMinus: '+/-', kd: 'K/D', adr: 'ADR', hs: 'HS%', winRate: 'WIN%', kast: 'KAST', rating: 'Rating', accuracy: 'S.ACC', history: 'История матчей', membershipHistory: 'Периоды членства', present: 'по настоящее время', win: 'Победа', draw: 'Ничья', loss: 'Поражение' },
-  uk: { title: 'Ростер', eyebrow: 'MAD / УЧАСНИКИ', mock: 'Синтетична демонстрація', list: 'Активні учасники', loading: 'Завантажуємо ростер…', empty: 'Ростер порожній', emptyBody: 'Підтверджені активні учасники поки не відображаються.', error: 'Не вдалося підтвердити ростер', retry: 'Оновити ростер', restricted: 'Доступ до ростеру заборонено (403).', unknown: 'Немає даних', role: 'Ростер учасників', open: 'Відкрити профіль', back: 'Повернутися до ростеру', period: 'Період статистики', all: 'Увесь час', month: 'Поточний місяць · Europe/Kyiv', year: 'Поточний рік · Europe/Kyiv', custom: 'Обрати дати', from: 'Від дати', to: 'До дати (не включно)', profileUnavailable: 'Профіль недоступний', profileError: 'Не вдалося завантажити профіль', noData: 'Немає даних', incomplete: 'неповні', matches: 'Матчі', wins: 'Перемоги', draws: 'Нічиї', losses: 'Поразки', kills: 'Убивства', deaths: 'Смерті', assists: 'Асисти', plusMinus: '+/-', kd: 'K/D', adr: 'ADR', hs: 'HS%', winRate: 'WIN%', kast: 'KAST', rating: 'Rating', accuracy: 'S.ACC', history: 'Історія матчів', membershipHistory: 'Періоди членства', present: 'до сьогодні', win: 'Перемога', draw: 'Нічия', loss: 'Поразка' },
-  en: { title: 'Roster', eyebrow: 'MAD / MEMBERS', mock: 'Synthetic demo', list: 'Active members', loading: 'Loading roster…', empty: 'Roster is empty', emptyBody: 'No confirmed active members are available.', error: 'Could not verify roster', retry: 'Refresh roster', restricted: 'Roster access denied (403).', unknown: 'No data', role: 'Member roster', open: 'Open profile', back: 'Return to roster', period: 'Statistics period', all: 'All time', month: 'Current month · Europe/Kyiv', year: 'Current year · Europe/Kyiv', custom: 'Choose dates', from: 'From date', to: 'To date (exclusive)', profileUnavailable: 'Profile unavailable', profileError: 'Could not load profile', noData: 'No data', incomplete: 'incomplete', matches: 'Matches', wins: 'Wins', draws: 'Draws', losses: 'Losses', kills: 'Kills', deaths: 'Deaths', assists: 'Assists', plusMinus: '+/-', kd: 'K/D', adr: 'ADR', hs: 'HS%', winRate: 'WIN%', kast: 'KAST', rating: 'Rating', accuracy: 'S.ACC', history: 'Match history', membershipHistory: 'Membership periods', present: 'current', win: 'Win', draw: 'Draw', loss: 'Loss' },
+  ru: { title: 'Ростер', eyebrow: 'MAD / УЧАСТНИКИ', mock: 'Синтетическая демонстрация', list: 'Активные участники', loading: 'Загружаем ростер…', empty: 'Ростер пуст', emptyBody: 'Подтверждённые активные участники пока не отображаются.', error: 'Не удалось подтвердить ростер', retry: 'Обновить ростер', restricted: 'Ростер недоступен', unknown: 'Нет данных', role: 'Ростер участников', open: 'Открыть профиль', back: 'Вернуться к ростеру', period: 'Период статистики', all: 'Всё время', month: 'Текущий месяц · Europe/Kyiv', year: 'Текущий год · Europe/Kyiv', custom: 'Выбрать даты', from: 'С даты', to: 'По дату (не включая)', profileUnavailable: 'Профиль недоступен', profileError: 'Не удалось загрузить профиль', noData: 'Нет данных', incomplete: 'неполные', matches: 'Матчи', wins: 'Победы', draws: 'Ничьи', losses: 'Поражения', kills: 'Убийства', deaths: 'Смерти', assists: 'Помощь', plusMinus: '+/-', kd: 'K/D', adr: 'ADR', hs: 'HS%', winRate: 'WIN%', kast: 'KAST', rating: 'Rating', accuracy: 'S.ACC', history: 'История матчей', membershipHistory: 'Периоды членства', present: 'по настоящее время', win: 'Победа', draw: 'Ничья', loss: 'Поражение' },
+  uk: { title: 'Ростер', eyebrow: 'MAD / УЧАСНИКИ', mock: 'Синтетична демонстрація', list: 'Активні учасники', loading: 'Завантажуємо ростер…', empty: 'Ростер порожній', emptyBody: 'Підтверджені активні учасники поки не відображаються.', error: 'Не вдалося підтвердити ростер', retry: 'Оновити ростер', restricted: 'Ростер недоступний', unknown: 'Немає даних', role: 'Ростер учасників', open: 'Відкрити профіль', back: 'Повернутися до ростеру', period: 'Період статистики', all: 'Увесь час', month: 'Поточний місяць · Europe/Kyiv', year: 'Поточний рік · Europe/Kyiv', custom: 'Обрати дати', from: 'Від дати', to: 'До дати (не включно)', profileUnavailable: 'Профіль недоступний', profileError: 'Не вдалося завантажити профіль', noData: 'Немає даних', incomplete: 'неповні', matches: 'Матчі', wins: 'Перемоги', draws: 'Нічиї', losses: 'Поразки', kills: 'Убивства', deaths: 'Смерті', assists: 'Асисти', plusMinus: '+/-', kd: 'K/D', adr: 'ADR', hs: 'HS%', winRate: 'WIN%', kast: 'KAST', rating: 'Rating', accuracy: 'S.ACC', history: 'Історія матчів', membershipHistory: 'Періоди членства', present: 'до сьогодні', win: 'Перемога', draw: 'Нічия', loss: 'Поразка' },
+  en: { title: 'Roster', eyebrow: 'MAD / MEMBERS', mock: 'Synthetic demo', list: 'Active members', loading: 'Loading roster…', empty: 'Roster is empty', emptyBody: 'No confirmed active members are available.', error: 'Could not verify roster', retry: 'Refresh roster', restricted: 'Roster unavailable', unknown: 'No data', role: 'Member roster', open: 'Open profile', back: 'Return to roster', period: 'Statistics period', all: 'All time', month: 'Current month · Europe/Kyiv', year: 'Current year · Europe/Kyiv', custom: 'Choose dates', from: 'From date', to: 'To date (exclusive)', profileUnavailable: 'Profile unavailable', profileError: 'Could not load profile', noData: 'No data', incomplete: 'incomplete', matches: 'Matches', wins: 'Wins', draws: 'Draws', losses: 'Losses', kills: 'Kills', deaths: 'Deaths', assists: 'Assists', plusMinus: '+/-', kd: 'K/D', adr: 'ADR', hs: 'HS%', winRate: 'WIN%', kast: 'KAST', rating: 'Rating', accuracy: 'S.ACC', history: 'Match history', membershipHistory: 'Membership periods', present: 'current', win: 'Win', draw: 'Draw', loss: 'Loss' },
+};
+const juniorCopy: Record<Locale, {
+  eyebrow: string; title: string; list: string; empty: string; emptyBody: string; back: string;
+  summaryHeading: string; activeCount: string; accessLevel: string; accessValue: string; telegramPolicy: string; telegramValue: string;
+  dp08Notice: string; activityHeading: string; activityBody: string; openCalendar: string; openMatches: string;
+}> = {
+  ru: {
+    eyebrow: 'MAD / MAD JUNIOR',
+    title: 'MAD Junior',
+    list: 'Состав MAD Junior',
+    empty: 'Участников MAD Junior пока нет',
+    emptyBody: 'В подтверждённом активном ростере MAD Core сейчас нет участников с ролью MAD Junior.',
+    back: 'Вернуться к MAD Junior',
+    summaryHeading: 'Сводка и границы доступа MAD Junior',
+    activeCount: 'Активные MAD Junior',
+    accessLevel: 'Уровень доступа на сайте',
+    accessValue: 'Member',
+    telegramPolicy: 'Закрытая группа Telegram',
+    telegramValue: 'Ограничено (DP-08)',
+    dp08Notice: 'MAD Junior использует общее ядро членства и профилей MAD Core: доступ уровня Member без общеклановых руководящих полномочий. Доступ к закрытой группе Telegram не предоставляется до отдельного решения владельца (DP-08).',
+    activityHeading: 'Активность и статистика',
+    activityBody: 'Индивидуальная статистика CS2, история матчей и персональный MAD Wrapped открываются в профиле каждого участника. Общие события и матчи доступны в разделах сообщества.',
+    openCalendar: 'Календарь и тренировки',
+    openMatches: 'Архив матчей CS2',
+  },
+  uk: {
+    eyebrow: 'MAD / MAD JUNIOR',
+    title: 'MAD Junior',
+    list: 'Склад MAD Junior',
+    empty: 'Учасників MAD Junior поки немає',
+    emptyBody: 'У підтвердженому активному ростері MAD Core зараз немає учасників із роллю MAD Junior.',
+    back: 'Повернутися до MAD Junior',
+    summaryHeading: 'Зведення та межі доступу MAD Junior',
+    activeCount: 'Активні MAD Junior',
+    accessLevel: 'Рівень доступу на сайті',
+    accessValue: 'Member',
+    telegramPolicy: 'Закрита група Telegram',
+    telegramValue: 'Обмежено (DP-08)',
+    dp08Notice: 'MAD Junior використовує спільне ядро членства та профілів MAD Core: доступ рівня Member без загальнокланових керівних повноважень. Доступ до закритої групи Telegram не надається до окремого рішення власника (DP-08).',
+    activityHeading: 'Активність і статистика',
+    activityBody: 'Індивідуальна статистика CS2, історія матчів і персональний MAD Wrapped відкриваються у профілі кожного учасника. Спільні події та матчі доступні у розділах спільноти.',
+    openCalendar: 'Календар і тренування',
+    openMatches: 'Архів матчів CS2',
+  },
+  en: {
+    eyebrow: 'MAD / MAD JUNIOR',
+    title: 'MAD Junior',
+    list: 'MAD Junior roster',
+    empty: 'No MAD Junior members yet',
+    emptyBody: 'The confirmed active MAD Core roster currently has no members with the MAD Junior role.',
+    back: 'Return to MAD Junior',
+    summaryHeading: 'MAD Junior summary and access boundaries',
+    activeCount: 'Active MAD Junior',
+    accessLevel: 'Site access level',
+    accessValue: 'Member',
+    telegramPolicy: 'Private Telegram group',
+    telegramValue: 'Restricted (DP-08)',
+    dp08Notice: 'MAD Junior runs on the shared MAD Core membership and profile core: Member-level site access without clan-wide leadership permissions. Private Telegram group access remains closed pending an owner decision (DP-08).',
+    activityHeading: 'Activity and statistics',
+    activityBody: 'Individual CS2 statistics, match history, and personal MAD Wrapped open inside each member profile. Shared events and matches are available in the community sections.',
+    openCalendar: 'Calendar and practice',
+    openMatches: 'CS2 match archive',
+  },
 };
 const searchCopy: Record<Locale, { label: string; clear: string; noMatches: string }> = {
   ru: { label: 'Поиск по текущему нику', clear: 'Очистить', noMatches: 'Участников с таким ником не найдено.' },
@@ -30,8 +94,10 @@ const searchCopy: Record<Locale, { label: string; clear: string; noMatches: stri
   en: { label: 'Search current nickname', clear: 'Clear', noMatches: 'No members match this nickname.' },
 };
 
-export function RosterView({ locale }: { locale: Locale }) {
+export function RosterView({ locale, mode = 'all' }: { locale: Locale; mode?: 'all' | 'junior' }) {
+  const isJunior = mode === 'junior';
   const text = copy[locale];
+  const jText = juniorCopy[locale];
   const [state, setState] = useState<'loading' | 'ready' | 'empty' | 'unauthenticated' | 'error' | 'restricted' | 'unavailable' | 'worker-unavailable'>('loading');
   const [members, setMembers] = useState<readonly RosterMemberDto[]>([]);
   const [selected, setSelected] = useState<SelectedMember | null>(null);
@@ -71,8 +137,9 @@ export function RosterView({ locale }: { locale: Locale }) {
       const body: unknown = await response.json();
       if (sequence !== listSequence.current || controller.signal.aborted) return null;
       if (!response.ok || !isRosterList(body)) throw new Error('invalid-roster-response');
-      setMembers(body.items); setState(body.items.length ? 'ready' : 'empty');
-      return body.items.length;
+      const scoped = selectRosterMembersForView(body.items, mode);
+      setMembers(scoped); setState(scoped.length ? 'ready' : 'empty');
+      return scoped.length;
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') return null;
       if (sequence !== listSequence.current || controller.signal.aborted) return null;
@@ -93,8 +160,12 @@ export function RosterView({ locale }: { locale: Locale }) {
     try {
       const response = await fetch(`/api/roster/profiles/${encodeURIComponent(member.profileRef)}?${query}`, { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal: controller.signal });
       if (sequence !== profileSequence.current || controller.signal.aborted) return;
-      if (response.status === 401) { setMembers([]); setSelected(null); setProfile(null); setSearch(''); setState('unauthenticated'); return; }
-      if (response.status === 403) { setMembers([]); setSelected(null); setProfile(null); setSearch(''); setState('restricted'); return; }
+      if (response.status === 401) {
+        setMembers([]); setSelected(null); setProfile(null); setSearch(''); setState('unauthenticated'); return;
+      }
+      if (response.status === 403) {
+        setMembers([]); setSelected(null); setProfile(null); setSearch(''); setState('restricted'); return;
+      }
       if (response.status === 404) { setProfileState('restricted'); return; }
       if (response.status === 503) {
         const body = await response.clone().json().catch(() => null) as Record<string, unknown> | null;
@@ -118,9 +189,10 @@ export function RosterView({ locale }: { locale: Locale }) {
     void loadRoster();
   };
   React.useEffect(() => () => { listSequence.current += 1; listAbort.current?.abort(); profileSequence.current += 1; profileAbort.current?.abort(); }, []);
-  React.useEffect(() => { void loadRoster(); }, []);
+  React.useEffect(() => { void loadRoster(); }, [mode]);
 
-  const profileName = profileState === 'restricted' ? text.profileUnavailable : (profile?.nickname ?? text.title);
+  const sectionTitle = isJunior ? jText.title : text.title;
+  const profileName = profileState === 'restricted' ? text.profileUnavailable : (profile?.nickname ?? sectionTitle);
   const journeyState: SteamJourneyState = state === 'ready' || state === 'empty' ? 'authorized' : state === 'unauthenticated' ? 'unauthenticated' : state === 'restricted' ? 'denied'
     : state === 'worker-unavailable' ? 'worker-unavailable' : state === 'error' || state === 'unavailable' ? 'error' : 'checking';
   const foldedSearch = search.trim().toLocaleLowerCase(locale === 'ru' ? 'ru-RU' : locale === 'uk' ? 'uk-UA' : 'en-GB');
@@ -145,16 +217,29 @@ export function RosterView({ locale }: { locale: Locale }) {
     uk: 'Оберіть дві дати. Кінцева дата має бути пізнішою за початкову.',
     en: 'Choose two dates. The end date must be later than the start date.',
   }[locale];
+  const juniorCountConfirmed = state === 'ready' || state === 'empty';
+  const searchInputId = isJunior ? 'roster-junior-nickname-search' : 'roster-nickname-search';
   return <section className="roster-connected" aria-labelledby="roster-heading">
-    <div className="page-heading"><div><p className="eyebrow">{text.eyebrow}</p><h1 id="roster-heading">{text.title}</h1></div><div className="heading-meta"><span className="demo-badge"><span className="demo-dot" />{text.mock}</span></div></div>
+    <div className="page-heading"><div><p className="eyebrow">{isJunior ? jText.eyebrow : text.eyebrow}</p><h1 id="roster-heading">{sectionTitle}</h1></div>{!isJunior && <div className="heading-meta"><span className="demo-badge"><span className="demo-dot" />{text.mock}</span></div>}</div>
     {!rosterUnavailable() && (state === 'ready' || state === 'empty' || state === 'unauthenticated') && <SteamJourneyEntry locale={locale} state={journeyState} onLogoutUncertain={loadRoster} />}
-    {!selected && !['restricted', 'unauthenticated', 'error', 'unavailable'].includes(state) && <MemberAdmissionAdmin locale={locale} rosterCount={members.length} rosterReady={state === 'ready' || state === 'empty'} onRefreshRoster={loadRoster} />}
-    {!selected && state !== 'unauthenticated' && <MemberRemovalAdmin locale={locale} onRefreshRoster={loadRoster} />}
+    {isJunior && !selected && <section className="matches-panel roster-junior-summary" aria-labelledby="roster-junior-summary-heading">
+      <div className="panel-head"><h2 id="roster-junior-summary-heading">{jText.summaryHeading}</h2><span className="panel-note">MAD Core</span></div>
+      <div className="home-panel-body">
+        <InfoGrid columns={3}>
+          <InfoCell label={jText.activeCount} value={juniorCountConfirmed ? String(members.length) : '—'} unknown={!juniorCountConfirmed} unknownLabel={text.noData} numeric />
+          <InfoCell label={jText.accessLevel} value={jText.accessValue} unknownLabel={text.noData} />
+          <InfoCell label={jText.telegramPolicy} value={jText.telegramValue} unknownLabel={text.noData} />
+        </InfoGrid>
+        <p className="roster-junior-notice">{jText.dp08Notice}</p>
+      </div>
+    </section>}
+    {!isJunior && !selected && !['restricted', 'unauthenticated', 'error', 'unavailable', 'worker-unavailable'].includes(state) && <MemberAdmissionAdmin locale={locale} rosterCount={members.length} rosterReady={state === 'ready' || state === 'empty'} onRefreshRoster={loadRoster} />}
+    {!isJunior && !selected && state !== 'unauthenticated' && !['restricted', 'error', 'unavailable', 'worker-unavailable'].includes(state) && <MemberRemovalAdmin locale={locale} onRefreshRoster={loadRoster} />}
     {!selected && <section className="matches-panel" aria-labelledby="roster-list-heading">
-      <div className="panel-head"><div><h2 id="roster-list-heading" tabIndex={-1} ref={rosterHeadingRef}>{text.list}</h2><span className="panel-note">MAD Community</span></div>{(state === 'ready' || state === 'empty') && <span className="panel-counter">{String(members.length).padStart(2, '0')}</span>}</div>
+      <div className="panel-head"><div><h2 id="roster-list-heading" tabIndex={-1} ref={rosterHeadingRef}>{isJunior ? jText.list : text.list}</h2><span className="panel-note">{isJunior ? 'MAD Junior · MAD Core' : 'MAD Community'}</span></div>{(state === 'ready' || state === 'empty') && <span className="panel-counter">{String(members.length).padStart(2, '0')}</span>}</div>
       {!selected && state === 'ready' && <div className="community-life__filter" role="search">
-        <label htmlFor="roster-nickname-search">{searchCopy[locale].label}</label>
-        <input id="roster-nickname-search" type="search" autoComplete="off" value={search} onChange={event => setSearch(event.target.value)} />
+        <label htmlFor={searchInputId}>{searchCopy[locale].label}</label>
+        <input id={searchInputId} type="search" autoComplete="off" value={search} onChange={event => setSearch(event.target.value)} />
         {search && <button type="button" className="button quiet" onClick={() => setSearch('')}>{searchCopy[locale].clear}</button>}
       </div>}
       {state === 'loading' && <p role="status">{text.loading}</p>}
@@ -162,12 +247,22 @@ export function RosterView({ locale }: { locale: Locale }) {
       {state === 'restricted' && <div className="state-card" role="status"><p>{text.restricted}</p><button className="button primary" onClick={() => void loadRoster()}>{text.retry}</button></div>}
       {state === 'worker-unavailable' && <div className="state-card" role="status"><p>{locale === 'ru' ? 'Worker недоступен (503 service_unavailable).' : locale === 'uk' ? 'Worker недоступний (503 service_unavailable).' : 'Worker unavailable (503 service_unavailable).'}</p><button className="button primary" onClick={() => void loadRoster()}>{text.retry}</button></div>}
       {state === 'unavailable' && <p className="analytics-state" role="status">{rosterUnavailableText[locale]}</p>}
-      {state === 'empty' && <div className="state-card"><h3>{text.empty}</h3><p>{text.emptyBody}</p></div>}
+      {state === 'empty' && <div className="state-card"><h3>{isJunior ? jText.empty : text.empty}</h3><p>{isJunior ? jText.emptyBody : text.emptyBody}</p></div>}
       {state === 'ready' && filteredMembers.length === 0 && foldedSearch && <p className="community-life__empty" role="status">{searchCopy[locale].noMatches}</p>}
-      {state === 'ready' && filteredMembers.length > 0 && <ActiveMemberRoster members={filteredMembers} labels={{ roster: text.role, unknown: text.unknown, role: text.role, open: text.open }} onSelect={(member, index) => void loadProfile(member, index, period, from, to)} />}
+      {state === 'ready' && filteredMembers.length > 0 && <ActiveMemberRoster members={filteredMembers} labels={{ roster: isJunior ? jText.list : text.role, unknown: text.unknown, role: text.role, open: text.open }} onSelect={(member, index) => void loadProfile(member, index, period, from, to)} />}
+    </section>}
+    {isJunior && !selected && <section className="matches-panel" aria-labelledby="roster-junior-activity-heading">
+      <div className="panel-head"><h2 id="roster-junior-activity-heading">{jText.activityHeading}</h2><span className="panel-note">MAD Core</span></div>
+      <div className="home-panel-body">
+        <p className="home-muted">{jText.activityBody}</p>
+        <div className="community-life__actions">
+          <a className="button quiet" href="#calendar">{jText.openCalendar}</a>
+          <a className="button quiet" href="#matches">{jText.openMatches}</a>
+        </div>
+      </div>
     </section>}
     {selected && <section className="matches-panel roster-member-profile" aria-labelledby="roster-profile-heading" aria-busy={profileState === 'loading'}>
-      <div className="panel-head"><div><h2 id="roster-profile-heading" tabIndex={-1} ref={headingRef}>{profileName}</h2>{profile?.role && <span className="panel-note">{profile.role}</span>}</div><button className="button quiet" type="button" onClick={backToRoster}>{text.back}</button></div>
+      <div className="panel-head"><div><h2 id="roster-profile-heading" tabIndex={-1} ref={headingRef}>{profileName}</h2>{profile?.role && <span className="panel-note">{profile.role}</span>}</div><button className="button quiet" type="button" onClick={backToRoster}>{isJunior ? jText.back : text.back}</button></div>
       <div className="profile-period-controls"><label htmlFor="roster-period">{text.period}</label><select id="roster-period" value={period} onChange={event => void loadProfile(selected.member, selected.index, event.target.value as Period, from, to)}><option value="all">{text.all}</option><option value="current-month">{text.month}</option><option value="current-year">{text.year}</option><option value="custom">{text.custom}</option></select>{period === 'custom' && <><label htmlFor="roster-from">{text.from}</label><input id="roster-from" type="date" value={from} onChange={event => void loadProfile(selected.member, selected.index, 'custom', event.target.value, to)} /><label htmlFor="roster-to">{text.to}</label><input id="roster-to" type="date" value={to} onChange={event => void loadProfile(selected.member, selected.index, 'custom', from, event.target.value)} /></>}</div>
       {profileState === 'idle' && period === 'custom' && <p className="panel-note" role="status">{rangeHint}</p>}
       {profileState === 'loading' && <p role="status">{text.loading}</p>}

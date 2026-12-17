@@ -8,5 +8,8 @@
   "0008_matches_statistics_contributions.sql": "43af868cdff0a48f016deb80c045e3f1e6c414a399d38ba652b5f065a7fdd072",
   "0009_match_read_cursor_boundary.sql": "a04633f6f401df14302618565b08b4814aea14076cf3097f8799a42d8f0c7ad1",
   "0010_community_lobby_play_intents.sql": "d875a8ce104288e7af0d22e96c3c3df9c477dd912524af25d980d5256e723fc2",
-  "0011_community_nickname_periods.sql": "7a84a1e9fe892ce5b03ea5d77b2c15f1849dbee9ae65e1be94e57fe8948db43f"
+  "0011_community_nickname_periods.sql": "7a84a1e9fe892ce5b03ea5d77b2c15f1849dbee9ae65e1be94e57fe8948db43f",
+  "0012_community_charter_revisions.sql": "2d16c5b4cfd8c5d8e9f2a50f325bf38033156edd20d783e22aaa2592e0a00f69",
+  "0013_community_media_items.sql": "56eba6cf52e20ed692d047afc007c33c3cd9059ee3e42c4e0ae8b176a70f72b0",
+  "0014_community_assembly_threads.sql": "c2682ffa1b9c41544613d667b9581cc568c7dbedbee104f7c56bad6a4dc60471"
 }

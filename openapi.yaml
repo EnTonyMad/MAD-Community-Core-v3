@@ -520,6 +520,383 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /api/community-life/charter:
+    get:
+      operationId: getCommunityCharter
+      summary: Read verified official MAD Charter revisions (F15)
+      description: Read-only projection of official MAD Charter revisions loaded in MAD Core. Returns empty until verified official revisions exist; display never changes Charter text or organizational permissions.
+      security: []
+      responses:
+        '200':
+          description: Verified Charter revisions or an explicit empty state.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+            Pragma: { $ref: '#/components/headers/PragmaNoCache' }
+            Expires: { $ref: '#/components/headers/ExpiresNoCache' }
+            Vary: { $ref: '#/components/headers/VaryIdentity' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityCharterResponse' }
+        '400':
+          description: Unexpected query parameters supplied.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityCharterError' }
+        '401':
+          description: Active server session required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityCharterError' }
+        '403':
+          description: Session role does not grant internal Charter read access.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityCharterError' }
+        '405':
+          description: Method not allowed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityCharterError' }
+        '503':
+          description: Charter storage is unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityCharterError' }
+  /api/community-life/media:
+    get:
+      operationId: listCommunityMedia
+      summary: List approved MAD Media items and moderator pending queue (F16)
+      security: []
+      parameters:
+        - name: category
+          in: query
+          required: false
+          schema: { type: string, enum: [all, photo, video, meme, highlight], default: all }
+      responses:
+        '200':
+          description: Approved media gallery and optional moderation queue for authorized moderators.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+            Pragma: { $ref: '#/components/headers/PragmaNoCache' }
+            Expires: { $ref: '#/components/headers/ExpiresNoCache' }
+            Vary: { $ref: '#/components/headers/VaryIdentity' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaListResponse' }
+        '400':
+          description: Invalid category query.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaError' }
+        '401':
+          description: Active server session required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaError' }
+        '403':
+          description: Access restricted.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaError' }
+        '503':
+          description: Media storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaError' }
+    post:
+      operationId: submitCommunityMedia
+      summary: Submit a MAD Media item into the moderation queue (F16)
+      security: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 120 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CommunityMediaSubmitRequest' }
+      responses:
+        '200':
+          description: Idempotent replay of an existing pending submission.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaSubmitResponse' }
+        '201':
+          description: Submission stored in the moderation queue.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaSubmitResponse' }
+        '400':
+          description: Invalid submission or disallowed source URL.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaError' }
+        '401':
+          description: Active server session required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaError' }
+        '403':
+          description: Access restricted.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaError' }
+        '409':
+          description: Idempotency key reused with different payload.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaError' }
+        '503':
+          description: Media storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaError' }
+  /api/community-life/media/{mediaId}/moderation:
+    post:
+      operationId: moderateCommunityMedia
+      summary: Approve, reject, or safely remove a MAD Media item (F16)
+      security: []
+      parameters:
+        - name: mediaId
+          in: path
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 80 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CommunityMediaModerationRequest' }
+      responses:
+        '200':
+          description: Moderation action applied and audited.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaModerationResponse' }
+        '400':
+          description: Invalid moderation request.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaError' }
+        '401':
+          description: Active server session required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaError' }
+        '403':
+          description: Moderator permissions required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaError' }
+        '404':
+          description: Media item not found.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaError' }
+        '409':
+          description: Optimistic revision mismatch or invalid state transition.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaError' }
+        '503':
+          description: Media storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaError' }
+  /api/community-life/assembly:
+    get:
+      operationId: listCommunityAssembly
+      summary: List MAD Assembly proposals and discussion threads without voting (F19)
+      security: []
+      responses:
+        '200':
+          description: Persisted discussion threads or explicit empty state.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+            Pragma: { $ref: '#/components/headers/PragmaNoCache' }
+            Expires: { $ref: '#/components/headers/ExpiresNoCache' }
+            Vary: { $ref: '#/components/headers/VaryIdentity' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyListResponse' }
+        '401':
+          description: Active server session required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+        '403':
+          description: Access restricted.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+        '503':
+          description: Assembly storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+  /api/community-life/assembly/threads:
+    post:
+      operationId: createCommunityAssemblyThread
+      summary: Create a MAD Assembly proposal discussion thread (F19)
+      security: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 120 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CommunityAssemblyCreateThreadRequest' }
+      responses:
+        '200':
+          description: Idempotent replay of an existing thread.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyCreateThreadResponse' }
+        '201':
+          description: Proposal thread created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyCreateThreadResponse' }
+        '400':
+          description: Invalid proposal payload.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+        '401':
+          description: Active server session required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+        '403':
+          description: Access restricted.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+        '409':
+          description: Idempotency key conflict.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+        '503':
+          description: Assembly storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+  /api/community-life/assembly/threads/{threadId}/replies:
+    post:
+      operationId: createCommunityAssemblyReply
+      summary: Post a discussion reply to an open MAD Assembly thread (F19)
+      security: []
+      parameters:
+        - name: threadId
+          in: path
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 80 }
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 120 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CommunityAssemblyCreateReplyRequest' }
+      responses:
+        '200':
+          description: Idempotent replay of an existing reply.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyCreateReplyResponse' }
+        '201':
+          description: Reply posted.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyCreateReplyResponse' }
+        '400':
+          description: Invalid reply payload.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+        '401':
+          description: Active server session required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+        '403':
+          description: Access restricted.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+        '404':
+          description: Thread not found.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+        '409':
+          description: Thread is archived or idempotency key conflicted.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+        '503':
+          description: Assembly storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+  /api/community-life/assembly/threads/{threadId}/status:
+    post:
+      operationId: updateCommunityAssemblyThreadStatus
+      summary: Archive or reopen a MAD Assembly discussion thread (F19)
+      security: []
+      parameters:
+        - name: threadId
+          in: path
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 80 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CommunityAssemblyStatusRequest' }
+      responses:
+        '200':
+          description: Thread status updated.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyStatusResponse' }
+        '400':
+          description: Invalid status update request.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+        '401':
+          description: Active server session required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+        '403':
+          description: Moderator permissions required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+        '404':
+          description: Thread not found.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+        '409':
+          description: Optimistic revision mismatch.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+        '503':
+          description: Assembly storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
 components:
   headers:
     CommunityLifeNoStore:
@@ -548,6 +925,219 @@ components:
         type: string
         const: 'authorization, cookie'
   schemas:
+    CharterLocaleText:
+      type: object
+      additionalProperties: false
+      required: [ru, uk, en]
+      properties:
+        ru: { type: string, minLength: 1 }
+        uk: { type: string, minLength: 1 }
+        en: { type: string, minLength: 1 }
+    CharterSection:
+      type: object
+      additionalProperties: false
+      required: [sectionId, number, heading, paragraphs]
+      properties:
+        sectionId: { type: string, minLength: 1, maxLength: 80 }
+        number: { type: string, minLength: 1, maxLength: 24 }
+        heading: { $ref: '#/components/schemas/CharterLocaleText' }
+        paragraphs:
+          type: array
+          minItems: 1
+          items: { $ref: '#/components/schemas/CharterLocaleText' }
+    CharterRevision:
+      type: object
+      additionalProperties: false
+      required: [revisionId, versionLabel, effectiveAt, sourceRef, title, summary, sections]
+      properties:
+        revisionId: { type: string, minLength: 1, maxLength: 80 }
+        versionLabel: { type: string, minLength: 1, maxLength: 60 }
+        effectiveAt: { type: string, format: date-time }
+        sourceRef: { type: string, minLength: 1, maxLength: 200 }
+        title: { $ref: '#/components/schemas/CharterLocaleText' }
+        summary: { $ref: '#/components/schemas/CharterLocaleText' }
+        sections:
+          type: array
+          minItems: 1
+          items: { $ref: '#/components/schemas/CharterSection' }
+    CommunityCharterResponse:
+      type: object
+      additionalProperties: false
+      required: [status, currentRevisionId, revisions]
+      properties:
+        status: { type: string, enum: [ready, empty] }
+        currentRevisionId: { type: [string, 'null'] }
+        revisions:
+          type: array
+          items: { $ref: '#/components/schemas/CharterRevision' }
+    CommunityCharterError:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error: { type: string, enum: [unauthenticated, restricted, invalid_query, method_not_allowed, not_found, unavailable] }
+    MediaItem:
+      type: object
+      additionalProperties: false
+      required: [mediaId, category, title, description, sourceKind, sourceUrl, submittedAt, revision, moderationStatus]
+      properties:
+        mediaId: { type: string, minLength: 1, maxLength: 80 }
+        category: { type: string, enum: [photo, video, meme, highlight] }
+        title: { type: string, minLength: 1, maxLength: 160 }
+        description: { type: string, minLength: 1, maxLength: 1000 }
+        sourceKind: { type: string, enum: [discord, telegram, member-submission] }
+        sourceUrl: { type: [string, 'null'], maxLength: 500 }
+        submittedAt: { type: string, format: date-time }
+        revision: { type: integer, minimum: 1 }
+        moderationStatus: { type: string, enum: [approved, pending] }
+    CommunityMediaListResponse:
+      type: object
+      additionalProperties: false
+      required: [status, items, permissions]
+      properties:
+        status: { type: string, enum: [ready, empty] }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/MediaItem' }
+        moderationQueue:
+          type: array
+          items: { $ref: '#/components/schemas/MediaItem' }
+        permissions:
+          type: object
+          additionalProperties: false
+          required: [canSubmit, canModerate]
+          properties:
+            canSubmit: { type: boolean }
+            canModerate: { type: boolean }
+    CommunityMediaSubmitRequest:
+      type: object
+      additionalProperties: false
+      required: [category, title, description]
+      properties:
+        category: { type: string, enum: [photo, video, meme, highlight] }
+        title: { type: string, minLength: 1, maxLength: 160 }
+        description: { type: string, minLength: 1, maxLength: 1000 }
+        sourceUrl: { type: [string, 'null'], maxLength: 500 }
+    CommunityMediaSubmitResponse:
+      type: object
+      additionalProperties: false
+      required: [status, item]
+      properties:
+        status: { type: string, enum: [submitted, replayed] }
+        item: { $ref: '#/components/schemas/MediaItem' }
+    CommunityMediaModerationRequest:
+      type: object
+      additionalProperties: false
+      required: [action, expectedRevision]
+      properties:
+        action: { type: string, enum: [approve, reject, remove] }
+        expectedRevision: { type: integer, minimum: 1 }
+        reason: { type: string, maxLength: 300 }
+    CommunityMediaModerationResponse:
+      type: object
+      additionalProperties: false
+      required: [status, mediaId, action, revision]
+      properties:
+        status: { type: string, const: moderated }
+        mediaId: { type: string }
+        action: { type: string, enum: [approve, reject, remove] }
+        revision: { type: integer, minimum: 2 }
+    CommunityMediaError:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error: { type: string, enum: [unauthenticated, restricted, invalid_query, invalid_request, conflict, not_found, method_not_allowed, unavailable] }
+    AssemblyReply:
+      type: object
+      additionalProperties: false
+      required: [replyId, body, createdAt]
+      properties:
+        replyId: { type: string, minLength: 1, maxLength: 80 }
+        body: { type: string, minLength: 1, maxLength: 2000 }
+        createdAt: { type: string, format: date-time }
+    AssemblyThread:
+      type: object
+      additionalProperties: false
+      required: [threadId, title, summary, status, createdAt, updatedAt, revision, replies]
+      properties:
+        threadId: { type: string, minLength: 1, maxLength: 80 }
+        title: { type: string, minLength: 1, maxLength: 160 }
+        summary: { type: string, minLength: 1, maxLength: 2000 }
+        status: { type: string, enum: [open, archived] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        revision: { type: integer, minimum: 1 }
+        replies:
+          type: array
+          items: { $ref: '#/components/schemas/AssemblyReply' }
+    CommunityAssemblyListResponse:
+      type: object
+      additionalProperties: false
+      required: [status, threads, permissions]
+      properties:
+        status: { type: string, enum: [ready, empty] }
+        threads:
+          type: array
+          items: { $ref: '#/components/schemas/AssemblyThread' }
+        permissions:
+          type: object
+          additionalProperties: false
+          required: [canPropose, canReply, canArchive]
+          properties:
+            canPropose: { type: boolean }
+            canReply: { type: boolean }
+            canArchive: { type: boolean }
+    CommunityAssemblyCreateThreadRequest:
+      type: object
+      additionalProperties: false
+      required: [title, summary]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 160 }
+        summary: { type: string, minLength: 1, maxLength: 2000 }
+    CommunityAssemblyCreateThreadResponse:
+      type: object
+      additionalProperties: false
+      required: [status, thread]
+      properties:
+        status: { type: string, enum: [created, replayed] }
+        thread: { $ref: '#/components/schemas/AssemblyThread' }
+    CommunityAssemblyCreateReplyRequest:
+      type: object
+      additionalProperties: false
+      required: [body]
+      properties:
+        body: { type: string, minLength: 1, maxLength: 2000 }
+    CommunityAssemblyCreateReplyResponse:
+      type: object
+      additionalProperties: false
+      required: [status, threadId, reply]
+      properties:
+        status: { type: string, enum: [created, replayed] }
+        threadId: { type: string }
+        reply: { $ref: '#/components/schemas/AssemblyReply' }
+    CommunityAssemblyStatusRequest:
+      type: object
+      additionalProperties: false
+      required: [status, expectedRevision]
+      properties:
+        status: { type: string, enum: [open, archived] }
+        expectedRevision: { type: integer, minimum: 1 }
+    CommunityAssemblyStatusResponse:
+      type: object
+      additionalProperties: false
+      required: [status, threadId, threadStatus, revision]
+      properties:
+        status: { type: string, const: updated }
+        threadId: { type: string }
+        threadStatus: { type: string, enum: [open, archived] }
+        revision: { type: integer, minimum: 2 }
+    CommunityAssemblyError:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error: { type: string, enum: [unauthenticated, restricted, invalid_query, invalid_request, conflict, not_found, method_not_allowed, unavailable] }
     CommunityLifeHomeResponse:
       type: object
       additionalProperties: false

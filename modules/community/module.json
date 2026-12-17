@@ -3,5 +3,5 @@
   "version": "0.1.0",
   "dependencies": [],
   "contractDependencies": ["contracts"],
-  "ownsTables": ["community_external_account_links", "community_roster_members", "community_lobby_play_intents", "community_nickname_periods"]
+  "ownsTables": ["community_external_account_links", "community_roster_members", "community_lobby_play_intents", "community_nickname_periods", "community_charter_revisions", "community_media_items", "community_media_audit", "community_assembly_threads", "community_assembly_replies"]
 }
