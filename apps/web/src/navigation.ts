@@ -81,16 +81,28 @@ export function productNestedView(hash: string, parent: AppSection): ProductNest
   return nestedViews.find(nestedView => route === `#${parent}/${nestedView}`) ?? null;
 }
 
-export type WrappedPeriod = 'current-month' | 'current-year';
+export type WrappedPeriod = 'current-month' | 'current-year' | 'previous-month' | 'previous-year';
 
 export function wrappedPeriodFromHash(hash: string): WrappedPeriod {
   const [route, rawQuery] = hash.split('?', 2);
   if (route !== '#history/wrapped' || rawQuery === undefined) return 'current-month';
   const query = new URLSearchParams(rawQuery);
   if ([...query.keys()].some(key => key !== 'period') || query.getAll('period').length !== 1) return 'current-month';
-  return query.get('period') === 'current-year' ? 'current-year' : 'current-month';
+  const value = query.get('period');
+  return value === 'current-month' || value === 'current-year' || value === 'previous-month' || value === 'previous-year' ? value : 'current-month';
 }
 
 export function wrappedPeriodHash(period: WrappedPeriod): string {
   return `#history/wrapped?period=${period}`;
+}
+
+/** Resolve the completed Kyiv calendar period as a half-open date range. */
+export function completedWrappedRange(period: 'previous-month' | 'previous-year', now = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Kyiv', year: 'numeric', month: '2-digit' }).formatToParts(now);
+  const year = Number(parts.find(part => part.type === 'year')?.value);
+  const month = Number(parts.find(part => part.type === 'month')?.value);
+  if (period === 'previous-year') return { from: `${year - 1}-01-01`, to: `${year}-01-01`, year: year - 1, month: null as number | null };
+  const start = new Date(Date.UTC(year, month - 2, 1));
+  const end = new Date(Date.UTC(year, month - 1, 1));
+  return { from: start.toISOString().slice(0, 10), to: end.toISOString().slice(0, 10), year: start.getUTCFullYear(), month: start.getUTCMonth() + 1 };
 }

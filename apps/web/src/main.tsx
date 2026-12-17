@@ -908,9 +908,9 @@ function App() {
         {(section === "roster" || section === "history" || section === "assembly") &&
           <ProductSubnavigation parent={section} nestedView={nestedView} locale={locale} />}
         {nestedView && nestedView !== "wrapped" && <ProductUnavailable view={nestedView} locale={locale} />}
-        {section === "history" && nestedView === "wrapped" && <ArchiveSummaryPanel locale={locale} periodOptions={["current-month", "current-year"]} periodState={{
+        {section === "history" && nestedView === "wrapped" && <ArchiveSummaryPanel locale={locale} periodOptions={["current-month", "current-year", "previous-month", "previous-year"]} periodState={{
           value: wrappedPeriod, from: "", to: "", setValue: value => {
-            if (value === "current-month" || value === "current-year") updateWrappedPeriod(value);
+            if (value === "current-month" || value === "current-year" || value === "previous-month" || value === "previous-year") updateWrappedPeriod(value);
           }, setFrom: () => {}, setTo: () => {},
         }} />}
         {section === "roster" && !nestedView && <RosterView locale={locale} />}

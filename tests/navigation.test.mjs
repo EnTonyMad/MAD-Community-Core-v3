@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyticsPeriodFromHash, analyticsPeriodHash, isCs2Section, PRIMARY_NAVIGATION, productNestedView, sectionFromHash, wrappedPeriodFromHash, wrappedPeriodHash } from '../apps/web/src/navigation.ts';
+import { analyticsPeriodFromHash, analyticsPeriodHash, completedWrappedRange, isCs2Section, PRIMARY_NAVIGATION, productNestedView, sectionFromHash, wrappedPeriodFromHash, wrappedPeriodHash } from '../apps/web/src/navigation.ts';
 
 test('the shared shell keeps seven primary sections and nests analytics under CS2', () => {
   assert.equal(PRIMARY_NAVIGATION.length, 7);
@@ -39,7 +39,21 @@ test('Chronicle Wrapped accepts only a safe month or year period on its hash rou
   assert.equal(wrappedPeriodFromHash('#history/wrapped?period=private-ref'), 'current-month');
   assert.equal(wrappedPeriodFromHash('#history/wrapped?period=current-year&period=current-month'), 'current-month');
   assert.equal(wrappedPeriodFromHash('#history/wrapped?profileRef=secret'), 'current-month');
+  assert.equal(wrappedPeriodFromHash('#history/wrapped?period=previous-month'), 'previous-month');
+  assert.equal(wrappedPeriodFromHash('#history/wrapped?period=previous-year'), 'previous-year');
   assert.equal(wrappedPeriodHash('current-month'), '#history/wrapped?period=current-month');
+  assert.equal(wrappedPeriodHash('previous-year'), '#history/wrapped?period=previous-year');
+});
+
+test('completed Wrapped periods use Kyiv half-open dates across leap February and year boundaries', () => {
+  assert.deepEqual(completedWrappedRange('previous-month', new Date('2024-03-01T00:00:00.000Z')),
+    { from: '2024-02-01', to: '2024-03-01', year: 2024, month: 2 });
+  assert.deepEqual(completedWrappedRange('previous-month', new Date('2025-01-01T00:00:00.000Z')),
+    { from: '2024-12-01', to: '2025-01-01', year: 2024, month: 12 });
+  assert.deepEqual(completedWrappedRange('previous-year', new Date('2024-12-31T21:59:00.000Z')),
+    { from: '2023-01-01', to: '2024-01-01', year: 2023, month: null });
+  assert.deepEqual(completedWrappedRange('previous-year', new Date('2024-12-31T22:00:00.000Z')),
+    { from: '2024-01-01', to: '2025-01-01', year: 2024, month: null });
 });
 
 test('analytics period hash restores only valid non-protected filters and keeps legacy links at All', () => {

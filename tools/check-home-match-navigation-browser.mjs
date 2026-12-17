@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
+import { completedWrappedRange } from '../apps/web/src/navigation.ts';
 import { startConnectedMatchesDemo } from './demo-connected-matches.mjs';
 
 const demo = await startConnectedMatchesDemo({ port: 0, fixtureOptions: { scenario: 'archive' } });
@@ -465,7 +466,59 @@ try {
   assert.equal(leftCursors.length, 3, 'leaving the archive aborts the cursor scan; re-entry starts one fresh first-page read');
   assert.equal(await leftSearchPage.getByText(findFurtherLabels.en.found, { exact: true }).count(), 0, 'a late result cannot restore the cancelled archive search state');
   await leftSearchPage.close();
-  console.log(JSON.stringify({ browser: 'Chromium', synthetic: true, localizedLabels: ['ru', 'uk', 'en'], homePreservesServerOrder: true, pageTransitions, cursorPagesVerified: baselinePages, smallFinalPage: 6, keyboardLink: true, freshListBeforeDetail: true, archiveCardOpened: true, backToHome: true, cardRefInUrlHistoryOrStorage: false, loadedPageMapAndOutcomeFilters: true, unknownSeparatedFromLoss: true, filteredPagination: true, periodUsesKyivHalfOpenRange: true, periodRemainsLocalToUi: true, noArchiveDateQueryParameterAdded: true, coarseDatesRequireFullContainment: true, unknownDateExplicitlyCounted: true, detailAndProfileFromFilteredResult: true, filtersSurviveSectionNavigation: true, missingTargetFallsBackToArchive: true, incompatibleProjectionFallsBackToArchive: true, revokedAccessClearsProtectedContent: true, archiveFindBlockAndOlderMatch: true, archiveFindExhaustionAndUnknownData: true, archiveFindDenialAndStaleCursorFailClosed: true, archiveFindRetryAfterAndCancellation: true, archiveFindLocales: ['ru', 'uk', 'en'], homeFeedStates: ['ready', 'empty', 'restricted', 'service_unavailable', '429 Retry-After', 'temporary 503 Retry-After'], localizedHomeStateChecks: ['ru', 'uk', 'en'], hiddenTabReads: false, lateSuccessAfter403Ignored: true, trace }));
+  const wrappedReads = [];
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (url.pathname === '/api/matches/summary') wrappedReads.push(url);
+  });
+  await page.locator('.nav-button[href="#history"]').click();
+  await page.locator('.section-tabs a[href="#history/wrapped"]').click();
+  const wrappedPeriodSelect = page.locator('#archive-summary-period');
+  await wrappedPeriodSelect.waitFor();
+  await page.getByText(/полный охват архива неизвестен/).waitFor();
+  const previousMonth = completedWrappedRange('previous-month');
+  const previousMonthRead = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/matches/summary' && url.searchParams.get('period') === 'custom'
+      && url.searchParams.get('from') === previousMonth.from && url.searchParams.get('to') === previousMonth.to;
+  });
+  await wrappedPeriodSelect.selectOption('previous-month');
+  await previousMonthRead;
+  assert.equal(page.url().endsWith('#history/wrapped?period=previous-month'), true, 'completed month selection stays on the existing nested hash route');
+  assert.equal(wrappedReads.at(-1).searchParams.get('from'), previousMonth.from, 'the month request uses the inclusive Kyiv start');
+  assert.equal(wrappedReads.at(-1).searchParams.get('to'), previousMonth.to, 'the month request uses the exclusive Kyiv end');
+  const reloadPreviousMonth = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/matches/summary' && url.searchParams.get('period') === 'custom'
+      && url.searchParams.get('from') === previousMonth.from && url.searchParams.get('to') === previousMonth.to;
+  });
+  await page.reload();
+  await reloadPreviousMonth;
+  assert.equal(await wrappedPeriodSelect.inputValue(), 'previous-month', 'reload restores the completed period from the hash');
+  const previousYear = completedWrappedRange('previous-year');
+  const previousYearRead = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/matches/summary' && url.searchParams.get('period') === 'custom'
+      && url.searchParams.get('from') === previousYear.from && url.searchParams.get('to') === previousYear.to;
+  });
+  await wrappedPeriodSelect.selectOption('previous-year');
+  await previousYearRead;
+  assert.equal(wrappedReads.at(-1).searchParams.get('from'), previousYear.from, 'the completed year starts at Kyiv January 1');
+  assert.equal(wrappedReads.at(-1).searchParams.get('to'), previousYear.to, 'the completed year excludes the next Kyiv January 1');
+  await page.goBack();
+  await page.waitForFunction(() => location.hash === '#history/wrapped?period=previous-month');
+  assert.equal(await wrappedPeriodSelect.inputValue(), 'previous-month', 'Back restores the previous month selection');
+  await page.goBack();
+  await page.waitForFunction(() => location.hash === '#history/wrapped');
+  assert.equal(await wrappedPeriodSelect.inputValue(), 'current-month', 'Back to the nested route defaults safely to current month');
+  assert.equal(page.url().includes('profileRef'), false, 'Wrapped navigation contains no protected reference');
+  assert.equal(Object.values(await page.evaluate(() => Object.fromEntries(Object.entries(localStorage)))).some(value => /previous-(month|year)|profileRef/.test(String(value))), false, 'Wrapped filters do not persist in browser storage');
+  demo.fixture.setGrant({ active: false, revision: 'wrapped-access-revoked' });
+  await page.reload();
+  await page.getByText('Сводка недоступна для текущего доступа.', { exact: true }).waitFor();
+  assert.equal(await page.locator('.archive-summary__grid').count(), 0, 'a 403 clears the last confirmed Wrapped projection');
+  demo.fixture.setGrant({ active: true, revision: 'wrapped-access-restored' });
+  console.log(JSON.stringify({ browser: 'Chromium', synthetic: true, localizedLabels: ['ru', 'uk', 'en'], homePreservesServerOrder: true, pageTransitions, cursorPagesVerified: baselinePages, smallFinalPage: 6, keyboardLink: true, freshListBeforeDetail: true, archiveCardOpened: true, backToHome: true, cardRefInUrlHistoryOrStorage: false, loadedPageMapAndOutcomeFilters: true, unknownSeparatedFromLoss: true, filteredPagination: true, periodUsesKyivHalfOpenRange: true, periodRemainsLocalToUi: true, noArchiveDateQueryParameterAdded: true, coarseDatesRequireFullContainment: true, unknownDateExplicitlyCounted: true, detailAndProfileFromFilteredResult: true, filtersSurviveSectionNavigation: true, missingTargetFallsBackToArchive: true, incompatibleProjectionFallsBackToArchive: true, revokedAccessClearsProtectedContent: true, archiveFindBlockAndOlderMatch: true, archiveFindExhaustionAndUnknownData: true, archiveFindDenialAndStaleCursorFailClosed: true, archiveFindRetryAfterAndCancellation: true, archiveFindLocales: ['ru', 'uk', 'en'], wrappedPreviousMonthAndYear: { previousMonth, previousYear }, wrappedHashBackReloadAndRevocation: true, homeFeedStates: ['ready', 'empty', 'restricted', 'service_unavailable', '429 Retry-After', 'temporary 503 Retry-After'], localizedHomeStateChecks: ['ru', 'uk', 'en'], hiddenTabReads: false, lateSuccessAfter403Ignored: true, trace }));
 } finally {
   await browser.close();
   await demo.close();

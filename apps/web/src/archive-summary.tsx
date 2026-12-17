@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import type { MatchArchiveSummaryDto } from '../../../packages/contracts/src/matches-http.js';
 import { InfoCell, InfoGrid } from './info-cell';
+import { completedWrappedRange } from './navigation';
 import { parseRetryAfterDeadline } from './retry-after';
 
 type Locale = 'ru' | 'uk' | 'en';
-type Period = 'all' | 'current-month' | 'current-year' | 'custom';
+type Period = 'all' | 'current-month' | 'current-year' | 'previous-month' | 'previous-year' | 'custom';
 // Route changes unmount these panels. Keep only the user's filter in this module's
 // in-memory UI state; archive projections and responses remain component-local.
 let rememberedPeriod: Period = 'all';
@@ -16,6 +17,11 @@ const text = {
   uk: { title: 'MAD Wrapped · зведення доступного архіву', loading: 'Завантажуємо зведення…', restricted: 'Зведення недоступне для поточного доступу.', error: 'Не вдалося підтвердити доступне зведення.', invalid: 'Укажіть обидві дати: початок включно, кінець не включно.', retry: 'Повторити', refresh: 'Оновити', period: 'Період архіву', all: 'Уся доступна історія', month: 'Поточний місяць · Europe/Kyiv', year: 'Поточний рік · Europe/Kyiv', custom: 'Довільний діапазон', from: 'Від дати (включно)', to: 'До дати (не включаючи)', matches: 'Придатні MAD-матчі', known: 'Відомий результат', unknownOutcomes: 'Невідомий результат', dateUncertain: 'Дата не підтверджена в періоді', wins: 'Перемоги', draws: 'Нічиї', losses: 'Поразки', winPercent: 'WIN%', kd: 'K/D', adr: 'ADR', hs: 'HS%', rating: 'Rating', coverage: 'Лічильники враховують лише поточні доступні канонічні записи; повне охоплення невідоме. Це не офіційний підсумок MAD.', unknownNote: 'Невідомий результат не є поразкою або нулем.', dateNote: 'Ці записи видимі, але дата невідома або її точності недостатньо, щоб повністю віднести матч до діапазону.', metricsNote: 'K/D, ADR, HS% і Rating не агрегуються: не затверджено вибірку між гравцями та грант на такий агрегат; для Rating також немає правила поєднання методик.' },
   en: { title: 'MAD Wrapped · available archive', loading: 'Loading summary…', restricted: 'Summary is unavailable for the current access.', error: 'Could not verify the available summary.', invalid: 'Choose both dates: start inclusive, end exclusive.', retry: 'Retry', refresh: 'Refresh', period: 'Archive period', all: 'All available history', month: 'Current month · Europe/Kyiv', year: 'Current year · Europe/Kyiv', custom: 'Custom range', from: 'From date (inclusive)', to: 'Through date (exclusive)', matches: 'Eligible MAD matches', known: 'Known outcome', unknownOutcomes: 'Unknown outcome', dateUncertain: 'Date uncertain in period', wins: 'Wins', draws: 'Draws', losses: 'Losses', winPercent: 'WIN%', kd: 'K/D', adr: 'ADR', hs: 'HS%', rating: 'Rating', coverage: 'Counts use only currently available canonical records; complete archive coverage is unknown. These are not official MAD totals.', unknownNote: 'An unknown outcome is not a loss or zero.', dateNote: 'These records are visible, but their date is unknown or too imprecise to place the whole match in the selected range.', metricsNote: 'K/D, ADR, HS%, and Rating are not aggregated: no cross-player sample or grant for that aggregate is approved; Rating also lacks a rule for combining methods.' },
 } satisfies Record<Locale, Record<string, string>>;
+const completedPeriodText: Record<Locale, { month: string; year: string }> = {
+  ru: { month: 'Завершённый месяц', year: 'Завершённый год' },
+  uk: { month: 'Завершений місяць', year: 'Завершений рік' },
+  en: { month: 'Completed month', year: 'Completed year' },
+};
 const retryWaitText: Record<Locale, string> = {
   ru: 'Сервер попросил подождать. Проверим выбранный период после разрешённого срока.',
   uk: 'Сервер попросив зачекати. Перевіримо вибраний період після дозволеного часу.',
@@ -83,8 +89,8 @@ function isSummary(value: unknown, period: Period, from: string, to: string): va
     && (known === 0 ? percentage === null : typeof percentage === 'number' && Number.isFinite(percentage) && Math.abs(percentage - 100 * Number(counts.wins) / known) < 1e-9);
 }
 
-type PeriodState = { value: Period; setValue: (value: Period) => void; from: string; setFrom: (value: string) => void; to: string; setTo: (value: string) => void };
-export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary', periodState, periodOptions = ['all', 'current-month', 'current-year', 'custom'] }: { locale?: Locale; mode?: 'summary' | 'records'; periodState?: PeriodState; periodOptions?: readonly Period[] }) {
+type PeriodState<T extends Period> = { value: T; setValue: (value: T) => void; from: string; setFrom: (value: string) => void; to: string; setTo: (value: string) => void };
+export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', mode = 'summary', periodState, periodOptions = ['all', 'current-month', 'current-year', 'custom'] }: { locale?: Locale; mode?: 'summary' | 'records'; periodState?: PeriodState<T>; periodOptions?: readonly Period[] }) {
   const t = text[locale];
   const [state, setState] = useState<SummaryState>({ status: 'loading' });
   const [refreshing, setRefreshing] = useState(false);
@@ -100,11 +106,18 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary', periodSta
   const to = periodState?.to ?? localTo;
   const [chemistryQuery, setChemistryQuery] = useState('');
   const [selectedChemistryRows, setSelectedChemistryRows] = useState<number[]>([]);
-  const setPeriod = periodState?.setValue ?? ((value: Period) => { rememberedPeriod = value; setPeriodState(value); });
+  const setPeriod = (value: Period) => {
+    if (periodState) periodState.setValue(value as T);
+    else { rememberedPeriod = value; setPeriodState(value); }
+  };
   const setFrom = (value: string) => { rememberedFrom = value; setFromState(value); periodState?.setFrom(value); setSelectedChemistryRows([]); setChemistryQuery(''); };
   const setTo = (value: string) => { rememberedTo = value; setToState(value); periodState?.setTo(value); setSelectedChemistryRows([]); setChemistryQuery(''); };
   const lastConfirmedKey = useRef<string | null>(null);
-  const key = `${period}:${from}:${to}`;
+  const completedRange = period === 'previous-month' || period === 'previous-year' ? completedWrappedRange(period) : null;
+  const requestPeriod: Period = completedRange ? 'custom' : period;
+  const requestFrom = completedRange?.from ?? from;
+  const requestTo = completedRange?.to ?? to;
+  const key = `${period}:${requestFrom}:${requestTo}`;
   useEffect(() => { setSelectedChemistryRows([]); setChemistryQuery(''); }, [key]);
   useEffect(() => {
     let disposed = false;
@@ -116,7 +129,7 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary', periodSta
     if (lastConfirmedKey.current !== key) lastConfirmedKey.current = null;
     const refresh = async () => {
       if (disposed || document.visibilityState !== 'visible') return;
-      if (period === 'custom' && (!from || !to || from >= to)) {
+      if (requestPeriod === 'custom' && (!requestFrom || !requestTo || requestFrom >= requestTo)) {
         stopPolling = true;
         if (timer !== undefined) window.clearTimeout(timer);
         timer = undefined;
@@ -144,8 +157,8 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary', periodSta
       setRefreshing(true);
       setState(previous => previous.status === 'ready' && previous.key === key ? previous : { status: 'loading' });
       try {
-        const query = new URLSearchParams({ period });
-        if (period === 'custom') { query.set('from', from); query.set('to', to); }
+        const query = new URLSearchParams({ period: requestPeriod });
+        if (requestPeriod === 'custom') { query.set('from', requestFrom); query.set('to', requestTo); }
         const response = await fetch(`/api/matches/summary?${query}`, { method: 'GET', credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' }, signal: AbortSignal.any([request.signal, AbortSignal.timeout(8000)]) });
         if (disposed || request.signal.aborted || current !== sequence) return;
         if (response.status === 429) {
@@ -185,7 +198,7 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary', periodSta
         const body: unknown = await response.json();
         // A late body cannot restore a projection after a newer revalidation or unmount.
         if (disposed || request.signal.aborted || current !== sequence) return;
-        if (isSummary(body, period, from, to)) {
+        if (isSummary(body, requestPeriod, requestFrom, requestTo)) {
           lastConfirmedKey.current = key;
           setSelectedChemistryRows([]);
           setChemistryQuery('');
@@ -233,7 +246,7 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary', periodSta
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [attempt, period, from, to, key]);
+  }, [attempt, period, requestPeriod, requestFrom, requestTo, key]);
 
   const number = (value: number) => value.toLocaleString(locale === 'uk' ? 'uk-UA' : locale === 'ru' ? 'ru-RU' : 'en-GB');
   const chemistryRows = state.status === 'ready' && state.key === key ? state.value.chemistry : undefined;
@@ -255,7 +268,16 @@ export function ArchiveSummaryPanel({ locale = 'ru', mode = 'summary', periodSta
       <div className="archive-summary__period">
         <label htmlFor="archive-summary-period">{t.period}</label>
         <select id="archive-summary-period" value={period} onChange={event => { setSelectedChemistryRows([]); setChemistryQuery(''); setState({ status: 'loading' }); setPeriod(event.target.value as Period); }}>
-          {periodOptions.map(option => <option key={option} value={option}>{option === 'all' ? t.all : option === 'current-month' ? t.month : option === 'current-year' ? t.year : t.custom}</option>)}
+          {periodOptions.map(option => {
+            const completed = option === 'previous-month' || option === 'previous-year' ? completedWrappedRange(option) : null;
+            const monthName = completed?.month ? new Intl.DateTimeFormat(locale === 'uk' ? 'uk-UA' : locale === 'ru' ? 'ru-RU' : 'en-GB', { month: 'long', timeZone: 'Europe/Kyiv' }).format(new Date(Date.UTC(completed.year, completed.month - 1, 1))) : '';
+            const completedLabel = option === 'previous-month'
+              ? `${completedPeriodText[locale].month} · ${monthName} ${completed?.year} · Europe/Kyiv`
+              : option === 'previous-year' ? `${completedPeriodText[locale].year} · ${completed?.year} · Europe/Kyiv` : '';
+            const label = option === 'all' ? t.all : option === 'current-month' ? t.month : option === 'current-year' ? t.year
+              : option === 'previous-month' || option === 'previous-year' ? completedLabel : t.custom;
+            return <option key={option} value={option}>{label}</option>;
+          })}
         </select>
         {period === 'custom' && <>
           <label htmlFor="archive-summary-from">{t.from}</label><input id="archive-summary-from" type="date" value={from} onChange={event => { setState({ status: 'loading' }); setFrom(event.target.value); }} />
