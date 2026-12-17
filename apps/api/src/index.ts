@@ -105,6 +105,32 @@ function defaultWorkerDependencies(
   return createD1SteamAccessComposition(bindings.DB, config).dependencies;
 }
 
+// Readiness represents the mounted default D1 feature set, not merely that the
+// binding can execute a trivial query. These names are the exact tables read by
+// the existing Steam/session, canonical match/roster and Lobby adapters.
+const DEFAULT_WORKER_TABLES = Object.freeze([
+  'steam_sign_in_states', 'access_sessions',
+  'community_external_account_links', 'community_roster_members',
+  'match_read_state', 'match_read_cursors', 'match_canonical_records',
+  'match_participations', 'match_opaque_references', 'community_lobby_play_intents',
+]);
+const MATCH_READ_VIEW_ID = 'canonical-match-list-v1';
+
+async function defaultWorkerReady(bindings: Readonly<ApiWorkerBindings<object>>): Promise<boolean> {
+  if (!isD1Database(bindings.DB)) return false;
+  const tables = await bindings.DB.prepare(`
+    SELECT name FROM sqlite_master
+    WHERE type = 'table' AND name IN (${DEFAULT_WORKER_TABLES.map(() => '?').join(', ')})`)
+    .bind(...DEFAULT_WORKER_TABLES)
+    .all<{ name: string }>();
+  const present = new Set((tables.results ?? []).map(row => row.name));
+  if (!DEFAULT_WORKER_TABLES.every(name => present.has(name))) return false;
+  const view = await bindings.DB.prepare('SELECT revision FROM match_read_state WHERE view_id = ?')
+    .bind(MATCH_READ_VIEW_ID)
+    .first<{ revision: number }>();
+  return view !== null && Number.isSafeInteger(view.revision) && view.revision >= 0;
+}
+
 type IsolatedShellConfiguration = Readonly<{
   assets: NonNullable<ApiWorkerBindings<object>['ASSETS']>;
   publicOrigin: string;
@@ -451,6 +477,11 @@ export function createD1SteamMatchComposition(
  */
 export function createCloudflareApiWorker<AdditionalBindings extends object = object>(
   createDependencies?: ApiApplicationDependenciesFactory<AdditionalBindings>,
+  checkReadiness: (bindings: Readonly<ApiWorkerBindings<AdditionalBindings>>) => Promise<boolean> = async bindings => {
+    if (!isD1Database(bindings.DB)) return false;
+    const result = await bindings.DB.prepare('SELECT 1 AS ready').first<{ ready: number }>();
+    return result?.ready === 1;
+  },
 ) {
   const healthOnly = createUnifiedApplicationRouter();
   const runtimes = new WeakMap<object, Promise<AuthorizedApiRuntime | null>>();
@@ -486,8 +517,7 @@ export function createCloudflareApiWorker<AdditionalBindings extends object = ob
         const runtime = await runtimeFor(bindings);
         if (!runtime || !bindings || !isD1Database(bindings.DB)) return notReady();
         try {
-          const result = await bindings.DB.prepare('SELECT 1 AS ready').first<{ ready: number }>();
-          return result?.ready === 1 ? ready() : notReady();
+          return await checkReadiness(bindings) ? ready() : notReady();
         } catch {
           return notReady();
         }
@@ -540,4 +570,4 @@ export { createUnifiedApplicationRouter } from './application-router.ts';
 export { createUnifiedApplicationComposition } from './application-composition.ts';
 
 /** Public Worker has no test principal or read adapter until real dependencies are composed. */
-export default createCloudflareApiWorker(defaultWorkerDependencies);
+export default createCloudflareApiWorker(defaultWorkerDependencies, defaultWorkerReady);

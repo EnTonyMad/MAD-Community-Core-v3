@@ -45,6 +45,7 @@ async function databaseWithMember(role = 'Member', revision = 'community-policy-
     '0003_matches_read_view_revision.sql',
     '0004_identity_sessions.sql',
     '0005_community_identity_reads.sql',
+    '0010_community_lobby_play_intents.sql',
   ]) db.exec(await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
   db.prepare(`INSERT INTO community_external_account_links (
     account_link_id, provider, subject, person_ref, status, evidence_ref, confirmed_by, valid_from, valid_until
@@ -538,4 +539,40 @@ test('ordinary Worker entry completes controlled OpenID callback, and serves aut
     Date.now = originalDateNow;
     db.close();
   }
+});
+
+test('default Worker readiness is fail-closed until mounted D1 Identity, Community, Match, and Lobby schema exists', async () => {
+  const db = new DatabaseSync(':memory:');
+  const bindings = {
+    DB: d1Adapter(db),
+    MAD_PUBLIC_ORIGIN: 'https://mad.example',
+    MAD_STEAM_START_PATH: '/auth/steam/start',
+    MAD_STEAM_CALLBACK_PATH: '/auth/steam/callback',
+    MAD_STEAM_SUCCESS_PATH: '/',
+    MAD_SESSION_COOKIE_NAME: '__Host-mad_session',
+  };
+  try {
+    const health = await productionWorker.fetch(new Request('https://mad.example/health'), bindings);
+    assert.equal(health.status, 200, 'liveness is independent of schema readiness');
+    const emptyReady = await productionWorker.fetch(new Request('https://mad.example/ready'), bindings);
+    assert.equal(emptyReady.status, 503, 'a valid D1 handle alone does not mark the application ready');
+    assert.deepEqual(await emptyReady.json(), { status: 'not_ready' });
+    assert.match(emptyReady.headers.get('cache-control') ?? '', /no-store/);
+
+    for (const name of [
+      '0001_foundation_event_receipts.sql',
+      '0002_matches_d1_core.sql',
+      '0003_matches_read_view_revision.sql',
+      '0004_identity_sessions.sql',
+      '0005_community_identity_reads.sql',
+      '0010_community_lobby_play_intents.sql',
+    ]) db.exec(await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
+
+    const readyResponse = await productionWorker.fetch(new Request('https://mad.example/ready'), bindings);
+    assert.equal(readyResponse.status, 200, 'readiness follows the schema consumed by the real default adapters');
+    assert.deepEqual(await readyResponse.json(), { status: 'ready' });
+    const noSession = await productionWorker.fetch(new Request('https://mad.example/api/matches?limit=10'), bindings);
+    assert.equal(noSession.status, 403, 'a ready Worker still denies protected reads without a server-owned session');
+    assert.match(noSession.headers.get('cache-control') ?? '', /no-store/);
+  } finally { db.close(); }
 });
