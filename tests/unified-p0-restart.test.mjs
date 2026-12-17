@@ -236,6 +236,10 @@ async function startBrowserProof(directory) {
       });
     },
     async connected(url, cookie, phase) {
+      if (process.env.MAD_F20_ONLY === '1') {
+        if (phase === 'before-restart') await lobbyRecoveryScenario(url, cookie);
+        return;
+      }
       for (const viewport of [desktop, mobile]) {
         const prefix = (viewport === desktop ? 'desktop-' : 'mobile-') + phase;
         await withPage(url, cookie, viewport, async page => {
@@ -267,7 +271,99 @@ async function startBrowserProof(directory) {
           await capture('calendar');
         });
       }
+      if (phase === 'before-restart') await lobbyRecoveryScenario(url, cookie);
     },
     close: () => browser.close(),
   };
+
+  async function lobbyRecoveryScenario(url, cookie) {
+    await withPage(url, cookie, desktop, async page => {
+      await page.clock.install({ time: new Date('2026-12-12T12:00:00Z') });
+      await page.clock.pauseAt(new Date('2026-12-12T12:00:01Z'));
+      let intent = 'none';
+      let deny = false;
+      let denyMutation = false;
+      let rateNext = false;
+      let reads = 0;
+      let posts = 0;
+      let deniedPosts = 0;
+      let deletes = 0;
+      await page.route('**/api/community-life/lobby/intent', async route => {
+        const method = route.request().method();
+        if (method === 'GET') {
+          reads += 1;
+          if (deny) return route.fulfill({ status: 403, contentType: 'application/json', body: '{"status":"restricted"}' });
+          if (rateNext) { rateNext = false; return route.fulfill({ status: 429, headers: { 'Retry-After': '2' }, contentType: 'application/json', body: '{"status":"unavailable"}' }); }
+          return route.fulfill({ status: 200, headers: { 'cache-control': 'private, no-store' }, contentType: 'application/json', body: JSON.stringify({ status: 'ready', intent: intent === 'active' ? { status: 'active', expiresAt: '2026-12-12T14:00:00.000Z' } : { status: 'none' } }) });
+        }
+        if (method === 'POST') {
+          if (denyMutation) { deniedPosts += 1; return route.fulfill({ status: 403, contentType: 'application/json', body: '{"status":"restricted"}' }); }
+          posts += 1; intent = 'active';
+          await new Promise(resolve => setTimeout(resolve, 9000));
+          try { return await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'ready', intent: { status: 'active', expiresAt: '2026-12-12T14:00:00.000Z' } }) }); }
+          catch { return; }
+        }
+        if (method === 'DELETE') { deletes += 1; intent = 'none'; return route.abort(); }
+        return route.fulfill({ status: 405, body: '' });
+      });
+      await page.goto(url + '/#home');
+      const lobby = page.locator('[aria-label="MAD Lobby"]');
+      const want = lobby.getByRole('button', { name: 'Хочу играть' });
+      await want.waitFor();
+      await want.click();
+      await page.clock.runFor(8100);
+      await lobby.getByRole('button', { name: 'Отозвать намерение' }).waitFor();
+      assert.equal(posts, 1, 'a lost POST response is reconciled with one canonical GET, not retried');
+      assert.ok(reads >= 2);
+      await lobby.getByRole('button', { name: 'Отозвать намерение' }).click();
+      await lobby.getByRole('button', { name: 'Хочу играть' }).waitFor();
+      assert.equal(deletes, 1, 'a lost DELETE response is reconciled with one canonical GET, not retried');
+
+      deny = true;
+      const deniedReadCount = reads;
+      await page.clock.runFor(5000);
+      await lobby.getByText('Доступ ограничен.', { exact: true }).waitFor();
+      assert.equal(reads, deniedReadCount + 1);
+      await page.clock.runFor(20000);
+      assert.equal(reads, deniedReadCount + 1, '401/403 stops automatic Lobby reads');
+      deny = false;
+      await lobby.getByRole('button', { name: 'Проверить снова' }).click();
+      await lobby.getByRole('button', { name: 'Хочу играть' }).waitFor();
+      denyMutation = true;
+      const readsBeforeDeniedMutation = reads;
+      await lobby.getByRole('button', { name: 'Хочу играть' }).click();
+      await lobby.getByText('Доступ ограничен.', { exact: true }).waitFor();
+      await page.clock.runFor(15000);
+      assert.equal(reads, readsBeforeDeniedMutation, 'an explicit 403 mutation response does not trigger an unconditional GET or polling');
+      denyMutation = false;
+      await lobby.getByRole('button', { name: 'Проверить снова' }).click();
+      await lobby.getByRole('button', { name: 'Хочу играть' }).waitFor();
+
+      const hiddenReads = reads;
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await page.clock.runFor(15000);
+      assert.equal(reads, hiddenReads, 'hidden tabs do not poll Lobby');
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await lobby.getByRole('button', { name: 'Хочу играть' }).waitFor();
+      assert.equal(reads, hiddenReads + 1, 'returning to a visible tab makes one read');
+
+      rateNext = true;
+      await page.clock.runFor(5000);
+      await lobby.getByText('Сервис временно ограничил запросы. Повторная проверка отложена.', { exact: true }).waitFor();
+      const limitedReads = reads;
+      await page.clock.runFor(4999);
+      assert.equal(reads, limitedReads, 'Retry-After waits at least the shared five second minimum');
+      await page.clock.runFor(10);
+      await lobby.getByRole('button', { name: 'Хочу играть' }).waitFor();
+      assert.equal(reads, limitedReads + 1);
+      await page.screenshot({ path: join(directory, 'lobby-recovery-desktop.png'), fullPage: true });
+      console.log(JSON.stringify({ browser: 'Chromium', scenario: 'F20 Lobby', synthetic: true, lostPostReconciled: posts === 1, lostDeleteReconciled: deletes === 1, mutation403DidNotReconcile: deniedPosts === 1, accessDenialStopsPolling: true, hiddenTabReads: 0, retryAfterHonored: true }));
+    });
+  }
 }
