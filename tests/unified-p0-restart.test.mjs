@@ -811,6 +811,129 @@ async function startBrowserProof(directory) {
       await context.unroute('**/api/matches/summary*');
     }
   }
+  async function lobbyRecoveryScenario(url, cookie) {
+    await withPage(url, cookie, desktop, async page => {
+      await page.clock.install({ time: new Date('2026-12-12T12:00:00Z') });
+      await page.clock.pauseAt(new Date('2026-12-12T12:00:01Z'));
+      let intent = 'none';
+      let deny = false;
+      let denyMutation = false;
+      let delayDeniedMutation = false;
+      let delayDeleteAbort = false;
+      let deleteStartedResolve;
+      const deleteStarted = new Promise(resolve => { deleteStartedResolve = resolve; });
+      let rateNext = false;
+      let rateStatus = 429;
+      let reads = 0;
+      let posts = 0;
+      let deniedPosts = 0;
+      let deletes = 0;
+      await page.route('**/api/community-life/lobby/intent', async route => {
+        const method = route.request().method();
+        if (method === 'GET') {
+          reads += 1;
+          if (deny) return route.fulfill({ status: 403, contentType: 'application/json', body: '{"status":"restricted"}' });
+          if (rateNext) { rateNext = false; return route.fulfill({ status: rateStatus, headers: { 'Retry-After': '2' }, contentType: 'application/json', body: JSON.stringify({ status: rateStatus === 503 ? 'limited' : 'unavailable' }) }); }
+          return route.fulfill({ status: 200, headers: { 'cache-control': 'private, no-store' }, contentType: 'application/json', body: JSON.stringify({ status: 'ready', intent: intent === 'active' ? { status: 'active', expiresAt: '2026-12-12T14:00:00.000Z' } : { status: 'none' } }) });
+        }
+        if (method === 'POST') {
+          if (denyMutation) {
+            deniedPosts += 1;
+            if (delayDeniedMutation) await new Promise(resolve => setTimeout(resolve, 150));
+            return route.fulfill({ status: 403, contentType: 'application/json', body: '{"status":"restricted"}' });
+          }
+          posts += 1; intent = 'active';
+          await new Promise(resolve => setTimeout(resolve, 9000));
+          try { return await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'ready', intent: { status: 'active', expiresAt: '2026-12-12T14:00:00.000Z' } }) }); }
+          catch { return; }
+        }
+        if (method === 'DELETE') {
+          deletes += 1; intent = 'none';
+          if (delayDeleteAbort) { deleteStartedResolve(); await new Promise(resolve => setTimeout(resolve, 150)); }
+          return route.abort();
+        }
+        return route.fulfill({ status: 405, body: '' });
+      });
+      await page.goto(url + '/#home');
+      const lobby = page.locator('[aria-label="MAD Lobby"]');
+      const want = lobby.getByRole('button', { name: 'Хочу играть' });
+      const setVisibility = state => page.evaluate(value => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => value });
+        document.dispatchEvent(new Event('visibilitychange'));
+      }, state);
+      await want.waitFor();
+      const readsBeforePost = reads;
+      await want.click();
+      await setVisibility('hidden');
+      await page.clock.runFor(8100);
+      assert.equal(reads, readsBeforePost, 'an 8s POST timeout does not reconcile while the tab is hidden');
+      await setVisibility('visible');
+      await lobby.getByRole('button', { name: 'Отозвать намерение' }).waitFor();
+      assert.equal(posts, 1, 'a lost POST response is reconciled with one canonical GET, not retried');
+      assert.equal(reads, readsBeforePost + 1, 'the timed-out POST schedules exactly one reconciliation GET');
+      const readsBeforeDelete = reads;
+      delayDeleteAbort = true;
+      await lobby.getByRole('button', { name: 'Отозвать намерение' }).click();
+      await deleteStarted;
+      await setVisibility('hidden');
+      await new Promise(resolve => setTimeout(resolve, 200));
+      assert.equal(reads, readsBeforeDelete, 'a lost DELETE response does not reconcile while the tab is hidden');
+      await setVisibility('visible');
+      await lobby.getByRole('button', { name: 'Хочу играть' }).waitFor();
+      assert.equal(deletes, 1, 'a lost DELETE response is reconciled with one canonical GET, not retried');
+      assert.equal(reads, readsBeforeDelete + 1, 'the lost DELETE schedules exactly one reconciliation GET');
+
+      deny = true;
+      const deniedReadCount = reads;
+      await page.clock.runFor(5000);
+      await lobby.getByText('Доступ ограничен.', { exact: true }).waitFor();
+      assert.equal(reads, deniedReadCount + 1);
+      await page.clock.runFor(20000);
+      assert.equal(reads, deniedReadCount + 1, '401/403 stops automatic Lobby reads');
+      deny = false;
+      await lobby.getByRole('button', { name: 'Повторить проверку' }).click();
+      await lobby.getByRole('button', { name: 'Хочу играть' }).waitFor();
+      denyMutation = true;
+      delayDeniedMutation = true;
+      const readsBeforeDeniedMutation = reads;
+      const deniedMutation = page.waitForResponse(response => new URL(response.url()).pathname === '/api/community-life/lobby/intent'
+        && response.request().method() === 'POST' && response.status() === 403);
+      await lobby.getByRole('button', { name: 'Хочу играть' }).click();
+      await setVisibility('hidden');
+      await deniedMutation;
+      await lobby.getByText('Доступ ограничен.', { exact: true }).waitFor();
+      await setVisibility('visible');
+      await page.clock.runFor(15000);
+      assert.equal(reads, readsBeforeDeniedMutation, 'a hidden 403 mutation response is retained and stops automatic GETs after resume');
+      denyMutation = false;
+      delayDeniedMutation = false;
+      await lobby.getByRole('button', { name: 'Повторить проверку' }).click();
+      await lobby.getByRole('button', { name: 'Хочу играть' }).waitFor();
+
+      const hiddenReads = reads;
+      await setVisibility('hidden');
+      await page.clock.runFor(15000);
+      assert.equal(reads, hiddenReads, 'hidden tabs do not poll Lobby');
+      await setVisibility('visible');
+      await lobby.getByRole('button', { name: 'Хочу играть' }).waitFor();
+      assert.equal(reads, hiddenReads + 1, 'returning to a visible tab makes one read');
+
+      for (const status of [429, 503]) {
+        rateStatus = status; rateNext = true;
+        const beforeLimitedRead = reads;
+        await page.clock.runFor(5000);
+        await lobby.getByText('Сервис временно ограничил запросы. Повторная проверка отложена.', { exact: true }).waitFor();
+        const limitedReads = reads;
+        await page.clock.runFor(4999);
+        assert.equal(reads, limitedReads, `${status} Retry-After waits at least the shared five second minimum`);
+        await page.clock.runFor(10);
+        await lobby.getByRole('button', { name: 'Хочу играть' }).waitFor();
+        assert.equal(reads, beforeLimitedRead + 2, `${status} is followed by one post-deadline retry GET`);
+      }
+      await page.screenshot({ path: join(directory, 'lobby-recovery-desktop.png'), fullPage: true });
+      console.log(JSON.stringify({ browser: 'Chromium', scenario: 'F20 Lobby', synthetic: true, lostPostReconciled: posts === 1, lostDeleteReconciled: deletes === 1, mutation403DidNotReconcile: deniedPosts === 1, accessDenialStopsPolling: true, hiddenTabReads: 0, retryAfterHonored: true }));
+    });
+  }
   return {
     analyticsVisibilityScenario,
     archiveSummaryRateLimitScenario,
@@ -823,6 +946,10 @@ async function startBrowserProof(directory) {
       });
     },
     async connected(url, cookie, phase) {
+      if (process.env.MAD_F20_ONLY === '1') {
+        if (phase === 'before-restart') await lobbyRecoveryScenario(url, cookie);
+        return;
+      }
       if (phase === 'before-restart') await matchProfileBackNavigationScenario(url, cookie);
       for (const viewport of [desktop, mobile]) {
         const prefix = (viewport === desktop ? 'desktop-' : 'mobile-') + phase;

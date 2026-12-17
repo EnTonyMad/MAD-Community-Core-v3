@@ -12,13 +12,14 @@ import {
 } from "./community-life-model.mjs";
 import type { AssemblyThread, CalendarEvent, CalendarPeriod, ChronicleEntry, Locale } from "./community-life-model.mjs";
 import type { CommunityLobbyIntentDto, CommunityLobbyResponseDto } from "../../../../packages/contracts/src/community-lobby-http.js";
+import { parseRetryAfterDeadline } from "../retry-after";
 import { createCalendarEvent, updateCalendarEvent } from "./community-life-calendar-client";
 import "./community-life.css";
 
 const copy = {
-  ru: { upcoming: "Ближайшие события", noUpcoming: "Ближайших событий нет.", calendarLink: "Календарь", month: "Месяц", agenda: "Повестка", previousShort: "Назад", nextShort: "Далее", noDayEvents: "На этот день событий нет.", synthetic: "Синтетическая демонстрация · локальные данные", chronicle: "Хроника MAD", calendar: "Календарь и тренировки", assembly: "MAD Assembly", lobby: "MAD Lobby", filter: "Год записей", allYears: "Все периоды", open: "Открыть запись", back: "К списку", detail: "Подробности записи", date: "Дата", category: "Категория", previous: "Предыдущий период", next: "Следующий период", weekdays: ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"], unknownTime: "Время неизвестно", eventDetails: "Детали события", noEvents: "В этом периоде нет синтетических событий.", openDiscussion: "Открыть обсуждение", discussion: "Обсуждение", discussionOnly: "Только чтение демонстрационных обсуждений. Голосования и действия по Хартии здесь нет.", comments: "Синтетические реплики", want: "Хочу играть", interested: "Интерес отмечен локально", compose: "Собрать состав · демо", lineup: "Состав · синтетика", invite: "Приглашения и уведомления · демо", invitation: "Синтетическое приглашение в демонстрационный состав.", accept: "Принять · демо", accepted: "Приглашение отмечено принятым только в локальной демонстрации.", ready: "Демонстрационный состав собран локально.", notSent: "Ничего не отправляется; реальные аккаунты и внешние сервисы не используются.", interestNotification: "Синтетический интерес отмечен локально.", lineupNotification: "Синтетический состав собран локально.", inviteNotification: "Синтетическое приглашение принято локально.", event: "Событие", year: "Год", noRecords: "В этом периоде нет синтетических записей.", loading: "Загрузка…", unavailable: "Сервис подбора состава пока не подключён.", restricted: "Доступ ограничен.", error: "Не удалось загрузить данные.", status: "Локальный сценарий", lobbyActive: "Ваше намерение активно до", lobbyExpired: "Срок намерения истёк", lobbyWithdrawn: "Намерение отозвано", lobbyNone: "Вы пока не отметили намерение играть.", lobbyWithdraw: "Отозвать намерение", lobbyRetry: "Повторить проверку" },
-  uk: { upcoming: "Найближчі події", noUpcoming: "Найближчих подій немає.", calendarLink: "Календар", month: "Місяць", agenda: "Перелік", previousShort: "Назад", nextShort: "Далі", noDayEvents: "На цей день подій немає.", synthetic: "Синтетична демонстрація · локальні дані", chronicle: "Хроніка MAD", calendar: "Календар і тренування", assembly: "MAD Assembly", lobby: "MAD Lobby", filter: "Рік записів", allYears: "Усі періоди", open: "Відкрити запис", back: "До списку", detail: "Деталі запису", date: "Дата", category: "Категорія", previous: "Попередній період", next: "Наступний період", weekdays: ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Нд"], unknownTime: "Час невідомий", eventDetails: "Деталі події", noEvents: "У цьому періоді немає синтетичних подій.", openDiscussion: "Відкрити обговорення", discussion: "Обговорення", discussionOnly: "Лише читання демонстраційних обговорень. Голосувань і дій за Хартією тут немає.", comments: "Синтетичні репліки", want: "Хочу грати", interested: "Інтерес позначено локально", compose: "Зібрати склад · демо", lineup: "Склад · синтетика", invite: "Запрошення та сповіщення · демо", invitation: "Синтетичне запрошення до демонстраційного складу.", accept: "Прийняти · демо", accepted: "Запрошення позначено прийнятим лише в локальній демонстрації.", ready: "Демонстраційний склад зібрано локально.", notSent: "Нічого не надсилається; реальні акаунти та зовнішні сервіси не використовуються.", interestNotification: "Синтетичний інтерес позначено локально.", lineupNotification: "Синтетичний склад зібрано локально.", inviteNotification: "Синтетичне запрошення прийнято локально.", event: "Подія", year: "Рік", noRecords: "У цьому періоді немає синтетичних записів.", loading: "Завантаження…", unavailable: "Сервіс добору складу ще не підключено.", restricted: "Доступ обмежено.", error: "Не вдалося завантажити дані.", status: "Локальний сценарій", lobbyActive: "Ваш намір активний до", lobbyExpired: "Строк наміру минув", lobbyWithdrawn: "Намір відкликано", lobbyNone: "Ви ще не позначили намір грати.", lobbyWithdraw: "Відкликати намір", lobbyRetry: "Повторити перевірку" },
-  en: { upcoming: "Upcoming events", noUpcoming: "No upcoming events.", calendarLink: "Calendar", month: "Month", agenda: "Agenda", previousShort: "Back", nextShort: "Next", noDayEvents: "No events on this day.", synthetic: "Synthetic demo · local data", chronicle: "MAD Chronicle", calendar: "Calendar and practice", assembly: "MAD Assembly", lobby: "MAD Lobby", filter: "Entry year", allYears: "All periods", open: "Open record", back: "Back to list", detail: "Record details", date: "Date", category: "Category", previous: "Previous period", next: "Next period", weekdays: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], unknownTime: "Time unknown", eventDetails: "Event details", noEvents: "No synthetic events in this period.", openDiscussion: "Open discussion", discussion: "Discussion", discussionOnly: "Read-only synthetic discussions. No voting or Charter action is provided here.", comments: "Synthetic replies", want: "I want to play", interested: "Interest marked locally", compose: "Build lineup · demo", lineup: "Lineup · synthetic", invite: "Invitations and notifications · demo", invitation: "Synthetic invitation to a demo lineup.", accept: "Accept · demo", accepted: "Invitation marked accepted in this local demo only.", ready: "Demo lineup assembled locally.", notSent: "Nothing is sent; no real accounts or external services are used.", interestNotification: "Synthetic interest marked locally.", lineupNotification: "Synthetic lineup assembled locally.", inviteNotification: "Synthetic invitation accepted locally.", event: "Event", year: "Year", noRecords: "No synthetic records in this period.", loading: "Loading…", unavailable: "The lineup service is not connected yet.", restricted: "Access is restricted.", error: "Could not load data.", status: "Local scenario", lobbyActive: "Your intent is active until", lobbyExpired: "Intent expired", lobbyWithdrawn: "Intent withdrawn", lobbyNone: "You have not marked yourself as wanting to play.", lobbyWithdraw: "Withdraw intent", lobbyRetry: "Retry check" },
+  ru: { upcoming: "Ближайшие события", noUpcoming: "Ближайших событий нет.", calendarLink: "Календарь", month: "Месяц", agenda: "Повестка", previousShort: "Назад", nextShort: "Далее", noDayEvents: "На этот день событий нет.", synthetic: "Синтетическая демонстрация · локальные данные", chronicle: "Хроника MAD", calendar: "Календарь и тренировки", assembly: "MAD Assembly", lobby: "MAD Lobby", filter: "Год записей", allYears: "Все периоды", open: "Открыть запись", back: "К списку", detail: "Подробности записи", date: "Дата", category: "Категория", previous: "Предыдущий период", next: "Следующий период", weekdays: ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"], unknownTime: "Время неизвестно", eventDetails: "Детали события", noEvents: "В этом периоде нет синтетических событий.", openDiscussion: "Открыть обсуждение", discussion: "Обсуждение", discussionOnly: "Только чтение демонстрационных обсуждений. Голосования и действия по Хартии здесь нет.", comments: "Синтетические реплики", want: "Хочу играть", interested: "Интерес отмечен локально", compose: "Собрать состав · демо", lineup: "Состав · синтетика", invite: "Приглашения и уведомления · демо", invitation: "Синтетическое приглашение в демонстрационный состав.", accept: "Принять · демо", accepted: "Приглашение отмечено принятым только в локальной демонстрации.", ready: "Демонстрационный состав собран локально.", notSent: "Ничего не отправляется; реальные аккаунты и внешние сервисы не используются.", interestNotification: "Синтетический интерес отмечен локально.", lineupNotification: "Синтетический состав собран локально.", inviteNotification: "Синтетическое приглашение принято локально.", event: "Событие", year: "Год", noRecords: "В этом периоде нет синтетических записей.", loading: "Загрузка…", unavailable: "Сервис подбора состава пока не подключён.", restricted: "Доступ ограничен.", error: "Не удалось загрузить данные.", status: "Локальный сценарий", lobbyActive: "Ваше намерение активно до", lobbyExpired: "Срок намерения истёк", lobbyWithdrawn: "Намерение отозвано", lobbyNone: "Вы пока не отметили намерение играть.", lobbyWithdraw: "Отозвать намерение", lobbyRetry: "Повторить проверку", lobbyUncertain: "Ответ не подтверждён. Проверьте состояние вручную; запрос не будет повторён.", lobbyLimited: "Сервис временно ограничил запросы. Повторная проверка отложена." },
+  uk: { upcoming: "Найближчі події", noUpcoming: "Найближчих подій немає.", calendarLink: "Календар", month: "Місяць", agenda: "Перелік", previousShort: "Назад", nextShort: "Далі", noDayEvents: "На цей день подій немає.", synthetic: "Синтетична демонстрація · локальні дані", chronicle: "Хроніка MAD", calendar: "Календар і тренування", assembly: "MAD Assembly", lobby: "MAD Lobby", filter: "Рік записів", allYears: "Усі періоди", open: "Відкрити запис", back: "До списку", detail: "Деталі запису", date: "Дата", category: "Категорія", previous: "Попередній період", next: "Наступний період", weekdays: ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Нд"], unknownTime: "Час невідомий", eventDetails: "Деталі події", noEvents: "У цьому періоді немає синтетичних подій.", openDiscussion: "Відкрити обговорення", discussion: "Обговорення", discussionOnly: "Лише читання демонстраційних обговорень. Голосувань і дій за Хартією тут немає.", comments: "Синтетичні репліки", want: "Хочу грати", interested: "Інтерес позначено локально", compose: "Зібрати склад · демо", lineup: "Склад · синтетика", invite: "Запрошення та сповіщення · демо", invitation: "Синтетичне запрошення до демонстраційного складу.", accept: "Прийняти · демо", accepted: "Запрошення позначено прийнятим лише в локальній демонстрації.", ready: "Демонстраційний склад зібрано локально.", notSent: "Нічого не надсилається; реальні акаунти та зовнішні сервіси не використовуються.", interestNotification: "Синтетичний інтерес позначено локально.", lineupNotification: "Синтетичний склад зібрано локально.", inviteNotification: "Синтетичне запрошення прийнято локально.", event: "Подія", year: "Рік", noRecords: "У цьому періоді немає синтетичних записів.", loading: "Завантаження…", unavailable: "Сервіс добору складу ще не підключено.", restricted: "Доступ обмежено.", error: "Не вдалося завантажити дані.", status: "Локальний сценарій", lobbyActive: "Ваш намір активний до", lobbyExpired: "Строк наміру минув", lobbyWithdrawn: "Намір відкликано", lobbyNone: "Ви ще не позначили намір грати.", lobbyWithdraw: "Відкликати намір", lobbyRetry: "Повторити перевірку", lobbyUncertain: "Відповідь не підтверджена. Перевірте стан вручну; запит не буде повторено.", lobbyLimited: "Сервіс тимчасово обмежив запити. Повторну перевірку відкладено." },
+  en: { upcoming: "Upcoming events", noUpcoming: "No upcoming events.", calendarLink: "Calendar", month: "Month", agenda: "Agenda", previousShort: "Back", nextShort: "Next", noDayEvents: "No events on this day.", synthetic: "Synthetic demo · local data", chronicle: "MAD Chronicle", calendar: "Calendar and practice", assembly: "MAD Assembly", lobby: "MAD Lobby", filter: "Entry year", allYears: "All periods", open: "Open record", back: "Back to list", detail: "Record details", date: "Date", category: "Category", previous: "Previous period", next: "Next period", weekdays: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], unknownTime: "Time unknown", eventDetails: "Event details", noEvents: "No synthetic events in this period.", openDiscussion: "Open discussion", discussion: "Discussion", discussionOnly: "Read-only synthetic discussions. No voting or Charter action is provided here.", comments: "Synthetic replies", want: "I want to play", interested: "Interest marked locally", compose: "Build lineup · demo", lineup: "Lineup · synthetic", invite: "Invitations and notifications · demo", invitation: "Synthetic invitation to a demo lineup.", accept: "Accept · demo", accepted: "Invitation marked accepted in this local demo only.", ready: "Demo lineup assembled locally.", notSent: "Nothing is sent; no real accounts or external services are used.", interestNotification: "Synthetic interest marked locally.", lineupNotification: "Synthetic lineup assembled locally.", inviteNotification: "Synthetic invitation accepted locally.", event: "Event", year: "Year", noRecords: "No synthetic records in this period.", loading: "Loading…", unavailable: "The lineup service is not connected yet.", restricted: "Access is restricted.", error: "Could not load data.", status: "Local scenario", lobbyActive: "Your intent is active until", lobbyExpired: "Intent expired", lobbyWithdrawn: "Intent withdrawn", lobbyNone: "You have not marked yourself as wanting to play.", lobbyWithdraw: "Withdraw intent", lobbyRetry: "Retry check", lobbyUncertain: "The response is unconfirmed. Check the status manually; the command will not be repeated.", lobbyLimited: "The service temporarily limited requests. The next check is delayed." },
 } as const;
 
 type ChronicleCopy = (typeof copy)[Locale];
@@ -408,7 +409,10 @@ export function AssemblyWidget({ locale = "ru", threads = assemblyThreads, loadS
   </Widget>;
 }
 
-type LobbyPanelState = Readonly<{ status: "loading" | "unavailable" | "restricted" | "error" | "ready"; intent?: CommunityLobbyIntentDto }>;
+type LobbyPanelState = Readonly<{ status: "loading" | "unavailable" | "restricted" | "error" | "uncertain" | "limited" | "ready"; intent?: CommunityLobbyIntentDto }>;
+const lobbyPath = "/api/community-life/lobby/intent";
+const lobbyRequestTimeoutMs = 8000;
+const lobbyPollIntervalMs = 5000;
 function isLobbyResponse(value: unknown): value is CommunityLobbyResponseDto {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const body = value as Record<string, unknown>;
@@ -419,92 +423,173 @@ function isLobbyResponse(value: unknown): value is CommunityLobbyResponseDto {
   return Object.keys(intent).length === 2 && typeof intent.expiresAt === "string" && Number.isFinite(Date.parse(intent.expiresAt));
 }
 
-export function LobbyWidget({ locale = "ru", mode = "read-only" }: { locale?: Locale; mode?: "read-only" | "local-demo" | "application" }) {
+export function LobbyWidget({ locale = "ru", mode = "application" }: { locale?: Locale; mode?: "read-only" | "local-demo" | "application" }) {
   const t = copy[locale];
   const [demo, setDemo] = useState(createLobbyDemoState);
   const [showInvitations, setShowInvitations] = useState(false);
   const [panel, setPanel] = useState<LobbyPanelState>({ status: mode === "application" ? "loading" : "unavailable" });
   const [pending, setPending] = useState(false);
+  const [retryDeadline, setRetryDeadline] = useState(0);
   const pendingRef = useRef(false);
-  const requestSequence = useRef(0);
-  const requestController = useRef<AbortController | null>(null);
-  const refreshRef = useRef<() => void>(() => {});
+  const sequenceRef = useRef(0);
+  const readControllerRef = useRef<AbortController | null>(null);
+  const activeReadRef = useRef(false);
+  const pollingPausedRef = useRef(false);
+  const retryDeadlineRef = useRef(0);
+  const retryExpectedRef = useRef<"active" | "none" | null>(null);
+  const refreshRef = useRef<(manual?: boolean, afterMs?: number) => void>(() => {});
+  const clearPollRef = useRef<() => void>(() => {});
   const run = (action: "interest" | "compose" | "accept-invite") => setDemo(current => updateLobbyDemo(current, action));
+
   useEffect(() => {
     if (mode !== "application") return;
     let disposed = false;
     let timer: number | undefined;
-    const read = async () => {
-      if (disposed || document.visibilityState !== "visible" || pendingRef.current) return;
-      const sequence = requestSequence.current;
-      requestController.current?.abort();
-      const controller = new AbortController();
-      requestController.current = controller;
-      try {
-        const response = await fetch("/api/community-life/lobby/intent", { method: "GET", credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" }, signal: controller.signal });
-        if (disposed || controller.signal.aborted || sequence !== requestSequence.current) return;
-        if (response.status === 401 || response.status === 403) { setPanel({ status: "restricted" }); return; }
-        if (response.status === 404 || response.status === 503) { setPanel({ status: "unavailable" }); return; }
-        if (!response.ok) { setPanel({ status: "error" }); return; }
-        const body: unknown = await response.json();
-        if (!disposed && !controller.signal.aborted && sequence === requestSequence.current) setPanel(isLobbyResponse(body) ? { status: "ready", intent: body.intent } : { status: "error" });
-      } catch {
-        if (!disposed && !controller.signal.aborted && sequence === requestSequence.current) setPanel({ status: "error" });
-      } finally {
-        if (!disposed && sequence === requestSequence.current && document.visibilityState === "visible") timer = window.setTimeout(() => { void read(); }, 5000);
+    const clearTimer = () => { if (timer !== undefined) window.clearTimeout(timer); timer = undefined; };
+    let read: ((manual?: boolean, expected?: "active" | "none") => void) | undefined;
+    const schedule = (delay: number) => {
+      clearTimer();
+      if (!disposed && document.visibilityState === "visible" && !pollingPausedRef.current) {
+        timer = window.setTimeout(() => { setRetryDeadline(0); read?.(false, retryExpectedRef.current ?? undefined); }, Math.max(0, delay));
       }
     };
-    const onVisibility = () => {
-      if (document.visibilityState === "hidden") { if (timer !== undefined) window.clearTimeout(timer); timer = undefined; requestController.current?.abort(); }
-      else { if (timer !== undefined) window.clearTimeout(timer); timer = undefined; void read(); }
+    read = (manual = false, expected = retryExpectedRef.current ?? undefined) => {
+      if (disposed || document.visibilityState !== "visible" || pendingRef.current || activeReadRef.current) return;
+      if (!manual && pollingPausedRef.current) return;
+      const remaining = retryDeadlineRef.current - Date.now();
+      if (remaining > 0) { setPanel({ status: "limited" }); schedule(remaining); return; }
+      clearTimer();
+      const sequence = ++sequenceRef.current;
+      const controller = new AbortController();
+      readControllerRef.current = controller;
+      activeReadRef.current = true;
+      let nextDelay: number | null = null;
+      let timedOut = false;
+      const timeout = window.setTimeout(() => { timedOut = true; controller.abort(); }, lobbyRequestTimeoutMs);
+      void (async () => {
+        try {
+          const response = await fetch(lobbyPath, { method: "GET", credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" }, signal: controller.signal });
+          if (disposed || controller.signal.aborted || sequence !== sequenceRef.current) return;
+          if (response.status === 401 || response.status === 403) {
+            pollingPausedRef.current = true; retryExpectedRef.current = null; retryDeadlineRef.current = 0; setRetryDeadline(0); setPanel({ status: "restricted" }); return;
+          }
+          if (response.status === 429 || response.status === 503) {
+            const deadline = parseRetryAfterDeadline(response.headers.get("Retry-After"), Date.now());
+            retryDeadlineRef.current = deadline; setRetryDeadline(deadline);
+            let bodyStatus = "";
+            try { const body: unknown = await response.clone().json(); if (body && typeof body === "object" && !Array.isArray(body)) bodyStatus = String((body as Record<string, unknown>).status ?? ""); } catch { /* A status response may have no JSON body. */ }
+            if (disposed || controller.signal.aborted || sequence !== sequenceRef.current) return;
+            setPanel(response.status === 503 && bodyStatus === "unavailable" ? { status: "unavailable" } : { status: "limited" });
+            nextDelay = Math.max(5000, deadline - Date.now()); return;
+          }
+          if (response.status === 404) { setPanel({ status: "unavailable" }); nextDelay = lobbyPollIntervalMs; return; }
+          if (!response.ok) { setPanel({ status: "error" }); nextDelay = lobbyPollIntervalMs; return; }
+          const body: unknown = await response.json();
+          if (disposed || controller.signal.aborted || sequence !== sequenceRef.current) return;
+          if (!isLobbyResponse(body)) { setPanel({ status: "error" }); nextDelay = lobbyPollIntervalMs; return; }
+          const matchesExpected = expected === undefined || (expected === "active" ? body.intent.status === "active" : body.intent.status !== "active");
+          if (!matchesExpected) {
+            pollingPausedRef.current = true; setPanel({ status: "uncertain" });
+            retryExpectedRef.current = expected ?? null; return;
+          }
+          pollingPausedRef.current = false; retryExpectedRef.current = null; retryDeadlineRef.current = 0; setRetryDeadline(0);
+          setPanel({ status: "ready", intent: body.intent }); nextDelay = lobbyPollIntervalMs;
+        } catch {
+          if (!disposed && sequence === sequenceRef.current && !controller.signal.aborted) { setPanel({ status: "error" }); nextDelay = lobbyPollIntervalMs; }
+          else if (!disposed && timedOut && sequence === sequenceRef.current && document.visibilityState === "visible") { pollingPausedRef.current = true; setPanel({ status: "uncertain" }); retryExpectedRef.current = expected ?? null; }
+        } finally {
+          window.clearTimeout(timeout);
+          if (sequence === sequenceRef.current) { activeReadRef.current = false; readControllerRef.current = null; }
+          if (nextDelay !== null) schedule(nextDelay);
+        }
+      })();
     };
-    refreshRef.current = () => { if (timer !== undefined) window.clearTimeout(timer); timer = undefined; void read(); };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        clearTimer();
+        // Visibility may cancel a read, but it must not invalidate an in-flight
+        // command response (especially a late access denial).
+        if (!pendingRef.current) {
+          sequenceRef.current += 1; activeReadRef.current = false;
+          readControllerRef.current?.abort(); readControllerRef.current = null;
+        }
+      } else if (!pendingRef.current && (!pollingPausedRef.current || retryExpectedRef.current !== null)) {
+        read?.(retryExpectedRef.current !== null, retryExpectedRef.current ?? undefined);
+      }
+    };
+    refreshRef.current = (manual, afterMs = 0) => {
+      if (afterMs > 0) schedule(afterMs);
+      else read?.(manual ?? true, retryExpectedRef.current ?? undefined);
+    };
+    clearPollRef.current = clearTimer;
     document.addEventListener("visibilitychange", onVisibility);
-    void read();
+    void read(false);
     return () => {
-      disposed = true;
-      if (timer !== undefined) window.clearTimeout(timer);
-      requestController.current?.abort();
-      requestController.current = null;
-      document.removeEventListener("visibilitychange", onVisibility);
-      refreshRef.current = () => {};
+      disposed = true; clearTimer(); sequenceRef.current += 1; readControllerRef.current?.abort(); readControllerRef.current = null;
+      refreshRef.current = () => {}; clearPollRef.current = () => {}; document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [mode]);
+
   const applyIntentAction = async (method: "POST" | "DELETE") => {
-    if (pendingRef.current) return;
-    requestSequence.current += 1;
-    requestController.current?.abort();
-    requestController.current = null;
-    pendingRef.current = true; setPending(true);
-    const sequence = requestSequence.current;
+    if (mode !== "application" || pendingRef.current || document.visibilityState !== "visible") return;
+    clearPollRef.current();
+    pendingRef.current = true; setPending(true); sequenceRef.current += 1; readControllerRef.current?.abort(); readControllerRef.current = null; activeReadRef.current = false;
+    const sequence = sequenceRef.current;
+    const expected: "active" | "none" = method === "POST" ? "active" : "none";
+    const controller = new AbortController();
+    let timedOut = false;
+    const timeout = window.setTimeout(() => { timedOut = true; controller.abort(); }, lobbyRequestTimeoutMs);
+    let reconcile = false;
     try {
-      const response = await fetch("/api/community-life/lobby/intent", {
-        method, credentials: "same-origin", cache: "no-store",
+      const response = await fetch(lobbyPath, {
+        method, credentials: "same-origin", cache: "no-store", signal: controller.signal,
         headers: method === "POST" ? { Accept: "application/json", "Content-Type": "application/json" } : { Accept: "application/json" },
         ...(method === "POST" ? { body: "{}" } : {}),
       });
-      if (sequence !== requestSequence.current) return;
-      if (response.status === 401 || response.status === 403) { setPanel({ status: "restricted" }); return; }
-      if (response.status === 404 || response.status === 503) { setPanel({ status: "unavailable" }); return; }
-      if (!response.ok) { setPanel({ status: "error" }); return; }
+      if (sequence !== sequenceRef.current) return;
+      if (response.status === 401 || response.status === 403) {
+        pollingPausedRef.current = true; retryExpectedRef.current = null; retryDeadlineRef.current = 0; setRetryDeadline(0); setPanel({ status: "restricted" }); return;
+      }
+      if (response.status === 429 || response.status === 503) {
+        const deadline = parseRetryAfterDeadline(response.headers.get("Retry-After"), Date.now());
+        retryDeadlineRef.current = deadline; setRetryDeadline(deadline);
+        pollingPausedRef.current = false; retryExpectedRef.current = expected;
+        setPanel(response.status === 503 ? { status: "uncertain" } : { status: "limited" });
+        reconcile = true; return;
+      }
+      if (response.status === 404) { setPanel({ status: "unavailable" }); return; }
+      if (!response.ok) { pollingPausedRef.current = true; setPanel({ status: "error" }); return; }
       const body: unknown = await response.json();
-      if (sequence === requestSequence.current) setPanel(isLobbyResponse(body) ? { status: "ready", intent: body.intent } : { status: "error" });
-    } catch { if (sequence === requestSequence.current) setPanel({ status: "error" }); }
-    finally { pendingRef.current = false; setPending(false); if (sequence === requestSequence.current) refreshRef.current(); }
+      if (sequence !== sequenceRef.current) return;
+      if (!isLobbyResponse(body) || (expected === "active" ? body.intent.status !== "active" : body.intent.status === "active")) {
+        pollingPausedRef.current = true; retryExpectedRef.current = expected; setPanel({ status: "uncertain" }); reconcile = true; return;
+      }
+      pollingPausedRef.current = false; retryExpectedRef.current = null; retryDeadlineRef.current = 0; setRetryDeadline(0); setPanel({ status: "ready", intent: body.intent });
+      refreshRef.current(false, lobbyPollIntervalMs);
+    } catch {
+      if (sequence === sequenceRef.current) {
+        pollingPausedRef.current = true; retryExpectedRef.current = expected; setPanel({ status: "uncertain" });
+        reconcile = timedOut || !controller.signal.aborted;
+      }
+    } finally {
+      window.clearTimeout(timeout);
+      pendingRef.current = false; setPending(false);
+      if (sequence === sequenceRef.current && reconcile && document.visibilityState === "visible") refreshRef.current(true);
+    }
   };
   if (mode === "read-only") return <Widget title={title(locale, "lobby")}><p className="community-life__empty" role="status">{t.unavailable}</p></Widget>;
   if (mode === "application") {
     const intent = panel.status === "ready" ? panel.intent : undefined;
     const expiry = intent?.expiresAt ? new Intl.DateTimeFormat(locale === "ru" ? "ru-RU" : locale === "uk" ? "uk-UA" : "en-GB", { dateStyle: "medium", timeStyle: "short" }).format(new Date(intent.expiresAt)) : "";
     const message = panel.status === "loading" ? t.loading : panel.status === "restricted" ? t.restricted
-      : panel.status === "unavailable" ? t.unavailable : panel.status === "error" ? t.error
+      : panel.status === "unavailable" ? t.unavailable : panel.status === "uncertain" ? t.lobbyUncertain : panel.status === "limited" ? t.lobbyLimited : panel.status === "error" ? t.error
       : intent?.status === "active" ? `${t.lobbyActive} ${expiry}.` : intent?.status === "expired" ? t.lobbyExpired
       : intent?.status === "withdrawn" ? t.lobbyWithdrawn : t.lobbyNone;
     return <Widget title={title(locale, "lobby")}>
-      <p className="community-life__empty" role={panel.status === "error" ? "alert" : "status"}>{message}</p>
+      <p className="community-life__empty" role={panel.status === "error" || panel.status === "uncertain" ? "alert" : "status"}>{message}</p>
       {intent?.status === "active" && <button className="button quiet" type="button" disabled={pending} onClick={() => void applyIntentAction("DELETE")}>{pending ? t.loading : t.lobbyWithdraw}</button>}
       {panel.status === "ready" && intent?.status !== "active" && <button className="button primary" type="button" disabled={pending} onClick={() => void applyIntentAction("POST")}>{pending ? t.loading : t.want}</button>}
-      {(panel.status === "restricted" || panel.status === "unavailable" || panel.status === "error") && <button className="button quiet" type="button" disabled={pending} onClick={() => refreshRef.current()}>{t.lobbyRetry}</button>}
+      {(panel.status === "restricted" || panel.status === "unavailable" || panel.status === "error" || panel.status === "uncertain" || panel.status === "limited") && <button className="button quiet" type="button" disabled={pending || Date.now() < retryDeadline} onClick={() => refreshRef.current(true)}>{t.lobbyRetry}</button>}
     </Widget>;
   }
   return <Widget title={title(locale, "lobby")}>
