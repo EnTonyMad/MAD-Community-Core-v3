@@ -100,6 +100,75 @@ test('profile periods require date containment in exactly one confirmed membersh
   }
 });
 
+test('personal Wrapped counts known and unknown outcomes directly from authorized eligible matches', async () => {
+  const matchDay = { status: 'confirmed', precision: 'date-time', instant: '2026-12-02T18:00:00Z', evidenceRef: 'private-match-date' };
+  const membershipPeriods = [{ startsAt: { status: 'confirmed', precision: 'day', day: '2020-01-01', evidenceRef: 'private-membership' }, endsAt: null }];
+  const make = (matchId, outcome, statistics, statisticalScope = 'eligible') => {
+    const value = record(matchId, 'canonical-current', outcome);
+    value.matchDate = matchDay;
+    value.statistics = statistics;
+    value.statisticalScope = statisticalScope;
+    value.participants = value.participants.map((participant, index) => ({
+      ...participant,
+      membershipPeriods: index === 0 ? membershipPeriods : undefined,
+      statistics: statistics === 'eligible' ? { kills: 10, deaths: 5, assists: 2, damage: 1000, roundsPlayed: 20, headshotKills: 4 } : undefined,
+    }));
+    return value;
+  };
+  const repository = new InMemoryMatchReadRepository([
+    make('wrapped-win-with-stats', 'win', 'eligible'),
+    make('wrapped-draw-without-game-stats', 'draw', 'unknown'),
+    make('wrapped-unknown-outcome', 'unknown', 'unknown'),
+    make('wrapped-excluded-match', 'loss', 'excluded', 'excluded'),
+    make('wrapped-conflicted-outcome', 'conflicted', 'conflicted'),
+  ]);
+  const fields = ['memberProfile', 'profileStatistics', 'matchDate'];
+  const access = {
+    async authorizeList() { return { allowed: true, accessRevision: 'access-wrapped', fields }; },
+    async authorizeCard(_context, matchId) {
+      return matchId === 'wrapped-excluded-match'
+        ? { allowed: false, accessRevision: 'access-wrapped' }
+        : { allowed: true, accessRevision: 'access-wrapped', fields };
+    },
+  };
+  const app = new MatchReadApplication(access, repository);
+  const reference = await repository.profileReferenceFor('private-person-a');
+  const result = await app.profile(allowedContext, reference, { period: 'all' });
+  assert.equal(result.status, 'found');
+  if (result.status !== 'found') return;
+  assert.equal(result.fields.statistics.matches, 1, 'game-statistics aggregation has a narrower sample');
+  assert.deepEqual(result.fields.statistics.wrapped, {
+    eligibleMatches: 3,
+    knownOutcomeMatches: 2,
+    unknownOutcomeMatches: 1,
+    confirmedOutcomes: { wins: 1, draws: 1, losses: 0 },
+    winPercent: 50,
+    coverage: 'unknown',
+  });
+
+  const unknownOnly = new InMemoryMatchReadRepository([make('wrapped-unknown-only', 'unknown', 'unknown')]);
+  const unknownRef = await unknownOnly.profileReferenceFor('private-person-a');
+  const zeroDenominator = await new MatchReadApplication(access, unknownOnly).profile(allowedContext, unknownRef, { period: 'all' });
+  assert.equal(zeroDenominator.status, 'found');
+  if (zeroDenominator.status === 'found') assert.deepEqual(zeroDenominator.fields.statistics.wrapped, {
+    eligibleMatches: 1, knownOutcomeMatches: 0, unknownOutcomeMatches: 1,
+    confirmedOutcomes: { wins: 0, draws: 0, losses: 0 }, winPercent: null, coverage: 'unknown',
+  });
+
+  let authorizationChecks = 0;
+  const revokingAccess = {
+    async authorizeList() { return { allowed: true, accessRevision: 'access-wrapped', fields }; },
+    async authorizeCard() {
+      authorizationChecks += 1;
+      return authorizationChecks === 1
+        ? { allowed: true, accessRevision: 'access-wrapped', fields }
+        : { allowed: false, accessRevision: 'access-revoked' };
+    },
+  };
+  const revoked = await new MatchReadApplication(revokingAccess, unknownOnly).profile(allowedContext, unknownRef, { period: 'all' });
+  assert.deepEqual(revoked, { status: 'not-found' }, 'a revoke before final Access check returns no profile or wrapped values');
+});
+
 test('correct continuation uses opaque cursor and deterministic order in the same view', async () => {
   const repository = new InMemoryMatchReadRepository([
     record('match-private-b', 'match-r2', 'loss'),

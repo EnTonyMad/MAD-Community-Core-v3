@@ -84,25 +84,26 @@ export function MatchProfileDisplay({ profile, locale, period, labels }: { profi
     { label: labels.accuracy, value: fraction(stats.accuracy, 100, 1), unknown: stats.accuracy.status === "unknown" },
   ] : [];
   const wrappedText = {
-    ru: { title: "Личный MAD Wrapped", unknown: "Неизвестный исход", unknownCount: "Число неизвестных исходов профиль не возвращает.", complete: "Полная по доступным данным", incomplete: "Неполная по доступным данным", scope: "Данные из разрешённого профиля; охват доступной истории неизвестен." },
-    uk: { title: "Особистий MAD Wrapped", unknown: "Невідомий результат", unknownCount: "Профіль не повертає кількість невідомих результатів.", complete: "Повна за доступними даними", incomplete: "Неповна за доступними даними", scope: "Дані з дозволеного профілю; охоплення доступної історії невідоме." },
-    en: { title: "Personal MAD Wrapped", unknown: "Unknown outcome", unknownCount: "The profile does not provide an unknown-outcome count.", complete: "Complete in available data", incomplete: "Incomplete in available data", scope: "Values come from the authorized profile; available history coverage is unknown." },
+    ru: { title: "Личный MAD Wrapped", eligible: "Пригодные матчи", known: "Матчи с известным исходом", unknown: "Неизвестный исход", wdl: "Победы / ничьи / поражения", coverage: "Охват доступной истории", coverageUnknown: "Неизвестен", noKnownOutcomes: "Нет известных исходов для расчёта WIN%", scope: "Счётчики относятся только к разрешённым матчам профиля; полнота истории неизвестна." },
+    uk: { title: "Особистий MAD Wrapped", eligible: "Придатні матчі", known: "Матчі з відомим результатом", unknown: "Невідомий результат", wdl: "Перемоги / нічиї / поразки", coverage: "Охоплення доступної історії", coverageUnknown: "Невідоме", noKnownOutcomes: "Немає відомих результатів для розрахунку WIN%", scope: "Лічильники стосуються лише дозволених матчів профілю; повнота історії невідома." },
+    en: { title: "Personal MAD Wrapped", eligible: "Eligible matches", known: "Matches with known outcome", unknown: "Unknown outcome", wdl: "Wins / draws / losses", coverage: "Available history coverage", coverageUnknown: "Unknown", noKnownOutcomes: "No known outcomes to calculate WIN%", scope: "Counts cover only authorized profile matches; completeness of the history is unknown." },
   }[locale];
   const showWrapped = period === "current-month" || period === "current-year";
-  const winValue = stats?.winPercent.status === "confirmed" && stats.winPercent.denominator > 0
-    ? `${((stats.winPercent.numerator / stats.winPercent.denominator) * 100).toFixed(1)}%${stats.winPercent.coverage === "incomplete" ? ` · ${labels.incomplete}` : ""}` : "—";
+  const wrapped = stats?.wrapped;
+  const winValue = wrapped?.winPercent !== null && wrapped?.winPercent !== undefined && Number.isFinite(wrapped.winPercent)
+    ? `${wrapped.winPercent.toFixed(1)}%` : "—";
+  const formatCount = (value: number | undefined) => value === undefined ? "—" : new Intl.NumberFormat(locale === "uk" ? "uk-UA" : locale === "ru" ? "ru-RU" : "en-GB").format(value);
   return <section className="profile-statistics" aria-label={labels.history}>
     {stats && <><InfoGrid columns={4} className="profile-stats-grid">{cells.map(cell => <InfoCell key={cell.label} label={cell.label} value={cell.value} unknown={cell.unknown ?? cell.value === "—"} unknownLabel={labels.noData} numeric />)}</InfoGrid>{stats.completeness === "incomplete" && <p className="panel-note">{labels.incomplete}</p>}</>}
     {showWrapped && <section className="matches-panel profile-wrapped" aria-label={wrappedText.title}>
       <div className="panel-head"><h3>{wrappedText.title}</h3><span className="panel-note">{period === "current-month" ? (locale === "en" ? "Current month · Europe/Kyiv" : locale === "uk" ? "Поточний місяць · Europe/Kyiv" : "Текущий месяц · Europe/Kyiv") : (locale === "en" ? "Current year · Europe/Kyiv" : locale === "uk" ? "Поточний рік · Europe/Kyiv" : "Текущий год · Europe/Kyiv")}</span></div>
       {stats ? <><InfoGrid columns={2}>
-        <InfoCell label={labels.matches} value={String(stats.matches)} numeric unknownLabel={labels.noData} />
-        <InfoCell label={wrappedText.unknown} value="—" unknown numeric unknownLabel={wrappedText.unknownCount} />
-        <InfoCell label={labels.wins} value={String(stats.wins)} numeric unknownLabel={labels.noData} />
-        <InfoCell label={labels.draws} value={String(stats.draws)} numeric unknownLabel={labels.noData} />
-        <InfoCell label={labels.losses} value={String(stats.losses)} numeric unknownLabel={labels.noData} />
-        <InfoCell label={labels.winRate} value={winValue} unknown={winValue === "—"} numeric unknownLabel={labels.noData} />
-        <InfoCell label={locale === "en" ? "Data completeness" : locale === "uk" ? "Повнота даних" : "Полнота данных"} value={stats.completeness === "complete" ? wrappedText.complete : wrappedText.incomplete} unknownLabel={wrappedText.scope} />
+        <InfoCell label={wrappedText.eligible} value={formatCount(wrapped?.eligibleMatches)} unknown={!wrapped} numeric unknownLabel={labels.noData} />
+        <InfoCell label={wrappedText.known} value={formatCount(wrapped?.knownOutcomeMatches)} unknown={!wrapped} numeric unknownLabel={labels.noData} />
+        <InfoCell label={wrappedText.unknown} value={formatCount(wrapped?.unknownOutcomeMatches)} unknown={!wrapped} numeric unknownLabel={labels.noData} />
+        <InfoCell label={wrappedText.wdl} value={wrapped ? `${formatCount(wrapped.confirmedOutcomes.wins)} / ${formatCount(wrapped.confirmedOutcomes.draws)} / ${formatCount(wrapped.confirmedOutcomes.losses)}` : "—"} unknown={!wrapped} numeric unknownLabel={labels.noData} />
+        <InfoCell label={labels.winRate} value={winValue} unknown={winValue === "—"} numeric unknownLabel={wrappedText.noKnownOutcomes} />
+        <InfoCell label={wrappedText.coverage} value={wrapped?.coverage === "unknown" ? wrappedText.coverageUnknown : "—"} unknown={wrapped?.coverage !== "unknown"} unknownLabel={wrappedText.scope} />
       </InfoGrid><p className="archive-summary__note">{wrappedText.scope}</p></> : <p className="analytics-state" role="status">— · {labels.noData}</p>}
     </section>}
     <h3>{labels.history}</h3>

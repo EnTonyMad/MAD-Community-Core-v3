@@ -50,10 +50,23 @@ export function isRosterProfile(value: unknown): value is RosterProfileResponseD
   const totals = ['kills', 'deaths', 'assists', 'plusMinus'];
   const ratios = ['kd', 'adr', 'headshotPercent', 'winPercent', 'kast', 'accuracy'];
   const fields = [...counts, ...totals, ...ratios, 'rating', 'plusMinusCoverage', 'completeness'];
-  if (Object.keys(stats).length !== fields.length || !fields.every(key => Object.hasOwn(stats, key))) return false;
+  if (Object.keys(stats).some(key => ![...fields, 'wrapped'].includes(key)) || !fields.every(key => Object.hasOwn(stats, key))) return false;
   if (!counts.every(key => Number.isSafeInteger(stats[key]) && Number(stats[key]) >= 0)
     || !totals.every(key => stats[key] === null || (Number.isSafeInteger(stats[key]) && (key === 'plusMinus' || Number(stats[key]) >= 0)))
     || !ratios.every(key => isMetricRatio(stats[key]))) return false;
+  if (stats.wrapped !== undefined) {
+    const wrapped = stats.wrapped;
+    if (!isRecord(wrapped) || Object.keys(wrapped).some(key => !['eligibleMatches', 'knownOutcomeMatches', 'unknownOutcomeMatches', 'confirmedOutcomes', 'winPercent', 'coverage'].includes(key))
+      || !['eligibleMatches', 'knownOutcomeMatches', 'unknownOutcomeMatches'].every(key => Number.isSafeInteger(wrapped[key]) && Number(wrapped[key]) >= 0)) return false;
+    const outcomes = wrapped.confirmedOutcomes;
+    if (!isRecord(outcomes) || Object.keys(outcomes).some(key => !['wins', 'draws', 'losses'].includes(key))
+      || !['wins', 'draws', 'losses'].every(key => Number.isSafeInteger(outcomes[key]) && Number(outcomes[key]) >= 0)) return false;
+    const known = Number(wrapped.knownOutcomeMatches);
+    if (Number(wrapped.eligibleMatches) !== known + Number(wrapped.unknownOutcomeMatches)
+      || known !== Number(outcomes.wins) + Number(outcomes.draws) + Number(outcomes.losses)
+      || wrapped.coverage !== 'unknown'
+      || (known === 0 ? wrapped.winPercent !== null : typeof wrapped.winPercent !== 'number' || !Number.isFinite(wrapped.winPercent) || wrapped.winPercent < 0 || wrapped.winPercent > 100)) return false;
+  }
   const rating = stats.rating;
   return ['complete', 'incomplete'].includes(String(stats.completeness))
     && ['complete', 'incomplete', 'unknown'].includes(String(stats.plusMinusCoverage))

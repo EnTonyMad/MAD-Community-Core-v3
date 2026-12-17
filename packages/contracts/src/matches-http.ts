@@ -79,6 +79,14 @@ export type MatchCardResponseDto = MatchProjectionDto & {
 };
 
 export type MatchProfilePeriodDto = "all" | "current-month" | "current-year" | "custom";
+export type PersonalWrappedProfileDto = {
+  eligibleMatches: number;
+  knownOutcomeMatches: number;
+  unknownOutcomeMatches: number;
+  confirmedOutcomes: { wins: number; draws: number; losses: number };
+  winPercent: number | null;
+  coverage: "unknown";
+};
 export type MatchProfileStatisticsDto = {
   matches: number; wins: number; draws: number; losses: number;
   kills: number | null; deaths: number | null; assists: number | null; plusMinus: number | null;
@@ -86,6 +94,7 @@ export type MatchProfileStatisticsDto = {
   kd: MetricRatioDto; adr: MetricRatioDto; headshotPercent: MetricRatioDto; winPercent: MetricRatioDto; kast: MetricRatioDto;
   rating: { status: "confirmed"; value: number; coverage: "complete" | "incomplete" } | { status: "unknown" };
   accuracy: MetricRatioDto; completeness: MatchCompletenessDto;
+  wrapped?: PersonalWrappedProfileDto;
 };
 export type MatchProfileProjectionDto = {
   nickname?: string | null;

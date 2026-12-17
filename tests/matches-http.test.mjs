@@ -239,6 +239,10 @@ test('archive summary is identical after synthetic SQLite restart and follows re
     assert.equal(unknown.archive[0]?.result, 'unknown');
     assert.equal(unknown.profile.statistics.matches, 0);
     assert.deepEqual(unknown.profile.statistics.winPercent, { status: 'unknown' });
+    assert.deepEqual(unknown.profile.statistics.wrapped, {
+      eligibleMatches: 1, knownOutcomeMatches: 0, unknownOutcomeMatches: 1,
+      confirmedOutcomes: { wins: 0, draws: 0, losses: 0 }, winPercent: null, coverage: 'unknown',
+    });
   } finally { await rm(folder, { recursive: true, force: true }); }
 });
 
@@ -679,6 +683,10 @@ test('opaque member profile reads reauthorize contributing matches and aggregate
     assert.deepEqual(profile.body.membershipHistory[0], { from: { status: 'confirmed', precision: 'day', day: '2022-01-01' }, to: { status: 'confirmed', precision: 'day', day: '2023-03-15' } });
     assert.deepEqual([profile.body.statistics.matches, profile.body.statistics.wins, profile.body.statistics.draws, profile.body.statistics.losses], [4, 2, 1, 1]);
     assert.deepEqual(profile.body.statistics.winPercent, { status: 'confirmed', numerator: 2, denominator: 4, coverage: 'incomplete' });
+    assert.deepEqual(profile.body.statistics.wrapped, {
+      eligibleMatches: 5, knownOutcomeMatches: 4, unknownOutcomeMatches: 1,
+      confirmedOutcomes: { wins: 2, draws: 1, losses: 1 }, winPercent: 50, coverage: 'unknown',
+    });
     assert.equal(profile.body.statistics.plusMinus, 20);
     assert.equal(profile.body.statistics.plusMinusCoverage, 'incomplete');
     assert.equal(profile.raw.includes('person-private-a'), false);

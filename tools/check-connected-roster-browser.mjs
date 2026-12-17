@@ -147,23 +147,22 @@ async function visitProfiles(page, mobile) {
     const response = await route.fetch();
     const body = await response.json();
     body.statistics = { ...body.statistics, matches: 5, wins: 2, draws: 1, losses: 1,
-      winPercent: { status: 'confirmed', numerator: 2, denominator: 4, coverage: 'incomplete' }, completeness: 'incomplete' };
+      winPercent: { status: 'confirmed', numerator: 2, denominator: 4, coverage: 'incomplete' }, completeness: 'incomplete',
+      wrapped: { eligibleMatches: 5, knownOutcomeMatches: 4, unknownOutcomeMatches: 1,
+        confirmedOutcomes: { wins: 2, draws: 1, losses: 1 }, winPercent: 50, coverage: 'unknown' } };
     await route.fulfill({ response, body: JSON.stringify(body) });
   });
   await page.getByLabel('Период статистики').selectOption('current-month');
   await page.locator('.profile-wrapped').waitFor();
   await page.getByRole('heading', { name: 'Личный MAD Wrapped' }).waitFor();
-  assert.ok(await page.locator('.profile-wrapped').getByText('Данные из разрешённого профиля; охват доступной истории неизвестен.').count() === 1,
+  assert.ok(await page.locator('.profile-wrapped').getByText('Счётчики относятся только к разрешённым матчам профиля; полнота истории неизвестна.').count() === 1,
     'profile Wrapped uses the authorized profile projection and discloses unknown history coverage');
   const wrappedCells = await page.locator('.profile-wrapped .info-cell').evaluateAll(cells => cells.map(cell => ({
     label: cell.querySelector('dt')?.textContent?.trim(), value: cell.querySelector('dd > [aria-hidden="true"]')?.textContent?.trim() ?? cell.querySelector('dd')?.innerText?.trim(),
     explanation: cell.querySelector('.sr-only')?.textContent?.trim(),
   })));
-  assert.deepEqual(wrappedCells.slice(0, 5).map(cell => cell.value), ['5', '—', '2', '1', '1'],
-    'W/D/L/WIN% stay as returned while unknown outcome count is not derived from the incomplete profile');
-  assert.match(wrappedCells[5]?.value ?? '', /^50\.0% · неполные$/, 'WIN% keeps the server-provided incomplete-coverage marker');
-  assert.match(wrappedCells[1]?.explanation ?? '', /Число неизвестных исходов профиль не возвращает/,
-    'unknown outcome count has an accessible explanation instead of a fabricated zero or difference');
+  assert.deepEqual(wrappedCells.map(cell => cell.value), ['5', '4', '1', '2 / 1 / 1', '50.0%', 'Неизвестен'],
+    'personal Wrapped displays the authorized scope, explicit unknowns, W/D/L, and server-projected WIN%');
   await page.unroute('**/api/roster/profiles/**');
   await page.getByLabel('Период статистики').selectOption('current-year');
   await page.locator('.profile-wrapped .panel-note').getByText('Текущий год · Europe/Kyiv', { exact: true }).waitFor();

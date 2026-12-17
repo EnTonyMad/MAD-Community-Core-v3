@@ -194,6 +194,11 @@ try {
     await page.getByRole('heading', { name: 'Статистика игрока' }).waitFor();
     await cell(results, 'Убийства', 40).waitFor();
     await cell(results, 'Матчи', 4).waitFor();
+    await cell(results, 'Пригодные матчи', 4).waitFor();
+    await cell(results, 'Матчи с известным исходом', 3).waitFor();
+    await cell(results, 'Неизвестный исход', 1).waitFor();
+    await cell(results, 'WIN%', '33,3%').waitFor();
+    await cell(results, 'Охват доступной истории', 'Неизвестен').waitFor();
 
     assert.equal(demo.fixture.acceptSyntheticCorrection({
       matchId: 'canonical-match-private-a', expectedRevision: 'match-r1', revision: 'match-correction-r2',
