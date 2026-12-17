@@ -31,6 +31,7 @@ async function openDatabase() {
   const db = new DatabaseSync(':memory:');
   db.exec(await readFile(new URL('../migrations/0004_identity_sessions.sql', import.meta.url), 'utf8'));
   db.exec(await readFile(new URL('../migrations/0005_community_identity_reads.sql', import.meta.url), 'utf8'));
+  db.exec(await readFile(new URL('../migrations/0011_community_nickname_periods.sql', import.meta.url), 'utf8'));
   return db;
 }
 
@@ -131,9 +132,10 @@ test('D1 roster directory returns confirmed active membership and role while kee
     const directory = new D1SteamRosterDirectory(d1Adapter(db), references);
     const snapshot = await directory.listMembers();
     assert.match(snapshot.revision, /^community-roster-[0-9a-f]{64}$/);
+    assert.match(snapshot.items[0].revision, /^community-r1:nickname-[0-9a-f]{64}$/);
     assert.deepEqual(snapshot.items, [{
       personId: PERSON,
-      revision: 'community-r1',
+      revision: snapshot.items[0].revision,
       identityStatus: 'confirmed',
       membershipStatus: 'active',
       nickname: { status: 'unknown' },

@@ -112,7 +112,7 @@ const DEFAULT_WORKER_TABLES = Object.freeze([
   'steam_sign_in_states', 'access_sessions',
   'community_external_account_links', 'community_roster_members',
   'match_read_state', 'match_read_cursors', 'match_canonical_records',
-  'match_participations', 'match_opaque_references', 'community_lobby_play_intents',
+  'match_participations', 'match_opaque_references', 'community_lobby_play_intents', 'community_nickname_periods',
 ]);
 const MATCH_READ_VIEW_ID = 'canonical-match-list-v1';
 

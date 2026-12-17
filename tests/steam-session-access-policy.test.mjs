@@ -46,6 +46,7 @@ async function databaseWithMember(role = 'Member', revision = 'community-policy-
     '0004_identity_sessions.sql',
     '0005_community_identity_reads.sql',
     '0010_community_lobby_play_intents.sql',
+    '0011_community_nickname_periods.sql',
   ]) db.exec(await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
   db.prepare(`INSERT INTO community_external_account_links (
     account_link_id, provider, subject, person_ref, status, evidence_ref, confirmed_by, valid_from, valid_until
@@ -298,6 +299,13 @@ test('ordinary Worker entry completes controlled OpenID callback, and serves aut
     db.prepare(`INSERT INTO community_roster_members (
       person_ref, revision, identity_status, membership_status, role_status, role_value
     ) VALUES (?, ?, 'confirmed', 'active', 'unknown', NULL)`).run('person:policy-fixture-02', 'community-policy-r1');
+    db.prepare(`INSERT INTO community_nickname_periods (
+      nickname_period_id, person_ref, nickname, status, source_kind, start_status, effective_from,
+      effective_from_evidence_ref, end_status, effective_until, end_evidence_ref, evidence_ref,
+      identity_link_evidence_ref, confirmed_by, confirmed_at
+    ) VALUES (?, ?, ?, 'confirmed', 'human-confirmed-change', 'confirmed', ?, ?, 'open', NULL, NULL, ?, ?, ?, ?)`)
+      .run('nickname-period:synthetic-01', PERSON, 'Canonical Current Nick', new Date(NOW).toISOString(),
+        'proof:date', 'proof:nickname', 'proof:identity-link', 'person:synthetic-president', new Date(NOW).toISOString());
     const database = d1Adapter(db);
     const sessionCookieName = '__Host-mad_session';
     const worker = productionWorker;
@@ -385,6 +393,7 @@ test('ordinary Worker entry completes controlled OpenID callback, and serves aut
     assert.equal(beforeLogin.status, 403, 'client identity claims do not create a principal');
     const rosterBeforeLogin = await worker.fetch(new Request('https://mad.example/api/roster'), bindings);
     assert.equal(rosterBeforeLogin.status, 403, 'the canonical roster is unavailable without a current trusted session');
+    assert.deepEqual(await rosterBeforeLogin.json(), { error: 'restricted' }, 'anonymous callers receive no nickname data');
 
     const start = await worker.fetch(new Request('https://mad.example/auth/steam/start'), bindings);
     assert.equal(start.status, 303);
@@ -456,26 +465,32 @@ test('ordinary Worker entry completes controlled OpenID callback, and serves aut
     assert.match(ordinaryRoster.headers.get('cache-control') ?? '', /no-store/);
     const rosterBody = await ordinaryRoster.json();
     assert.equal(rosterBody.items.length, 2);
-    assert.ok(rosterBody.items.every(row => row.nickname === null), 'no nickname is invented from Steam or raw identity data');
     const memberRow = rosterBody.items.find(row => row.role === 'Member');
     const unknownRoleRow = rosterBody.items.find(row => row.role === null);
     assert.ok(memberRow, 'the current canonical organizational role is displayed');
     assert.ok(unknownRoleRow, 'an unknown role remains unknown instead of being inferred');
+    assert.equal(memberRow.nickname, 'Canonical Current Nick', 'the D1 canonical confirmed nickname reaches the authorized Worker roster');
+    assert.equal(unknownRoleRow.nickname, null, 'an identity without a confirmed NickPeriod remains unknown');
     assert.match(memberRow.profileRef, /^[0-9a-f-]{36}$/i, 'profile navigation uses the existing opaque reference');
     assert.match(unknownRoleRow.profileRef, /^[0-9a-f-]{36}$/i);
     assert.equal(rosterBody.items.some(row => Object.hasOwn(row, 'personId')), false, 'internal person IDs never reach the response');
     assert.equal(JSON.stringify(rosterBody).includes(PERSON), false);
+    assert.doesNotMatch(JSON.stringify(rosterBody), /proof:|person:synthetic-president|nickname-period:/,
+      'the roster response excludes nickname actor, evidence and storage references');
     const rosterProfile = await worker.fetch(new Request(`https://mad.example/api/roster/profiles/${encodeURIComponent(memberRow.profileRef)}?period=all`, {
       headers: { cookie: sessionCookie },
     }), apiOnlyBindings);
     assert.equal(rosterProfile.status, 200, 'the existing authorized profile application serves the roster-linked profile');
     const rosterProfileBody = await rosterProfile.json();
     assert.equal(rosterProfileBody.role, 'Member');
+    assert.equal(rosterProfileBody.nickname, 'Canonical Current Nick', 'the same authorized current projection reaches the existing profile screen');
     assert.deepEqual(rosterProfileBody.history, [{
       date: { status: 'confirmed', precision: 'date-time', instant: '2026-12-01T18:30:00.000Z' },
       result: 'win', map: { status: 'confirmed', name: 'Synthetic Map' },
     }]);
     assert.equal(JSON.stringify(rosterProfileBody).includes(PERSON), false);
+    assert.doesNotMatch(JSON.stringify(rosterProfileBody), /proof:|person:synthetic-president|nickname-period:/,
+      'profile projection excludes nickname evidence and actor references');
     db.prepare('UPDATE community_roster_members SET membership_status = ?, revision = ? WHERE person_ref = ?')
       .run('former', 'community-policy-r2', 'person:policy-fixture-02');
     const updatedRoster = await worker.fetch(new Request('https://mad.example/api/roster', { headers: { cookie: sessionCookie } }), apiOnlyBindings);
@@ -568,6 +583,9 @@ test('default Worker readiness is fail-closed until mounted D1 Identity, Communi
       '0010_community_lobby_play_intents.sql',
     ]) db.exec(await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
 
+    const missingNicknameSchema = await productionWorker.fetch(new Request('https://mad.example/ready'), bindings);
+    assert.equal(missingNicknameSchema.status, 503, 'the Worker does not report ready before the canonical nickname reader schema is mounted');
+    db.exec(await readFile(new URL('../migrations/0011_community_nickname_periods.sql', import.meta.url), 'utf8'));
     const readyResponse = await productionWorker.fetch(new Request('https://mad.example/ready'), bindings);
     assert.equal(readyResponse.status, 200, 'readiness follows the schema consumed by the real default adapters');
     assert.deepEqual(await readyResponse.json(), { status: 'ready' });
