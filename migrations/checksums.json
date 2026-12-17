@@ -7,5 +7,6 @@
   "0007_community_calendar_creations.sql": "c92cff0ab0caeb1fcdee2c4eea6bbf64f1de9134415f19bdf5362f7d64326f1d",
   "0008_matches_statistics_contributions.sql": "43af868cdff0a48f016deb80c045e3f1e6c414a399d38ba652b5f065a7fdd072",
   "0009_match_read_cursor_boundary.sql": "a04633f6f401df14302618565b08b4814aea14076cf3097f8799a42d8f0c7ad1",
-  "0010_community_lobby_play_intents.sql": "d875a8ce104288e7af0d22e96c3c3df9c477dd912524af25d980d5256e723fc2"
+  "0010_community_lobby_play_intents.sql": "d875a8ce104288e7af0d22e96c3c3df9c477dd912524af25d980d5256e723fc2",
+  "0011_community_nickname_periods.sql": "7a84a1e9fe892ce5b03ea5d77b2c15f1849dbee9ae65e1be94e57fe8948db43f"
 }
