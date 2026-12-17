@@ -684,6 +684,24 @@ components:
         rating: { $ref: '#/components/schemas/PlayerStatistics/properties/rating' }
         accuracy: { $ref: '#/components/schemas/MetricRatio' }
         completeness: { $ref: '#/components/schemas/MatchCompleteness' }
+        wrapped:
+          type: object
+          additionalProperties: false
+          required: [eligibleMatches, knownOutcomeMatches, unknownOutcomeMatches, confirmedOutcomes, winPercent, coverage]
+          properties:
+            eligibleMatches: { type: integer, minimum: 0 }
+            knownOutcomeMatches: { type: integer, minimum: 0 }
+            unknownOutcomeMatches: { type: integer, minimum: 0 }
+            confirmedOutcomes:
+              type: object
+              additionalProperties: false
+              required: [wins, draws, losses]
+              properties:
+                wins: { type: integer, minimum: 0 }
+                draws: { type: integer, minimum: 0 }
+                losses: { type: integer, minimum: 0 }
+            winPercent: { type: [number, 'null'], minimum: 0, maximum: 100 }
+            coverage: { type: string, const: unknown, description: Coverage of complete profile history is unknown; counts describe only the authorized projection. }
     MatchProfileHistoryItem:
       type: object
       additionalProperties: false

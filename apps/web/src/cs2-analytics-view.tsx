@@ -13,9 +13,9 @@ type ProfileResult = { statistics?: MatchProfileStatisticsDto; history?: MatchPr
 type State = 'loading' | 'ready' | 'empty' | 'error' | 'restricted' | 'unavailable';
 type CompareState = 'idle' | 'loading' | 'ready' | 'error' | 'unavailable';
 const individualCopy = {
-  ru: { title: 'Статистика игрока', wins: 'Победы', draws: 'Ничьи', losses: 'Поражения', open: 'Показать статистику', choose: 'Выберите игрока A.', noStatistics: 'Нет доступной статистики за выбранный период.', wrapped: 'Личный MAD Wrapped', unknownOutcomes: 'Неизвестный исход', coverage: 'Полнота данных', period: 'Период', complete: 'Полная', incomplete: 'Неполная', historyUnknown: 'Охват доступной истории неизвестен.' },
-  uk: { title: 'Статистика гравця', wins: 'Перемоги', draws: 'Нічиї', losses: 'Поразки', open: 'Показати статистику', choose: 'Оберіть гравця A.', noStatistics: 'Немає доступної статистики за вибраний період.', wrapped: 'Особистий MAD Wrapped', unknownOutcomes: 'Невідомий результат', coverage: 'Повнота даних', period: 'Період', complete: 'Повна', incomplete: 'Неповна', historyUnknown: 'Охоплення доступної історії невідоме.' },
-  en: { title: 'Player statistics', wins: 'Wins', draws: 'Draws', losses: 'Losses', open: 'Show statistics', choose: 'Choose player A.', noStatistics: 'No statistics are available for this period.', wrapped: 'Personal MAD Wrapped', unknownOutcomes: 'Unknown outcome', coverage: 'Data completeness', period: 'Period', complete: 'Complete', incomplete: 'Incomplete', historyUnknown: 'Available history coverage is unknown.' },
+  ru: { title: 'Статистика игрока', wins: 'Победы', draws: 'Ничьи', losses: 'Поражения', open: 'Показать статистику', choose: 'Выберите игрока A.', noStatistics: 'Нет доступной статистики за выбранный период.', wrapped: 'Личный MAD Wrapped', eligibleMatches: 'Пригодные матчи', knownOutcomes: 'Матчи с известным исходом', unknownOutcomes: 'Неизвестный исход', coverage: 'Охват доступной истории', coverageUnknown: 'Неизвестен', noKnownOutcomes: 'Нет известных исходов для расчёта WIN%', period: 'Период', complete: 'Полная', incomplete: 'Неполная', historyUnknown: 'Счётчики относятся только к разрешённым матчам профиля; полнота истории неизвестна.' },
+  uk: { title: 'Статистика гравця', wins: 'Перемоги', draws: 'Нічиї', losses: 'Поразки', open: 'Показати статистику', choose: 'Оберіть гравця A.', noStatistics: 'Немає доступної статистики за вибраний період.', wrapped: 'Особистий MAD Wrapped', eligibleMatches: 'Придатні матчі', knownOutcomes: 'Матчі з відомим результатом', unknownOutcomes: 'Невідомий результат', coverage: 'Охоплення доступної історії', coverageUnknown: 'Невідоме', noKnownOutcomes: 'Немає відомих результатів для розрахунку WIN%', period: 'Період', complete: 'Повна', incomplete: 'Неповна', historyUnknown: 'Лічильники стосуються лише дозволених матчів профілю; повнота історії невідома.' },
+  en: { title: 'Player statistics', wins: 'Wins', draws: 'Draws', losses: 'Losses', open: 'Show statistics', choose: 'Choose player A.', noStatistics: 'No statistics are available for this period.', wrapped: 'Personal MAD Wrapped', eligibleMatches: 'Eligible matches', knownOutcomes: 'Matches with known outcome', unknownOutcomes: 'Unknown outcome', coverage: 'Available history coverage', coverageUnknown: 'Unknown', noKnownOutcomes: 'No known outcomes to calculate WIN%', period: 'Period', complete: 'Complete', incomplete: 'Incomplete', historyUnknown: 'Counts cover only authorized profile matches; completeness of the history is unknown.' },
 };
 type Copy = {
   title: string; eyebrow: string; mock: string; intro: string; compare: string; refresh: string; selectA: string; selectB: string;
@@ -39,10 +39,24 @@ function isRatio(value: unknown): value is MetricRatioDto {
       && Number.isFinite(value.denominator) && Number(value.denominator) > 0
       && ['complete', 'incomplete'].includes(String(value.coverage)) && Object.keys(value).length === 4);
 }
+function isPersonalWrapped(value: unknown): value is NonNullable<MatchProfileStatisticsDto['wrapped']> {
+  if (!isRecord(value) || Object.keys(value).some(key => !['eligibleMatches', 'knownOutcomeMatches', 'unknownOutcomeMatches', 'confirmedOutcomes', 'winPercent', 'coverage'].includes(key))) return false;
+  if (!['eligibleMatches', 'knownOutcomeMatches', 'unknownOutcomeMatches'].every(key => Number.isSafeInteger(value[key]) && Number(value[key]) >= 0)) return false;
+  const outcomes = value.confirmedOutcomes;
+  if (!isRecord(outcomes) || Object.keys(outcomes).some(key => !['wins', 'draws', 'losses'].includes(key))
+    || !['wins', 'draws', 'losses'].every(key => Number.isSafeInteger(outcomes[key]) && Number(outcomes[key]) >= 0)) return false;
+  const known = Number(value.knownOutcomeMatches);
+  return Number(value.eligibleMatches) === known + Number(value.unknownOutcomeMatches)
+    && known === Number(outcomes.wins) + Number(outcomes.draws) + Number(outcomes.losses)
+    && value.coverage === 'unknown'
+    && (known === 0 ? value.winPercent === null : typeof value.winPercent === 'number'
+      && Number.isFinite(value.winPercent) && value.winPercent >= 0 && value.winPercent <= 100);
+}
 function isStatistics(value: unknown): value is MatchProfileStatisticsDto {
   if (!isRecord(value)) return false;
-  const keys = ['matches', 'wins', 'draws', 'losses', 'kills', 'deaths', 'assists', 'plusMinus', 'plusMinusCoverage', 'kd', 'adr', 'headshotPercent', 'winPercent', 'kast', 'rating', 'accuracy', 'completeness'];
+  const keys = ['matches', 'wins', 'draws', 'losses', 'kills', 'deaths', 'assists', 'plusMinus', 'plusMinusCoverage', 'kd', 'adr', 'headshotPercent', 'winPercent', 'kast', 'rating', 'accuracy', 'completeness', 'wrapped'];
   if (Object.keys(value).some(key => !keys.includes(key)) || !['matches', 'wins', 'draws', 'losses'].every(key => Number.isSafeInteger(value[key]) && Number(value[key]) >= 0)) return false;
+  if (value.wrapped !== undefined && !isPersonalWrapped(value.wrapped)) return false;
   if (Number(value.wins) + Number(value.draws) + Number(value.losses) > Number(value.matches)) return false;
   if (!['complete', 'incomplete', 'unknown'].includes(String(value.plusMinusCoverage)) || !['complete', 'incomplete'].includes(String(value.completeness))) return false;
   for (const key of ['kills', 'deaths', 'assists', 'plusMinus']) if (value[key] !== null && (typeof value[key] !== 'number' || !Number.isFinite(value[key]))) return false;
@@ -311,22 +325,22 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
   const wrappedPeriod = period === 'custom' ? `${from} — ${to}` : period === 'current-month' ? individual.period + ': ' + text.month : period === 'current-year' ? individual.period + ': ' + text.year : individual.period + ': ' + text.all;
   const personalWrapped = (profile: ProfileResult, label: string) => {
     const stats = profile.statistics;
-    if (!stats) return null;
-    const known = stats.wins + stats.draws + stats.losses;
-    const unknown = stats.matches - known;
-    const win = stats.winPercent.status === 'unknown'
-      ? { value: '—', unknown: true, unknownLabel: text.noData }
-      : ratioValue(stats.winPercent, true, 1, locale, text.noData, text.incomplete);
+    const wrapped = stats?.wrapped;
+    if (!stats || !wrapped) return null;
+    const win = wrapped.winPercent === null
+      ? { value: '—', unknown: true, unknownLabel: individual.noKnownOutcomes }
+      : { value: `${new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(wrapped.winPercent)}%`, unknown: false };
     return <section className="matches-panel" aria-label={`${individual.wrapped}: ${label}`} key={`${label}-wrapped`}>
       <div className="panel-head"><h3>{individual.wrapped}</h3><span className="panel-note">{wrappedPeriod}</span></div>
       <InfoGrid columns={2}>
-        <InfoCell label={text.matches} value={number(stats.matches).value} numeric unknownLabel={text.noData} />
-        <InfoCell label={individual.unknownOutcomes} value={number(unknown).value} numeric unknownLabel={text.noData} />
-        <InfoCell label={individual.wins} value={number(stats.wins).value} numeric unknownLabel={text.noData} />
-        <InfoCell label={individual.draws} value={number(stats.draws).value} numeric unknownLabel={text.noData} />
-        <InfoCell label={individual.losses} value={number(stats.losses).value} numeric unknownLabel={text.noData} />
+        <InfoCell label={individual.eligibleMatches} value={number(wrapped.eligibleMatches).value} numeric unknownLabel={text.noData} />
+        <InfoCell label={individual.knownOutcomes} value={number(wrapped.knownOutcomeMatches).value} numeric unknownLabel={text.noData} />
+        <InfoCell label={individual.unknownOutcomes} value={number(wrapped.unknownOutcomeMatches).value} numeric unknownLabel={text.noData} />
+        <InfoCell label={individual.wins} value={number(wrapped.confirmedOutcomes.wins).value} numeric unknownLabel={text.noData} />
+        <InfoCell label={individual.draws} value={number(wrapped.confirmedOutcomes.draws).value} numeric unknownLabel={text.noData} />
+        <InfoCell label={individual.losses} value={number(wrapped.confirmedOutcomes.losses).value} numeric unknownLabel={text.noData} />
         <InfoCell label={text.winRate} value={win.value} unknown={win.unknown} unknownLabel={win.unknownLabel ?? text.noData} numeric />
-        <InfoCell label={individual.coverage} value={stats.completeness === 'complete' ? individual.complete : individual.incomplete} unknownLabel={individual.historyUnknown} />
+        <InfoCell label={individual.coverage} value={wrapped.coverage === 'unknown' ? individual.coverageUnknown : '—'} unknown={wrapped.coverage !== 'unknown'} unknownLabel={individual.historyUnknown} />
       </InfoGrid>
       <p className="analytics-state">{individual.historyUnknown}</p>
     </section>;

@@ -170,7 +170,18 @@ export type MatchCardResult =
   | { status: 'not-found' };
 
 export type MatchProfilePeriod = 'all' | 'current-month' | 'current-year' | 'custom';
-export type MatchProfileStatistics = Omit<ReturnType<typeof aggregateMatchStatistics>, 'rating'> & { rating: { status: 'unknown' } | { status: 'confirmed'; value: number; coverage: 'complete' | 'incomplete' } };
+export type MatchProfileWrapped = {
+  eligibleMatches: number;
+  knownOutcomeMatches: number;
+  unknownOutcomeMatches: number;
+  confirmedOutcomes: { wins: number; draws: number; losses: number };
+  winPercent: number | null;
+  coverage: 'unknown';
+};
+export type MatchProfileStatistics = Omit<ReturnType<typeof aggregateMatchStatistics>, 'rating'> & {
+  rating: { status: 'unknown' } | { status: 'confirmed'; value: number; coverage: 'complete' | 'incomplete' };
+  wrapped?: MatchProfileWrapped;
+};
 export type MatchProfileProjection = {
   nickname?: string | null;
   role?: string | null;
@@ -799,7 +810,30 @@ export class MatchReadApplication {
       const rating = aggregate.rating.status === 'confirmed'
         ? { status: 'confirmed' as const, value: aggregate.rating.value, coverage: aggregate.rating.coverage }
         : { status: 'unknown' as const };
-      projection.statistics = { ...aggregate, rating };
+      // Personal Wrapped reads outcome facts only when both profile statistics and result
+      // are granted. It does not infer unknown outcomes from the statistics aggregate.
+      const wrapped = baseline.fields.includes('result') ? (() => {
+        const uniqueEligible = new Map<string, CanonicalMatchReadRecord>();
+        for (const { record } of authorized) {
+          if (record.statisticalScope === 'eligible'
+            && ['win', 'draw', 'loss', 'unknown'].includes(record.outcome)
+            && !uniqueEligible.has(record.matchId)) uniqueEligible.set(record.matchId, record);
+        }
+        const wrappedRecords = [...uniqueEligible.values()];
+        const wins = wrappedRecords.filter(record => record.outcome === 'win').length;
+        const draws = wrappedRecords.filter(record => record.outcome === 'draw').length;
+        const losses = wrappedRecords.filter(record => record.outcome === 'loss').length;
+        const knownOutcomeMatches = wins + draws + losses;
+        return {
+          eligibleMatches: wrappedRecords.length,
+          knownOutcomeMatches,
+          unknownOutcomeMatches: wrappedRecords.filter(record => record.outcome === 'unknown').length,
+          confirmedOutcomes: { wins, draws, losses },
+          winPercent: knownOutcomeMatches > 0 ? 100 * wins / knownOutcomeMatches : null,
+          coverage: 'unknown' as const,
+        } satisfies MatchProfileWrapped;
+      })() : undefined;
+      projection.statistics = { ...aggregate, rating, ...(wrapped ? { wrapped } : {}) };
     }
     const current: ({ accessRevision: string; fields: readonly MatchReadField[] } | null)[] = [];
     for (let offset = 0; offset < profileAccess.length; offset += profileFinalAccessBatchSize) {

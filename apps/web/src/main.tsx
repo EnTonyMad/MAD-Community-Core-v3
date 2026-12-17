@@ -96,10 +96,25 @@ function isProfileResponse(value: unknown): value is MatchProfileResponseDto {
   if (profile.membershipHistory !== undefined && profile.membershipHistory !== "unknown" && !Array.isArray(profile.membershipHistory)) return false;
   if (profile.statistics !== undefined) {
     const stats = profile.statistics as Record<string, unknown>;
-    if (!stats || typeof stats !== "object" || Object.keys(stats).some(key => !["matches", "wins", "draws", "losses", "kills", "deaths", "assists", "plusMinus", "plusMinusCoverage", "kd", "adr", "headshotPercent", "winPercent", "kast", "rating", "accuracy", "completeness"].includes(key))) return false;
+    if (!stats || typeof stats !== "object" || Object.keys(stats).some(key => !["matches", "wins", "draws", "losses", "kills", "deaths", "assists", "plusMinus", "plusMinusCoverage", "kd", "adr", "headshotPercent", "winPercent", "kast", "rating", "accuracy", "completeness", "wrapped"].includes(key))) return false;
     if (!["matches", "wins", "draws", "losses"].every(key => Number.isSafeInteger(stats[key]) && Number(stats[key]) >= 0)) return false;
     if (!["complete", "incomplete", "unknown"].includes(String(stats.plusMinusCoverage))) return false;
     if (!["kd", "adr", "headshotPercent", "winPercent", "kast", "accuracy"].every(key => isMetricRatio(stats[key]))) return false;
+    if (stats.wrapped !== undefined) {
+      const wrapped = stats.wrapped as Record<string, unknown>;
+      if (!wrapped || typeof wrapped !== "object" || Array.isArray(wrapped)
+        || Object.keys(wrapped).some(key => !["eligibleMatches", "knownOutcomeMatches", "unknownOutcomeMatches", "confirmedOutcomes", "winPercent", "coverage"].includes(key))
+        || !["eligibleMatches", "knownOutcomeMatches", "unknownOutcomeMatches"].every(key => Number.isSafeInteger(wrapped[key]) && Number(wrapped[key]) >= 0)) return false;
+      const outcomes = wrapped.confirmedOutcomes as Record<string, unknown>;
+      if (!outcomes || typeof outcomes !== "object" || Array.isArray(outcomes)
+        || Object.keys(outcomes).some(key => !["wins", "draws", "losses"].includes(key))
+        || !["wins", "draws", "losses"].every(key => Number.isSafeInteger(outcomes[key]) && Number(outcomes[key]) >= 0)) return false;
+      const known = Number(wrapped.knownOutcomeMatches);
+      if (Number(wrapped.eligibleMatches) !== known + Number(wrapped.unknownOutcomeMatches)
+        || known !== Number(outcomes.wins) + Number(outcomes.draws) + Number(outcomes.losses)
+        || wrapped.coverage !== "unknown"
+        || (known === 0 ? wrapped.winPercent !== null : typeof wrapped.winPercent !== "number" || !Number.isFinite(wrapped.winPercent) || wrapped.winPercent < 0 || wrapped.winPercent > 100)) return false;
+    }
   }
   return true;
 }
