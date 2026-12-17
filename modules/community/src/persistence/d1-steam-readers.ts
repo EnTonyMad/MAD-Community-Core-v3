@@ -1,4 +1,5 @@
 import { resolveConfirmedAccount, type ExternalAccount, type PersonId, type UtcInstant } from '../domain.ts';
+import type { RosterDirectoryPort, RosterMemberRecord } from '../roster-application.ts';
 
 const STEAM_ROLES = [
   'MAD DAD', 'President', 'Vice-President', 'Main Warden', 'Warden', 'Game Warden',
@@ -175,6 +176,78 @@ export class D1SteamMembershipReader {
     } catch {
       return { status: 'unknown' };
     }
+  }
+}
+
+/** Cross-module opaque profile references are supplied by the matches repository port. */
+export interface CommunityRosterProfileReferencePort {
+  profileReferenceFor(personId: string): Promise<string>;
+  resolveProfileReference(reference: string): Promise<string | null>;
+}
+
+/** Community-owned active membership directory; no display name is inferred from Steam or raw identity data. */
+export class D1SteamRosterDirectory implements RosterDirectoryPort {
+  private readonly database: D1CommunityReadDatabase;
+  private readonly references: CommunityRosterProfileReferencePort;
+
+  constructor(database: D1Database, references: CommunityRosterProfileReferencePort) {
+    if (!isD1Database(database) || typeof references?.profileReferenceFor !== 'function'
+      || typeof references?.resolveProfileReference !== 'function') {
+      throw new TypeError('Roster directory requires the canonical Community D1 binding and opaque profile reference port');
+    }
+    this.database = database;
+    this.references = references;
+  }
+
+  async listMembers(): Promise<{ revision: string; items: readonly RosterMemberRecord[] }> {
+    const result = await this.database.prepare(`
+      SELECT person_ref, revision, identity_status, membership_status, role_status, role_value
+        FROM community_roster_members
+       ORDER BY person_ref COLLATE BINARY ASC
+    `).all<unknown>() as ReadResult<unknown>;
+    if (result.success === false || !Array.isArray(result.results) || !result.results.every(isRosterRow)) {
+      throw new Error('Canonical community roster snapshot is unavailable or malformed');
+    }
+    const rows = result.results;
+    const canonical = JSON.stringify(rows.map(row => [
+      row.person_ref, row.revision, row.identity_status, row.membership_status, row.role_status, row.role_value,
+    ]));
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical));
+    const revision = `community-roster-${[...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('')}`;
+    return Object.freeze({ revision, items: Object.freeze(rows.map(row => this.toMember(row))) });
+  }
+
+  async getMember(personId: string): Promise<RosterMemberRecord | null> {
+    if (typeof personId !== 'string' || personId.length === 0) return null;
+    const row = await this.database.prepare(`
+      SELECT person_ref, revision, identity_status, membership_status, role_status, role_value
+        FROM community_roster_members WHERE person_ref = ? LIMIT 1
+    `).bind(personId).first<unknown>();
+    if (row === null) return null;
+    if (!isRosterRow(row) || row.person_ref !== personId) throw new Error('Canonical community roster row is malformed');
+    return this.toMember(row);
+  }
+
+  profileReferenceFor(personId: string): Promise<string> {
+    return this.references.profileReferenceFor(personId);
+  }
+
+  resolveProfileReference(reference: string): Promise<string | null> {
+    return this.references.resolveProfileReference(reference);
+  }
+
+  private toMember(row: RosterRow): RosterMemberRecord {
+    return Object.freeze({
+      personId: row.person_ref,
+      revision: row.revision,
+      identityStatus: row.identity_status as RosterMemberRecord['identityStatus'],
+      membershipStatus: row.membership_status as RosterMemberRecord['membershipStatus'],
+      // The canonical roster table has no nickname field. Do not promote a Steam name or raw identity value.
+      nickname: Object.freeze({ status: 'unknown' as const }),
+      role: row.role_status === 'confirmed'
+        ? Object.freeze({ status: 'confirmed' as const, value: row.role_value! })
+        : Object.freeze({ status: 'unknown' as const }),
+    });
   }
 }
 

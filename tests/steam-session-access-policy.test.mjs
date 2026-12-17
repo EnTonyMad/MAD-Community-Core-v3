@@ -277,7 +277,7 @@ test('C binding composes through the existing Worker entry with D1 session reads
   } finally { db.close(); }
 });
 
-test('ordinary Worker entry completes controlled OpenID callback, issues a D1 session, and authorizes then revokes match reads', async () => {
+test('ordinary Worker entry completes controlled OpenID callback, and serves authorized match and canonical roster reads until membership revocation', async () => {
   const db = await databaseWithMember();
   const originalFetch = globalThis.fetch;
   const originalDateNow = Date.now;
@@ -294,6 +294,9 @@ test('ordinary Worker entry completes controlled OpenID callback, issues a D1 se
     });
   };
   try {
+    db.prepare(`INSERT INTO community_roster_members (
+      person_ref, revision, identity_status, membership_status, role_status, role_value
+    ) VALUES (?, ?, 'confirmed', 'active', 'unknown', NULL)`).run('person:policy-fixture-02', 'community-policy-r1');
     const database = d1Adapter(db);
     const sessionCookieName = '__Host-mad_session';
     const worker = productionWorker;
@@ -340,7 +343,8 @@ test('ordinary Worker entry completes controlled OpenID callback, issues a D1 se
       format: { status: 'confirmed', value: 'CS2', evidenceRef: 'private-format-evidence' },
       map: { status: 'confirmed', value: 'Synthetic Map', evidenceRef: 'private-map-evidence' },
       outcome: 'win', completeness: 'complete', statistics: 'eligible', teams: { status: 'unknown' },
-      participants: [{ personId: PERSON, identityStatus: 'confirmed', teamId: null, teamAssignment: 'unknown', membershipAtMatch: 'confirmed' }],
+      participants: [{ personId: PERSON, identityStatus: 'confirmed', teamId: null, teamAssignment: 'unknown', membershipAtMatch: 'confirmed',
+        membershipPeriods: [{ startsAt: { status: 'confirmed', precision: 'day', day: '2022-01-01', evidenceRef: 'private-membership-proof' }, endsAt: null }] }],
       sourceAssociations: [],
     };
     db.prepare('INSERT INTO match_canonical_revisions(match_id, revision, expected_revision, record_json, evidence_ref) VALUES(?, ?, NULL, ?, ?)')
@@ -378,6 +382,8 @@ test('ordinary Worker entry completes controlled OpenID callback, issues a D1 se
       headers: { 'x-mad-principal': PERSON, 'x-mad-role': 'President' },
     }), bindings);
     assert.equal(beforeLogin.status, 403, 'client identity claims do not create a principal');
+    const rosterBeforeLogin = await worker.fetch(new Request('https://mad.example/api/roster'), bindings);
+    assert.equal(rosterBeforeLogin.status, 403, 'the canonical roster is unavailable without a current trusted session');
 
     const start = await worker.fetch(new Request('https://mad.example/auth/steam/start'), bindings);
     assert.equal(start.status, 303);
@@ -444,6 +450,36 @@ test('ordinary Worker entry completes controlled OpenID callback, issues a D1 se
     }), apiOnlyBindings);
     assert.equal(ordinaryAuthorized.status, 200, 'the ordinary default Worker uses the same server-owned D1 session and Access readers');
     assert.match(ordinaryAuthorized.headers.get('cache-control') ?? '', /no-store/);
+    const ordinaryRoster = await worker.fetch(new Request('https://mad.example/api/roster', { headers: { cookie: sessionCookie } }), apiOnlyBindings);
+    assert.equal(ordinaryRoster.status, 200, 'the default Worker exposes the canonical D1 roster through current Steam Access');
+    assert.match(ordinaryRoster.headers.get('cache-control') ?? '', /no-store/);
+    const rosterBody = await ordinaryRoster.json();
+    assert.equal(rosterBody.items.length, 2);
+    assert.ok(rosterBody.items.every(row => row.nickname === null), 'no nickname is invented from Steam or raw identity data');
+    const memberRow = rosterBody.items.find(row => row.role === 'Member');
+    const unknownRoleRow = rosterBody.items.find(row => row.role === null);
+    assert.ok(memberRow, 'the current canonical organizational role is displayed');
+    assert.ok(unknownRoleRow, 'an unknown role remains unknown instead of being inferred');
+    assert.match(memberRow.profileRef, /^[0-9a-f-]{36}$/i, 'profile navigation uses the existing opaque reference');
+    assert.match(unknownRoleRow.profileRef, /^[0-9a-f-]{36}$/i);
+    assert.equal(rosterBody.items.some(row => Object.hasOwn(row, 'personId')), false, 'internal person IDs never reach the response');
+    assert.equal(JSON.stringify(rosterBody).includes(PERSON), false);
+    const rosterProfile = await worker.fetch(new Request(`https://mad.example/api/roster/profiles/${encodeURIComponent(memberRow.profileRef)}?period=all`, {
+      headers: { cookie: sessionCookie },
+    }), apiOnlyBindings);
+    assert.equal(rosterProfile.status, 200, 'the existing authorized profile application serves the roster-linked profile');
+    const rosterProfileBody = await rosterProfile.json();
+    assert.equal(rosterProfileBody.role, 'Member');
+    assert.deepEqual(rosterProfileBody.history, [{
+      date: { status: 'confirmed', precision: 'date-time', instant: '2026-12-01T18:30:00.000Z' },
+      result: 'win', map: { status: 'confirmed', name: 'Synthetic Map' },
+    }]);
+    assert.equal(JSON.stringify(rosterProfileBody).includes(PERSON), false);
+    db.prepare('UPDATE community_roster_members SET membership_status = ?, revision = ? WHERE person_ref = ?')
+      .run('former', 'community-policy-r2', 'person:policy-fixture-02');
+    const updatedRoster = await worker.fetch(new Request('https://mad.example/api/roster', { headers: { cookie: sessionCookie } }), apiOnlyBindings);
+    assert.equal(updatedRoster.status, 200);
+    assert.equal((await updatedRoster.json()).items.length, 1, 'current membership removal disappears from the live roster read');
     const allowed = await listWithCookie();
     assert.equal(allowed.status, 200);
     assert.match(allowed.headers.get('cache-control') ?? '', /no-store/);
@@ -493,6 +529,9 @@ test('ordinary Worker entry completes controlled OpenID callback, issues a D1 se
     assert.equal(revoked.status, 403);
     assert.deepEqual(await revoked.json(), { error: 'restricted' });
     assert.match(revoked.headers.get('cache-control') ?? '', /no-store/);
+    const revokedRoster = await restartedWorker.fetch(new Request('https://mad.example/api/roster', { headers: { cookie: otherSessionCookie } }), restartBindings);
+    assert.equal(revokedRoster.status, 403, 'current membership removal also removes the canonical roster after the session store is reopened');
+    assert.deepEqual(await revokedRoster.json(), { error: 'restricted' });
     assert.notEqual(db.prepare('SELECT revoked_at FROM access_sessions').get().revoked_at, null);
   } finally {
     globalThis.fetch = originalFetch;

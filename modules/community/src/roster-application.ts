@@ -132,8 +132,8 @@ export class RosterReadApplication {
       if (fields.includes('profileRole')) projection.role = member.role.status === 'confirmed' ? safeText(member.role.value) : null;
       if (aggregate.status === 'found') {
         const value = aggregate.fields;
-        if (fields.includes('profileNickname') && value.nickname !== undefined) projection.nickname = value.nickname;
-        if (fields.includes('profileRole') && value.role !== undefined) projection.role = value.role;
+        if (fields.includes('profileNickname') && member.nickname.status !== 'confirmed' && value.nickname !== undefined) projection.nickname = value.nickname;
+        if (fields.includes('profileRole') && member.role.status !== 'confirmed' && value.role !== undefined) projection.role = value.role;
         if (fields.includes('membershipHistory') && value.membershipHistory !== undefined) projection.membershipHistory = value.membershipHistory;
         if (fields.includes('matchHistory') && value.history !== undefined) projection.history = value.history;
         if (fields.includes('profileStatistics') && value.statistics !== undefined) projection.statistics = value.statistics;

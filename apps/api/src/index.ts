@@ -2,14 +2,15 @@ import { createUnifiedApplicationComposition, type UnifiedApplicationComposition
 import { createUnifiedApplicationRouter } from './application-router.ts';
 import type { MatchReadFeature } from './application-router.ts';
 import type { createUnifiedApplicationComposition as composeUnifiedApplication } from './application-composition.ts';
-import { MatchReadApplication, type MatchReadAccessPort, type MatchReadContext } from '../../../modules/matches/src/application.ts';
+import { MatchReadApplication, type MatchProfileProjection, type MatchReadAccessPort, type MatchReadContext, type MatchReadField, type OpaqueProfileReference } from '../../../modules/matches/src/application.ts';
 import { D1MatchReadRepository } from '../../../modules/matches/src/persistence/d1-match-read-repository.ts';
+import { RosterReadApplication, type RosterAggregateProfile, type RosterReadAccessPort, type RosterReadContext, type RosterReadField, type RosterProfileRange } from '../../../modules/community/src/roster-application.ts';
+import { D1SteamRosterDirectory, createD1SteamCommunityReaders, type CommunityRosterProfileReferencePort } from '../../../modules/community/src/persistence/d1-steam-readers.ts';
 import {
   createD1SteamOpenIdBinding,
   type D1SteamOpenIdBindingOptions,
   type SteamPrivateRouteBinding,
 } from './identity/steam-openid-binding.ts';
-import { createD1SteamCommunityReaders } from '../../../modules/community/src/persistence/d1-steam-readers.ts';
 import { CommunityLobbyApplication } from '../../../modules/community/src/community-lobby.ts';
 import { createCommunityLobbyD1Store } from './community-lobby-d1-store.ts';
 import { createCommunityLobbyHttpAdapter } from './community-lobby-http-adapter.ts';
@@ -251,6 +252,61 @@ export type D1SteamAccessComposition = Readonly<{
 
 export type D1SteamAccessCompositionOptions = Omit<D1SteamAccessBindingOptions, 'db'>;
 
+const rosterMatchFieldBindings: readonly (readonly [RosterReadField, MatchReadField])[] = [
+  ['memberProfile', 'memberProfile'],
+  ['currentMadNickname', 'currentMadNickname'],
+  ['organizationRole', 'organizationRole'],
+  ['profileNickname', 'profileNickname'],
+  ['profileRole', 'profileRole'],
+  ['membershipHistory', 'membershipHistory'],
+  ['matchHistory', 'matchHistory'],
+  ['profileStatistics', 'profileStatistics'],
+];
+type RosterProfileFields = Extract<RosterAggregateProfile, { status: 'found' }>['fields'];
+
+function mapRosterDecision(decision: Awaited<ReturnType<MatchReadAccessPort['authorizeList']>>) {
+  if (!decision.allowed) return { allowed: false as const, accessRevision: decision.accessRevision };
+  const fields = rosterMatchFieldBindings
+    .filter(([, matchField]) => decision.fields.includes(matchField))
+    .map(([rosterField]) => rosterField);
+  return { allowed: true as const, accessRevision: decision.accessRevision, fields };
+}
+
+function rosterProfileFields(fields: MatchProfileProjection): RosterProfileFields {
+  const output: RosterProfileFields = {};
+  if (fields.nickname !== undefined) output.nickname = fields.nickname;
+  if (fields.role !== undefined) output.role = fields.role;
+  if (fields.history) output.history = fields.history.map(row => ({
+    ...(row.date === undefined ? {} : { date: row.date }),
+    ...(row.result === undefined ? {} : { result: row.result === 'conflicted' ? null : row.result }),
+    ...(row.map === undefined ? {} : { map: row.map }),
+  }));
+  if (fields.membershipHistory !== undefined) output.membershipHistory = fields.membershipHistory;
+  if (fields.statistics !== undefined) output.statistics = fields.statistics;
+  return output;
+}
+
+function createD1SteamRosterFeature(
+  database: D1Database,
+  matchApplication: MatchReadApplication,
+  profileReferences: CommunityRosterProfileReferencePort,
+  access: MatchReadAccessPort,
+  resolvePrincipal: (request: Request) => Promise<RosterReadContext | null>,
+) {
+  const rosterAccess: RosterReadAccessPort = {
+    async authorizeRoster(context) { return mapRosterDecision(await access.authorizeList(context)); },
+    async authorizeProfile(context, _personId) { return mapRosterDecision(await access.authorizeList(context)); },
+  };
+  const directory = new D1SteamRosterDirectory(database, profileReferences);
+  const profiles = {
+    async profile(context: RosterReadContext, profileRef: string, range: RosterProfileRange) {
+      const result = await matchApplication.profile(context, profileRef as OpaqueProfileReference, range);
+      return result.status === 'found' ? { status: 'found' as const, fields: rosterProfileFields(result.fields) } : { status: result.status };
+    },
+  };
+  return { application: new RosterReadApplication(rosterAccess, directory, profiles), resolvePrincipal };
+}
+
 function createD1CommunityLobbyRouteMount(
   database: D1Database,
   binding: SteamPrivateRouteBinding,
@@ -280,9 +336,13 @@ export function createD1SteamAccessComposition(
 ): D1SteamAccessComposition {
   if (!isD1Database(database)) throw new TypeError('Steam Access composition requires one Cloudflare D1 binding');
   const access = createD1SteamAccessBinding({ db: database, ...options });
+  const matchRepository = new D1MatchReadRepository(database);
+  const matchApplication = new MatchReadApplication(access.matchAccess, matchRepository);
+  const rosterFeature = createD1SteamRosterFeature(database, matchApplication, matchRepository, access.matchAccess, access.binding.resolvePrincipal);
   const dependencies: UnifiedApplicationCompositionDependencies = {
     reads: {
-      matches: createD1MatchReadFeature(database, access.matchAccess, access.binding.resolvePrincipal),
+      matches: { application: matchApplication, resolvePrincipal: access.binding.resolvePrincipal },
+      roster: rosterFeature,
     },
     routeMounts: [createD1CommunityLobbyRouteMount(database, access.binding, options.now ?? Date.now)],
     privateRoutes: access.binding.privateRoutes,
