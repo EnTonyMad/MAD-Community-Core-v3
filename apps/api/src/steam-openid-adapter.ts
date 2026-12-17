@@ -8,6 +8,7 @@ const STATE_COOKIE = '__Host-mad_steam_state';
 const MAX_SESSION_AGE_SECONDS = 90 * 24 * 60 * 60;
 const DEFAULT_STATE_AGE_SECONDS = 5 * 60;
 const DEFAULT_PROVIDER_TIMEOUT_MS = 5_000;
+export const STEAM_LOGOUT_PATH = '/auth/steam/logout';
 const OPENID_ASSERTION_FIELDS = new Set([
   'openid.ns', 'openid.mode', 'openid.op_endpoint', 'openid.claimed_id', 'openid.identity',
   'openid.return_to', 'openid.response_nonce', 'openid.assoc_handle', 'openid.signed', 'openid.sig',
@@ -73,6 +74,8 @@ export interface SteamAccessSessionPort {
   /** Every protected request must resolve against current membership, grants, and access revision. */
   /** Server-side Access context, derived again from the current confirmed Community role. */
   resolveCurrentSession(token: string, now: number): Promise<SteamSessionPrincipal | null>;
+  /** Revoke only the active session represented by this presented secret; never a client-selected identity. */
+  revokeCurrentSession(token: string, now: number): Promise<boolean>;
 }
 
 export type SteamOpenIdAdapterOptions = Readonly<{
@@ -258,7 +261,7 @@ export function createSteamOpenIdAdapter(options: SteamOpenIdAdapterOptions): Ho
   if (!/^__Host-[A-Za-z0-9_-]{1,80}$/.test(options.sessionCookieName)) throw new TypeError('Access session cookie must use the __Host- prefix');
   if (!options.states?.createIfAbsent || !options.states?.consume
     || !options.accountLinks?.resolveConfirmed || !options.memberships?.currentMembership
-    || !options.access?.issueSession || !options.access?.resolveCurrentSession) throw new TypeError('Steam OpenID requires the existing Identity, Community and Access ports');
+    || !options.access?.issueSession || !options.access?.resolveCurrentSession || !options.access?.revokeCurrentSession) throw new TypeError('Steam OpenID requires the existing Identity, Community and Access ports');
   const now = options.now ?? Date.now;
   const fetcher = options.fetchProvider ?? fetch;
   const stateAge = options.stateAgeSeconds ?? DEFAULT_STATE_AGE_SECONDS;
@@ -349,9 +352,30 @@ export function createSteamOpenIdAdapter(options: SteamOpenIdAdapterOptions): Ho
     } catch { return protocolError(); }
   });
 
+  app.post(STEAM_LOGOUT_PATH, async context => {
+    const request = context.req.raw;
+    const requestUrl = new URL(request.url);
+    const originHeader = request.headers.get('origin');
+    const fetchSite = request.headers.get('sec-fetch-site');
+    if (requestUrl.origin !== origin || requestUrl.pathname !== STEAM_LOGOUT_PATH
+      || requestUrl.search || requestUrl.hash || originHeader !== origin
+      || (fetchSite !== null && fetchSite !== 'same-origin')) return protocolError(403, false);
+
+    const token = cookieValue(request, options.sessionCookieName);
+    if (!token) return protocolError(403, false);
+    try {
+      if (!await options.access.revokeCurrentSession(token, now())) return protocolError(403, false);
+      const headers = responseHeaders({
+        'set-cookie': `${options.sessionCookieName}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`,
+      });
+      return new Response(null, { status: 204, headers });
+    } catch { return protocolError(503, false); }
+  });
+
   const methodNotAllowed = () => protocolError(405);
   app.all(options.startPath, methodNotAllowed);
   app.all(options.callbackPath, methodNotAllowed);
+  app.all(STEAM_LOGOUT_PATH, () => protocolError(405, false));
   return app;
 }
 

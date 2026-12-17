@@ -13,6 +13,7 @@ import { createD1SteamCommunityReaders } from '../../../modules/community/src/pe
 import { CommunityLobbyApplication } from '../../../modules/community/src/community-lobby.ts';
 import { createCommunityLobbyD1Store } from './community-lobby-d1-store.ts';
 import { createCommunityLobbyHttpAdapter } from './community-lobby-http-adapter.ts';
+import { STEAM_LOGOUT_PATH } from './steam-openid-adapter.ts';
 import {
   createD1SteamAccessBinding,
   type D1SteamAccessBindingOptions,
@@ -106,7 +107,8 @@ function defaultWorkerDependencies(
 type IsolatedShellConfiguration = Readonly<{
   assets: NonNullable<ApiWorkerBindings<object>['ASSETS']>;
   publicOrigin: string;
-  steamStartPath?: string;
+  steamStartPath: string;
+  steamLogoutPath: string;
 }>;
 
 function isolatedShellConfiguration(
@@ -115,11 +117,12 @@ function isolatedShellConfiguration(
 ): IsolatedShellConfiguration | null {
   const config = d1SteamWorkerConfiguration(bindings);
   if (!config || bindings?.MAD_ISOLATED_WEB_ENABLED !== 'true'
-    || typeof bindings.ASSETS?.fetch !== 'function' || !runtime.privatePaths.includes(config.startPath)) return null;
-  return Object.freeze({ assets: bindings.ASSETS, publicOrigin: config.publicOrigin, steamStartPath: config.startPath });
+    || typeof bindings.ASSETS?.fetch !== 'function' || !runtime.privatePaths.includes(config.startPath)
+    || !runtime.privatePaths.includes(STEAM_LOGOUT_PATH)) return null;
+  return Object.freeze({ assets: bindings.ASSETS, publicOrigin: config.publicOrigin, steamStartPath: config.startPath, steamLogoutPath: STEAM_LOGOUT_PATH });
 }
 
-async function withHtmlBootstrap(response: Response, method: string, steamStartPath?: string): Promise<Response> {
+async function withHtmlBootstrap(response: Response, method: string, steamPaths?: Readonly<{ steamStartPath: string; steamLogoutPath: string }>): Promise<Response> {
   const headers = new Headers(response.headers);
   headers.delete('content-length');
   headers.delete('content-encoding');
@@ -136,8 +139,8 @@ async function withHtmlBootstrap(response: Response, method: string, steamStartP
   }
 
   const html = await response.text();
-  if (!steamStartPath) return new Response(html, { status: response.status, statusText: response.statusText, headers });
-  const encoded = JSON.stringify({ steamStartPath }).replaceAll('<', '\\u003c');
+  if (!steamPaths) return new Response(html, { status: response.status, statusText: response.statusText, headers });
+  const encoded = JSON.stringify(steamPaths).replaceAll('<', '\\u003c');
   const bootstrap = `<script id="mad-runtime-bootstrap" type="application/json">${encoded}</script>`;
   if (!/<\/head>/i.test(html)) return json(503, { error: 'service_unavailable' });
   return new Response(html.replace(/<\/head>/i, `${bootstrap}</head>`), {
@@ -445,7 +448,7 @@ export function createCloudflareApiWorker<AdditionalBindings extends object = ob
           const assetResponse = await shell.assets.fetch(request);
           const shellPath = url.pathname === '/' || url.pathname === '/index.html';
           return shellPath
-            ? withHtmlBootstrap(assetResponse, request.method, shell.steamStartPath)
+            ? withHtmlBootstrap(assetResponse, request.method, { steamStartPath: shell.steamStartPath, steamLogoutPath: shell.steamLogoutPath })
             : assetResponse;
         }
       }

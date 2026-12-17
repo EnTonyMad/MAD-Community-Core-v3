@@ -339,6 +339,20 @@ export class D1SteamIdentityStore implements SteamSignInStateRepository, SteamAc
     } catch { return null; }
   }
 
+  /** Revalidates the presented session, then atomically revokes only that token/session pair. */
+  async revokeCurrentSession(token: string, now: number): Promise<boolean> {
+    if (!TOKEN_PATTERN.test(token) || !Number.isSafeInteger(now)) return false;
+    const principal = await this.resolveCurrentSession(token, now);
+    if (!principal) return false;
+    const digest = await sha256Hex(token);
+    const changed = await this.write(`
+      UPDATE access_sessions SET revoked_at = ?
+       WHERE session_id = ? AND token_digest = ? AND revoked_at IS NULL AND expires_at > ?
+    `, now, principal.sessionId, digest, now);
+    if (changed > 1) throw new Error('D1 self-revocation changed multiple session rows');
+    return changed === 1;
+  }
+
   /** Only trusted application code may call this with context produced by the session cookie resolver. */
   async resolveCurrentSessionForTrustedContext(
     context: Readonly<{ principalId: string; sessionId: string }>,

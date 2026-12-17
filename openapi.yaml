@@ -32,6 +32,35 @@ paths:
                     const: ok
         '400':
           description: Invalid request
+  /auth/steam/logout:
+    post:
+      operationId: logoutCurrentSteamSession
+      summary: Revoke only the current Steam session
+      security: []
+      x-mad-access-boundary: >-
+        The Worker derives the session only from its HttpOnly cookie, revalidates current Identity,
+        Community and Access state, requires the exact configured Origin, and never accepts a
+        person or session identifier from the caller. Success revokes one session and expires its cookie.
+      description: >-
+        Same-origin browser operation. A confirmed 204 is returned only after the current active
+        session was durably revoked. Other sessions belonging to the same member remain unchanged.
+        On denial or persistence failure, no successful logout response or cookie expiry is returned.
+      responses:
+        '204':
+          description: The current session was durably revoked and its HttpOnly cookie expired.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+            Set-Cookie:
+              description: Expires only the configured current session cookie.
+              schema:
+                type: string
+        '403':
+          description: Origin mismatch, missing session, or session is no longer authorized.
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '503':
+          description: Session revocation could not be confirmed.
   /api/matches:
     get:
       operationId: listMatches

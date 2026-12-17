@@ -43,6 +43,9 @@ async function waitForArchive(page, filenamePrefix) {
 async function verifySteamShellBootstrap() {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   let configuredPath;
+  let logoutStatus = 503;
+  let signedOut = false;
+  let logoutCalls = 0;
   const origin = new URL(demo.url).origin;
   await page.route('**/*', async route => {
     const url = new URL(route.request().url());
@@ -50,14 +53,21 @@ async function verifySteamShellBootstrap() {
     const response = await route.fetch();
     let html = await response.text();
     if (configuredPath !== undefined) {
-      const safeJson = JSON.stringify({ steamStartPath: configuredPath }).replaceAll('<', '\\u003c');
+      const safeJson = JSON.stringify({ steamStartPath: configuredPath, steamLogoutPath: '/auth/steam/logout' }).replaceAll('<', '\\u003c');
       html = html.replace('<div id="root"></div>', `<script id="mad-runtime-bootstrap" type="application/json">${safeJson}</script><div id="root"></div>`);
     }
     await route.fulfill({ response, body: html });
   });
+  await page.route('**/auth/steam/logout', route => {
+    logoutCalls += 1;
+    return route.fulfill({ status: logoutStatus, headers: { 'cache-control': 'private, no-store' } });
+  });
+  await page.route('**/api/matches**', route => signedOut
+    ? route.fulfill({ status: 403, contentType: 'application/json', headers: { 'cache-control': 'private, no-store' }, body: '{"error":"restricted"}' })
+    : route.continue());
 
   configuredPath = '/steam/openid/start';
-  await page.goto(`${demo.url}/`, { waitUntil: 'networkidle' });
+  await page.goto(`${demo.url}/`, { waitUntil: 'domcontentloaded' });
   const homeEntry = page.locator('.steam-journey-entry');
   const homeSignIn = homeEntry.getByRole('link', { name: 'Войти через Steam' });
   await homeSignIn.waitFor();
@@ -66,15 +76,26 @@ async function verifySteamShellBootstrap() {
   assert.equal(await homeEntry.getByRole('status').count(), 0, 'the home entry does not claim an authenticated state');
   assert.doesNotMatch(await homeEntry.innerText(), /доступ подтверждён|сервер вернул разрешённые данные/i);
 
-  await page.goto(`${demo.url}/#matches`, { waitUntil: 'networkidle' });
+  await page.goto(`${demo.url}/#matches`, { waitUntil: 'domcontentloaded' });
   const entry = page.locator('.steam-journey-entry');
-  const signIn = entry.getByRole('link', { name: 'Войти через Steam' });
-  await signIn.waitFor();
-  assert.equal(await signIn.getAttribute('href'), '/steam/openid/start');
-  assert.equal(new URL(await signIn.getAttribute('href'), page.url()).origin, origin, 'the trusted path resolves only to the current origin');
-  assert.equal(await entry.getByRole('button').count(), 0);
+  const signOut = entry.getByRole('button', { name: 'Выйти из MAD' });
+  await signOut.waitFor();
+  assert.equal(new URL('/auth/steam/logout', page.url()).origin, origin, 'the trusted logout path resolves only to the current origin');
   assert.doesNotMatch(await entry.innerText(), /steamStartPath|\/steam\/openid\/start/);
-  assert.match(page.url(), /#matches$/, 'the verification inspects the link without starting a login flow');
+  assert.match(page.url(), /#matches$/, 'the verification remains on the archive without starting a login flow');
+
+  await signOut.click();
+  await entry.getByRole('alert').filter({ hasText: 'Сервер не подтвердил выход' }).waitFor();
+  assert.ok(await page.locator('.match-card').count() > 0, 'failed logout is not reported as successful and does not clear the current projection');
+  assert.equal(logoutCalls, 1);
+  logoutStatus = 204;
+  signedOut = true;
+  await entry.getByRole('button', { name: 'Выйти из MAD' }).click();
+  await page.waitForLoadState('networkidle');
+  await page.getByRole('link', { name: 'Войти через Steam' }).waitFor();
+  assert.equal(logoutCalls, 2);
+  assert.equal(await page.locator('.match-card').count(), 0, 'after confirmed logout, reload and a denied read clear protected matches');
+  assert.equal(await page.locator('.steam-journey-entry button').count(), 0, 'the authorized logout control is cleared with the session state');
 
   const invalidPaths = [
     'https://evil.example/steam/start', '//evil.example/steam/start',
@@ -83,15 +104,15 @@ async function verifySteamShellBootstrap() {
   ];
   for (const [index, pathValue] of invalidPaths.entries()) {
     configuredPath = pathValue;
-    await page.goto(`${demo.url}/?bootstrapCase=${index}#matches`, { waitUntil: 'networkidle' });
+    await page.goto(`${demo.url}/?bootstrapCase=${index}#matches`, { waitUntil: 'domcontentloaded' });
     assert.equal(await page.locator('.steam-journey-entry').count(), 0, `invalid Worker bootstrap path must hide sign-in entry: ${JSON.stringify(pathValue)}`);
     assert.equal(await page.locator('.steam-journey-entry a').count(), 0, 'invalid bootstrap data must not produce a navigable link');
   }
 
   configuredPath = undefined;
-  await page.goto(`${demo.url}/?steamStartPath=/untrusted/query#matches`, { waitUntil: 'networkidle' });
+  await page.goto(`${demo.url}/?steamStartPath=/untrusted/query#matches`, { waitUntil: 'domcontentloaded' });
   await page.evaluate(() => { localStorage.setItem('steamStartPath', '/untrusted/local'); sessionStorage.setItem('steamStartPath', '/untrusted/session'); });
-  await page.reload({ waitUntil: 'networkidle' });
+  await page.reload({ waitUntil: 'domcontentloaded' });
   assert.equal(await page.locator('.steam-journey-entry').count(), 0,
     'query and browser storage cannot enable Steam entry without the trusted shell JSON');
   await page.close();
@@ -270,7 +291,7 @@ try {
   await wrappedPage.locator('.section-tabs a[href="#history/wrapped"]').click();
   await wrappedPage.locator('main#history .archive-summary__grid').waitFor();
   const wrappedPeriod = wrappedPage.locator('#archive-summary-period');
-  assert.deepEqual(await wrappedPeriod.locator('option').evaluateAll(options => options.map(option => option.value)), ['current-month', 'current-year']);
+  assert.deepEqual(await wrappedPeriod.locator('option').evaluateAll(options => options.map(option => option.value)), ['current-month', 'current-year', 'previous-month', 'previous-year']);
   assert.equal(await wrappedPeriod.inputValue(), 'current-month');
   assert.ok(wrappedSummaryReads.some(read => read.period === 'current-month' && read.status === 200), 'the Chronicle entry reads the protected summary for the selected month');
   await wrappedPeriod.selectOption('current-year');

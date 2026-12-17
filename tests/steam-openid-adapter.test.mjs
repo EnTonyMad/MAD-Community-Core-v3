@@ -4,6 +4,7 @@ import {
   createSteamOpenIdAdapter,
   OPENID_2_NAMESPACE,
   STEAM_OPENID_ENDPOINT,
+  STEAM_LOGOUT_PATH,
   resolveSteamSessionPrincipal,
 } from '../apps/api/src/steam-openid-adapter.ts';
 
@@ -16,7 +17,7 @@ const NOW = Date.parse('2026-12-16T16:00:00.000Z');
 
 function fixture({
   linkStatus = 'confirmed', membershipStatus = 'active', providerValid = true, accessStatus = 'issued',
-  linkRevisionChangeOnRecheck = false, membershipChangeOnRecheck = false,
+  linkRevisionChangeOnRecheck = false, membershipChangeOnRecheck = false, revokeFailure = false,
 } = {}) {
   let currentTime = NOW;
   let revoked = false;
@@ -63,6 +64,12 @@ function fixture({
     async resolveCurrentSession(token, now) {
       if (revoked || token !== 's'.repeat(43) || now >= NOW + 90 * 24 * 60 * 60 * 1000) return null;
       return { principalId: 'principal:canonical-1', sessionId: 'session:durable-1', accessRevision: 'access-r9' };
+    },
+    async revokeCurrentSession(token, now) {
+      if (!await this.resolveCurrentSession(token, now)) return false;
+      if (revokeFailure) throw new Error('synthetic D1 failure');
+      revoked = true;
+      return true;
     },
   };
   const fetchProvider = async (url, init) => {
@@ -174,6 +181,41 @@ test('Steam OpenID state is one-time and blocks callback replay before identity 
   assert.deepEqual(f.calls.issue.length, 1);
   assert.deepEqual(f.calls.link.length, 2);
   assert.equal(f.calls.verify.length, 1);
+});
+
+test('Steam sign out requires the exact same origin and confirms only a durable current-session revoke', async () => {
+  const f = fixture();
+  const cookie = `${SESSION_COOKIE}=${'s'.repeat(43)}`;
+  const crossOrigin = await f.app.request(`${ORIGIN}${STEAM_LOGOUT_PATH}`, {
+    method: 'POST', headers: { origin: 'https://attacker.example', cookie },
+  });
+  assert.equal(crossOrigin.status, 403);
+  assert.equal(crossOrigin.headers.get('set-cookie'), null);
+  assert.ok(await f.access.resolveCurrentSession('s'.repeat(43), NOW), 'rejected cross-origin request leaves the session active');
+
+  const missingOrigin = await f.app.request(`${ORIGIN}${STEAM_LOGOUT_PATH}`, { method: 'POST', headers: { cookie } });
+  assert.equal(missingOrigin.status, 403);
+  assert.equal(missingOrigin.headers.get('set-cookie'), null);
+
+  const logout = await f.app.request(`${ORIGIN}${STEAM_LOGOUT_PATH}`, {
+    method: 'POST', headers: { origin: ORIGIN, 'sec-fetch-site': 'same-origin', cookie },
+  });
+  assert.equal(logout.status, 204);
+  assert.match(logout.headers.get('cache-control') ?? '', /no-store/);
+  assert.match(logout.headers.get('set-cookie') ?? '', new RegExp(`${SESSION_COOKIE}=; Path=\\/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`));
+  assert.equal(await f.access.resolveCurrentSession('s'.repeat(43), NOW), null, 'old credential stops resolving after confirmed revoke');
+  const repeated = await f.app.request(`${ORIGIN}${STEAM_LOGOUT_PATH}`, {
+    method: 'POST', headers: { origin: ORIGIN, cookie },
+  });
+  assert.equal(repeated.status, 403);
+  assert.equal(repeated.headers.get('set-cookie'), null);
+
+  const unavailable = fixture({ revokeFailure: true });
+  const failed = await unavailable.app.request(`${ORIGIN}${STEAM_LOGOUT_PATH}`, {
+    method: 'POST', headers: { origin: ORIGIN, cookie },
+  });
+  assert.equal(failed.status, 503);
+  assert.equal(failed.headers.get('set-cookie'), null, 'an unconfirmed revoke does not expire the client cookie or claim success');
 });
 
 test('concurrent callbacks can consume one server-owned state only once', async () => {

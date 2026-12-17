@@ -189,7 +189,7 @@ test('C production binding exposes only existing Steam routes and shares its dur
       sessionCookieName: '__Host-mad_session',
       now: () => NOW,
     });
-    assert.deepEqual(binding.binding.privateRoutes.paths, ['/auth/steam', '/auth/steam/callback']);
+    assert.deepEqual(binding.binding.privateRoutes.paths, ['/auth/steam', '/auth/steam/callback', '/auth/steam/logout']);
     const issued = await issue(binding.binding.sessions, createD1SteamCommunityReaders(d1Adapter(db)));
     assert.equal(issued.status, 'issued');
     const principal = await binding.binding.sessions.resolveCurrentSession(issued.token, NOW + 1);
@@ -363,13 +363,13 @@ test('ordinary Worker entry completes controlled OpenID callback, issues a D1 se
     const shellText = await shell.text();
     const bootstrap = shellText.match(/<script id="mad-runtime-bootstrap" type="application\/json">([^<]*)<\/script>/);
     assert.ok(bootstrap, 'the shell receives a non-executable JSON bootstrap');
-    assert.deepEqual(JSON.parse(bootstrap[1]), { steamStartPath: '/auth/steam/start' });
+    assert.deepEqual(JSON.parse(bootstrap[1]), { steamStartPath: '/auth/steam/start', steamLogoutPath: '/auth/steam/logout' });
     assert.doesNotMatch(shellText, new RegExp(PERSON), 'HTML contains no protected identity data');
     assert.equal(shell.headers.get('set-cookie'), null);
     const requestFlagShell = await worker.fetch(new Request('https://mad.example/?steamStartPath=/forged'), bindings);
     const requestFlagText = await requestFlagShell.text();
     const requestFlagBootstrap = requestFlagText.match(/<script id="mad-runtime-bootstrap" type="application\/json">([^<]*)<\/script>/);
-    assert.deepEqual(JSON.parse(requestFlagBootstrap[1]), { steamStartPath: '/auth/steam/start' }, 'request query cannot override the trusted route');
+    assert.deepEqual(JSON.parse(requestFlagBootstrap[1]), { steamStartPath: '/auth/steam/start', steamLogoutPath: '/auth/steam/logout' }, 'request query cannot override the trusted routes');
     const crossOriginShell = await worker.fetch(new Request('https://attacker.example/'), bindings);
     assert.notEqual(crossOriginShell.status, 200);
     assert.deepEqual(assetRequests, ['/', '/'], 'cross-origin requests cannot reach the asset binding');
@@ -401,6 +401,26 @@ test('ordinary Worker entry completes controlled OpenID callback, issues a D1 se
       'openid.assoc_handle': 'synthetic-association',
       'openid.signed': 'op_endpoint,claimed_id,identity,return_to,response_nonce',
       'openid.sig': 'synthetic-provider-assertion',
+    };
+    const loginAnotherSession = async (targetWorker, suffix) => {
+      const nextStart = await targetWorker.fetch(new Request('https://mad.example/auth/steam/start'), bindings);
+      assert.equal(nextStart.status, 303);
+      const nextReturnTo = new URL(nextStart.headers.get('location')).searchParams.get('openid.return_to');
+      const nextStateCookie = (nextStart.headers.get('set-cookie') ?? '').split(';', 1)[0];
+      assert.ok(nextReturnTo);
+      const nextCallback = new URL(nextReturnTo);
+      const nextAssertion = {
+        ...openIdAssertion,
+        'openid.return_to': nextReturnTo,
+        'openid.response_nonce': `${new Date(NOW).toISOString().replace(/\.\d{3}Z$/, 'Z')}${suffix}`,
+      };
+      for (const [key, value] of Object.entries(nextAssertion)) nextCallback.searchParams.set(key, value);
+      const nextFinish = await targetWorker.fetch(new Request(nextCallback, { headers: { cookie: nextStateCookie } }), bindings);
+      assert.equal(nextFinish.status, 303);
+      const nextCookies = nextFinish.headers.getSetCookie?.() ?? [nextFinish.headers.get('set-cookie') ?? ''];
+      const nextCookie = nextCookies.find(cookie => cookie.startsWith(`${sessionCookieName}=`))?.split(';', 1)[0];
+      assert.ok(nextCookie);
+      return nextCookie;
     };
     for (const [key, value] of Object.entries(openIdAssertion)) callback.searchParams.set(key, value);
     const finish = await worker.fetch(new Request(callback, { headers: { cookie: stateCookie } }), bindings);
@@ -435,9 +455,41 @@ test('ordinary Worker entry completes controlled OpenID callback, issues a D1 se
     }), bindings);
     assert.equal(deniedWrite.status, 405, 'composition remains read-only');
 
+    const otherSessionCookie = await loginAnotherSession(worker, 'nonce-worker-other-session');
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM access_sessions WHERE revoked_at IS NULL').get().count, 2);
+    const logout = await worker.fetch(new Request('https://mad.example/auth/steam/logout', {
+      method: 'POST', headers: { origin: 'https://mad.example', 'sec-fetch-site': 'same-origin', cookie: sessionCookie },
+    }), bindings);
+    assert.equal(logout.status, 204, 'only the server-confirmed current session receives success');
+    assert.match(logout.headers.get('cache-control') ?? '', /no-store/);
+    assert.match(logout.headers.get('set-cookie') ?? '', new RegExp(`${sessionCookieName}=; Path=\\/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`));
+    const oldToken = sessionCookie.slice(sessionCookie.indexOf('=') + 1);
+    const firstSessionRow = db.prepare('SELECT session_id, revoked_at FROM access_sessions WHERE token_digest = ?')
+      .get(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(oldToken)).then(bytes => Buffer.from(bytes).toString('hex')));
+    assert.equal(firstSessionRow?.revoked_at, NOW, 'the current D1 session was durably marked revoked');
+
+    const restartedWorker = createCloudflareApiWorker(workerBindings => createD1SteamAccessComposition(workerBindings.DB, {
+      publicOrigin: 'https://mad.example', startPath: '/auth/steam/start', callbackPath: '/auth/steam/callback',
+      successPath: '/', sessionCookieName, now: () => NOW,
+    }).dependencies);
+    const restartBindings = { ...bindings };
+    const oldCookieAfterRestart = await restartedWorker.fetch(new Request('https://mad.example/api/matches?limit=10', {
+      headers: { cookie: sessionCookie },
+    }), restartBindings);
+    assert.equal(oldCookieAfterRestart.status, 403, 'the revoked cookie cannot access protected data after Worker restart');
+    const otherSessionAfterRestart = await restartedWorker.fetch(new Request('https://mad.example/api/matches?limit=10', {
+      headers: { cookie: otherSessionCookie },
+    }), restartBindings);
+    assert.equal(otherSessionAfterRestart.status, 200, 'signing out one device leaves another current session active');
+    const freshSessionCookie = await loginAnotherSession(restartedWorker, 'nonce-worker-relogin');
+    const signedInAgain = await restartedWorker.fetch(new Request('https://mad.example/api/matches?limit=10', {
+      headers: { cookie: freshSessionCookie },
+    }), restartBindings);
+    assert.equal(signedInAgain.status, 200, 'a new controlled Steam callback can establish a fresh session after sign out');
+
     db.prepare('UPDATE community_roster_members SET membership_status = ?, revision = ? WHERE person_ref = ?')
       .run('former', 'community-policy-r2', PERSON);
-    const revoked = await listWithCookie();
+    const revoked = await restartedWorker.fetch(new Request('https://mad.example/api/matches?limit=10', { headers: { cookie: otherSessionCookie } }), restartBindings);
     assert.equal(revoked.status, 403);
     assert.deepEqual(await revoked.json(), { error: 'restricted' });
     assert.match(revoked.headers.get('cache-control') ?? '', /no-store/);
