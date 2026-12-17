@@ -126,11 +126,13 @@ export function ParticipantRoster({ members, onSelect }: { members: readonly Pre
 export function ActiveMemberRoster({ members, labels, onSelect }: { members: readonly RosterMemberDto[]; labels: { roster: string; unknown: string; role: string; open: string }; onSelect: (member: RosterMemberDto, index: number) => void }) {
   return <div className="match-list" aria-label={labels.roster}>
     {members.map((member, index) => <article className="match-card" key={member.profileRef ?? `member-${index}`}>
-      <div className="match-main">
-        <strong className="match-title">{member.nickname ?? "—"}{member.nickname === null || member.nickname === undefined ? <span className="sr-only"> {labels.unknown}</span> : null}</strong>
-        {member.role && <p className="panel-note">{member.role}</p>}
+      <div className="roster-member-row">
+        <div className="roster-member-identity">
+          <strong className="match-title">{member.nickname ?? "—"}{member.nickname === null || member.nickname === undefined ? <span className="sr-only"> {labels.unknown}</span> : null}</strong>
+          {member.role && <p className="panel-note">{member.role}</p>}
+        </div>
+        {member.profileRef && <button className="button quiet" type="button" data-roster-profile-trigger={index} onClick={() => onSelect(member, index)}>{labels.open}</button>}
       </div>
-      {member.profileRef && <button className="button quiet" type="button" data-roster-profile-trigger={index} onClick={() => onSelect(member, index)}>{labels.open}</button>}
     </article>)}
   </div>;
 }

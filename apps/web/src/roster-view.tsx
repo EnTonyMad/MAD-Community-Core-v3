@@ -5,6 +5,7 @@ import { MatchProfileDisplay, ActiveMemberRoster } from './roster-profile';
 import { MemberRemovalAdmin } from './member-removal-admin';
 import { MemberAdmissionAdmin } from './member-admission-admin';
 import { SteamJourneyEntry, type SteamJourneyState } from './steam-journey-entry';
+import './roster-view.css';
 
 type Locale = 'ru' | 'uk' | 'en';
 type Period = 'all' | 'current-month' | 'current-year' | 'custom';
@@ -145,7 +146,7 @@ export function RosterView({ locale }: { locale: Locale }) {
     en: 'Choose two dates. The end date must be later than the start date.',
   }[locale];
   return <section className="roster-connected" aria-labelledby="roster-heading">
-    <div className="page-heading"><div><p className="eyebrow">{text.eyebrow}</p><h1 id="roster-heading">{selected ? profileName : text.title}</h1></div><div className="heading-meta"><span className="demo-badge"><span className="demo-dot" />{text.mock}</span></div></div>
+    <div className="page-heading"><div><p className="eyebrow">{text.eyebrow}</p><h1 id="roster-heading">{text.title}</h1></div><div className="heading-meta"><span className="demo-badge"><span className="demo-dot" />{text.mock}</span></div></div>
     {!rosterUnavailable() && <SteamJourneyEntry locale={locale} state={journeyState} />}
     {!selected && !['restricted', 'error', 'unavailable'].includes(state) && <MemberAdmissionAdmin locale={locale} rosterCount={members.length} rosterReady={state === 'ready' || state === 'empty'} onRefreshRoster={loadRoster} />}
     {!selected && <MemberRemovalAdmin locale={locale} onRefreshRoster={loadRoster} />}
@@ -163,7 +164,7 @@ export function RosterView({ locale }: { locale: Locale }) {
       {state === 'unavailable' && <p className="analytics-state" role="status">{rosterUnavailableText[locale]}</p>}
       {state === 'empty' && <div className="state-card"><h3>{text.empty}</h3><p>{text.emptyBody}</p></div>}
       {state === 'ready' && filteredMembers.length === 0 && foldedSearch && <p className="community-life__empty" role="status">{searchCopy[locale].noMatches}</p>}
-      {state === 'ready' && filteredMembers.length > 0 && <ActiveMemberRoster members={filteredMembers} labels={{ roster: text.role, unknown: text.unknown, role: text.role, open: text.open }} onSelect={(member, index) => void loadProfile(member, index, 'all')} />}
+      {state === 'ready' && filteredMembers.length > 0 && <ActiveMemberRoster members={filteredMembers} labels={{ roster: text.role, unknown: text.unknown, role: text.role, open: text.open }} onSelect={(member, index) => void loadProfile(member, index, period, from, to)} />}
     </section>}
     {selected && <section className="matches-panel roster-member-profile" aria-labelledby="roster-profile-heading" aria-busy={profileState === 'loading'}>
       <div className="panel-head"><div><h2 id="roster-profile-heading" tabIndex={-1} ref={headingRef}>{profileName}</h2>{profile?.role && <span className="panel-note">{profile.role}</span>}</div><button className="button quiet" type="button" onClick={backToRoster}>{text.back}</button></div>
