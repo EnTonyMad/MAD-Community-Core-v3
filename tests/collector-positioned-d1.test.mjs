@@ -39,6 +39,23 @@ function source(records) {
   };
 }
 
+function countedPositionReader(database) {
+  let d1Requests = 0;
+  const countedDatabase = {
+    prepare(sql) {
+      const statement = database.prepare(sql);
+      if (!sql.includes('WITH RECURSIVE contiguous')) return statement;
+      return {
+        bind(...values) {
+          const bound = statement.bind(...values);
+          return { first(...args) { d1Requests += 1; return bound.first(...args); } };
+        },
+      };
+    },
+  };
+  return { reader: new D1HistoricalImportPositionReader(countedDatabase), get d1Requests() { return d1Requests; } };
+}
+
 test('positioned Collector reads the D1 terminal prefix, resumes after restart, replays without duplicates, and rolls back failed writes', async t => {
   const writerPath = path.join(root, 'modules/matches/src/persistence/d1-historical-import-transaction.ts');
   const repositoryPath = path.join(root, 'modules/matches/src/persistence/historical-import-repository.ts');
@@ -115,6 +132,25 @@ test('positioned Collector reads the D1 terminal prefix, resumes after restart, 
   assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_canonical_records WHERE match_id = ?').bind('match-2').first()).count, 1, 'repeat delivery is recorded as a position but creates no duplicate match');
   await database.prepare(`INSERT INTO match_source_positions (source_id, sequence, receipt_key, disposition, result_json) VALUES (?, 7, 'synthetic-gap', 'accepted', '{}')`).bind('local-d1-approved-synthetic').run();
   assert.equal(await resumedReader.readContiguousPosition('local-d1-approved-synthetic'), 5, 'a later terminal row cannot jump a missing sequence');
+
+  await database.prepare(`
+    WITH RECURSIVE sequence(value) AS (
+      SELECT 1 UNION ALL SELECT value + 1 FROM sequence WHERE value < 2433
+    )
+    INSERT INTO match_source_positions (source_id, sequence, receipt_key, disposition, result_json)
+    SELECT 'local-d1-long-history', value, 'synthetic-long-' || value, 'accepted', '{}'
+    FROM sequence`).run();
+  await database.prepare(`
+    INSERT INTO match_source_positions (source_id, sequence, receipt_key, disposition, result_json)
+    VALUES ('local-d1-gapped-source', 1, 'synthetic-gap-1', 'accepted', '{}'),
+           ('local-d1-gapped-source', 3, 'synthetic-gap-3', 'accepted', '{}'),
+           ('local-d1-independent-source', 1, 'synthetic-independent-1', 'accepted', '{}'),
+           ('local-d1-independent-source', 2, 'synthetic-independent-2', 'accepted', '{}')`).run();
+  const measured = countedPositionReader(database);
+  assert.equal(await measured.reader.readContiguousPosition('local-d1-long-history'), 2433, 'reads the full long contiguous prefix');
+  assert.equal(measured.d1Requests, 1, 'one checkpoint requires exactly one D1 query regardless of prefix length');
+  assert.equal(await measured.reader.readContiguousPosition('local-d1-gapped-source'), 1, 'stops at the first gap although a later terminal position exists');
+  assert.equal(await measured.reader.readContiguousPosition('local-d1-independent-source'), 2, 'another source has an independent prefix');
   await platform.dispose();
   platforms.delete(platform);
 });
