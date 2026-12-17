@@ -101,3 +101,56 @@
 @media (max-width: 700px) {
   .media-grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+.cl-page, .cl-achievements-stack { display: grid; gap: var(--gap); }
+.cl-page-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--gap); }
+.cl-eyebrow { display: inline-block; font-size: var(--type-caption); font-weight: var(--weight-heading); color: var(--accent); letter-spacing: 0.06em; text-transform: uppercase; margin-bottom: var(--space-xs); }
+.cl-subtitle, .cl-note, .cl-state { margin: var(--space-xs) 0 0; color: var(--muted); font-size: var(--type-secondary); }
+.cl-head-actions, .cl-item-actions, .cl-form-actions, .cl-tabs { display: flex; flex-wrap: wrap; gap: var(--space-sm); align-items: center; }
+.cl-feedback { padding: var(--space-sm) var(--pad); border-radius: var(--control-radius); border: 1px solid var(--line); background: var(--nested); font-size: var(--type-secondary); }
+.cl-feedback.is-ok { border-color: var(--positive); color: var(--text); }
+.cl-feedback.is-error { border-color: var(--accent); color: var(--text); }
+.cl-empty-card, .cl-form-card, .cl-item-card {
+  display: grid; gap: var(--space-sm); padding: var(--pad);
+  border: 1px solid var(--line); border-radius: var(--nested-radius);
+  background: var(--nested); box-shadow: var(--nested-light);
+}
+.cl-item-card.is-archived { opacity: 0.78; }
+.cl-item-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-sm); }
+.cl-meta-line { display: block; font-size: var(--type-caption); color: var(--muted); }
+.cl-item-body { margin: 0; color: var(--text); max-width: 74ch; }
+.cl-card-list { display: grid; gap: var(--space-sm); }
+.cl-toolbar, .cl-form-row, .cl-admin-control-bar { display: flex; flex-wrap: wrap; gap: var(--space-sm); align-items: flex-end; }
+.cl-form-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-sm); }
+.cl-field { display: grid; gap: var(--space-xs); font-size: var(--type-caption); color: var(--muted); min-width: 0; }
+.cl-field-grow { flex: 1 1 220px; }
+.cl-field input, .cl-field select, .cl-field textarea {
+  min-height: var(--control-h); padding: var(--space-xs) var(--pad);
+  color: var(--text); background: var(--panel); border: 1px solid var(--line);
+  border-radius: var(--control-radius); font: inherit; width: 100%; box-sizing: border-box;
+}
+.cl-checkbox { display: flex; align-items: center; gap: var(--space-xs); font-size: var(--type-secondary); color: var(--text); }
+.cl-inline-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: var(--space-sm); margin: 0; padding-top: var(--space-xs); border-top: 1px solid var(--line); }
+.cl-inline-facts dt { font-size: var(--type-caption); color: var(--muted); }
+.cl-inline-facts dd { margin: 0; color: var(--text); font-size: var(--type-secondary); }
+.cl-admin-trigger { flex: 0 0 auto; }
+.cl-modal-backdrop {
+  position: fixed; inset: 0; z-index: 60; padding: var(--gap);
+  background: rgba(10, 11, 13, 0.78); display: grid; place-items: center; overflow-y: auto;
+}
+.cl-modal-panel {
+  width: min(920px, 100%); max-height: calc(100vh - 2 * var(--gap)); overflow-y: auto;
+  display: grid; gap: var(--gap); padding: var(--pad);
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--nested-radius);
+}
+.cl-admin-section { display: grid; gap: var(--space-sm); }
+.cl-lobby-group { display: grid; gap: var(--space-sm); margin-top: var(--space-sm); padding-top: var(--space-sm); border-top: 1px solid var(--line); }
+.cl-lobby-block { display: grid; gap: var(--space-xs); }
+.cl-lobby-block h4 { margin: 0; font-size: var(--type-secondary); color: var(--text); }
+.cl-lobby-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-xs); }
+.cl-lobby-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-xs); padding: var(--space-xs) var(--space-sm); border: 1px solid var(--line); border-radius: var(--control-radius); background: var(--panel); }
+
+@media (max-width: 760px) {
+  .cl-form-grid-3 { grid-template-columns: minmax(0, 1fr); }
+}
+

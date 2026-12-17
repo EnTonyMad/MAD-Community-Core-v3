@@ -28,7 +28,19 @@ export type {
   CommunityLifeHttpErrorDto,
   CommunityLifeLocaleTextDto,
 } from "./community-life-http.js";
-export type { CommunityLobbyErrorDto, CommunityLobbyIntentDto, CommunityLobbyResponseDto } from "./community-lobby-http.js";
+export type {
+  CommunityLobbyActiveResponseDto,
+  CommunityLobbyCreateInvitationRequestDto,
+  CommunityLobbyErrorDto,
+  CommunityLobbyGroupErrorDto,
+  CommunityLobbyIntentDto,
+  CommunityLobbyInvitationMutationResponseDto,
+  CommunityLobbyRespondInvitationRequestDto,
+  CommunityLobbyResponseDto,
+  LobbyActiveMemberDto,
+  LobbyInvitationDto,
+  LobbyInvitationStatusDto,
+} from "./community-lobby-http.js";
 export type {
   CharterLocaleTextDto,
   CharterRevisionDto,
@@ -63,3 +75,46 @@ export type {
   CommunityAssemblyStatusRequestDto,
   CommunityAssemblyStatusResponseDto,
 } from "./community-assembly-http.js";
+export type {
+  ChronicleDatePrecisionDto,
+  ChronicleEntryDto,
+  ChronicleEntryStatusDto,
+  ChronicleLocaleTextDto,
+  CommunityChronicleCreateRequestDto,
+  CommunityChronicleErrorDto,
+  CommunityChronicleListResponseDto,
+  CommunityChronicleMutationResponseDto,
+  CommunityChroniclePermissionsDto,
+  CommunityChronicleUpdateRequestDto,
+} from "./community-chronicle-http.js";
+export type {
+  AdminAuditEntryDto,
+  AdminAuditSourceDto,
+  AdminLocaleTextDto,
+  AdminPermissionsDto,
+  AutomationControlDto,
+  AutomationControlModeDto,
+  CommunityAdminAuditResponseDto,
+  CommunityAdminControlMutationResponseDto,
+  CommunityAdminErrorDto,
+  CommunityAdminGrantSiteAdminRequestDto,
+  CommunityAdminGrantSiteAdminResponseDto,
+  CommunityAdminOverviewResponseDto,
+  CommunityAdminRollbackControlRequestDto,
+  CommunityAdminUpdateControlRequestDto,
+  TechnicalGrantMemberDto,
+} from "./community-admin-http.js";
+export type {
+  AchievementCategoryDto,
+  AchievementDatePrecisionDto,
+  AchievementHolderOptionDto,
+  AchievementLocaleTextDto,
+  AchievementStatusDto,
+  CommunityAchievementCreateRequestDto,
+  CommunityAchievementDto,
+  CommunityAchievementMutationResponseDto,
+  CommunityAchievementUpdateRequestDto,
+  CommunityAchievementsErrorDto,
+  CommunityAchievementsListResponseDto,
+  CommunityAchievementsPermissionsDto,
+} from "./community-achievements-http.js";
