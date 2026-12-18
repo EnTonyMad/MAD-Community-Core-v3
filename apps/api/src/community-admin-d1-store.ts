@@ -580,7 +580,7 @@ export class CommunityAdminD1Store implements CommunityAdminStorePort {
       'community_technical_grants', 'community_automation_controls', 'community_admin_audit',
       'community_lobby_invitations',
       'community_achievements', 'community_achievements_audit',
-      'community_recovery_gate',
+      'community_recovery_gate', 'community_processing_restrictions', 'community_recovery_obligations',
     ];
     const tableRows = rowsOf(await this.db.prepare(`
       SELECT name FROM sqlite_master WHERE type = 'table'
@@ -623,15 +623,20 @@ export class CommunityAdminD1Store implements CommunityAdminStorePort {
     ]);
 
     const mandatoryKeys = AUTOMATION_CONTROL_CATALOG.filter(c => c.mandatory).map(c => c.key);
-    let mandatoryControlsIntact = present.has('community_automation_controls') && present.has('community_admin_audit');
-    if (mandatoryControlsIntact && mandatoryKeys.length > 0) {
+    let mandatoryControlsIntact = present.has('community_automation_controls')
+      && present.has('community_admin_audit')
+      && mandatoryKeys.length > 0;
+    if (mandatoryControlsIntact) {
       const storedMandatory = rowsOf(await this.db.prepare(`
         SELECT control_key, enabled, mode
         FROM community_automation_controls
         WHERE control_key IN (${mandatoryKeys.map(() => '?').join(', ')})
       `).bind(...mandatoryKeys).all<{ control_key: string; enabled: number; mode: string }>());
-      for (const row of storedMandatory) {
-        if (row.enabled !== 1 || row.mode !== 'enforced') {
+      const byKey = new Map(storedMandatory.map(row => [row.control_key, row]));
+      // Every mandatory MAC-06 guard MUST be explicitly present and enforced; absence is a violation.
+      for (const mandatoryKey of mandatoryKeys) {
+        const row = byKey.get(mandatoryKey);
+        if (!row || row.enabled !== 1 || row.mode !== 'enforced') {
           mandatoryControlsIntact = false;
           break;
         }
