@@ -154,3 +154,10 @@
   .cl-form-grid-3 { grid-template-columns: minmax(0, 1fr); }
 }
 
+.cl-home-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-sm); }
+.cl-home-item { display: grid; gap: 2px; padding-top: var(--space-xs); border-top: 1px solid var(--line); }
+.cl-home-item:first-child { padding-top: 0; border-top: 0; }
+.cl-home-item strong { color: var(--text); font-size: var(--type-secondary); }
+.cl-home-item p { margin: 0; }
+
+

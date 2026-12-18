@@ -1182,6 +1182,28 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/CommunityAdminError' }
+  /api/admin/readiness:
+    get:
+      operationId: getCommunityOperationalReadiness
+      summary: Read F13 operational readiness and D1 schema diagnostics
+      description: Restricted to MAD DAD, President, and active Site Administrator. Reports D1 schema completeness, mandatory security guard status, non-PII domain counts, and DP-03/RTO/RPO targets.
+      security: []
+      responses:
+        '200':
+          description: Operational readiness snapshot.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminReadinessResponse' }
+        '403':
+          description: Technical admin privileges required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+        '503':
+          description: Admin storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
   /api/community-life/lobby/active:
     get:
       operationId: listCommunityLobbyActive
@@ -2512,6 +2534,44 @@ components:
         items:
           type: array
           items: { $ref: '#/components/schemas/AdminAuditEntry' }
+    CommunityAdminReadinessResponse:
+      type: object
+      additionalProperties: false
+      required: [status, schemaComplete, presentTablesCount, expectedTablesCount, missingTables, mandatoryGuardsEnforced, domainCounts, policyTargets, checkedAt]
+      properties:
+        status: { type: string, enum: [ready, degraded] }
+        schemaComplete: { type: boolean }
+        presentTablesCount: { type: integer, minimum: 0 }
+        expectedTablesCount: { type: integer, minimum: 1 }
+        missingTables:
+          type: array
+          items: { type: string }
+        mandatoryGuardsEnforced: { type: boolean }
+        domainCounts:
+          type: object
+          additionalProperties: false
+          required: [activeRosterMembers, canonicalMatches, charterRevisions, mediaItems, assemblyThreads, chronicleEntries, achievements, activeSiteAdministrators, auditEntries]
+          properties:
+            activeRosterMembers: { type: integer, minimum: 0 }
+            canonicalMatches: { type: integer, minimum: 0 }
+            charterRevisions: { type: integer, minimum: 0 }
+            mediaItems: { type: integer, minimum: 0 }
+            assemblyThreads: { type: integer, minimum: 0 }
+            chronicleEntries: { type: integer, minimum: 0 }
+            achievements: { type: integer, minimum: 0 }
+            activeSiteAdministrators: { type: integer, minimum: 0 }
+            auditEntries: { type: integer, minimum: 0 }
+        policyTargets:
+          type: object
+          additionalProperties: false
+          required: [rtoTargetHours, rpoTargetHours, backupRetentionDays, auditRetentionDays, sessionMaxDays]
+          properties:
+            rtoTargetHours: { type: integer, minimum: 1 }
+            rpoTargetHours: { type: integer, minimum: 1 }
+            backupRetentionDays: { type: integer, minimum: 1 }
+            auditRetentionDays: { type: integer, minimum: 1 }
+            sessionMaxDays: { type: integer, minimum: 1 }
+        checkedAt: { type: string, format: date-time }
     CommunityAdminError:
       type: object
       additionalProperties: false
