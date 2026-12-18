@@ -107,8 +107,9 @@ export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', 
   const [chemistryQuery, setChemistryQuery] = useState('');
   const [selectedChemistryRows, setSelectedChemistryRows] = useState<number[]>([]);
   const setPeriod = (value: Period) => {
+    rememberedPeriod = value;
     if (periodState) periodState.setValue(value as T);
-    else { rememberedPeriod = value; setPeriodState(value); }
+    else setPeriodState(value);
   };
   const setFrom = (value: string) => { rememberedFrom = value; setFromState(value); periodState?.setFrom(value); setSelectedChemistryRows([]); setChemistryQuery(''); };
   const setTo = (value: string) => { rememberedTo = value; setToState(value); periodState?.setTo(value); setSelectedChemistryRows([]); setChemistryQuery(''); };

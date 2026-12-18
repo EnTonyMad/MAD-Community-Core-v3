@@ -29,7 +29,7 @@ try {
 
   await page.goBack();
   await page.locator('main#analytics').waitFor();
-  assert.equal(await page.locator('#analytics-period').inputValue(), 'current-year');
+  assert.equal(await page.locator('#analytics-period').inputValue(), 'current-month', 'archive summary and comparison share one analytics period');
   assert.equal(await page.getByLabel('Период архива').inputValue(), 'current-month');
   await page.goBack();
   await page.locator('main#matches').waitFor();
@@ -39,17 +39,18 @@ try {
   assert.equal(detailReads[0], detailReads[1]);
   await page.goForward();
   await page.locator('main#analytics').waitFor();
-  assert.equal(await page.locator('#analytics-period').inputValue(), 'current-year');
+  assert.equal(await page.locator('#analytics-period').inputValue(), 'current-month', 'Back/Forward restores the same shared period');
   assert.equal(await page.getByLabel('Период архива').inputValue(), 'current-month');
   const persisted = await page.evaluate(() => ({
-    localStorageKeys: Object.keys(localStorage).length,
+    localStorage: Object.entries(localStorage),
     sessionStorageKeys: Object.keys(sessionStorage).length,
     hash: location.hash,
     historyState: JSON.stringify(history.state ?? null),
   }));
-  assert.equal(persisted.localStorageKeys, 0);
+  assert.deepEqual(persisted.localStorage.map(([key]) => key), ['mad.archive.period']);
+  assert.ok(['all', 'current-month', 'current-year'].includes(persisted.localStorage[0][1]), 'only the allowlisted non-protected archive period may persist');
   assert.equal(persisted.sessionStorageKeys, 0);
-  assert.equal(persisted.hash, '#analytics');
+  assert.equal(persisted.hash, '#analytics?period=current-month', 'Back/Forward retains the safe analytics period in the hash');
   assert.equal(persisted.historyState.includes(detailReads[0].split('/').at(-1)), false);
 
   demo.fixture.setGrant({ active: false, revision: 'access-r2' });
@@ -61,7 +62,7 @@ try {
   assert.equal(await page.locator('.archive-summary__grid .info-cell').count(), 0, 'revoked summary access clears previously confirmed archive values');
   console.log(JSON.stringify({
     browser: 'Chromium', viewport: '1440x900', hashBackForward: true,
-    selectedAnalyticsPeriod: 'current-year', selectedArchivePeriod: 'current-month', expandedMatchRestored: true,
+    selectedAnalyticsPeriod: 'current-month', selectedArchivePeriod: 'current-month', expandedMatchRestored: true,
     protectedDetailsReacquiredAfterReturn: true, protectedValuesPersisted: false,
     revokedListAndSummaryCleared: true,
   }));
