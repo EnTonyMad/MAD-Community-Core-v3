@@ -143,6 +143,8 @@ try {
       const shortenedPairs = page.waitForResponse(value => new URL(value.url()).pathname === '/api/matches/summary' && value.status() === 200);
       await archive.getByRole('button').first().click();
       await shortenedPairs;
+      await page.waitForFunction(() => document.querySelectorAll('.archive-summary__chemistry-row [aria-pressed="true"]').length === 0
+        && document.querySelector('#chemistry-nickname-search')?.value === '');
       assert.equal(await chemistry.getByRole('region', { name: compareLabel }).count(), 0, 'a fresh summary clears a selection no longer present');
       assert.equal(await chemistry.locator('.archive-summary__chemistry-row [aria-pressed="true"]').count(), 0);
       assert.equal(await chemistrySearch.inputValue(), '', 'nickname search clears after a fresh protected summary');

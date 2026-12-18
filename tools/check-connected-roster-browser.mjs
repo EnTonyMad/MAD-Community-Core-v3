@@ -31,7 +31,7 @@ async function enableTrustedSteamBootstrap(page, origin) {
 }
 
 async function waitForArchive(page, filenamePrefix) {
-  await page.goto(new URL('/#matches', demo.url).href, { waitUntil: 'networkidle' });
+  await page.goto(new URL('/#matches', demo.url).href, { waitUntil: 'domcontentloaded' });
   await page.locator('.match-card').first().waitFor();
   assert.equal(await page.locator('.steam-journey-entry').count(), 0, 'the static Preview shell has no sign-in entry without trusted server bootstrap');
   await capture(page, `${filenamePrefix}-01-archive-list.png`);
@@ -133,7 +133,6 @@ async function verifySteamShellBootstrap() {
   logoutStatus = 204;
   commitLogoutResponse = true;
   await entry.getByRole('button', { name: 'Sign out of MAD' }).click();
-  await page.waitForLoadState('networkidle');
   await page.getByRole('link', { name: 'Sign in with Steam' }).waitFor();
   assert.equal(logoutCalls, 2);
   assert.equal(await page.locator('.match-card').count(), 0, 'after confirmed logout, reload and a denied read clear protected matches');
@@ -417,7 +416,7 @@ try {
     const url = new URL(response.url());
     if (url.pathname === '/api/matches/summary') wrappedSummaryReads.push({ period: url.searchParams.get('period'), status: response.status() });
   });
-  await wrappedPage.goto(`${demo.url}#history`, { waitUntil: 'networkidle' });
+  await wrappedPage.goto(`${demo.url}#history`, { waitUntil: 'domcontentloaded' });
   await wrappedPage.locator('.section-tabs a[href="#history/wrapped"]').click();
   await wrappedPage.locator('main#history .archive-summary__grid').waitFor();
   const wrappedPeriod = wrappedPage.locator('#archive-summary-period');
@@ -432,7 +431,7 @@ try {
   assert.equal(await wrappedPeriod.inputValue(), 'current-month', 'Back restores the previous period through the route state');
   await wrappedPage.goForward();
   assert.equal(await wrappedPeriod.inputValue(), 'current-year', 'Forward restores the year selection');
-  await wrappedPage.reload({ waitUntil: 'networkidle' });
+  await wrappedPage.reload({ waitUntil: 'domcontentloaded' });
   assert.equal(await wrappedPage.locator('#archive-summary-period').inputValue(), 'current-year', 'reload restores the safe selected period');
   for (const [locale, label] of [['UK', 'Період архіву'], ['EN', 'Archive period'], ['RU', 'Период архива']]) {
     await wrappedPage.getByRole('button', { name: locale, exact: true }).click();
@@ -451,7 +450,7 @@ try {
   await enableTrustedSteamBootstrap(localePage, new URL(demo.url).origin);
   const directRosterMatchReads = [];
   localePage.on('response', response => { if (new URL(response.url()).pathname.startsWith('/api/matches')) directRosterMatchReads.push(response.url()); });
-  await localePage.goto(`${demo.url}#roster`, { waitUntil: 'networkidle' });
+  await localePage.goto(`${demo.url}#roster`, { waitUntil: 'domcontentloaded' });
   await localePage.locator('.roster-connected .match-card').first().waitFor();
   assert.deepEqual(directRosterMatchReads, [], 'direct roster entry must not fetch the match archive');
   await localePage.getByRole('button', { name: 'UK' }).click();
@@ -476,7 +475,7 @@ try {
   assert.equal(await localePage.locator('.roster-connected .match-card').count(), 0, 'profile access denial clears roster rows');
   await localePage.close();
   const englishSearchPage = await browser.newPage({ viewport: { width: 390, height: 844 } });
-  await englishSearchPage.goto(`${demo.url}#roster`, { waitUntil: 'networkidle' });
+  await englishSearchPage.goto(`${demo.url}#roster`, { waitUntil: 'domcontentloaded' });
   await englishSearchPage.getByRole('button', { name: 'EN' }).click();
   const englishSearch = englishSearchPage.getByRole('searchbox', { name: 'Search current nickname' });
   await englishSearch.fill('currentnicka');
@@ -495,7 +494,7 @@ try {
     if (new URL(route.request().url()).pathname !== '/api/matches') return route.continue();
     return route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"service_unavailable"}' });
   });
-  await unavailableArchivePage.goto(`${demo.url}/#matches`, { waitUntil: 'networkidle' });
+  await unavailableArchivePage.goto(`${demo.url}/#matches`, { waitUntil: 'domcontentloaded' });
   await unavailableArchivePage.getByText(/Worker недоступен или не сконфигурирован для чтения \(503 service_unavailable\)/).waitFor();
   assert.equal(await unavailableArchivePage.locator('.match-card').count(), 0, 'Worker service_unavailable clears the archive list');
   assert.ok((await unavailableArchivePage.locator('.steam-journey-entry__state').innerText()).includes('Worker недоступен или не сконфигурирован для чтения (503 service_unavailable)'),
@@ -509,7 +508,7 @@ try {
 
   const unavailableSummaryPage = await browser.newPage({ viewport: { width: 390, height: 844 } });
   await unavailableSummaryPage.route('**/api/matches/summary**', route => route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"service_unavailable"}' }));
-  await unavailableSummaryPage.goto(`${demo.url}/#achievements`, { waitUntil: 'networkidle' });
+  await unavailableSummaryPage.goto(`${demo.url}/#achievements`, { waitUntil: 'domcontentloaded' });
   await unavailableSummaryPage.getByText(/503 service_unavailable/).first().waitFor();
   assert.equal(await unavailableSummaryPage.locator('.archive-summary__grid').count(), 0, 'Worker service_unavailable does not leave a protected summary visible');
   await capture(unavailableSummaryPage, 'mobile-07-summary-unavailable.png');
@@ -517,7 +516,7 @@ try {
 
   const unavailableProfilePage = await browser.newPage({ viewport: { width: 390, height: 844 } });
   await enableTrustedSteamBootstrap(unavailableProfilePage, new URL(demo.url).origin);
-  await unavailableProfilePage.goto(`${demo.url}/#roster`, { waitUntil: 'networkidle' });
+  await unavailableProfilePage.goto(`${demo.url}/#roster`, { waitUntil: 'domcontentloaded' });
   await unavailableProfilePage.locator('[data-roster-profile-trigger="0"]').waitFor();
   await unavailableProfilePage.route('**/api/roster/profiles/**', route => route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"service_unavailable"}' }));
   await unavailableProfilePage.locator('[data-roster-profile-trigger="0"]').click();
