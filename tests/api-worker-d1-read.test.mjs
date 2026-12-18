@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import test from 'node:test';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { chromium } from 'playwright';
+import { resolveChromiumExecutablePath } from './support/chromium-executable.mjs';
 import { createCloudflareApiWorker, createD1SteamMatchComposition } from '../apps/api/src/index.ts';
 import { canonicalMatchRecencyKey } from '../modules/matches/src/application.ts';
 import { createD1SteamCommunityReaders } from '../modules/community/src/persistence/d1-steam-readers.ts';
@@ -451,7 +452,8 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   calendarCommandAllowed = true;
 
   uiServer = await startWorkerUiServer(worker, () => bindings);
-  browser = await chromium.launch({ headless: true, ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}) });
+  const chromiumPath = resolveChromiumExecutablePath(chromium);
+  browser = await chromium.launch({ headless: true, ...(chromiumPath ? { executablePath: chromiumPath } : {}) });
   browserPage = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   browserPage.on('request', request => {
     const url = new URL(request.url());

@@ -100,8 +100,11 @@ export type {
   CommunityAdminGrantSiteAdminRequestDto,
   CommunityAdminGrantSiteAdminResponseDto,
   CommunityAdminOverviewResponseDto,
+  CommunityAdminReadinessResponseDto,
   CommunityAdminRollbackControlRequestDto,
   CommunityAdminUpdateControlRequestDto,
+  OperationalDomainCountsDto,
+  OperationalPolicyTargetsDto,
   TechnicalGrantMemberDto,
 } from "./community-admin-http.js";
 export type {

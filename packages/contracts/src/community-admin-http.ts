@@ -95,6 +95,38 @@ export interface CommunityAdminAuditResponseDto {
   readonly items: readonly AdminAuditEntryDto[];
 }
 
+export interface OperationalPolicyTargetsDto {
+  readonly rtoTargetHours: number;
+  readonly rpoTargetHours: number;
+  readonly backupRetentionDays: number;
+  readonly auditRetentionDays: number;
+  readonly sessionMaxDays: number;
+}
+
+export interface OperationalDomainCountsDto {
+  readonly activeRosterMembers: number;
+  readonly canonicalMatches: number;
+  readonly charterRevisions: number;
+  readonly mediaItems: number;
+  readonly assemblyThreads: number;
+  readonly chronicleEntries: number;
+  readonly achievements: number;
+  readonly activeSiteAdministrators: number;
+  readonly auditEntries: number;
+}
+
+export interface CommunityAdminReadinessResponseDto {
+  readonly status: 'ready' | 'degraded';
+  readonly schemaComplete: boolean;
+  readonly presentTablesCount: number;
+  readonly expectedTablesCount: number;
+  readonly missingTables: readonly string[];
+  readonly mandatoryGuardsEnforced: boolean;
+  readonly domainCounts: OperationalDomainCountsDto;
+  readonly policyTargets: OperationalPolicyTargetsDto;
+  readonly checkedAt: string;
+}
+
 export interface CommunityAdminErrorDto {
   readonly status: 'restricted' | 'invalid' | 'not_found' | 'conflict' | 'unavailable';
   readonly error: string;

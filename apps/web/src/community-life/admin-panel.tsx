@@ -6,18 +6,21 @@ import type {
   AutomationControlDto,
   AutomationControlModeDto,
   CommunityAdminOverviewResponseDto,
+  CommunityAdminReadinessResponseDto,
 } from '../../../../packages/contracts/src/community-admin-http.ts';
 import {
   isCommunityAdminAuditResponse,
   isCommunityAdminOverviewResponse,
+  isCommunityAdminReadinessResponse,
 } from '../../../../modules/community/src/community-admin.ts';
 import { InfoCell, InfoGrid } from '../info-cell.tsx';
 import './community-life.css';
 
 const ADMIN_OVERVIEW_PATH = '/api/admin/overview';
 const ADMIN_AUDIT_PATH = '/api/admin/audit';
+const ADMIN_READINESS_PATH = '/api/admin/readiness';
 
-type Tab = 'automation' | 'grants' | 'audit';
+type Tab = 'automation' | 'grants' | 'audit' | 'operations';
 
 const copy = {
   ru: {
@@ -243,6 +246,8 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
   const [auditState, setAuditState] = useState<'idle' | 'loading' | 'ready' | 'empty' | 'error'>('idle');
   const [auditItems, setAuditItems] = useState<readonly AdminAuditEntryDto[]>([]);
   const [auditFilter, setAuditFilter] = useState<'all' | AdminAuditSourceDto>('all');
+  const [readinessState, setReadinessState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
+  const [readinessData, setReadinessData] = useState<CommunityAdminReadinessResponseDto | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
@@ -302,6 +307,33 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
         setAuditState(body.status);
       } catch {
         if (!controller.signal.aborted) setAuditState('error');
+      }
+    })();
+    return () => controller.abort();
+  }, [open, tab, overview, attempt]);
+
+  useEffect(() => {
+    if (!open || tab !== 'operations' || !overview?.permissions.canViewAudit) return;
+    const controller = new AbortController();
+    setReadinessState('loading');
+    void (async () => {
+      try {
+        const res = await fetch(ADMIN_READINESS_PATH, {
+          method: 'GET',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: { Accept: 'application/json' },
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        if (!res.ok) { setReadinessState('error'); return; }
+        const body: unknown = await res.json().catch(() => null);
+        if (controller.signal.aborted) return;
+        if (!isCommunityAdminReadinessResponse(body)) { setReadinessState('error'); return; }
+        setReadinessData(body);
+        setReadinessState('ready');
+      } catch {
+        if (!controller.signal.aborted) setReadinessState('error');
       }
     })();
     return () => controller.abort();
@@ -488,6 +520,11 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
                   {t.tabAudit}
                 </button>
               )}
+              {overview.permissions.canViewAudit && (
+                <button type="button" role="tab" aria-selected={tab === 'operations'} className={`button ${tab === 'operations' ? 'primary' : 'quiet'}`} onClick={() => setTab('operations')}>
+                  {locale === 'ru' ? 'Эксплуатация · F13' : locale === 'uk' ? 'Експлуатація · F13' : 'Operations · F13'}
+                </button>
+              )}
             </div>
 
             {feedback && (
@@ -662,6 +699,67 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
                         ))}
                       </div>
                     )}
+                  </>
+                )}
+              </div>
+            )}
+
+            {tab === 'operations' && (
+              <div className="cl-admin-section">
+                <h3>{locale === 'ru' ? 'Автономная эксплуатация и готовность D1 (F13)' : locale === 'uk' ? 'Автономна експлуатація та готовність D1 (F13)' : 'Autonomous Operations & D1 Readiness (F13)'}</h3>
+                <p className="cl-note">
+                  {locale === 'ru'
+                    ? 'Проверка целостности схемы D1, неотключаемых защитных правил MAC-06 и нормативов DP-03 / RTO / RPO. Резервное копирование и безопасное восстановление выполняются через tools/d1-operational-recovery.mjs.'
+                    : locale === 'uk'
+                      ? 'Перевірка цілісності схеми D1, невідключних захисних правил MAC-06 і нормативів DP-03 / RTO / RPO. Резервне копіювання та безпечне відновлення виконуються через tools/d1-operational-recovery.mjs.'
+                      : 'Verifies D1 schema completeness, mandatory MAC-06 security guards, and DP-03 / RTO / RPO operational targets. Full backup and safe session-revoking restore are executed via tools/d1-operational-recovery.mjs.'}
+                </p>
+                {readinessState === 'loading' && <p className="cl-state" role="status">{t.auditLoading}</p>}
+                {readinessState === 'error' && <p className="cl-state" role="alert">{t.genericErr}</p>}
+                {readinessState === 'ready' && readinessData && (
+                  <>
+                    <InfoGrid columns={3}>
+                      <InfoCell
+                        label={locale === 'ru' ? 'Схема D1' : locale === 'uk' ? 'Схема D1' : 'D1 Schema'}
+                        value={`${readinessData.presentTablesCount} / ${readinessData.expectedTablesCount}`}
+                        numeric
+                        unknownLabel="—"
+                      />
+                      <InfoCell
+                        label={locale === 'ru' ? 'Защита MAC-06' : locale === 'uk' ? 'Захист MAC-06' : 'MAC-06 Guards'}
+                        value={readinessData.mandatoryGuardsEnforced ? t.enabled : t.disabled}
+                        unknownLabel="—"
+                      />
+                      <InfoCell
+                        label={locale === 'ru' ? 'Нормативы RTO / RPO' : locale === 'uk' ? 'Нормативи RTO / RPO' : 'RTO / RPO Targets'}
+                        value={`≤ ${readinessData.policyTargets.rtoTargetHours}h / ≤ ${readinessData.policyTargets.rpoTargetHours}h`}
+                        unknownLabel="—"
+                      />
+                    </InfoGrid>
+                    {readinessData.missingTables.length > 0 && (
+                      <div className="cl-feedback is-error" role="alert">
+                        {locale === 'ru' ? 'Отсутствующие таблицы D1: ' : locale === 'uk' ? 'Відсутні таблиці D1: ' : 'Missing D1 tables: '}
+                        {readinessData.missingTables.join(', ')}
+                      </div>
+                    )}
+                    <InfoGrid columns={3}>
+                      <InfoCell label={locale === 'ru' ? 'Активный ростер' : locale === 'uk' ? 'Активний ростер' : 'Active roster'} value={String(readinessData.domainCounts.activeRosterMembers)} numeric unknownLabel="—" />
+                      <InfoCell label={locale === 'ru' ? 'Канонические матчи' : locale === 'uk' ? 'Канонічні матчі' : 'Canonical matches'} value={String(readinessData.domainCounts.canonicalMatches)} numeric unknownLabel="—" />
+                      <InfoCell label={locale === 'ru' ? 'Редакции Хартии' : locale === 'uk' ? 'Редакції Хартії' : 'Charter revisions'} value={String(readinessData.domainCounts.charterRevisions)} numeric unknownLabel="—" />
+                      <InfoCell label={locale === 'ru' ? 'Записи Хроники' : locale === 'uk' ? 'Записи Хроніки' : 'Chronicle entries'} value={String(readinessData.domainCounts.chronicleEntries)} numeric unknownLabel="—" />
+                      <InfoCell label={locale === 'ru' ? 'Темы Assembly' : locale === 'uk' ? 'Теми Assembly' : 'Assembly threads'} value={String(readinessData.domainCounts.assemblyThreads)} numeric unknownLabel="—" />
+                      <InfoCell label={locale === 'ru' ? 'Медиаматериалы' : locale === 'uk' ? 'Медіаматеріали' : 'Media items'} value={String(readinessData.domainCounts.mediaItems)} numeric unknownLabel="—" />
+                      <InfoCell label={locale === 'ru' ? 'Достижения' : locale === 'uk' ? 'Досягнення' : 'Achievements'} value={String(readinessData.domainCounts.achievements)} numeric unknownLabel="—" />
+                      <InfoCell label="Site Administrator" value={String(readinessData.domainCounts.activeSiteAdministrators)} numeric unknownLabel="—" />
+                      <InfoCell label={locale === 'ru' ? 'Записи аудита' : locale === 'uk' ? 'Записи аудиту' : 'Audit entries'} value={String(readinessData.domainCounts.auditEntries)} numeric unknownLabel="—" />
+                    </InfoGrid>
+                    <p className="cl-note">
+                      DP-03: {locale === 'ru'
+                        ? `бэкапы ${readinessData.policyTargets.backupRetentionDays} дн. · аудит ${readinessData.policyTargets.auditRetentionDays} дн. · сессии ≤ ${readinessData.policyTargets.sessionMaxDays} дн.`
+                        : locale === 'uk'
+                          ? `бекапи ${readinessData.policyTargets.backupRetentionDays} дн. · аудит ${readinessData.policyTargets.auditRetentionDays} дн. · сесії ≤ ${readinessData.policyTargets.sessionMaxDays} дн.`
+                          : `backups ${readinessData.policyTargets.backupRetentionDays}d · audit ${readinessData.policyTargets.auditRetentionDays}d · sessions ≤ ${readinessData.policyTargets.sessionMaxDays}d`}
+                    </p>
                   </>
                 )}
               </div>
