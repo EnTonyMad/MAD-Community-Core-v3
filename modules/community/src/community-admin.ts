@@ -7,6 +7,7 @@ import type {
   CommunityAdminAuditResponseDto,
   CommunityAdminGrantSiteAdminRequestDto,
   CommunityAdminOverviewResponseDto,
+  CommunityAdminReadinessResponseDto,
   CommunityAdminRollbackControlRequestDto,
   CommunityAdminUpdateControlRequestDto,
   TechnicalGrantMemberDto,
@@ -300,6 +301,7 @@ export interface CommunityAdminStorePort {
     canCommit: () => Promise<boolean>,
   ): Promise<SiteAdminGrantStoreResult>;
   listAuditEntries(limit: number): Promise<readonly AdminAuditEntryDto[]>;
+  readOperationalReadiness(now: number): Promise<CommunityAdminReadinessResponseDto>;
 }
 
 export type CommunityAdminOverviewResult =
@@ -329,6 +331,11 @@ export type CommunityAdminGrantResult =
 
 export type CommunityAdminAuditResult =
   | Readonly<{ status: 'ready' | 'empty'; items: readonly AdminAuditEntryDto[] }>
+  | Readonly<{ status: 'restricted' }>
+  | Readonly<{ status: 'unavailable' }>;
+
+export type CommunityAdminReadinessResult =
+  | Readonly<{ status: 'ok'; readiness: CommunityAdminReadinessResponseDto }>
   | Readonly<{ status: 'restricted' }>
   | Readonly<{ status: 'unavailable' }>;
 
@@ -421,6 +428,19 @@ export function isCommunityAdminAuditResponse(value: unknown): value is Communit
   return true;
 }
 
+export function isCommunityAdminReadinessResponse(value: unknown): value is CommunityAdminReadinessResponseDto {
+  if (!isRecord(value) || (value.status !== 'ready' && value.status !== 'degraded')) return false;
+  if (typeof value.schemaComplete !== 'boolean'
+    || !Number.isSafeInteger(value.presentTablesCount)
+    || !Number.isSafeInteger(value.expectedTablesCount)
+    || !Array.isArray(value.missingTables)
+    || typeof value.mandatoryGuardsEnforced !== 'boolean'
+    || !isRecord(value.domainCounts)
+    || !isRecord(value.policyTargets)
+    || typeof value.checkedAt !== 'string') return false;
+  return true;
+}
+
 export class CommunityAdminApplication {
   private readonly access: CommunityAdminAccessPort;
   private readonly store: CommunityAdminStorePort;
@@ -429,7 +449,7 @@ export class CommunityAdminApplication {
   constructor(access: CommunityAdminAccessPort, store: CommunityAdminStorePort, now: () => number = Date.now) {
     if (!access?.authorizeAdmin || !store?.readAutomationControls || !store?.updateAutomationControl
       || !store?.rollbackAutomationControl || !store?.listTechnicalGrantMembers
-      || !store?.grantSiteAdministrator || !store?.listAuditEntries) {
+      || !store?.grantSiteAdministrator || !store?.listAuditEntries || !store?.readOperationalReadiness) {
       throw new TypeError('Community Admin requires trusted access and store ports');
     }
     this.access = access;
@@ -643,6 +663,21 @@ export class CommunityAdminApplication {
         return { status: 'restricted' };
       }
       return { status: items.length === 0 ? 'empty' : 'ready', items };
+    } catch {
+      return { status: 'unavailable' };
+    }
+  }
+
+  async readiness(context: CommunityAdminContext): Promise<CommunityAdminReadinessResult> {
+    const before = await this.authorize(context);
+    if (!before || !before.canViewAudit) return { status: 'restricted' };
+    try {
+      const readiness = await this.store.readOperationalReadiness(this.now());
+      const after = await this.authorize(context);
+      if (!after || !after.canViewAudit || after.accessRevision !== before.accessRevision) {
+        return { status: 'restricted' };
+      }
+      return { status: 'ok', readiness };
     } catch {
       return { status: 'unavailable' };
     }

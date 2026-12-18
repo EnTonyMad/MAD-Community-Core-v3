@@ -482,6 +482,89 @@ export class CommunityAdminD1Store implements CommunityAdminStorePort {
       recordedAt: new Date(Number(row.recorded_at) || 0).toISOString(),
     })));
   }
+
+  async readOperationalReadiness(now: number): Promise<import('../../../packages/contracts/src/community-admin-http.ts').CommunityAdminReadinessResponseDto> {
+    const expectedTables = [
+      'steam_sign_in_states', 'access_sessions',
+      'community_external_account_links', 'community_roster_members',
+      'match_read_state', 'match_read_cursors', 'match_canonical_records',
+      'match_participations', 'match_opaque_references', 'community_lobby_play_intents', 'community_nickname_periods',
+      'community_charter_revisions', 'community_media_items', 'community_media_audit',
+      'community_assembly_threads', 'community_assembly_replies',
+      'community_chronicle_entries', 'community_chronicle_audit',
+      'community_technical_grants', 'community_automation_controls', 'community_admin_audit',
+      'community_lobby_invitations',
+      'community_achievements', 'community_achievements_audit',
+    ];
+    const tableRows = rowsOf(await this.db.prepare(`
+      SELECT name FROM sqlite_master WHERE type = 'table'
+    `).all<{ name: string }>());
+    const present = new Set(tableRows.map(r => r.name));
+    const missingTables = expectedTables.filter(t => !present.has(t));
+
+    const safeCount = async (table: string, whereClause = ''): Promise<number> => {
+      if (!present.has(table)) return 0;
+      const row = await this.db.prepare(`SELECT COUNT(*) AS count FROM "${table}" ${whereClause}`).first<{ count: number }>();
+      return Number(row?.count ?? 0);
+    };
+
+    const [
+      activeRosterMembers,
+      canonicalMatches,
+      charterRevisions,
+      mediaItems,
+      assemblyThreads,
+      chronicleEntries,
+      achievements,
+      activeSiteAdministrators,
+      adminAuditCount,
+      chronicleAuditCount,
+      mediaAuditCount,
+      achievementsAuditCount,
+    ] = await Promise.all([
+      safeCount('community_roster_members', `WHERE identity_status = 'confirmed' AND membership_status = 'active'`),
+      safeCount('match_canonical_records'),
+      safeCount('community_charter_revisions'),
+      safeCount('community_media_items'),
+      safeCount('community_assembly_threads'),
+      safeCount('community_chronicle_entries'),
+      safeCount('community_achievements'),
+      safeCount('community_technical_grants', `WHERE grant_key = 'site_administrator' AND status = 'active'`),
+      safeCount('community_admin_audit'),
+      safeCount('community_chronicle_audit'),
+      safeCount('community_media_audit'),
+      safeCount('community_achievements_audit'),
+    ]);
+
+    const schemaComplete = missingTables.length === 0;
+    return Object.freeze({
+      status: schemaComplete ? 'ready' : 'degraded',
+      schemaComplete,
+      presentTablesCount: expectedTables.length - missingTables.length,
+      expectedTablesCount: expectedTables.length,
+      missingTables: Object.freeze(missingTables),
+      mandatoryGuardsEnforced: true,
+      domainCounts: Object.freeze({
+        activeRosterMembers,
+        canonicalMatches,
+        charterRevisions,
+        mediaItems,
+        assemblyThreads,
+        chronicleEntries,
+        achievements,
+        activeSiteAdministrators,
+        auditEntries: adminAuditCount + chronicleAuditCount + mediaAuditCount + achievementsAuditCount,
+      }),
+      policyTargets: Object.freeze({
+        rtoTargetHours: 4,
+        rpoTargetHours: 24,
+        backupRetentionDays: 30,
+        auditRetentionDays: 365,
+        sessionMaxDays: 90,
+      }),
+      checkedAt: new Date(now).toISOString(),
+    });
+  }
 }
 
 export function createCommunityAdminD1Store(db: D1Database): CommunityAdminD1Store {

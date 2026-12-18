@@ -7,6 +7,13 @@ import { isMatchPage } from "./match-projection";
 import { parseRetryAfterDeadline } from "./retry-after";
 import { isRosterList, rosterUnavailable, rosterUnavailableText } from "./roster-projection";
 import { CommunityLifeHomeWidgets, type CommunityLifeHomeFeed } from "./community-life/community-life";
+import {
+  HomeAchievementsCard,
+  HomeAssemblyCard,
+  HomeCharterCard,
+  HomeChronicleCard,
+  HomeMediaCard,
+} from "./community-life/home-live-widgets";
 import "./home.css";
 
 type Locale = "ru" | "uk" | "en";
@@ -244,23 +251,22 @@ export function HomeView({ locale, feed, retry, onOpenMatch }: { locale: Locale;
     </header>
     <div className="home-grid">
       <div className="home-column home-column--community">
-        <CommunityLifeHomeWidgets locale={locale} feed={feed} area="chronicle" />
+        <HomeChronicleCard locale={locale} feed={feed} />
         <CommunityLifeHomeWidgets locale={locale} feed={feed} area="lobby" />
-        <CommunityLifeHomeWidgets locale={locale} feed={feed} area="assembly" />
+        <HomeAssemblyCard locale={locale} feed={feed} />
         {retry}
       </div>
       <div className="home-column home-column--personal">
         <ArchiveSummaryPanel locale={locale} />
         <HomePanel title={t.activity} action={<a className="home-text-link" href="#analytics">{t.analytics}</a>}><p className="home-muted">{t.activityAnalytics}</p></HomePanel>
         <Faces locale={locale} />
-        <HomePanel title={t.story}><p className="home-muted">{t.unavailable}</p></HomePanel>
+        <HomeMediaCard locale={locale} />
         <HomePanel title={t.radio}><p className="home-muted">{t.radioInfo}</p></HomePanel>
       </div>
       <div className="home-column home-column--events">
         <CommunityLifeHomeWidgets locale={locale} feed={feed} area="upcoming" />
-        <HomePanel title={t.day}><p className="home-muted">{t.unavailable}</p></HomePanel>
-        <HomePanel title={t.word}><p className="home-muted">{t.unavailable}</p></HomePanel>
-        <HomePanel title={t.record}><p className="home-muted">{t.unavailable}</p></HomePanel>
+        <HomeCharterCard locale={locale} />
+        <HomeAchievementsCard locale={locale} />
         <LatestMatches locale={locale} onOpenMatch={onOpenMatch} />
       </div>
     </div>

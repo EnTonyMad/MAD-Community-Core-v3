@@ -142,5 +142,20 @@ export function createCommunityAdminHttpAdapter(
     return c.json<CommunityAdminAuditResponseDto>(result, 200, NO_STORE);
   });
 
+  app.get('/admin/readiness', async c => {
+    const principal = await resolvePrincipal(c.req.raw);
+    if (!principal) {
+      return c.json<CommunityAdminErrorDto>({ status: 'restricted', error: 'access_denied' }, 403, NO_STORE);
+    }
+    const result = await application.readiness(principal);
+    if (result.status === 'restricted') {
+      return c.json<CommunityAdminErrorDto>({ status: 'restricted', error: 'access_denied' }, 403, NO_STORE);
+    }
+    if (result.status === 'unavailable') {
+      return c.json<CommunityAdminErrorDto>({ status: 'unavailable', error: 'service_unavailable' }, 503, NO_STORE);
+    }
+    return c.json(result.readiness, 200, NO_STORE);
+  });
+
   return app;
 }

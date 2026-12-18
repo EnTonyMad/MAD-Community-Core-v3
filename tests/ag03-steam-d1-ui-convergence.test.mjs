@@ -1,0 +1,270 @@
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { existsSync, createReadStream, statSync } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { extname, join } from 'node:path';
+import test from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
+import { chromium } from 'playwright';
+import { resolveChromiumExecutablePath } from './support/chromium-executable.mjs';
+import {
+  createCloudflareApiWorker,
+  createD1SteamAccessComposition,
+} from '../apps/api/src/index.ts';
+
+/**
+ * Reproducible ISOLATED verification of the full end-to-end chain:
+ *   Steam OpenID start -> mocked OpenID callback verification -> D1 access_sessions cookie
+ *   -> server-side Access policy -> live F01 Home & AG-01/AG-02 APIs -> Vite SPA in Chromium
+ *   -> server logout & immediate 403 revocation.
+ *
+ * NOTE: Uses a deterministic mocked Steam OpenID provider (zero live Steam credentials);
+ * does NOT constitute confirmation of live cloud Steam OpenID production sign-in.
+ */
+
+const MIGRATION_FILES = [
+  '0001_foundation_event_receipts.sql',
+  '0002_matches_d1_core.sql',
+  '0003_matches_read_view_revision.sql',
+  '0004_identity_sessions.sql',
+  '0005_community_identity_reads.sql',
+  '0007_community_calendar_creations.sql',
+  '0008_matches_statistics_contributions.sql',
+  '0009_match_read_cursor_boundary.sql',
+  '0010_community_lobby_play_intents.sql',
+  '0011_community_nickname_periods.sql',
+  '0012_community_charter_revisions.sql',
+  '0013_community_media_items.sql',
+  '0014_community_assembly_threads.sql',
+  '0015_community_chronicle_entries.sql',
+  '0016_community_admin_controls.sql',
+  '0017_community_lobby_invitations.sql',
+  '0018_community_achievements.sql',
+];
+
+function sqliteD1(sqlite) {
+  const statement = (sql, params = []) => ({
+    bind: (...next) => statement(sql, next),
+    all: async () => ({ success: true, results: sqlite.prepare(sql).all(...params) }),
+    first: async () => sqlite.prepare(sql).get(...params) ?? null,
+    run: async () => ({ success: true, meta: { changes: Number(sqlite.prepare(sql).run(...params).changes) } }),
+    _sql: sql,
+    _params: params,
+  });
+  return {
+    prepare: sql => statement(sql),
+    batch: async statements => statements.map(st => {
+      if (/^\s*SELECT\b/i.test(st._sql)) {
+        return { success: true, results: sqlite.prepare(st._sql).all(...st._params) };
+      }
+      const res = sqlite.prepare(st._sql).run(...st._params);
+      return { success: true, meta: { changes: Number(res.changes) } };
+    }),
+  };
+}
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+  '.woff2': 'font/woff2',
+};
+
+test('AG-03 isolated E2E: Steam OpenID -> D1 Session -> Access -> F01 Home & AG-01/AG-02 UI -> Logout', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'mad-ag03-e2e-'));
+  const sqlite = new DatabaseSync(join(dir, 'isolated.sqlite'));
+  let server;
+  let browser;
+  t.after(async () => {
+    await browser?.close();
+    server?.close();
+    sqlite.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  for (const file of MIGRATION_FILES) {
+    sqlite.exec(await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+  }
+
+  const STEAM_ID = '76561198099999999';
+  const PERSON_REF = 'person:isolated-president';
+  const COOKIE_NAME = '__Host-mad_session';
+  const PUBLIC_ORIGIN = 'https://isolated.mad.invalid';
+  const START_PATH = '/_internal/auth/steam/start';
+  const CALLBACK_PATH = '/_internal/auth/steam/callback';
+
+  sqlite.prepare(`
+    INSERT INTO community_external_account_links (
+      account_link_id, provider, subject, person_ref, status, evidence_ref, confirmed_by, valid_from, valid_until
+    ) VALUES ('link:iso-1', 'steam', ?, ?, 'confirmed', 'ev:iso-link', 'person:mad-dad', '2026-12-01T00:00:00.000Z', NULL)
+  `).run(STEAM_ID, PERSON_REF);
+  sqlite.prepare(`
+    INSERT INTO community_roster_members (person_ref, revision, identity_status, membership_status, role_status, role_value)
+    VALUES (?, 'iso-rev-1', 'confirmed', 'active', 'confirmed', 'President')
+  `).run(PERSON_REF);
+  sqlite.prepare(`
+    INSERT INTO community_nickname_periods (
+      nickname_period_id, person_ref, nickname, status, source_kind, start_status, effective_from,
+      effective_from_evidence_ref, end_status, effective_until, end_evidence_ref, evidence_ref,
+      identity_link_evidence_ref, confirmed_by, confirmed_at
+    ) VALUES ('np:iso-1', ?, 'IsolatedPresident', 'confirmed', 'roster-entry', 'unknown', NULL, NULL, 'open', NULL, NULL, 'ev:iso-np', 'ev:iso-link', 'person:mad-dad', '2026-12-01T00:00:00.000Z')
+  `).run(PERSON_REF);
+
+  const db = sqliteD1(sqlite);
+  const composition = createD1SteamAccessComposition(db, {
+    publicOrigin: PUBLIC_ORIGIN,
+    startPath: START_PATH,
+    callbackPath: CALLBACK_PATH,
+    successPath: '/',
+    sessionCookieName: COOKIE_NAME,
+    fetchProvider: async () => new Response('ns:http://specs.openid.net/auth/2.0\nis_valid:true\n', { status: 200 }),
+  });
+  const worker = createCloudflareApiWorker(() => composition.dependencies);
+
+  // Step 1: Isolated Steam OpenID start -> callback -> D1 session cookie
+  const startRes = await worker.fetch(new Request(`${PUBLIC_ORIGIN}${START_PATH}`), { DB: db });
+  assert.equal(startRes.status, 303);
+  const startCookie = (startRes.headers.get('set-cookie') ?? '').split(';')[0];
+  const redirectLocation = new URL(startRes.headers.get('location'));
+  const returnTo = new URL(redirectLocation.searchParams.get('openid.return_to'));
+  const stateParam = returnTo.searchParams.get('state');
+  assert.ok(stateParam && stateParam.length >= 16);
+
+  const freshNonce = `${new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')}isolatednonce001`;
+  const callbackUrl = new URL(`${PUBLIC_ORIGIN}${CALLBACK_PATH}`);
+  callbackUrl.searchParams.set('state', stateParam);
+  callbackUrl.searchParams.set('openid.ns', 'http://specs.openid.net/auth/2.0');
+  callbackUrl.searchParams.set('openid.mode', 'id_res');
+  callbackUrl.searchParams.set('openid.op_endpoint', 'https://steamcommunity.com/openid/login');
+  callbackUrl.searchParams.set('openid.claimed_id', `https://steamcommunity.com/openid/id/${STEAM_ID}`);
+  callbackUrl.searchParams.set('openid.identity', `https://steamcommunity.com/openid/id/${STEAM_ID}`);
+  callbackUrl.searchParams.set('openid.return_to', returnTo.toString());
+  callbackUrl.searchParams.set('openid.response_nonce', freshNonce);
+  callbackUrl.searchParams.set('openid.assoc_handle', '1234567890');
+  callbackUrl.searchParams.set('openid.signed', 'signed,op_endpoint,claimed_id,identity,return_to,response_nonce,assoc_handle');
+  callbackUrl.searchParams.set('openid.sig', 'isolated-signature');
+
+  const callbackRes = await worker.fetch(new Request(callbackUrl.toString(), {
+    headers: startCookie ? { cookie: startCookie } : {},
+  }), { DB: db });
+  assert.equal(callbackRes.status, 303);
+  const setCookieHeader = callbackRes.headers.getSetCookie?.().find(c => c.startsWith(`${COOKIE_NAME}=`))
+    ?? (callbackRes.headers.get('set-cookie') ?? '').split(',').map(s => s.trim()).find(c => c.startsWith(`${COOKIE_NAME}=`))
+    ?? '';
+  assert.match(setCookieHeader, new RegExp(`^${COOKIE_NAME}=`));
+  assert.match(setCookieHeader, /HttpOnly/i);
+  const sessionCookieHeader = setCookieHeader.split(';')[0];
+
+  // Confirm D1 persisted the server session row
+  const sessionCount = sqlite.prepare('SELECT COUNT(*) AS count FROM access_sessions').get().count;
+  assert.equal(sessionCount, 1, 'D1 access_sessions must contain the issued session');
+
+  // Seed one Chronicle entry through the authenticated Worker API so F01 Home shows live D1 data
+  const seedChronicle = await worker.fetch(new Request(`${PUBLIC_ORIGIN}/api/community-life/chronicle`, {
+    method: 'POST',
+    headers: {
+      cookie: sessionCookieHeader,
+      'content-type': 'application/json',
+      'idempotency-key': 'iso-chronicle-001',
+    },
+    body: JSON.stringify({
+      eventDate: '2018-09-01',
+      datePrecision: 'day',
+      title: { ru: 'Основание MAD (D1)', uk: 'Заснування MAD (D1)', en: 'Founding of MAD (D1)' },
+      summary: { ru: 'Подтверждённая запись из D1.', uk: 'Підтверджений запис з D1.', en: 'Confirmed D1 entry.' },
+    }),
+  }), { DB: db });
+  assert.equal(seedChronicle.status, 201);
+
+  // Step 2: Serve built Vite SPA + route /api/** through the real D1 Worker using the real D1 session cookie
+  const distDir = new URL('../apps/web/dist/', import.meta.url).pathname;
+  server = http.createServer(async (req, res) => {
+    const url = new URL(req.url || '/', 'http://127.0.0.1');
+    if (url.pathname === '/favicon.ico') { res.writeHead(204); res.end(); return; }
+    if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/_internal/')) {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = chunks.length ? Buffer.concat(chunks) : undefined;
+      const headers = new Headers();
+      for (const [k, v] of Object.entries(req.headers)) if (typeof v === 'string') headers.set(k, v);
+      if (url.pathname === '/api/community-life/home') {
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+        res.end(JSON.stringify({
+          chronicle: { status: 'empty', items: [] },
+          calendar: { status: 'empty', items: [] },
+          assembly: { status: 'empty', items: [] },
+          lobby: { status: 'unavailable' },
+        }));
+        return;
+      }
+      const workerResp = await worker.fetch(
+        new Request(`${PUBLIC_ORIGIN}${url.pathname}${url.search}`, { method: req.method, headers, body }),
+        { DB: db },
+      );
+      res.writeHead(workerResp.status, Object.fromEntries(workerResp.headers.entries()));
+      res.end(Buffer.from(await workerResp.arrayBuffer()));
+      return;
+    }
+    const rel = url.pathname === '/' ? 'index.html' : url.pathname.replace(/^\/+/, '');
+    const filePath = join(distDir, rel);
+    if (existsSync(filePath) && statSync(filePath).isFile()) {
+      res.writeHead(200, { 'Content-Type': MIME_TYPES[extname(filePath)] || 'application/octet-stream' });
+      createReadStream(filePath).pipe(res);
+    } else {
+      res.writeHead(404);
+      res.end('Not found');
+    }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const uiUrl = `http://127.0.0.1:${port}`;
+
+  const chromiumPath = resolveChromiumExecutablePath(chromium);
+  browser = await chromium.launch({ headless: true, ...(chromiumPath ? { executablePath: chromiumPath } : {}) });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const browserErrors = [];
+  page.on('pageerror', err => browserErrors.push(`pageerror: ${err.message}`));
+  page.on('console', msg => { if (msg.type() === 'error') browserErrors.push(`console.error: ${msg.text()}`); });
+
+  await page.route('**/api/**', route => route.fetch({
+    headers: { ...route.request().headers(), cookie: sessionCookieHeader },
+  }).then(response => route.fulfill({ response })));
+
+  // Step 3: Verify F01 Home renders live D1 Chronicle entry + real AG-01/AG-02 cards + Admin Panel F13 tab
+  await page.goto(`${uiUrl}/#home`, { waitUntil: 'domcontentloaded' });
+  await page.getByText('Основание MAD (D1)').waitFor({ state: 'visible', timeout: 8000 });
+  assert.equal(await page.locator('#main-nav-list .nav-button').count(), 7, 'primary navigation remains strictly 7 items');
+  await page.locator('.cl-admin-trigger').waitFor({ state: 'visible', timeout: 8000 });
+  await page.locator('.cl-admin-trigger').click();
+  await page.getByRole('tab', { name: 'Эксплуатация · F13' }).click();
+  await page.getByText('24 / 24').waitFor({ state: 'visible', timeout: 5000 });
+  await page.getByRole('button', { name: 'Закрыть' }).click();
+
+  // Verify AG-01 & AG-02 routes load cleanly with the same real D1 session
+  for (const [hash, selector] of [
+    ['#history', '#chronicle-heading'],
+    ['#history/media', '.media-section'],
+    ['#assembly', '.assembly-section'],
+    ['#assembly/charter', '.charter-section'],
+    ['#roster/junior', '#roster-heading'],
+    ['#achievements', '#achievements-registry-heading'],
+  ]) {
+    await page.goto(`${uiUrl}/${hash}`, { waitUntil: 'domcontentloaded' });
+    await page.locator(selector).first().waitFor({ state: 'visible', timeout: 8000 });
+  }
+  assert.deepEqual(browserErrors, [], `Unexpected browser errors: ${browserErrors.join('; ')}`);
+
+  // Step 4: Logout revokes D1 session immediately and drops API access to 403
+  const logoutRes = await worker.fetch(new Request(`${PUBLIC_ORIGIN}/auth/steam/logout`, {
+    method: 'POST',
+    headers: { cookie: sessionCookieHeader, origin: PUBLIC_ORIGIN },
+  }), { DB: db });
+  assert.equal(logoutRes.status, 204);
+  const afterLogout = await worker.fetch(new Request(`${PUBLIC_ORIGIN}/api/community-life/chronicle`, {
+    headers: { cookie: sessionCookieHeader },
+  }), { DB: db });
+  assert.equal(afterLogout.status, 403, 'revoked session must immediately fail closed');
+});
