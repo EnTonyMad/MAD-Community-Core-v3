@@ -38,6 +38,7 @@ function createLobbyDb() {
     '../migrations/0010_community_lobby_play_intents.sql',
     '../migrations/0011_community_nickname_periods.sql',
     '../migrations/0017_community_lobby_invitations.sql',
+    '../migrations/0019_community_remediation_guards.sql',
   ]) {
     sqlite.exec(fs.readFileSync(new URL(file, import.meta.url), 'utf8'));
   }

@@ -41,6 +41,7 @@ const MIGRATION_FILES = [
   '0016_community_admin_controls.sql',
   '0017_community_lobby_invitations.sql',
   '0018_community_achievements.sql',
+  '0019_community_remediation_guards.sql',
 ];
 
 function sqliteD1(sqlite) {
@@ -240,7 +241,7 @@ test('AG-03 isolated E2E: Steam OpenID -> D1 Session -> Access -> F01 Home & AG-
   await page.locator('.cl-admin-trigger').waitFor({ state: 'visible', timeout: 8000 });
   await page.locator('.cl-admin-trigger').click();
   await page.getByRole('tab', { name: 'Эксплуатация · F13' }).click();
-  await page.getByText('24 / 24').waitFor({ state: 'visible', timeout: 5000 });
+  await page.getByText('25 / 25').waitFor({ state: 'visible', timeout: 5000 });
   await page.getByRole('button', { name: 'Закрыть' }).click();
 
   // Verify AG-01 & AG-02 routes load cleanly with the same real D1 session

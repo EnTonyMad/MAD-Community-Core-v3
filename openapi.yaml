@@ -1263,6 +1263,11 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/CommunityLobbyGroupError' }
+        '409':
+          description: Idempotency-Key was already used with a different target member or note.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyGroupError' }
         '503':
           description: Lobby storage unavailable.
           content:

@@ -18,6 +18,7 @@ export interface CommunityLobbyGroupAccessPort {
 
 export type CreateInvitationStoreResult =
   | Readonly<{ outcome: 'created'; invitation: LobbyInvitationDto }>
+  | Readonly<{ outcome: 'conflict' }>
   | Readonly<{ outcome: 'sender_not_active' }>
   | Readonly<{ outcome: 'target_not_found' }>
   | Readonly<{ outcome: 'self_invite' }>
@@ -61,6 +62,7 @@ export type CommunityLobbyActiveResult =
 
 export type CommunityLobbyCreateInvitationResult =
   | Readonly<{ status: 'created'; invitation: LobbyInvitationDto }>
+  | Readonly<{ status: 'conflict' }>
   | Readonly<{ status: 'invalid'; reason: string }>
   | Readonly<{ status: 'not_found' }>
   | Readonly<{ status: 'restricted' }>
@@ -164,6 +166,7 @@ export class CommunityLobbyGroupApplication {
         async () => (await this.authorize(context))?.accessRevision === before.accessRevision,
       );
       if (result.outcome === 'aborted') return { status: 'restricted' };
+      if (result.outcome === 'conflict') return { status: 'conflict' };
       if (result.outcome === 'sender_not_active') return { status: 'invalid', reason: 'sender_intent_not_active' };
       if (result.outcome === 'self_invite') return { status: 'invalid', reason: 'cannot_invite_self' };
       if (result.outcome === 'target_not_found') return { status: 'not_found' };

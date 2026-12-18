@@ -15,5 +15,6 @@
   "0015_community_chronicle_entries.sql": "69fe284d5ef4cf76d507c4e9d95387db10665c403ac1c70b4e271a4543bfb71f",
   "0016_community_admin_controls.sql": "097195d6b2777f807eca5fb72cd44d49d30d4e6fb912b098c0781d3979542051",
   "0017_community_lobby_invitations.sql": "e56d95d72ed8441b9c938e41555bd6ec92c0c212ea223693537c287fd22e5e3e",
-  "0018_community_achievements.sql": "14da87cff37c0c83a2c72e2643ab853edbb4deb83e7fc72752332b190ee22205"
+  "0018_community_achievements.sql": "14da87cff37c0c83a2c72e2643ab853edbb4deb83e7fc72752332b190ee22205",
+  "0019_community_remediation_guards.sql": "df3aed528696a59ff9285efc7a0a1e8b81b4192cb20699c1e10ef3a84ae2f0ba"
 }

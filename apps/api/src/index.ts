@@ -49,6 +49,7 @@ import { createCommunityAchievementsHttpAdapter } from './community-achievements
 import { STEAM_LOGOUT_PATH } from './steam-openid-adapter.ts';
 import {
   createD1SteamAccessBinding,
+  isRecoveryGateOpen,
   type D1SteamAccessBindingOptions,
 } from './identity/steam-session-access-policy.ts';
 import {
@@ -151,6 +152,7 @@ const DEFAULT_WORKER_TABLES = Object.freeze([
   'community_technical_grants', 'community_automation_controls', 'community_admin_audit',
   'community_lobby_invitations',
   'community_achievements', 'community_achievements_audit',
+  'community_recovery_gate',
 ]);
 const MATCH_READ_VIEW_ID = 'canonical-match-list-v1';
 
@@ -166,7 +168,8 @@ async function defaultWorkerReady(bindings: Readonly<ApiWorkerBindings<object>>)
   const view = await bindings.DB.prepare('SELECT revision FROM match_read_state WHERE view_id = ?')
     .bind(MATCH_READ_VIEW_ID)
     .first<{ revision: number }>();
-  return view !== null && Number.isSafeInteger(view.revision) && view.revision >= 0;
+  if (view === null || !Number.isSafeInteger(view.revision) || view.revision < 0) return false;
+  return isRecoveryGateOpen(bindings.DB);
 }
 
 type IsolatedShellConfiguration = Readonly<{
@@ -379,6 +382,7 @@ function createD1CommunityLobbyRouteMount(
   const lobbyStore = createCommunityLobbyD1Store(database);
   const lobbyApplication = new CommunityLobbyApplication({
     async authorizeMember(context) {
+      if (!(await isRecoveryGateOpen(database))) return { allowed: false };
       const current = await binding.sessions.resolveCurrentSessionForTrustedContext(context, now());
       if (!current || current.principalId !== context.principalId
         || (current.accessScope.system !== 'member' && current.accessScope.system !== 'full')) return { allowed: false };
@@ -394,11 +398,13 @@ const INTERNAL_COMMUNITY_ROLES: ReadonlySet<string> = new Set([
 ]);
 
 async function resolveConfirmedInternalSession(
+  database: D1Database,
   community: ReturnType<typeof createD1SteamCommunityReaders>,
   binding: SteamPrivateRouteBinding,
   context: { principalId: string; sessionId: string },
   now: number,
 ) {
+  if (!(await isRecoveryGateOpen(database))) return null;
   const current = await binding.sessions.resolveCurrentSessionForTrustedContext(context, now);
   if (!current || current.principalId !== context.principalId || current.accessScope.system === 'public-card') return null;
   const membership = await community.memberships.currentMembership(current.principalId);
@@ -420,7 +426,7 @@ function createD1CommunityCharterRouteMount(
   const community = createD1SteamCommunityReaders(database);
   const charterApplication = new CommunityCharterApplication({
     async authorizeCharterRead(context) {
-      const resolved = await resolveConfirmedInternalSession(community, binding, context, now());
+      const resolved = await resolveConfirmedInternalSession(database, community, binding, context, now());
       return resolved ? { allowed: true, accessRevision: resolved.accessRevision } : { allowed: false };
     },
   }, charterStore);
@@ -436,7 +442,7 @@ function createD1CommunityMediaRouteMount(
   const community = createD1SteamCommunityReaders(database);
   const mediaApplication = new CommunityMediaApplication({
     async authorizeMedia(context) {
-      const resolved = await resolveConfirmedInternalSession(community, binding, context, now());
+      const resolved = await resolveConfirmedInternalSession(database, community, binding, context, now());
       if (!resolved) return { allowed: false };
       return {
         allowed: true,
@@ -458,7 +464,7 @@ function createD1CommunityAssemblyRouteMount(
   const community = createD1SteamCommunityReaders(database);
   const assemblyApplication = new CommunityAssemblyApplication({
     async authorizeAssembly(context) {
-      const resolved = await resolveConfirmedInternalSession(community, binding, context, now());
+      const resolved = await resolveConfirmedInternalSession(database, community, binding, context, now());
       if (!resolved) return { allowed: false };
       return {
         allowed: true,
@@ -481,7 +487,7 @@ function createD1CommunityChronicleRouteMount(
   const community = createD1SteamCommunityReaders(database);
   const chronicleApplication = new CommunityChronicleApplication({
     async authorizeChronicle(context) {
-      const resolved = await resolveConfirmedInternalSession(community, binding, context, now());
+      const resolved = await resolveConfirmedInternalSession(database, community, binding, context, now());
       if (!resolved) return { allowed: false };
       const isSiteAdmin = await hasActiveSiteAdministratorGrant(database, context.principalId);
       const canEdit = CHRONICLE_EDITOR_ROLES.has(resolved.role) || isSiteAdmin;
@@ -504,7 +510,7 @@ function createD1CommunityAdminRouteMount(
   const community = createD1SteamCommunityReaders(database);
   const adminApplication = new CommunityAdminApplication({
     async authorizeAdmin(context) {
-      const resolved = await resolveConfirmedInternalSession(community, binding, context, now());
+      const resolved = await resolveConfirmedInternalSession(database, community, binding, context, now());
       if (!resolved) return { allowed: false };
       const isSiteAdministrator = await hasActiveSiteAdministratorGrant(database, context.principalId);
       const canManageAutomation = AUTOMATION_MANAGER_ROLES.has(resolved.role);
@@ -534,7 +540,7 @@ function createD1CommunityLobbyGroupRouteMount(
   const community = createD1SteamCommunityReaders(database);
   const lobbyGroupApplication = new CommunityLobbyGroupApplication({
     async authorizeMember(context) {
-      const resolved = await resolveConfirmedInternalSession(community, binding, context, now());
+      const resolved = await resolveConfirmedInternalSession(database, community, binding, context, now());
       return resolved ? { allowed: true, accessRevision: resolved.accessRevision } : { allowed: false };
     },
   }, lobbyGroupStore, now);
@@ -550,7 +556,7 @@ function createD1CommunityAchievementsRouteMount(
   const community = createD1SteamCommunityReaders(database);
   const achievementsApplication = new CommunityAchievementsApplication({
     async authorizeAchievements(context) {
-      const resolved = await resolveConfirmedInternalSession(community, binding, context, now());
+      const resolved = await resolveConfirmedInternalSession(database, community, binding, context, now());
       if (!resolved) return { allowed: false };
       return {
         allowed: true,
@@ -574,9 +580,19 @@ export function createD1SteamAccessComposition(
 ): D1SteamAccessComposition {
   if (!isD1Database(database)) throw new TypeError('Steam Access composition requires one Cloudflare D1 binding');
   const access = createD1SteamAccessBinding({ db: database, ...options });
+  const gatedMatchAccess: MatchReadAccessPort = {
+    async authorizeList(context) {
+      if (!(await isRecoveryGateOpen(database))) return { allowed: false, accessRevision: 'recovery-gate-locked' };
+      return access.matchAccess.authorizeList(context);
+    },
+    async authorizeCard(context, matchId) {
+      if (!(await isRecoveryGateOpen(database))) return { allowed: false, accessRevision: 'recovery-gate-locked' };
+      return access.matchAccess.authorizeCard(context, matchId);
+    },
+  };
   const matchRepository = new D1MatchReadRepository(database);
-  const matchApplication = new MatchReadApplication(access.matchAccess, matchRepository);
-  const rosterFeature = createD1SteamRosterFeature(database, matchApplication, matchRepository, access.matchAccess, access.binding.resolvePrincipal);
+  const matchApplication = new MatchReadApplication(gatedMatchAccess, matchRepository);
+  const rosterFeature = createD1SteamRosterFeature(database, matchApplication, matchRepository, gatedMatchAccess, access.binding.resolvePrincipal);
   const now = options.now ?? Date.now;
   const dependencies: UnifiedApplicationCompositionDependencies = {
     reads: {

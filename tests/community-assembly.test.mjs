@@ -51,6 +51,8 @@ test('F19 MAD Assembly persists discussion-only proposals and replies without vo
       '0012_community_charter_revisions.sql',
       '0013_community_media_items.sql',
       '0014_community_assembly_threads.sql',
+      '0017_community_lobby_invitations.sql',
+      '0019_community_remediation_guards.sql',
     ]) {
       db.exec(await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
     }

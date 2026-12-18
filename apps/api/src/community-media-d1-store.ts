@@ -61,6 +61,26 @@ function targetStatusFor(action: CommunityMediaModerationCommand['action']): { s
   return { status: 'removed', auditAction: 'removed' };
 }
 
+const INTERNAL_ROLES_SQL = `'MAD DAD', 'President', 'Vice-President', 'Main Warden', 'Warden', 'Game Warden', 'Ancient', 'Legend', 'Member', 'MAD Junior'`;
+const MEDIA_MODERATOR_ROLES_SQL = `'MAD DAD', 'President', 'Vice-President', 'Main Warden', 'Warden'`;
+const RECOVERY_GATE_OPEN_SQL = `EXISTS (SELECT 1 FROM community_recovery_gate WHERE gate_id = 'primary' AND state = 'open')`;
+const ACTIVE_INTERNAL_MEMBER_SQL = `EXISTS (
+  SELECT 1 FROM community_roster_members m_auth
+  WHERE m_auth.person_ref = ?
+    AND m_auth.identity_status = 'confirmed'
+    AND m_auth.membership_status = 'active'
+    AND m_auth.role_status = 'confirmed'
+    AND m_auth.role_value IN (${INTERNAL_ROLES_SQL})
+)`;
+const ACTIVE_MEDIA_MODERATOR_SQL = `EXISTS (
+  SELECT 1 FROM community_roster_members m_auth
+  WHERE m_auth.person_ref = ?
+    AND m_auth.identity_status = 'confirmed'
+    AND m_auth.membership_status = 'active'
+    AND m_auth.role_status = 'confirmed'
+    AND m_auth.role_value IN (${MEDIA_MODERATOR_ROLES_SQL})
+)`;
+
 /** Community-owned D1 store for F16 MAD Media items and append-only moderation audit records. */
 export class CommunityMediaD1Store implements CommunityMediaRepositoryPort {
   private readonly db: D1Database;
@@ -70,6 +90,15 @@ export class CommunityMediaD1Store implements CommunityMediaRepositoryPort {
       throw new TypeError('Media store requires the shared D1 binding');
     }
     this.db = db;
+  }
+
+  private async isActiveModeratorAndOpenGate(actorRef: string): Promise<boolean> {
+    const row = await this.db.prepare(`
+      SELECT 1 AS ok
+      WHERE ${RECOVERY_GATE_OPEN_SQL}
+        AND ${ACTIVE_MEDIA_MODERATOR_SQL}
+    `).bind(actorRef).first<{ ok: number }>();
+    return row?.ok === 1;
   }
 
   async readMedia(category: MediaCategoryFilter, includePending: boolean): Promise<CommunityMediaSnapshot> {
@@ -126,10 +155,14 @@ export class CommunityMediaD1Store implements CommunityMediaRepositoryPort {
           media_id, command_key, request_digest, category, title, description,
           source_kind, source_url, audience, moderation_status,
           submitted_by, submitted_at, moderated_by, moderated_at, moderation_reason, revision
-        ) VALUES (?, ?, ?, ?, ?, ?, 'member-submission', ?, 'internal', 'pending', ?, ?, NULL, NULL, NULL, 1)
+        )
+        SELECT ?, ?, ?, ?, ?, ?, 'member-submission', ?, 'internal', 'pending', ?, ?, NULL, NULL, NULL, 1
+        WHERE ${RECOVERY_GATE_OPEN_SQL}
+          AND ${ACTIVE_INTERNAL_MEMBER_SQL}
       `).bind(
         mediaId, command.commandKey, command.requestDigest, command.category,
         command.title, command.description, command.sourceUrl, command.actorRef, command.submittedAt,
+        command.actorRef,
       ),
       this.db.prepare(`
         SELECT media_id, command_key, request_digest, category, title, description, source_kind, source_url,
@@ -141,6 +174,7 @@ export class CommunityMediaD1Store implements CommunityMediaRepositoryPort {
     if (!Array.isArray(results) || results.length !== 2) throw new Error('Media D1 submission outcome is not confirmed');
     const changes = changesOf(results[0] as D1Write);
     const rows = rowsOf(results[1] as D1Rows<MediaRow>);
+    if (changes === 0 && rows.length === 0) return { status: 'denied' };
     if (rows.length !== 1 || !rows[0]) throw new Error('Media submission was not durable after write');
     const stored = rows[0];
     if (stored.request_digest !== command.requestDigest) return { status: 'conflict' };
@@ -182,12 +216,16 @@ export class CommunityMediaD1Store implements CommunityMediaRepositoryPort {
             UPDATE community_media_items
             SET moderation_status = ?, source_url = NULL, moderated_by = ?, moderated_at = ?, moderation_reason = ?, revision = ?
             WHERE media_id = ? AND revision = ?
-          `).bind(nextStatus, command.actorRef, command.moderatedAt, command.reason, nextRevision, command.mediaId, command.expectedRevision)
+              AND ${RECOVERY_GATE_OPEN_SQL}
+              AND ${ACTIVE_MEDIA_MODERATOR_SQL}
+          `).bind(nextStatus, command.actorRef, command.moderatedAt, command.reason, nextRevision, command.mediaId, command.expectedRevision, command.actorRef)
         : this.db.prepare(`
             UPDATE community_media_items
             SET moderation_status = ?, moderated_by = ?, moderated_at = ?, moderation_reason = ?, revision = ?
             WHERE media_id = ? AND revision = ?
-          `).bind(nextStatus, command.actorRef, command.moderatedAt, command.reason, nextRevision, command.mediaId, command.expectedRevision),
+              AND ${RECOVERY_GATE_OPEN_SQL}
+              AND ${ACTIVE_MEDIA_MODERATOR_SQL}
+          `).bind(nextStatus, command.actorRef, command.moderatedAt, command.reason, nextRevision, command.mediaId, command.expectedRevision, command.actorRef),
       this.db.prepare(`
         INSERT INTO community_media_audit (audit_id, media_id, action, actor_ref, access_revision, recorded_at, reason)
         SELECT ?, ?, ?, ?, ?, ?, ?
@@ -199,7 +237,10 @@ export class CommunityMediaD1Store implements CommunityMediaRepositoryPort {
     ]);
     if (!Array.isArray(results) || results.length !== 2) throw new Error('Media moderation D1 batch outcome is not confirmed');
     const updated = changesOf(results[0] as D1Write);
-    if (updated === 0) return { status: 'conflict' };
+    if (updated === 0) {
+      if (!(await this.isActiveModeratorAndOpenGate(command.actorRef))) return { status: 'denied' };
+      return { status: 'conflict' };
+    }
     return { status: 'moderated', revision: nextRevision };
   }
 }
