@@ -116,6 +116,8 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
   const [compareState, setCompareState] = useState<CompareState>('idle');
   const [profiles, setProfiles] = useState<readonly [ProfileResult, ProfileResult?] | null>(null);
   const [message, setMessage] = useState('');
+  const resultsHeadingRef = useRef<HTMLHeadingElement>(null);
+  const focusResultsAfterExplicitRead = useRef(false);
   const rosterSequence = useRef(0);
   const rosterAbort = useRef<AbortController | null>(null);
   const compareSequence = useRef(0);
@@ -125,7 +127,7 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
     rosterSequence.current += 1; rosterAbort.current?.abort(); rosterAbort.current = null;
     setMembers([]); setFirstRef(''); setSecondRef(''); setListState(nextState);
   };
-  const clearCompare = () => { compareSequence.current += 1; compareAbort.current?.abort(); compareAbort.current = null; setProfiles(null); setCompareState('idle'); setMessage(''); };
+  const clearCompare = () => { focusResultsAfterExplicitRead.current = false; compareSequence.current += 1; compareAbort.current?.abort(); compareAbort.current = null; setProfiles(null); setCompareState('idle'); setMessage(''); };
   const loadRoster = async (refresh = false) => {
     if (rosterAbort.current || compareAbort.current) return;
     if (rosterUnavailable()) { setListState('unavailable'); return; }
@@ -160,10 +162,11 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
   };
   const readStatistics = async (refresh = false) => {
     if (compareAbort.current || rosterAbort.current) return;
-    if (!firstRef) { setProfiles(null); setCompareState('error'); setMessage(individual.choose); return; }
-    if (firstRef === secondRef) { setProfiles(null); setCompareState('error'); setMessage(text.sameProfile); return; }
-    if (period === 'custom' && (!from || !to || from >= to)) { setProfiles(null); setCompareState('error'); setMessage(text.rangeRequired); return; }
+    if (!firstRef) { focusResultsAfterExplicitRead.current = false; setProfiles(null); setCompareState('error'); setMessage(individual.choose); return; }
+    if (firstRef === secondRef) { focusResultsAfterExplicitRead.current = false; setProfiles(null); setCompareState('error'); setMessage(text.sameProfile); return; }
+    if (period === 'custom' && (!from || !to || from >= to)) { focusResultsAfterExplicitRead.current = false; setProfiles(null); setCompareState('error'); setMessage(text.rangeRequired); return; }
     const sequence = ++compareSequence.current;
+    focusResultsAfterExplicitRead.current = !refresh;
     const controller = new AbortController(); compareAbort.current = controller;
     if (!refresh) { setProfiles(null); setCompareState('loading'); setMessage(''); }
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]);
@@ -174,29 +177,33 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
       const first = await fetchProfile(refs[0]!, query, signal);
       if (sequence !== compareSequence.current || controller.signal.aborted) return;
       if ([401, 403, 404].includes(first.response.status)) {
+        focusResultsAfterExplicitRead.current = false;
         setProfiles(null);
         setCompareState('unavailable'); setMessage(text.unavailable); clearRosterAfterAccessChange('restricted'); return;
       }
-      if (first.response.status === 400) { setProfiles(null); setCompareState('error'); setMessage(text.requestError); return; }
+      if (first.response.status === 400) { focusResultsAfterExplicitRead.current = false; setProfiles(null); setCompareState('error'); setMessage(text.requestError); return; }
       const second = refs[1] ? await fetchProfile(refs[1], query, signal) : null;
       if (sequence !== compareSequence.current || controller.signal.aborted) return;
       if (second && [401, 403, 404].includes(second.response.status)) {
+        focusResultsAfterExplicitRead.current = false;
         setProfiles(null);
         setCompareState('unavailable'); setMessage(text.unavailable); clearRosterAfterAccessChange('restricted'); return;
       }
-      if (second?.response.status === 400) { setProfiles(null); setCompareState('error'); setMessage(text.requestError); return; }
+      if (second?.response.status === 400) { focusResultsAfterExplicitRead.current = false; setProfiles(null); setCompareState('error'); setMessage(text.requestError); return; }
       if (!first.response.ok || !first.result || (second && (!second.response.ok || !second.result))) throw new Error('invalid-profile-projection');
       const rosterResponse = await fetch('/api/roster', { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal });
       if (sequence !== compareSequence.current || controller.signal.aborted) return;
       const rosterBody: unknown = rosterResponse.ok ? await rosterResponse.json() : null;
       if (sequence !== compareSequence.current || controller.signal.aborted) return;
       if (rosterResponse.status === 401 || rosterResponse.status === 403) {
+        focusResultsAfterExplicitRead.current = false;
         setProfiles(null);
         setCompareState('unavailable'); setMessage(text.unavailable); clearRosterAfterAccessChange('restricted'); return;
       }
       if (!rosterResponse.ok || !isRosterList(rosterBody)) throw new Error('invalid-refreshed-roster');
       const currentMembers = rosterBody.items.filter(member => !!member.profileRef);
       if (refs.some(ref => !currentMembers.some(member => member.profileRef === ref))) {
+        focusResultsAfterExplicitRead.current = false;
         setProfiles(null);
         setCompareState('unavailable'); setMessage(text.unavailable); clearRosterAfterAccessChange('restricted'); return;
       }
@@ -206,11 +213,17 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') return;
       if (sequence !== compareSequence.current || controller.signal.aborted) return;
+      focusResultsAfterExplicitRead.current = false;
       setProfiles(null); setCompareState('error'); setMessage(text.requestError); clearRosterAfterAccessChange('error');
     } finally {
       if (compareAbort.current === controller) compareAbort.current = null;
     }
   };
+  useEffect(() => {
+    if (compareState !== 'ready' || !profiles || !focusResultsAfterExplicitRead.current) return;
+    focusResultsAfterExplicitRead.current = false;
+    resultsHeadingRef.current?.focus();
+  }, [compareState, profiles]);
   useEffect(() => { void loadRoster(); return () => { rosterSequence.current += 1; rosterAbort.current?.abort(); compareSequence.current += 1; compareAbort.current?.abort(); }; }, []);
 
   useEffect(() => {
@@ -288,6 +301,7 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
   })() : [];
   const firstMember = selected(firstRef); const secondMember = selected(secondRef);
   const historyEmpty = !!profiles && profiles.every(profile => Array.isArray(profile?.history) && profile.history.length === 0);
+  const resultPeriodLabel = period === 'custom' ? `${from} — ${to}` : period === 'current-month' ? text.month : period === 'current-year' ? text.year : text.all;
   const wrappedPeriod = period === 'custom' ? `${from} — ${to}` : period === 'current-month' ? individual.period + ': ' + text.month : period === 'current-year' ? individual.period + ': ' + text.year : individual.period + ': ' + text.all;
   const personalWrapped = (profile: ProfileResult, label: string) => {
     const stats = profile.statistics;
@@ -335,7 +349,7 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
         {compareState === 'unavailable' && <p className="analytics-state" role="status">{message}</p>}
       </section>
       {compareState === 'ready' && profiles && <section className="matches-panel analytics-results" aria-labelledby="analytics-results-heading" aria-live="polite">
-        <div className="panel-head"><h2 id="analytics-results-heading">{profiles[1] ? text.compare : individual.title}</h2><span className="panel-note">{period === 'custom' ? `${from} — ${to}` : period}</span></div>
+        <div className="panel-head"><h2 id="analytics-results-heading" ref={resultsHeadingRef} tabIndex={-1}>{profiles[1] ? text.compare : individual.title}</h2><span className="panel-note">{resultPeriodLabel}</span></div>
         <div className="analytics-compare"><div className="analytics-player-heads"><div className="analytics-player-head"><strong>{firstMember?.nickname ?? text.selectA}</strong>{profiles[0].statistics?.completeness === 'incomplete' && <span>{text.incomplete}</span>}</div>{profiles[1] && <div className="analytics-player-head"><strong>{secondMember?.nickname ?? text.selectB}</strong>{profiles[1]?.statistics?.completeness === 'incomplete' && <span>{text.incomplete}</span>}</div>}</div>
           {metricRows.length > 0 ? profiles[1] ? <AnalyticsMetricGrid rows={metricRows.map(row => ({ label: row.label, leftLabel: firstMember?.nickname ?? text.selectA, left: { ...row.a, unknownLabel: row.a.unknownLabel ?? text.noData }, rightLabel: secondMember?.nickname ?? text.selectB, right: { ...row.b, unknownLabel: row.b.unknownLabel ?? text.noData } }))} /> : <InfoGrid columns={2}>{metricRows.map(row => <InfoCell key={row.label} label={row.label} value={row.a.value} unknown={row.a.unknown} unknownLabel={row.a.unknownLabel ?? text.noData} numeric />)}</InfoGrid> : <p role="status" className="analytics-state">{historyEmpty ? text.noMatches : profiles[1] ? text.noStatistics : individual.noStatistics}</p>}
           {metricRows.length > 0 && profiles[1] && <p className="analytics-footnote">{text.coverageNote}</p>}
