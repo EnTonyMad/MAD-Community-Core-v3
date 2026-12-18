@@ -761,7 +761,79 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
 
   await database.prepare(`UPDATE community_roster_members SET role_value = 'President', revision = 'community-tech-r4' WHERE person_ref = ?`)
     .bind(TECHNICAL_PERSON_REF).run();
-  browserCookie = `${SESSION_COOKIE}=${technicalSession.token}`;
+  const adminUiCookie = `${SESSION_COOKIE}=${technicalSession.token}`;
+  browserCookie = adminUiCookie;
+  const adminRollbackRequests = [];
+  browserPage.on('request', request => {
+    if (new URL(request.url()).pathname === '/api/admin/automation/membership_external_revocation_sync/rollback'
+      && request.method() === 'POST') adminRollbackRequests.push(request);
+  });
+  const adminOverviewResponse = browserPage.waitForResponse(response => new URL(response.url()).pathname === '/api/admin/overview');
+  await browserPage.reload();
+  assert.equal((await adminOverviewResponse).status(), 200, 'the existing Worker provides the current authorized administrator projection');
+  await browserPage.getByRole('button', { name: 'Открыть панель управления администратора', exact: true }).click();
+  const adminControl = browserPage.locator('.cl-item-card').filter({ hasText: 'Режим исполнения внешнего отзыва доступа' });
+  await adminControl.waitFor();
+  const adminMode = adminControl.locator('select').first();
+  await adminMode.selectOption('manual_verified');
+  await adminControl.getByPlaceholder('Причина изменения (для журнала аудита)').fill('Synthetic setup for rollback UI acceptance');
+  await adminControl.getByLabel('Подтверждаю критическое изменение конфигурации (AUTH-06 / MAC-09)').check();
+  const prepareRollbackResponse = browserPage.waitForResponse(response => new URL(response.url()).pathname === '/api/admin/automation/membership_external_revocation_sync'
+    && response.request().method() === 'PATCH');
+  await adminControl.getByRole('button', { name: 'Применить', exact: true }).click();
+  assert.equal((await prepareRollbackResponse).status(), 200, 'the isolated critical setting is prepared through the authorized UI');
+  await adminControl.getByText(/Ревизия #2/).waitFor();
+
+  const concurrentAutomationChange = await worker.fetch(new Request('https://worker.invalid/api/admin/automation/membership_external_revocation_sync', {
+    method: 'PATCH', headers: { cookie: adminUiCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ expectedRevision: 2, enabled: true, mode: 'automatic', confirmCritical: true, reason: 'Synthetic concurrent revision' }),
+  }), bindings);
+  assert.equal(concurrentAutomationChange.status, 200, 'an authorized concurrent update advances the isolated control revision');
+  await adminControl.getByLabel('Подтверждаю критическое изменение конфигурации (AUTH-06 / MAC-09)').check();
+  const staleRollbackResponse = browserPage.waitForResponse(response => new URL(response.url()).pathname === '/api/admin/automation/membership_external_revocation_sync/rollback'
+    && response.request().method() === 'POST');
+  const refreshedAfterRollbackConflict = browserPage.waitForResponse(response => new URL(response.url()).pathname === '/api/admin/overview');
+  await adminControl.getByRole('button', { name: 'Откатить', exact: true }).click();
+  assert.equal((await staleRollbackResponse).status(), 409, 'a stale UI revision is rejected without a second rollback attempt');
+  assert.equal((await refreshedAfterRollbackConflict).status(), 200, '409 triggers a fresh authorized control projection');
+  await browserPage.getByText('Конфигурация изменилась параллельно (MAC-19). Обновите панель и повторите.', { exact: true }).waitFor();
+  await adminControl.getByText(/Ревизия #3/).waitFor();
+  assert.equal(await adminControl.getByLabel('Подтверждаю критическое изменение конфигурации (AUTH-06 / MAC-09)').isChecked(), false,
+    'the new revision requires fresh explicit critical confirmation');
+  assert.equal(adminRollbackRequests.length, 1, 'the UI never retries a 409 mutation automatically');
+
+  await adminControl.getByPlaceholder('Причина изменения (для журнала аудита)').fill('Confirmed rollback after reviewing the current revision');
+  await adminControl.getByLabel('Подтверждаю критическое изменение конфигурации (AUTH-06 / MAC-09)').check();
+  const successfulRollbackResponse = browserPage.waitForResponse(response => new URL(response.url()).pathname === '/api/admin/automation/membership_external_revocation_sync/rollback'
+    && response.request().method() === 'POST');
+  await adminControl.getByRole('button', { name: 'Откатить', exact: true }).click();
+  assert.equal((await successfulRollbackResponse).status(), 200, 'the fresh explicit confirmation completes the existing rollback command');
+  await adminControl.getByText(/Ревизия #4/).waitFor();
+  await browserPage.getByText('Восстановлена предыдущая допустимая конфигурация (MAC-11).', { exact: true }).waitFor();
+  const rollbackAudit = await database.prepare(`
+    SELECT action, previous_state, next_state, reason FROM community_admin_audit
+    WHERE category = 'automation_control' AND target_key = 'membership_external_revocation_sync' AND action = 'rollback'
+  `).all();
+  assert.deepEqual(rollbackAudit.results, [{
+    action: 'rollback', previous_state: 'enabled:automatic@r3', next_state: 'enabled:manual_verified@r4',
+    reason: 'Confirmed rollback after reviewing the current revision',
+  }], 'the successful UI rollback leaves its exact reason and revision transition in D1 audit');
+
+  await database.prepare(`UPDATE community_roster_members SET role_value = 'Member', revision = 'community-tech-r5' WHERE person_ref = ?`)
+    .bind(TECHNICAL_PERSON_REF).run();
+  const deniedRollbackResponse = browserPage.waitForResponse(response => new URL(response.url()).pathname === '/api/admin/automation/membership_external_revocation_sync/rollback'
+    && response.request().method() === 'POST');
+  await adminControl.getByRole('button', { name: 'Откатить', exact: true }).click();
+  assert.equal((await deniedRollbackResponse).status(), 403, 'the Worker denies a rollback after current management authority is removed');
+  await browserPage.getByRole('dialog').waitFor({ state: 'detached' });
+  assert.equal(await browserPage.getByRole('heading', { name: 'Панель администратора MAD', exact: true }).count(), 0,
+    '403 immediately removes the protected administrator projection');
+  assert.equal(adminRollbackRequests.length, 3, 'a denied rollback is not automatically retried');
+  await browserPage.waitForTimeout(150);
+  assert.equal(adminRollbackRequests.length, 3, 'the revoked panel sends no later mutation requests');
+  await database.prepare(`UPDATE community_roster_members SET role_value = 'President', revision = 'community-tech-r6' WHERE person_ref = ?`)
+    .bind(TECHNICAL_PERSON_REF).run();
+
   const chronicleCreate = await worker.fetch(new Request('https://worker.invalid/api/community-life/chronicle', {
     method: 'POST', headers: { cookie: browserCookie, 'content-type': 'application/json', 'idempotency-key': 'chronicle-f07-worker-ui' },
     body: JSON.stringify({

@@ -236,6 +236,7 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
   const [tab, setTab] = useState<Tab>('automation');
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [overviewLoading, setOverviewLoading] = useState(true);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'error'; message: string } | null>(null);
   const [draftModes, setDraftModes] = useState<Record<string, AutomationControlModeDto>>({});
   const [draftReasons, setDraftReasons] = useState<Record<string, string>>({});
@@ -249,9 +250,35 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
   const [readinessState, setReadinessState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
   const [readinessData, setReadinessData] = useState<CommunityAdminReadinessResponseDto | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const overviewController = useRef<AbortController | null>(null);
+  const accessEpoch = useRef(0);
+
+  const clearProtectedAdminState = () => {
+    accessEpoch.current += 1;
+    overviewController.current?.abort();
+    overviewController.current = null;
+    setOverview(null);
+    setOverviewLoading(false);
+    setOpen(false);
+    setBusy(false);
+    setDraftModes({});
+    setDraftReasons({});
+    setCriticalChecks({});
+    setSelectedMemberRef('');
+    setGrantNote('');
+    setGrantConfirm(false);
+    setAuditItems([]);
+    setAuditState('idle');
+    setReadinessData(null);
+    setReadinessState('idle');
+    setFeedback(null);
+  };
 
   useEffect(() => {
+    const epoch = accessEpoch.current;
     const controller = new AbortController();
+    overviewController.current = controller;
+    setOverviewLoading(true);
     void (async () => {
       try {
         const res = await fetch(ADMIN_OVERVIEW_PATH, {
@@ -261,13 +288,17 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
           headers: { Accept: 'application/json' },
           signal: controller.signal,
         });
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || epoch !== accessEpoch.current) return;
         if (!res.ok) {
-          setOverview(null);
+          if (res.status === 401 || res.status === 403) clearProtectedAdminState();
+          else {
+            setOverview(null);
+            setOverviewLoading(false);
+          }
           return;
         }
         const body: unknown = await res.json().catch(() => null);
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || epoch !== accessEpoch.current) return;
         if (isCommunityAdminOverviewResponse(body)) {
           setOverview(body);
           const nextModes: Record<string, AutomationControlModeDto> = {};
@@ -279,14 +310,21 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
           setOverview(null);
         }
       } catch {
-        if (!controller.signal.aborted) setOverview(null);
+        if (!controller.signal.aborted && epoch === accessEpoch.current) setOverview(null);
+      } finally {
+        if (!controller.signal.aborted && epoch === accessEpoch.current) setOverviewLoading(false);
+        if (overviewController.current === controller) overviewController.current = null;
       }
     })();
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      if (overviewController.current === controller) overviewController.current = null;
+    };
   }, [attempt]);
 
   useEffect(() => {
     if (!open || tab !== 'audit' || !overview?.permissions.canViewAudit) return;
+    const epoch = accessEpoch.current;
     const controller = new AbortController();
     setAuditState('loading');
     void (async () => {
@@ -298,15 +336,15 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
           headers: { Accept: 'application/json' },
           signal: controller.signal,
         });
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || epoch !== accessEpoch.current) return;
         if (!res.ok) { setAuditState('error'); return; }
         const body: unknown = await res.json().catch(() => null);
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || epoch !== accessEpoch.current) return;
         if (!isCommunityAdminAuditResponse(body)) { setAuditState('error'); return; }
         setAuditItems(body.items);
         setAuditState(body.status);
       } catch {
-        if (!controller.signal.aborted) setAuditState('error');
+        if (!controller.signal.aborted && epoch === accessEpoch.current) setAuditState('error');
       }
     })();
     return () => controller.abort();
@@ -314,6 +352,7 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
 
   useEffect(() => {
     if (!open || tab !== 'operations' || !overview?.permissions.canViewAudit) return;
+    const epoch = accessEpoch.current;
     const controller = new AbortController();
     setReadinessState('loading');
     void (async () => {
@@ -325,15 +364,15 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
           headers: { Accept: 'application/json' },
           signal: controller.signal,
         });
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || epoch !== accessEpoch.current) return;
         if (!res.ok) { setReadinessState('error'); return; }
         const body: unknown = await res.json().catch(() => null);
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || epoch !== accessEpoch.current) return;
         if (!isCommunityAdminReadinessResponse(body)) { setReadinessState('error'); return; }
         setReadinessData(body);
         setReadinessState('ready');
       } catch {
-        if (!controller.signal.aborted) setReadinessState('error');
+        if (!controller.signal.aborted && epoch === accessEpoch.current) setReadinessState('error');
       }
     })();
     return () => controller.abort();
@@ -396,6 +435,7 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
 
   const handleRollbackControl = async (ctrl: AutomationControlDto) => {
     if (busy || !overview.permissions.canManageAutomation || ctrl.mandatory || !ctrl.canRollback) return;
+    const epoch = accessEpoch.current;
     setBusy(true);
     setFeedback(null);
     try {
@@ -410,8 +450,14 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
         }),
       });
       const body = await res.json().catch(() => ({} as Record<string, unknown>)) as Record<string, unknown>;
+      if (epoch !== accessEpoch.current) return;
       if (res.status === 409) {
+        setCriticalChecks(prev => ({ ...prev, [ctrl.key]: false }));
         setFeedback({ kind: 'error', message: t.conflictErr });
+        setOverviewLoading(true);
+        setAttempt(n => n + 1);
+      } else if (res.status === 401 || res.status === 403) {
+        clearProtectedAdminState();
       } else if (res.status === 400 && body.error === 'critical_confirmation_required') {
         setFeedback({ kind: 'error', message: t.criticalErr });
       } else if (res.status === 400 && (String(body.error ?? '').startsWith('dependency_') || String(body.error ?? '').startsWith('dependent_'))) {
@@ -496,7 +542,7 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
                 <p className="cl-subtitle">{t.subtitle}</p>
               </div>
               <div className="cl-head-actions">
-                <button type="button" className="button quiet" onClick={() => setAttempt(n => n + 1)}>{t.refresh}</button>
+                <button type="button" className="button quiet" disabled={busy || overviewLoading} onClick={() => setAttempt(n => n + 1)}>{t.refresh}</button>
                 <button type="button" className="button quiet" onClick={() => { setOpen(false); triggerRef.current?.focus(); }}>{t.close}</button>
               </div>
             </div>
@@ -563,7 +609,7 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
                               <span>{t.modeLabel}</span>
                               <select
                                 value={selectedMode}
-                                disabled={busy}
+                                disabled={busy || overviewLoading}
                                 onChange={e => setDraftModes(prev => ({ ...prev, [ctrl.key]: e.target.value as AutomationControlModeDto }))}
                               >
                                 {ctrl.allowedModes.map(m => (
@@ -577,6 +623,7 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
                                 type="text"
                                 maxLength={300}
                                 value={draftReasons[ctrl.key] ?? ''}
+                                disabled={busy || overviewLoading}
                                 placeholder={t.reasonPlaceholder}
                                 onChange={e => setDraftReasons(prev => ({ ...prev, [ctrl.key]: e.target.value }))}
                               />
@@ -586,17 +633,18 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
                                 <input
                                   type="checkbox"
                                   checked={Boolean(criticalChecks[ctrl.key])}
+                                  disabled={busy || overviewLoading}
                                   onChange={e => setCriticalChecks(prev => ({ ...prev, [ctrl.key]: e.target.checked }))}
                                 />
                                 <span>{t.confirmCriticalLabel}</span>
                               </label>
                             )}
                             <div className="cl-form-actions">
-                              <button type="button" className="button primary" disabled={busy} onClick={() => void handleApplyControl(ctrl)}>
+                              <button type="button" className="button primary" disabled={busy || overviewLoading} onClick={() => void handleApplyControl(ctrl)}>
                                 {t.applyButton}
                               </button>
                               {ctrl.canRollback && (
-                                <button type="button" className="button quiet" disabled={busy} onClick={() => void handleRollbackControl(ctrl)}>
+                                <button type="button" className="button quiet" disabled={busy || overviewLoading} onClick={() => void handleRollbackControl(ctrl)}>
                                   {t.rollbackButton}
                                 </button>
                               )}
