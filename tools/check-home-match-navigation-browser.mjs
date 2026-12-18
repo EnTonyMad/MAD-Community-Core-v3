@@ -168,15 +168,49 @@ try {
   assert.equal(await page.locator('.match-card').count(), 1, 'returned filter finds the confirmed detail again after bounded authorization refresh');
   await page.unroute('**/api/matches?limit=10');
 
+  // Only the three non-personal built-in periods survive a document reload.
+  await periodSelect.selectOption('current-month');
+  await page.waitForFunction(() => localStorage.getItem('mad.archive.period') === 'current-month');
+  await page.reload();
+  await page.locator('main#matches').waitFor();
+  await page.locator('.match-card').first().waitFor();
+  assert.equal(await page.locator('.archive-filters select').first().inputValue(), 'current-month', 'built-in month period restores after reload');
+  await page.locator('.archive-filters select').first().selectOption('current-year');
+  await page.waitForFunction(() => localStorage.getItem('mad.archive.period') === 'current-year');
+  await page.reload();
+  await page.locator('main#matches').waitFor();
+  await page.locator('.match-card').first().waitFor();
+  assert.equal(await page.locator('.archive-filters select').first().inputValue(), 'current-year', 'built-in year period restores after reload');
+  await page.locator('.archive-filters select').first().selectOption('custom');
+  await page.waitForFunction(() => localStorage.getItem('mad.archive.period') === null);
+  await page.locator('#archive-period-from').fill('2026-01-01');
+  await page.locator('#archive-period-to').fill('2027-01-01');
+  await page.reload();
+  await page.locator('main#matches').waitFor();
+  await page.locator('.match-card').first().waitFor();
+  assert.equal(await page.locator('.archive-filters select').first().inputValue(), 'all', 'custom dates return to all after reload');
+  assert.equal(await page.locator('#archive-period-from').count(), 0, 'custom dates are not restored');
+  await page.evaluate(() => localStorage.setItem('mad.archive.period', 'current-month&profileRef=secret'));
+  await page.reload();
+  await page.locator('main#matches').waitFor();
+  await page.locator('.match-card').first().waitFor();
+  assert.equal(await page.locator('.archive-filters select').first().inputValue(), 'all', 'malformed period value falls back to all');
+  assert.equal(await page.evaluate(() => localStorage.getItem('mad.archive.period')), 'all', 'malformed stored value is replaced by the safe default');
+
   // Revocation between the home summary and archive transition clears protected state.
   await page.locator('.nav-button[href="#home"]').click();
   await page.locator('.home-match-link').first().waitFor();
+  await page.evaluate(() => localStorage.setItem('mad.archive.period', 'current-month'));
   demo.fixture.setGrant({ active: false, revision: 'access-revoked' });
   await page.locator('.home-match-link').first().click();
   await page.locator('main#matches').waitFor();
   await page.getByRole('heading', { name: 'Список недоступен' }).waitFor();
   assert.equal(await page.locator('.match-card').count(), 0, 'revoked access clears list and detail content');
   assert.equal(await page.locator('.lineup').count(), 0, 'revoked access shows no protected detail');
+  await page.reload();
+  await page.locator('main#matches').waitFor();
+  await page.getByRole('heading', { name: 'Список недоступен' }).waitFor();
+  assert.equal(await page.locator('.match-card').count(), 0, 'stored safe filter does not restore protected rows after access revocation');
   demo.fixture.setGrant({ active: true, revision: 'access-restored' });
   // F01 Home feed states: distinguish empty, denied, explicit Worker unavailability and temporary throttling.
   for (const [localeIndex, locale, emptyText, restrictedText, unavailableText] of [

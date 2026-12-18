@@ -28,7 +28,29 @@ const shellCopy: Record<Locale, { skipToContent: string; mainContent: string }> 
 };
 const HOME_MATCH_AUTO_PAGE_BUDGET = 3;
 const localePreferenceKey = "mad.ui.locale";
+const archivePeriodPreferenceKey = "mad.archive.period";
 type ArchiveOutcomeFilter = "all" | "win" | "draw" | "loss" | "unknown";
+type PersistedArchivePeriod = Exclude<AnalyticsPeriodState["period"], "custom">;
+function isPersistedArchivePeriod(value: string | null): value is PersistedArchivePeriod {
+  return value === "all" || value === "current-month" || value === "current-year";
+}
+function readArchivePeriodPreference(): AnalyticsPeriodState {
+  try {
+    const value = window.localStorage.getItem(archivePeriodPreferenceKey);
+    if (isPersistedArchivePeriod(value)) return { period: value, from: "", to: "" };
+    if (value !== null) window.localStorage.removeItem(archivePeriodPreferenceKey);
+  } catch { /* Storage is optional. */ }
+  return { period: "all", from: "", to: "" };
+}
+function saveArchivePeriodPreference(period: AnalyticsPeriodState["period"]): void {
+  try {
+    if (period === "all" || period === "current-month" || period === "current-year") {
+      window.localStorage.setItem(archivePeriodPreferenceKey, period);
+    } else {
+      window.localStorage.removeItem(archivePeriodPreferenceKey);
+    }
+  } catch { /* Storage is optional. */ }
+}
 function isLocale(value: string | null): value is Locale {
   return value === "ru" || value === "uk" || value === "en";
 }
@@ -341,7 +363,7 @@ function App() {
   const [items, setItems] = useState<MatchListItem[]>([]);
   const [archiveMapSearch, setArchiveMapSearch] = useState("");
   const [archiveOutcomeFilter, setArchiveOutcomeFilter] = useState<ArchiveOutcomeFilter>("all");
-  const [archivePeriod, setArchivePeriod] = useState<AnalyticsPeriodState>({ period: "all", from: "", to: "" });
+  const [archivePeriod, setArchivePeriod] = useState<AnalyticsPeriodState>(readArchivePeriodPreference);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [pageLoading, setPageLoading] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -409,6 +431,7 @@ function App() {
     setArchiveFindState(null);
   };
   useEffect(() => { document.documentElement.lang = locale; }, [locale]);
+  useEffect(() => { saveArchivePeriodPreference(archivePeriod.period); }, [archivePeriod.period]);
   useEffect(() => {
     if (!listRetryDeadline) return;
     let timer: number | undefined;
