@@ -91,6 +91,18 @@ try {
     chemistryOverride = null;
     await page.getByRole('button', { name: 'RU', exact: true }).click();
 
+    await page.goto(new URL('/#roster', demo.url).href);
+    const profileMember = page.locator('.match-card').filter({ hasText: 'CurrentNickA' }).first();
+    await profileMember.getByRole('button', { name: 'Открыть профиль' }).click();
+    const unknownHistoryRow = page.locator('.profile-statistics li').filter({ hasText: 'Исход неизвестен' });
+    await unknownHistoryRow.first().waitFor();
+    assert.ok(await unknownHistoryRow.count() > 0, 'canonical unknown outcomes are explicit in member match history');
+    await page.getByRole('button', { name: 'UK', exact: true }).click();
+    await page.locator('.profile-statistics li').filter({ hasText: 'Результат невідомий' }).first().waitFor();
+    await page.getByRole('button', { name: 'EN', exact: true }).click();
+    await page.locator('.profile-statistics li').filter({ hasText: 'Outcome unknown' }).first().waitFor();
+    await page.goto(new URL('/cs2-analytics.html', demo.url).href);
+
     for (const [locale, searchLabel, selectLabel, compareLabel, noMatches] of [
       ['ru', 'Поиск пары по нику', 'Выбрать для сравнения', 'Сравнение выбранных пар', 'Совпадений нет.'],
       ['uk', 'Пошук пари за ніком', 'Вибрати для порівняння', 'Порівняння вибраних пар', 'Збігів немає.'],
@@ -182,8 +194,10 @@ try {
     await page.getByRole('heading', { name: 'Статистика игрока' }).waitFor();
     await cell(results, 'Убийства', 40).waitFor();
     await cell(results, 'Матчи', 4).waitFor();
+    await page.getByText('Учитываются только матчи с подтверждённой датой и членством, целиком попадающими в выбранный период.', { exact: true }).waitFor();
     assert.equal(await page.evaluate(() => document.activeElement?.id), 'analytics-results-heading', 'an explicit statistics read focuses its localized results heading');
     await page.getByRole('button', { name: 'EN', exact: true }).click();
+    await page.getByText('Only matches with confirmed dates and membership fully within the selected period are included.', { exact: true }).waitFor();
     assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'EN', 'changing locale after a read does not steal focus');
     assert.equal(await page.locator('#analytics-results-heading').innerText(), 'Player statistics');
     assert.equal(await page.locator('.analytics-results > .panel-head .panel-note').innerText(), 'All time', 'the result period is localized');
