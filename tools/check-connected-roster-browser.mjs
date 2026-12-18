@@ -192,6 +192,61 @@ async function verifySteamShellBootstrap() {
   await page.close();
 }
 
+async function verifyRosterSignInEntry() {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  let rosterStatus = 401;
+  let trustedBootstrap = true;
+  const origin = new URL(demo.url).origin;
+  await page.route('**/*', async route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin || url.pathname !== '/') return route.continue();
+    const response = await route.fetch();
+    let html = await response.text();
+    if (trustedBootstrap) {
+      const bootstrap = '<script id="mad-runtime-bootstrap" type="application/json">{"steamStartPath":"/auth/steam/start"}</script>';
+      html = html.replace('<div id="root"></div>', `${bootstrap}<div id="root"></div>`);
+    }
+    await route.fulfill({ response, body: html });
+  });
+  await page.route('**/api/roster', route => route.fulfill({
+    status: rosterStatus,
+    contentType: 'application/json',
+    headers: { 'cache-control': 'private, no-store' },
+    body: rosterStatus === 401 ? '{"error":"unauthenticated"}' : rosterStatus === 403 ? '{"error":"restricted"}' : '{"error":"service_unavailable"}',
+  }));
+
+  await page.goto(`${demo.url}/#roster`, { waitUntil: 'domcontentloaded' });
+  const entry = page.locator('.steam-journey-entry');
+  const signIn = entry.getByRole('link', { name: 'Войти через Steam' });
+  await signIn.waitFor();
+  assert.equal(await signIn.getAttribute('href'), '/auth/steam/start', 'only a confirmed 401 exposes the configured same-origin Steam start link');
+  assert.equal(new URL(await signIn.getAttribute('href'), page.url()).origin, origin);
+  assert.match(await entry.getByRole('status').innerText(), /Сессия отсутствует или истекла/);
+  assert.equal(await page.locator('.roster-connected .match-card').count(), 0, 'unauthenticated roster has no protected members');
+  await page.getByRole('button', { name: 'UK', exact: true }).click();
+  await entry.getByRole('status').filter({ hasText: 'Сесії немає або її термін минув' }).waitFor();
+  await page.getByRole('button', { name: 'EN', exact: true }).click();
+  await entry.getByRole('status').filter({ hasText: 'No active session was found' }).waitFor();
+
+  rosterStatus = 403;
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.getByText('Roster access denied (403).', { exact: true }).waitFor();
+  assert.equal(await page.locator('.steam-journey-entry').count(), 0, '403 is a stable denial and does not offer Steam login');
+  assert.equal(await page.getByRole('link', { name: 'Sign in with Steam' }).count(), 0);
+
+  rosterStatus = 503;
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.getByText(/Worker unavailable/).first().waitFor();
+  assert.equal(await page.locator('.steam-journey-entry').count(), 0, 'Worker failure does not look like an unauthenticated session');
+
+  rosterStatus = 401;
+  trustedBootstrap = false;
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  assert.equal(await page.locator('.steam-journey-entry').count(), 0, 'read-only HTML without trusted Worker bootstrap does not expose Steam login');
+  assert.equal(await page.locator('.roster-connected .match-card').count(), 0);
+  await page.close();
+}
+
 async function verifyArchiveProfileContext(page, mobile) {
   const trigger = page.locator('.lineup [data-profile-trigger]').first();
   await trigger.waitFor();
@@ -325,7 +380,8 @@ async function visitProfiles(page, mobile) {
   await capture(page, `${mobile ? 'mobile' : 'desktop'}-05-profile-without-matches.png`);
   await page.route('**/api/roster', route => route.fulfill({ status: 403, contentType: 'application/json', headers: { 'cache-control': 'private, no-store' }, body: '{"error":"restricted"}' }), { times: 1 });
   await page.getByRole('button', { name: 'Вернуться к ростеру' }).click();
-  await page.getByText('Ростер недоступен', { exact: true }).waitFor();
+  await page.getByText('Доступ к ростеру запрещён (403).', { exact: true }).waitFor();
+  assert.equal(await page.locator('.steam-journey-entry').count(), 0, 'stable 403 does not expose the sign-in entry');
   assert.equal(await page.locator('.roster-connected .match-title').count(), 0, 'a denied fresh roster response does not restore stale protected members');
   assert.equal(await page.getByRole('searchbox').count(), 0, 'a denied fresh roster response clears the previous search');
   assert.equal(await page.evaluate(() => document.activeElement?.id), 'roster-list-heading', 'denied return places focus on the safe roster heading');
@@ -354,6 +410,7 @@ try {
     await page.close();
   }
   await verifySteamShellBootstrap();
+  await verifyRosterSignInEntry();
   const wrappedPage = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const wrappedSummaryReads = [];
   wrappedPage.on('response', response => {
@@ -412,8 +469,8 @@ try {
   await localePage.getByRole('heading', { name: 'Personal MAD Wrapped' }).waitFor();
   await localePage.route('**/api/roster/profiles/**', route => route.fulfill({ status: 403, contentType: 'application/json', body: '{"error":"forbidden"}' }), { times: 1 });
   await localePage.getByLabel('Statistics period').selectOption('current-year');
-  await localePage.getByText('Roster unavailable', { exact: true }).waitFor();
-  assert.match(await localePage.locator('.steam-journey-entry__state').innerText(), /server denied access \(401\/403\)/i, 'confirmed server denial is distinct from Worker unavailability');
+  await localePage.getByText('Roster access denied (403).', { exact: true }).waitFor();
+  assert.equal(await localePage.locator('.steam-journey-entry').count(), 0, 'profile 403 is not presented as a sign-in opportunity');
   assert.equal(await localePage.locator('.profile-wrapped').count(), 0, 'revoking profile access removes personal Wrapped and protected values');
   assert.equal(await localePage.getByRole('searchbox').count(), 0, 'profile access denial clears the in-memory roster search');
   assert.equal(await localePage.locator('.roster-connected .match-card').count(), 0, 'profile access denial clears roster rows');
@@ -467,7 +524,8 @@ try {
   await unavailableProfilePage.getByText(/503 service_unavailable/).first().waitFor();
   assert.equal(await unavailableProfilePage.locator('.roster-connected .match-card').count(), 0, 'Worker service_unavailable clears the roster after a profile read fails');
   assert.equal(await unavailableProfilePage.getByRole('searchbox').count(), 0, 'profile Worker failure clears the in-memory protected search');
-  assert.equal(await unavailableProfilePage.locator('.steam-journey-entry__state').innerText(), 'Worker недоступен или не сконфигурирован для чтения (503 service_unavailable). Защищённые данные очищены.');
+  await unavailableProfilePage.getByText('Worker недоступен (503 service_unavailable).', { exact: true }).waitFor();
+  assert.equal(await unavailableProfilePage.locator('.steam-journey-entry').count(), 0, 'Worker unavailable does not offer Steam sign-in');
   await capture(unavailableProfilePage, 'mobile-08-profile-unavailable.png');
   await unavailableProfilePage.close();
 

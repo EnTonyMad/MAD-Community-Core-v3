@@ -1,14 +1,15 @@
 import React from 'react';
 
-export type SteamJourneyState = 'checking' | 'authorized' | 'denied' | 'worker-unavailable' | 'error';
+export type SteamJourneyState = 'checking' | 'authorized' | 'unauthenticated' | 'denied' | 'worker-unavailable' | 'error';
 type Locale = 'ru' | 'uk' | 'en';
 
-const copy: Record<Locale, { title: string; action: string; logout: string; logoutPending: string; logoutError: string; archive: string; next: string; checking: string; authorized: string; denied: string; unavailable: string; error: string }> = {
+const copy: Record<Locale, { title: string; action: string; logout: string; logoutPending: string; logoutError: string; archive: string; next: string; checking: string; authorized: string; unauthenticated: string; denied: string; unavailable: string; error: string }> = {
   ru: {
     title: 'Доступ к архиву и профилю', action: 'Войти через Steam', logout: 'Выйти из MAD', logoutPending: 'Завершаем сессию…', logoutError: 'Сервер не подтвердил выход. Повторите попытку.', archive: 'Открыть архив',
     next: 'После возврата с сервера откройте доступные матчи в архиве.',
     checking: 'Проверяем доступ через текущий серверный запрос.',
     authorized: 'Сервер вернул разрешённые данные. Источник хранения клиенту не сообщается.',
+    unauthenticated: 'Сессия отсутствует или истекла. Войдите через Steam, чтобы запросить доступ.',
     denied: 'Сервер отказал в доступе (401/403). Защищённые данные очищены.',
     unavailable: 'Worker недоступен или не сконфигурирован для чтения (503 service_unavailable). Защищённые данные очищены.',
     error: 'Не удалось подтвердить доступ. Защищённые данные скрыты.',
@@ -18,6 +19,7 @@ const copy: Record<Locale, { title: string; action: string; logout: string; logo
     next: 'Після повернення із сервера відкрийте доступні матчі в архіві.',
     checking: 'Перевіряємо доступ поточним серверним запитом.',
     authorized: 'Сервер повернув дозволені дані. Джерело зберігання клієнту не повідомляється.',
+    unauthenticated: 'Сесії немає або її термін минув. Увійдіть через Steam, щоб запросити доступ.',
     denied: 'Сервер відмовив у доступі (401/403). Захищені дані очищено.',
     unavailable: 'Worker недоступний або не сконфігурований для читання (503 service_unavailable). Захищені дані очищено.',
     error: 'Не вдалося підтвердити доступ. Захищені дані приховано.',
@@ -27,6 +29,7 @@ const copy: Record<Locale, { title: string; action: string; logout: string; logo
     next: 'After returning from the server, open the available matches in the archive.',
     checking: 'Checking access through the current server request.',
     authorized: 'The server returned permitted data. The storage source is not exposed to the client.',
+    unauthenticated: 'No active session was found. Sign in with Steam to request access.',
     denied: 'The server denied access (401/403). Protected data was cleared.',
     unavailable: 'The Worker is unavailable or not configured for reads (503 service_unavailable). Protected data was cleared.',
     error: 'Access could not be confirmed. Protected data is hidden.',
@@ -36,7 +39,7 @@ const LOGOUT_REQUEST_TIMEOUT_MS = 8_000;
 
 const stateText = (locale: Locale, state: SteamJourneyState) => {
   const t = copy[locale];
-  return state === 'authorized' ? t.authorized : state === 'denied' ? t.denied
+  return state === 'authorized' ? t.authorized : state === 'unauthenticated' ? t.unauthenticated : state === 'denied' ? t.denied
     : state === 'worker-unavailable' ? t.unavailable : state === 'error' ? t.error : t.checking;
 };
 
