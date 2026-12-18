@@ -86,7 +86,7 @@ async function startWorkerUiServer(worker, getBindings) {
   return { server, url: `http://127.0.0.1:${address.port}` };
 }
 
-test('Cloudflare Worker composes D1 match and Lobby flows with current session Access', { timeout: 30000 }, async t => {
+test('Cloudflare Worker composes D1 match and Lobby flows with current session Access', { timeout: 60000 }, async t => {
   const resourcePersistencePath = await mkdtemp(join(tmpdir(), 'mad-api-worker-d1-'));
   let miniflare;
   let uiServer;
@@ -94,6 +94,7 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   let browserPage;
   const lobbyMutations = [];
   const calendarPatches = [];
+  const chroniclePatches = [];
   let delayNextCalendarPatch = false;
   let delayedPatchStartedResolve;
   let releaseDelayedPatchResolve;
@@ -199,8 +200,10 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
     async authorizeCurrentSession(input) {
       if (input.personRef === TECHNICAL_PERSON_REF) {
         assert.equal(input.organizationalRole.status, 'confirmed');
-        assert.ok(['Warden', 'Member'].includes(input.organizationalRole.value));
-        assert.equal(input.accessScope.system, input.organizationalRole.value === 'Warden' ? 'policy-managed' : 'member');
+        assert.ok(['Warden', 'Member', 'President'].includes(input.organizationalRole.value));
+        const expectedSystem = input.organizationalRole.value === 'President' ? 'full'
+          : input.organizationalRole.value === 'Warden' ? 'policy-managed' : 'member';
+        assert.equal(input.accessScope.system, expectedSystem);
         return sessionAllowed
           ? { status: 'allowed', principalId: TECHNICAL_PERSON_REF, accessRevision: `access-technical-${input.organizationalRole.value}` }
           : { status: 'denied' };
@@ -471,6 +474,7 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
     const url = new URL(request.url());
     if (url.pathname === '/api/community-life/lobby/intent' && request.method() !== 'GET') lobbyMutations.push(request.method());
     if (url.pathname.startsWith('/api/community-life/calendar/events/') && request.method() === 'PATCH') calendarPatches.push(request);
+    if (url.pathname.startsWith('/api/community-life/chronicle/') && request.method() === 'PATCH') chroniclePatches.push(request);
   });
   await browserPage.route('**/api/**', route => route.fetch({
     headers: { ...route.request().headers(), cookie: browserCookie },
@@ -638,6 +642,132 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   assert.equal(await browserPage.getByLabel('Добавить реплику в обсуждение').count(), 1,
     'the current read/reply grant remains available after moderation-only access is removed');
   await database.prepare(`UPDATE community_roster_members SET role_value = 'Warden', revision = 'community-tech-r3' WHERE person_ref = ?`)
+    .bind(TECHNICAL_PERSON_REF).run();
+  browserCookie = cookie;
+
+  await database.prepare(`UPDATE community_roster_members SET role_value = 'President', revision = 'community-tech-r4' WHERE person_ref = ?`)
+    .bind(TECHNICAL_PERSON_REF).run();
+  browserCookie = `${SESSION_COOKIE}=${technicalSession.token}`;
+  const chronicleCreate = await worker.fetch(new Request('https://worker.invalid/api/community-life/chronicle', {
+    method: 'POST', headers: { cookie: browserCookie, 'content-type': 'application/json', 'idempotency-key': 'chronicle-f07-worker-ui' },
+    body: JSON.stringify({
+      eventDate: '2026-12-12', datePrecision: 'day',
+      title: { ru: 'Исходная хроника', uk: 'Початкова хроніка', en: 'Original chronicle' },
+      summary: { ru: 'Начальное описание', uk: 'Початковий опис', en: 'Initial description' },
+      sourceNote: 'Initial approved source',
+    }),
+  }), bindings);
+  assert.equal(chronicleCreate.status, 201, await chronicleCreate.clone().text());
+  const chronicleEntry = (await chronicleCreate.json()).item;
+  await browserPage.goto(`${uiServer.url}/#history`, { waitUntil: 'domcontentloaded' });
+  await browserPage.getByRole('heading', { name: 'Хроника MAD', exact: true }).waitFor();
+  const chronicleCard = browserPage.locator('.cl-item-card').filter({ hasText: 'Исходная хроника' });
+  await chronicleCard.getByRole('button', { name: 'Редактировать', exact: true }).click();
+  const chronicleForm = browserPage.locator('form.cl-form-card');
+  await chronicleForm.getByLabel('Заголовок (RU)').fill('Черновик RU');
+  await chronicleForm.getByLabel('Заголовок (UA)').fill('Чернетка UA');
+  await chronicleForm.getByLabel('Заголовок (EN)').fill('Draft EN');
+  await chronicleForm.getByLabel('Описание (RU)').fill('Черновик описания RU');
+  await chronicleForm.getByLabel('Описание (UA)').fill('Чернетка опису UA');
+  await chronicleForm.getByLabel('Описание (EN)').fill('Draft summary EN');
+  await chronicleForm.getByLabel('Основание / ссылка на протокол (необязательно)').fill('Draft source reference');
+  await chronicleForm.getByLabel('Причина правки для журнала аудита (необязательно)').fill('Исправление по подтверждённому протоколу');
+  const chronicleConcurrentEdit = await worker.fetch(new Request(`https://worker.invalid/api/community-life/chronicle/${chronicleEntry.id}`, {
+    method: 'PATCH', headers: { cookie: browserCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      expectedRevision: 1,
+      eventDate: '2026-12-13', datePrecision: 'day',
+      title: { ru: 'Параллельная RU', uk: 'Паралельна UA', en: 'Concurrent EN' },
+      summary: { ru: 'Параллельное описание', uk: 'Паралельний опис', en: 'Concurrent summary' },
+      sourceNote: 'Concurrent source reference', reason: 'Concurrent edit for conflict scenario',
+    }),
+  }), bindings);
+  assert.equal(chronicleConcurrentEdit.status, 200, 'a concurrent authorized update creates the current server revision');
+  const firstUiPatch = browserPage.waitForResponse(response => new URL(response.url()).pathname === `/api/community-life/chronicle/${chronicleEntry.id}`
+    && response.request().method() === 'PATCH');
+  await chronicleForm.getByRole('button', { name: 'Сохранить изменения', exact: true }).click();
+  assert.equal((await firstUiPatch).status(), 409, 'the stale UI revision is rejected by the Worker');
+  await browserPage.getByRole('heading', { name: 'Текущая версия на сервере', exact: true }).waitFor();
+  try { await browserPage.getByText(/RU: Параллельная RU — Параллельное описание/).waitFor({ timeout: 3000 }); }
+  catch { throw new Error(`Chronicle conflict current version missing; page=${await browserPage.locator('body').innerText()}`); }
+  await browserPage.getByText(/UA: Паралельна UA — Паралельний опис/).waitFor();
+  await browserPage.getByText(/EN: Concurrent EN — Concurrent summary/).waitFor();
+  await browserPage.getByText('Основание / источник: Concurrent source reference', { exact: true }).waitFor();
+  assert.equal(await chronicleForm.getByLabel('Заголовок (RU)').inputValue(), 'Черновик RU');
+  assert.equal(await chronicleForm.getByLabel('Заголовок (UA)').inputValue(), 'Чернетка UA');
+  assert.equal(await chronicleForm.getByLabel('Заголовок (EN)').inputValue(), 'Draft EN');
+  assert.equal(await chronicleForm.getByLabel('Причина правки для журнала аудита (необязательно)').inputValue(), 'Исправление по подтверждённому протоколу');
+  assert.equal(chroniclePatches.length, 1, 'a 409 does not automatically resend the historical edit');
+  await browserPage.getByRole('button', { name: 'Продолжить с текущей ревизией', exact: true }).click();
+  assert.equal(await chronicleForm.getByLabel('Основание / ссылка на протокол (необязательно)').inputValue(), 'Draft source reference');
+  const resolvedEdit = browserPage.waitForResponse(response => new URL(response.url()).pathname === `/api/community-life/chronicle/${chronicleEntry.id}`
+    && response.request().method() === 'PATCH');
+  await chronicleForm.getByRole('button', { name: 'Сохранить изменения', exact: true }).click();
+  const resolvedEditResponse = await resolvedEdit;
+  assert.equal(resolvedEditResponse.status(), 200);
+  assert.equal(resolvedEditResponse.status(), 200, 'explicit continuation writes against the fresh revision');
+  await browserPage.getByText('Изменения хроники сохранены с новой ревизией.', { exact: true }).waitFor();
+  const firstAudit = await database.prepare(`
+    SELECT action, previous_revision, next_revision, reason FROM community_chronicle_audit
+    WHERE entry_id = ? ORDER BY rowid
+  `).bind(chronicleEntry.id).all();
+  assert.deepEqual(firstAudit.results, [
+    { action: 'create', previous_revision: null, next_revision: 1, reason: null },
+    { action: 'update', previous_revision: 1, next_revision: 2, reason: 'Concurrent edit for conflict scenario' },
+    { action: 'update', previous_revision: 2, next_revision: 3, reason: 'Исправление по подтверждённому протоколу' },
+  ], 'the competing edit and the continued draft both preserve their audit reasons and revision lineage');
+  await browserPage.reload();
+  const currentChronicleCard = browserPage.locator('.cl-item-card').filter({ hasText: 'Черновик RU' });
+  await currentChronicleCard.getByText(/Ревизия #3/).waitFor();
+  assert.equal(await currentChronicleCard.getByText('Черновик RU', { exact: true }).count(), 1,
+    'the committed corrected entry remains visible after reload');
+
+  await currentChronicleCard.getByRole('button', { name: 'Редактировать', exact: true }).click();
+  await browserPage.locator('form.cl-form-card').getByLabel('Заголовок (RU)').fill('Draft must clear after Chronicle grant revocation');
+  await database.prepare(`UPDATE community_roster_members SET role_value = 'Member', revision = 'community-tech-r5' WHERE person_ref = ?`)
+    .bind(TECHNICAL_PERSON_REF).run();
+  const revokedEditResponse = browserPage.waitForResponse(response => new URL(response.url()).pathname === `/api/community-life/chronicle/${chronicleEntry.id}`
+    && response.request().method() === 'PATCH');
+  await browserPage.locator('form.cl-form-card').getByRole('button', { name: 'Сохранить изменения', exact: true }).click();
+  assert.equal((await revokedEditResponse).status(), 403, 'the Worker denies a write after the editor role is removed');
+  await browserPage.locator('.cl-item-card').filter({ hasText: 'Черновик RU' }).waitFor();
+  assert.equal(await browserPage.locator('form.cl-form-card').count(), 0, 'revocation clears the protected draft form');
+  assert.equal(await browserPage.getByRole('button', { name: 'Редактировать', exact: true }).count(), 0,
+    'the refreshed read-only projection removes editor actions');
+  assert.equal(await browserPage.getByText('Draft must clear after Chronicle grant revocation', { exact: true }).count(), 0,
+    'the revoked draft is not rendered back into the refreshed read projection');
+
+  await database.prepare(`UPDATE community_roster_members SET role_value = 'President', revision = 'community-tech-r6' WHERE person_ref = ?`)
+    .bind(TECHNICAL_PERSON_REF).run();
+  await browserPage.getByRole('button', { name: 'Обновить', exact: true }).click();
+  const refreshedEditorCard = browserPage.locator('.cl-item-card').filter({ hasText: 'Черновик RU' });
+  await refreshedEditorCard.getByRole('button', { name: 'В архив', exact: true }).waitFor();
+  const concurrentBeforeArchive = await worker.fetch(new Request(`https://worker.invalid/api/community-life/chronicle/${chronicleEntry.id}`, {
+    method: 'PATCH', headers: { cookie: browserCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      expectedRevision: 3,
+      title: { ru: 'Concurrent before archive', uk: 'Паралельно перед архівом', en: 'Concurrent before archive' },
+      reason: 'Concurrent edit before archive',
+    }),
+  }), bindings);
+  assert.equal(concurrentBeforeArchive.status, 200);
+  const archiveConflict = browserPage.waitForResponse(response => new URL(response.url()).pathname === `/api/community-life/chronicle/${chronicleEntry.id}`
+    && response.request().method() === 'PATCH');
+  await refreshedEditorCard.getByRole('button', { name: 'В архив', exact: true }).click();
+  assert.equal((await archiveConflict).status(), 409, 'archiving uses its captured revision and reports the conflict');
+  await browserPage.getByText(/Concurrent before archive — Draft summary EN/).waitFor();
+  await browserPage.getByText('Текущий статус: Опубликована', { exact: true }).waitFor();
+  assert.equal(chroniclePatches.length, 4, 'the archive conflict does not trigger an automatic second PATCH');
+  const explicitArchive = browserPage.waitForResponse(response => new URL(response.url()).pathname === `/api/community-life/chronicle/${chronicleEntry.id}`
+    && response.request().method() === 'PATCH');
+  await browserPage.getByRole('button', { name: 'Применить действие к текущей версии', exact: true }).click();
+  const explicitArchiveResponse = await explicitArchive;
+  assert.equal(explicitArchiveResponse.status(), 200, 'the separately confirmed archive action uses the current revision');
+  await browserPage.reload();
+  const archivedChronicleCard = browserPage.locator('.cl-item-card').filter({ hasText: 'Concurrent before archive' });
+  await archivedChronicleCard.getByText(/Ревизия #5/).waitFor();
+  await archivedChronicleCard.locator('.cl-meta-line').filter({ hasText: 'В архиве' }).waitFor();
+  await database.prepare(`UPDATE community_roster_members SET role_value = 'Warden', revision = 'community-tech-r7' WHERE person_ref = ?`)
     .bind(TECHNICAL_PERSON_REF).run();
   browserCookie = cookie;
 

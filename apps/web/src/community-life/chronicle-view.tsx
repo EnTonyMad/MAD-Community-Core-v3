@@ -3,6 +3,7 @@ import type { Locale } from './community-life-model.mjs';
 import type {
   ChronicleDatePrecisionDto,
   ChronicleEntryDto,
+  ChronicleEntryStatusDto,
 } from '../../../../packages/contracts/src/community-chronicle-http.ts';
 import { isCommunityChronicleListResponse } from '../../../../modules/community/src/community-chronicle.ts';
 import { InfoCell, InfoGrid } from '../info-cell.tsx';
@@ -65,7 +66,11 @@ const copy = {
     restoreAction: 'Вернуть в хронику',
     createdNotice: 'Запись хроники сохранена и зафиксирована в журнале аудита.',
     updatedNotice: 'Изменения хроники сохранены с новой ревизией.',
-    conflictError: 'Запись была изменена ранее. Обновите список и повторите действие.',
+    conflictError: 'Запись изменилась параллельно. Проверьте текущую версию перед продолжением.',
+    currentVersion: 'Текущая версия на сервере', conflictLoading: 'Получаем актуальную версию…',
+    conflictMissing: 'Запись больше недоступна в текущей хронике. Продолжение невозможно.',
+    continueEdit: 'Продолжить с текущей ревизией', confirmStatus: 'Применить действие к текущей версии',
+    statusAlreadyCurrent: 'Этот статус уже установлен. Повторное изменение не отправлялось.', statusLabel: 'Текущий статус',
     validationError: 'Проверьте дату, точность и тексты на RU, UA и EN.',
     actionError: 'Не удалось выполнить операцию.',
     cancel: 'Отмена',
@@ -124,7 +129,11 @@ const copy = {
     restoreAction: 'Повернути в хроніку',
     createdNotice: 'Запис хроніки збережено та зафіксовано в журналі аудиту.',
     updatedNotice: 'Зміни хроніки збережено з новою ревізією.',
-    conflictError: 'Запис уже було змінено. Оновіть список і повторіть дію.',
+    conflictError: 'Запис змінився паралельно. Перевірте поточну версію перед продовженням.',
+    currentVersion: 'Поточна версія на сервері', conflictLoading: 'Отримуємо актуальну версію…',
+    conflictMissing: 'Запис більше недоступний у поточній хроніці. Продовження неможливе.',
+    continueEdit: 'Продовжити з поточною ревізією', confirmStatus: 'Застосувати дію до поточної версії',
+    statusAlreadyCurrent: 'Цей статус уже встановлено. Повторну зміну не надсилали.', statusLabel: 'Поточний статус',
     validationError: 'Перевірте дату, точність і тексти RU, UA та EN.',
     actionError: 'Не вдалося виконати операцію.',
     cancel: 'Скасувати',
@@ -183,7 +192,11 @@ const copy = {
     restoreAction: 'Restore',
     createdNotice: 'Chronicle entry saved and recorded in the audit log.',
     updatedNotice: 'Chronicle changes saved with a new revision.',
-    conflictError: 'This entry was modified earlier. Refresh and try again.',
+    conflictError: 'This entry changed concurrently. Review the current version before continuing.',
+    currentVersion: 'Current server version', conflictLoading: 'Loading the latest version…',
+    conflictMissing: 'This entry is no longer available in the current Chronicle. It cannot be continued.',
+    continueEdit: 'Continue with current revision', confirmStatus: 'Apply this action to the current version',
+    statusAlreadyCurrent: 'This status is already current. No repeat update was sent.', statusLabel: 'Current status',
     validationError: 'Check date, precision, and RU/UA/EN fields.',
     actionError: 'Could not complete the operation.',
     cancel: 'Cancel',
@@ -208,6 +221,13 @@ type FormDraft = {
   summaryEn: string;
   sourceNote: string;
   reason: string;
+};
+
+type ChronicleConflict = {
+  entryId: string;
+  action: 'edit' | 'status' | 'missing';
+  targetStatus?: ChronicleEntryStatusDto;
+  refreshed: boolean;
 };
 
 const EMPTY_DRAFT: FormDraft = {
@@ -241,6 +261,35 @@ export function ChronicleView({ locale }: { locale: Locale }) {
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'error'; message: string } | null>(null);
   const seqRef = useRef(0);
+  const accessEpochRef = useRef(0);
+  const canEditRef = useRef(false);
+  const [conflict, setConflict] = useState<ChronicleConflict | null>(null);
+
+  const clearEditorDraft = React.useCallback(() => {
+    accessEpochRef.current++;
+    seqRef.current++;
+    canEditRef.current = false;
+    setShowCreate(false);
+    setEditing(null);
+    setDraft(EMPTY_DRAFT);
+    setConflict(null);
+    setFeedback(null);
+    setSubmitting(false);
+  }, []);
+
+  const clearProtectedContext = React.useCallback((status: 'restricted' | 'unavailable' | 'error' | 'loading', refresh: boolean) => {
+    accessEpochRef.current++;
+    seqRef.current++;
+    canEditRef.current = false;
+    setState({ status });
+    setShowCreate(false);
+    setEditing(null);
+    setDraft(EMPTY_DRAFT);
+    setConflict(null);
+    setFeedback(null);
+    setSubmitting(false);
+    if (refresh) setAttempt(value => value + 1);
+  }, []);
 
   useEffect(() => {
     const seq = ++seqRef.current;
@@ -258,23 +307,26 @@ export function ChronicleView({ locale }: { locale: Locale }) {
         });
         if (controller.signal.aborted || seq !== seqRef.current) return;
         if (response.status === 401 || response.status === 403) {
-          setState({ status: 'restricted' });
+          clearProtectedContext('restricted', false);
           return;
         }
         if (response.status === 503) {
-          setState({ status: 'unavailable' });
+          clearProtectedContext('unavailable', false);
           return;
         }
         if (!response.ok) {
-          setState({ status: 'error' });
+          clearProtectedContext('error', false);
           return;
         }
         const body: unknown = await response.json().catch(() => null);
         if (controller.signal.aborted || seq !== seqRef.current) return;
         if (!isCommunityChronicleListResponse(body)) {
-          setState({ status: 'error' });
+          clearProtectedContext('error', false);
           return;
         }
+        if (canEditRef.current && !body.permissions.canEdit) clearEditorDraft();
+        canEditRef.current = body.permissions.canEdit;
+        setConflict(current => current ? { ...current, refreshed: true } : current);
         setState({
           status: body.status,
           items: body.items,
@@ -282,16 +334,17 @@ export function ChronicleView({ locale }: { locale: Locale }) {
         });
       } catch {
         if (!controller.signal.aborted && seq === seqRef.current) {
-          setState({ status: 'error' });
+          clearProtectedContext('error', false);
         }
       }
     })();
 
     return () => controller.abort();
-  }, [attempt]);
+  }, [attempt, clearEditorDraft, clearProtectedContext]);
 
   const items = state.status === 'ready' || state.status === 'empty' ? state.items : [];
   const canEdit = (state.status === 'ready' || state.status === 'empty') && state.canEdit;
+  const currentConflictEntry = conflict?.refreshed ? items.find(item => item.id === conflict.entryId) ?? null : null;
 
   const years = useMemo(() => {
     const set = new Set<string>();
@@ -317,12 +370,14 @@ export function ChronicleView({ locale }: { locale: Locale }) {
   const openCreateForm = () => {
     setEditing(null);
     setDraft(EMPTY_DRAFT);
+    setConflict(null);
     setFeedback(null);
     setShowCreate(open => !open);
   };
 
   const openEditForm = (entry: ChronicleEntryDto) => {
     setShowCreate(false);
+    setConflict(null);
     setFeedback(null);
     setEditing(entry);
     setDraft({
@@ -341,7 +396,8 @@ export function ChronicleView({ locale }: { locale: Locale }) {
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (submitting || !canEdit) return;
+    if (submitting || !canEdit || conflict?.action === 'edit' || conflict?.action === 'missing') return;
+    const requestAccessEpoch = accessEpochRef.current;
     setSubmitting(true);
     setFeedback(null);
     try {
@@ -373,34 +429,45 @@ export function ChronicleView({ locale }: { locale: Locale }) {
             },
             body: JSON.stringify(payload),
           });
-      if (response.status === 409) {
+      if (requestAccessEpoch !== accessEpochRef.current) return;
+      if (response.status === 409 && editing) {
+        setConflict({ entryId: editing.id, action: 'edit', refreshed: false });
         setFeedback({ kind: 'error', message: t.conflictError });
+        setAttempt(n => n + 1);
+      } else if (response.status === 409) {
+        setFeedback({ kind: 'error', message: t.actionError });
+      } else if (response.status === 404 && editing) {
+        setConflict({ entryId: editing.id, action: 'missing', refreshed: false });
+        setFeedback({ kind: 'error', message: t.conflictError });
+        setAttempt(n => n + 1);
       } else if (response.status === 400) {
         setFeedback({ kind: 'error', message: t.validationError });
       } else if (response.status === 401 || response.status === 403) {
-        setState({ status: 'restricted' });
+        clearProtectedContext('loading', true);
       } else if (!response.ok) {
         setFeedback({ kind: 'error', message: t.actionError });
       } else {
         setShowCreate(false);
         setEditing(null);
         setDraft(EMPTY_DRAFT);
+        setConflict(null);
         setFeedback({ kind: 'ok', message: editing ? t.updatedNotice : t.createdNotice });
         setAttempt(n => n + 1);
       }
     } catch {
-      setFeedback({ kind: 'error', message: t.actionError });
+      if (requestAccessEpoch === accessEpochRef.current) setFeedback({ kind: 'error', message: t.actionError });
     } finally {
-      setSubmitting(false);
+      if (requestAccessEpoch === accessEpochRef.current) setSubmitting(false);
     }
   };
 
-  const handleToggleArchive = async (entry: ChronicleEntryDto) => {
+  const handleToggleArchive = async (entry: ChronicleEntryDto, targetStatus?: ChronicleEntryStatusDto) => {
     if (submitting || !canEdit) return;
+    const requestAccessEpoch = accessEpochRef.current;
     setSubmitting(true);
     setFeedback(null);
     try {
-      const nextStatus = entry.status === 'published' ? 'archived' : 'published';
+      const nextStatus = targetStatus ?? (entry.status === 'published' ? 'archived' : 'published');
       const response = await fetch(`${CHRONICLE_PATH}/${encodeURIComponent(entry.id)}`, {
         method: 'PATCH',
         credentials: 'same-origin',
@@ -410,20 +477,28 @@ export function ChronicleView({ locale }: { locale: Locale }) {
           status: nextStatus,
         }),
       });
+      if (requestAccessEpoch !== accessEpochRef.current) return;
       if (response.status === 409) {
+        setConflict({ entryId: entry.id, action: 'status', targetStatus: nextStatus, refreshed: false });
         setFeedback({ kind: 'error', message: t.conflictError });
+        setAttempt(n => n + 1);
+      } else if (response.status === 404) {
+        setConflict({ entryId: entry.id, action: 'missing', targetStatus: nextStatus, refreshed: false });
+        setFeedback({ kind: 'error', message: t.conflictError });
+        setAttempt(n => n + 1);
       } else if (response.status === 401 || response.status === 403) {
-        setState({ status: 'restricted' });
+        clearProtectedContext('loading', true);
       } else if (!response.ok) {
         setFeedback({ kind: 'error', message: t.actionError });
       } else {
+        setConflict(null);
         setFeedback({ kind: 'ok', message: t.updatedNotice });
         setAttempt(n => n + 1);
       }
     } catch {
-      setFeedback({ kind: 'error', message: t.actionError });
+      if (requestAccessEpoch === accessEpochRef.current) setFeedback({ kind: 'error', message: t.actionError });
     } finally {
-      setSubmitting(false);
+      if (requestAccessEpoch === accessEpochRef.current) setSubmitting(false);
     }
   };
 
@@ -456,6 +531,32 @@ export function ChronicleView({ locale }: { locale: Locale }) {
         <div className={`cl-feedback ${feedback.kind === 'error' ? 'is-error' : 'is-ok'}`} role={feedback.kind === 'error' ? 'alert' : 'status'}>
           {feedback.message}
         </div>
+      )}
+
+      {conflict && (
+        <section className="cl-empty-card" aria-labelledby="chronicle-conflict-heading" role="status">
+          <h2 id="chronicle-conflict-heading">{t.currentVersion}</h2>
+          {!conflict.refreshed ? <p>{t.conflictLoading}</p> : !currentConflictEntry ? <p>{t.conflictMissing}</p> : <>
+            <p><strong>{currentConflictEntry.eventDate}</strong> · {precisionLabel(currentConflictEntry.datePrecision)} · {t.revisionLabel} #{currentConflictEntry.revision}</p>
+            <p>{t.statusLabel}: {currentConflictEntry.status === 'published' ? t.statusPublished : t.statusArchived}</p>
+            <p><strong>RU:</strong> {currentConflictEntry.title.ru} — {currentConflictEntry.summary.ru}</p>
+            <p><strong>UA:</strong> {currentConflictEntry.title.uk} — {currentConflictEntry.summary.uk}</p>
+            <p><strong>EN:</strong> {currentConflictEntry.title.en} — {currentConflictEntry.summary.en}</p>
+            {currentConflictEntry.sourceNote && <p>{t.sourceLabel}: {currentConflictEntry.sourceNote}</p>}
+            {conflict.action === 'edit' && editing?.id === currentConflictEntry.id && (
+              <button type="button" className="button quiet" disabled={submitting} onClick={() => {
+                setEditing(currentConflictEntry);
+                setConflict(null);
+                setFeedback(null);
+              }}>{t.continueEdit}</button>
+            )}
+            {conflict.action === 'status' && conflict.targetStatus && (
+              currentConflictEntry.status === conflict.targetStatus
+                ? <p>{t.statusAlreadyCurrent}</p>
+                : <button type="button" className="button quiet" disabled={submitting} onClick={() => void handleToggleArchive(currentConflictEntry, conflict.targetStatus)}>{t.confirmStatus}</button>
+            )}
+          </>}
+        </section>
       )}
 
       {state.status === 'loading' && <p className="cl-state" role="status">{t.loading}</p>}
@@ -555,13 +656,13 @@ export function ChronicleView({ locale }: { locale: Locale }) {
                 )}
               </div>
               <div className="cl-form-actions">
-                <button type="submit" className="button primary" disabled={submitting}>
+                <button type="submit" className="button primary" disabled={submitting || conflict?.action === 'edit' || conflict?.action === 'missing'}>
                   {submitting ? t.saving : editing ? t.saveEdit : t.saveCreate}
                 </button>
                 <button
                   type="button"
                   className="button quiet"
-                  onClick={() => { setShowCreate(false); setEditing(null); setDraft(EMPTY_DRAFT); }}
+                  onClick={() => { setShowCreate(false); setEditing(null); setDraft(EMPTY_DRAFT); setConflict(null); setFeedback(null); }}
                 >
                   {t.cancel}
                 </button>
@@ -610,10 +711,10 @@ export function ChronicleView({ locale }: { locale: Locale }) {
                         </div>
                         {canEdit && (
                           <div className="cl-item-actions">
-                            <button type="button" className="button quiet" disabled={submitting} onClick={() => openEditForm(entry)}>
+                            <button type="button" className="button quiet" disabled={submitting || conflict?.entryId === entry.id} onClick={() => openEditForm(entry)}>
                               {t.editAction}
                             </button>
-                            <button type="button" className="button quiet" disabled={submitting} onClick={() => void handleToggleArchive(entry)}>
+                            <button type="button" className="button quiet" disabled={submitting || conflict?.entryId === entry.id} onClick={() => void handleToggleArchive(entry)}>
                               {entry.status === 'published' ? t.archiveAction : t.restoreAction}
                             </button>
                           </div>
