@@ -218,6 +218,48 @@ export function preflightHistoricalImport(input: ImportCommitInput): HistoricalI
   return { disposition: null, association: input.association, canonicalReadRecord };
 }
 
+/** Aggregates only safe reason codes and existing classifier fields; no record/source identifiers leave this helper. */
+export function summarizeHistoricalImportPreflight(results: readonly HistoricalImportPreflight[]) {
+  type Reason = HistoricalImportPreflightFailure['reason'];
+  const nonAdmissionReasons: Record<Reason, number> = {
+    'source-not-admitted': 0,
+    'archive-rights-unconfirmed': 0,
+    'invalid-structure': 0,
+    'identity-conflict': 0,
+    'insufficient-match-evidence': 0,
+    'source-association-conflict': 0,
+    'revision-conflict': 0,
+  };
+  const statisticalScope = { eligible: 0, excluded: 0, unknown: 0, conflicted: 0, notEvaluated: 0 };
+  const statistics = { eligible: 0, excluded: 0, partial: 0, unknown: 0, conflicted: 0, notEvaluated: 0 };
+  let staticInputChecksPassed = 0;
+
+  for (const result of results) {
+    if (result.disposition) {
+      nonAdmissionReasons[result.disposition.reason] += 1;
+      statisticalScope.notEvaluated += 1;
+      statistics.notEvaluated += 1;
+      continue;
+    }
+    staticInputChecksPassed += 1;
+    statisticalScope[result.canonicalReadRecord.statisticalScope] += 1;
+    statistics[result.canonicalReadRecord.statistics] += 1;
+  }
+
+  return {
+    total: results.length,
+    staticInputChecksPassed,
+    nonAdmissionReasons,
+    statisticalEligibility: { statisticalScope, statistics },
+    unverifiedExternalGates: {
+      purposeSpecificRights: results.length,
+      currentSuppression: results.length,
+      currentCanonicalRevision: results.length,
+    },
+    writes: 0 as const,
+  };
+}
+
 /** Persists a disposition by source identity and processing version. Digest remains a separate integrity value. */
 export class HistoricalImportRepository implements HistoricalImportRepositoryPort {
   private readonly transactions: HistoricalImportTransactionBoundaryPort;
