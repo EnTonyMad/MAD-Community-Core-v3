@@ -152,7 +152,7 @@ const DEFAULT_WORKER_TABLES = Object.freeze([
   'community_technical_grants', 'community_automation_controls', 'community_admin_audit',
   'community_lobby_invitations',
   'community_achievements', 'community_achievements_audit',
-  'community_recovery_gate',
+  'community_recovery_gate', 'community_processing_restrictions', 'community_recovery_obligations',
 ]);
 const MATCH_READ_VIEW_ID = 'canonical-match-list-v1';
 

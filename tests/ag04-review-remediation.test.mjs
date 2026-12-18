@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -14,6 +15,8 @@ import {
   inspectD1Database,
   reconcileRestoredD1Database,
   restoreD1Backup,
+  signReconciliationAuthorityAttestation,
+  signReconciliationLedger,
 } from '../tools/d1-operational-recovery.mjs';
 import { CommunityLobbyGroupApplication } from '../modules/community/src/community-lobby-group.ts';
 import {
@@ -50,6 +53,7 @@ const MIGRATION_FILES = [
   '0017_community_lobby_invitations.sql',
   '0018_community_achievements.sql',
   '0019_community_remediation_guards.sql',
+  '0020_community_ag05_security_remediation.sql',
 ];
 
 function sqliteD1(sqlite) {
@@ -227,7 +231,7 @@ test('AG-04 #1 & #2: FG-05 / DP-07 / ML-19 safe restore locks internal access un
 
   const backupPath = join(dir, 'backup.sqlite');
   const manifestPath = join(dir, 'backup.manifest.json');
-  const backupManifest = backupD1Database(sourcePath, backupPath, manifestPath);
+  const backupManifest = backupD1Database(sourcePath, backupPath, manifestPath, { now });
   assert.equal(backupManifest.integrity, 'ok');
   assert.equal(backupManifest.recoveryGateState, 'open');
   assert.equal(backupManifest.mandatoryGuardsEnforced, true);
@@ -244,18 +248,91 @@ test('AG-04 #1 & #2: FG-05 / DP-07 / ML-19 safe restore locks internal access un
     assert.equal(existsSync(forbiddenTarget), false, 'rejected restore must not create target file');
   }
 
-  // Post-backup reconciliation ledger (events that happened after the backup snapshot)
-  const reconciliationLedger = {
-    membershipRevocations: [{ personRef: 'person:revoked-member', reason: 'left_community_post_backup' }],
-    mediaRemovals: [{ mediaId: 'media-to-remove', reason: 'dp07_lawful_removal_post_backup' }],
-    chronicleArchives: [{ entryId: 'chron-to-archive', reason: 'post_backup_archive' }],
-    automationPolicies: [{ controlKey: 'cs2_daily_reports', enabled: false, mode: 'disabled', reason: 'post_backup_policy' }],
-  };
+  const ledgerKeys = generateKeyPairSync('ed25519');
+  const authorityKeys = generateKeyPairSync('ed25519');
+  const trustedLedgerPublicKeyPem = ledgerKeys.publicKey.export({ type: 'spki', format: 'pem' });
+  const trustedAuthorityPublicKeyPem = authorityKeys.publicKey.export({ type: 'spki', format: 'pem' });
+  const ledgerPrivateKeyPem = ledgerKeys.privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const authorityPrivateKeyPem = authorityKeys.privateKey.export({ type: 'pkcs8', format: 'pem' });
+
+  const reconcileNow = now + 120_000;
+  // Post-backup signed complete reconciliation ledger
+  const signedLedger = signReconciliationLedger({
+    schemaVersion: 'mad-reconciliation-ledger-v1',
+    sourceId: 'mad-core-audit-ledger',
+    backupSha256: backupManifest.backupSha256,
+    backupCreatedAt: backupManifest.createdAt,
+    coverageFrom: backupManifest.createdAt,
+    coverageThrough: new Date(reconcileNow).toISOString(),
+    completenessAttested: true,
+    entries: {
+      membershipRevocations: [{ personRef: 'person:revoked-member', reason: 'left_community_post_backup' }],
+      technicalGrantRevocations: [],
+      mediaRemovals: [{ mediaId: 'media-to-remove', reason: 'dp07_lawful_removal_post_backup' }],
+      chronicleArchives: [{ entryId: 'chron-to-archive', reason: 'post_backup_archive' }],
+      achievementArchives: [],
+      automationPolicies: [{ controlKey: 'cs2_daily_reports', enabled: false, mode: 'disabled', reason: 'post_backup_policy' }],
+      processingRestrictions: [],
+      pendingExternalObligations: [],
+    },
+  }, ledgerPrivateKeyPem);
+
+  const validAuthorityAttestation = signReconciliationAuthorityAttestation({
+    schemaVersion: 'mad-reconciliation-authority-v1',
+    backupSha256: backupManifest.backupSha256,
+    ledgerSha256: signedLedger.ledgerSha256,
+    confirmedByRef: 'person:mad-dad',
+    confirmedRole: 'MAD DAD',
+    membershipStatus: 'active',
+    issuedAt: new Date(reconcileNow).toISOString(),
+    expiresAt: new Date(reconcileNow + 10 * 60_000).toISOString(),
+  }, authorityPrivateKeyPem);
+
+  const nonLeaderAttestation = signReconciliationAuthorityAttestation({
+    schemaVersion: 'mad-reconciliation-authority-v1',
+    backupSha256: backupManifest.backupSha256,
+    ledgerSha256: signedLedger.ledgerSha256,
+    confirmedByRef: 'person:active-member',
+    confirmedRole: 'Member',
+    membershipStatus: 'active',
+    issuedAt: new Date(reconcileNow).toISOString(),
+    expiresAt: new Date(reconcileNow + 10 * 60_000).toISOString(),
+  }, authorityPrivateKeyPem);
+
+  const disableMandatoryLedger = signReconciliationLedger({
+    schemaVersion: 'mad-reconciliation-ledger-v1',
+    sourceId: 'mad-core-audit-ledger',
+    backupSha256: backupManifest.backupSha256,
+    backupCreatedAt: backupManifest.createdAt,
+    coverageFrom: backupManifest.createdAt,
+    coverageThrough: new Date(reconcileNow).toISOString(),
+    completenessAttested: true,
+    entries: {
+      membershipRevocations: [],
+      technicalGrantRevocations: [],
+      mediaRemovals: [],
+      chronicleArchives: [],
+      achievementArchives: [],
+      automationPolicies: [{ controlKey: 'security_access_revocation_guard', enabled: false, mode: 'disabled', reason: 'attempt_disable' }],
+      processingRestrictions: [],
+      pendingExternalObligations: [],
+    },
+  }, ledgerPrivateKeyPem);
+  const disableMandatoryAttestation = signReconciliationAuthorityAttestation({
+    schemaVersion: 'mad-reconciliation-authority-v1',
+    backupSha256: backupManifest.backupSha256,
+    ledgerSha256: disableMandatoryLedger.ledgerSha256,
+    confirmedByRef: 'person:mad-dad',
+    confirmedRole: 'MAD DAD',
+    membershipStatus: 'active',
+    issuedAt: new Date(reconcileNow).toISOString(),
+    expiresAt: new Date(reconcileNow + 10 * 60_000).toISOString(),
+  }, authorityPrivateKeyPem);
 
   // ML-19 / FG-05: verify 3 independent restores
   for (let i = 1; i <= 3; i += 1) {
     const restoredPath = join(dir, `restored-${i}.sqlite`);
-    const restored = restoreD1Backup(backupPath, restoredPath, { manifestPath });
+    const restored = restoreD1Backup(backupPath, restoredPath, { manifestPath, now: now + 30_000 });
     assert.equal(restored.status, 'restored_locked_pending_reconciliation');
     assert.equal(restored.recoveryGateState, 'locked_pending_reconciliation');
     assert.equal(restored.revokedSessions, 2);
@@ -289,25 +366,39 @@ test('AG-04 #1 & #2: FG-05 / DP-07 / ML-19 safe restore locks internal access un
 
     // Non-leadership reconciliation MUST fail
     assert.throws(
-      () => reconcileRestoredD1Database(restoredPath, { confirmedByRef: 'person:active-member', ledger: reconciliationLedger }),
-      /reconciliation_confirmer_not_authorized/,
+      () => reconcileRestoredD1Database(restoredPath, {
+        confirmedByRef: 'person:active-member',
+        ledger: signedLedger,
+        authorityAttestation: nonLeaderAttestation,
+        trustedLedgerPublicKeyPem,
+        trustedAuthorityPublicKeyPem,
+        now: reconcileNow,
+      }),
+      /authority_confirmer_not_active_leadership/,
     );
     // Attempting to disable a mandatory MAC-06 guard during reconciliation MUST fail
     assert.throws(
       () => reconcileRestoredD1Database(restoredPath, {
         confirmedByRef: 'person:mad-dad',
-        ledger: { automationPolicies: [{ controlKey: 'security_access_revocation_guard', enabled: false, mode: 'disabled' }] },
+        ledger: disableMandatoryLedger,
+        authorityAttestation: disableMandatoryAttestation,
+        trustedLedgerPublicKeyPem,
+        trustedAuthorityPublicKeyPem,
+        now: reconcileNow,
       }),
       /cannot_disable_mandatory_guard/,
     );
     // Gate must STILL be locked after failed reconciliation attempts
     assert.equal(inspectD1Database(restoredPath).recoveryGateState, 'locked_pending_reconciliation');
 
-    // Authorized active leadership confirms reconciliation with post-backup ledger
+    // Authorized active leadership confirms reconciliation with signed post-backup ledger & independent authority
     const reconciled = reconcileRestoredD1Database(restoredPath, {
       confirmedByRef: 'person:mad-dad',
-      ledger: reconciliationLedger,
-      now: now + 120_000,
+      ledger: signedLedger,
+      authorityAttestation: validAuthorityAttestation,
+      trustedLedgerPublicKeyPem,
+      trustedAuthorityPublicKeyPem,
+      now: reconcileNow,
     });
     assert.equal(reconciled.status, 'reconciled_open');
     assert.equal(reconciled.appliedRevocations, 1);
@@ -384,9 +475,9 @@ test('AG-04 #3: F13 readiness dynamically detects tampered MAC-06 mandatory guar
 
     // Tamper mandatory MAC-06 control in D1 -> MUST immediately report degraded & mandatoryGuardsEnforced: false
     sqlite.prepare(`
-      INSERT INTO community_automation_controls (
-        control_key, enabled, mode, revision, previous_enabled, previous_mode, updated_by_ref, updated_at
-      ) VALUES ('security_access_revocation_guard', 0, 'disabled', 2, 1, 'enforced', 'tamper', ?)
+      UPDATE community_automation_controls
+      SET enabled = 0, mode = 'disabled', revision = 2, updated_by_ref = 'tamper', updated_at = ?
+      WHERE control_key = 'security_access_revocation_guard'
     `).run(now);
     const tamperedRes = await worker.fetch(new Request('https://mad.example/api/admin/readiness', { headers: { Cookie: login.cookie } }), bindings);
     assert.equal(tamperedRes.status, 200);
@@ -563,7 +654,7 @@ test('AG-04 #5: Atomic SQL active-privilege verification aborts D1 writes across
       return true;
     });
     assert.deepEqual(autoInsertAborted, { outcome: 'aborted' });
-    assert.equal(sqlite.prepare(`SELECT COUNT(*) AS c FROM community_automation_controls`).get().c, 0);
+    assert.equal(sqlite.prepare(`SELECT COUNT(*) AS c FROM community_automation_controls WHERE control_key = 'cs2_daily_reports'`).get().c, 0);
     assert.equal(sqlite.prepare(`SELECT COUNT(*) AS c FROM community_admin_audit`).get().c, 0);
 
     // Restore President, perform valid update, then test rollback TOCTOU
