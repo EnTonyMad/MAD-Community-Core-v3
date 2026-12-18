@@ -89,12 +89,13 @@ async function startWorkerUiServer(worker, getBindings) {
   return { server, url: `http://127.0.0.1:${address.port}` };
 }
 
-test('Cloudflare Worker composes D1 match and Lobby flows with current session Access', { timeout: 60000 }, async t => {
+test('Cloudflare Worker composes D1 match and Lobby flows with current session Access', { timeout: 120000 }, async t => {
   const resourcePersistencePath = await mkdtemp(join(tmpdir(), 'mad-api-worker-d1-'));
   let miniflare;
   let uiServer;
   let browser;
   let browserPage;
+  let lobbyRecipientPage;
   const lobbyMutations = [];
   const calendarPatches = [];
   const chroniclePatches = [];
@@ -108,6 +109,7 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   let releaseDelayedPatchResolve;
   let delayedPatchRelease;
   t.after(async () => {
+    await lobbyRecipientPage?.close();
     await browser?.close();
     if (uiServer) {
       const closed = new Promise((resolve, reject) => uiServer.server.close(error => error ? reject(error) : resolve()));
@@ -217,9 +219,10 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
     async authorizeNewSession({ personRef, identityRevision, communityRevision, organizationalRole, accessScope }) {
       if (personRef === TECHNICAL_PERSON_REF) {
         assert.match(identityRevision, /^identity-[0-9a-f]{64}$/);
-        assert.equal(communityRevision, 'community-tech-r1');
-        assert.deepEqual(organizationalRole, { status: 'confirmed', value: 'Warden' });
-        assert.equal(accessScope.system, 'policy-managed');
+        assert.match(communityRevision, /^community-tech-r[12]$/);
+        assert.deepEqual(organizationalRole.status, 'confirmed');
+        assert.ok(['Warden', 'Member'].includes(organizationalRole.value));
+        assert.equal(accessScope.system, organizationalRole.value === 'Warden' ? 'policy-managed' : 'member');
         return { status: 'allowed', principalId: TECHNICAL_PERSON_REF, accessRevision: 'access-technical-r1' };
       }
       assert.equal(personRef, PERSON_REF);
@@ -1049,12 +1052,117 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   await lobby.getByText(/Намерение отозвано/).waitFor();
   await lobby.getByRole('button', { name: 'Хочу играть' }).click();
   await lobby.getByText(/Ваше намерение активно до/).waitFor();
+  await database.prepare(`UPDATE community_roster_members SET role_value = 'Member', revision = 'community-tech-r2' WHERE person_ref = ?`)
+    .bind(TECHNICAL_PERSON_REF).run();
+  const currentTechnicalLink = await community.accountLinks.resolveConfirmed({ provider: 'steam', subject: TECHNICAL_STEAM_SUBJECT, at: clock });
+  assert.equal(currentTechnicalLink.status, 'confirmed');
+  if (currentTechnicalLink.status !== 'confirmed') return;
+  const lobbyRecipientSession = await composition.binding.sessions.issueSession({
+    personRef: TECHNICAL_PERSON_REF, provider: 'steam', subject: TECHNICAL_STEAM_SUBJECT,
+    authenticationMethod: 'steam-openid-2.0', identityRevision: currentTechnicalLink.identityRevision,
+    expectedCommunityRevision: 'community-tech-r2', notAfter: NOW + 24 * 60 * 60_000,
+  });
+  assert.equal(lobbyRecipientSession.status, 'issued');
+  if (lobbyRecipientSession.status !== 'issued') return;
+  const recipientCookie = `${SESSION_COOKIE}=${lobbyRecipientSession.token}`;
+  lobbyRecipientPage = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  let recipientCookieForRequests = recipientCookie;
+  let recipientActiveReads = 0;
+  const recipientActiveStatuses = [];
+  await lobbyRecipientPage.route('**/api/**', async route => {
+    const activeRead = new URL(route.request().url()).pathname === '/api/community-life/lobby/active';
+    if (activeRead) recipientActiveReads++;
+    const response = await route.fetch({ headers: { ...route.request().headers(), cookie: recipientCookieForRequests } });
+    if (activeRead) recipientActiveStatuses.push(response.status());
+    await route.fulfill({ response });
+  });
+  await lobbyRecipientPage.goto(`${uiServer.url}/#home`, { waitUntil: 'domcontentloaded' });
+  await lobbyRecipientPage.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('focus'));
+  });
+  const recipientLobby = lobbyRecipientPage.locator('section[aria-label="MAD Lobby"]');
+  await recipientLobby.getByText('Вы пока не отметили намерение играть.', { exact: true }).waitFor();
+  await recipientLobby.getByRole('button', { name: 'Хочу играть' }).click();
+  await recipientLobby.getByText(/Ваше намерение активно до/).waitFor();
+  try {
+    await recipientLobby.getByText('Ищут игру сейчас', { exact: false }).waitFor({ timeout: 4000 });
+  } catch {
+    throw new Error(`Lobby group projection missing after recipient intent; status=${await recipientLobby.innerText()} reads=${JSON.stringify(recipientActiveStatuses)}`);
+  }
+
+  const readsBeforeHidden = recipientActiveReads;
+  await lobbyRecipientPage.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await lobbyRecipientPage.waitForTimeout(15_500);
+  assert.equal(recipientActiveReads, readsBeforeHidden, 'a hidden Lobby screen does not poll protected invitations');
+  await lobbyRecipientPage.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  const resumeReadDeadline = Date.now() + 3000;
+  while (recipientActiveReads === readsBeforeHidden && Date.now() < resumeReadDeadline) await lobbyRecipientPage.waitForTimeout(100);
+  assert.equal(recipientActiveReads, readsBeforeHidden + 1, 'returning to the active Lobby screen performs one reconciliation read');
+
+  await browserPage.bringToFront();
+  await browserPage.evaluate(() => Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' }));
+  await lobby.getByRole('button', { name: 'Пригласить' }).click();
+  await lobby.getByText('Приглашение отправлено.').waitFor();
+  const receiverReadsBeforeInvite = recipientActiveReads;
+  await recipientLobby.getByText('Входящее', { exact: false }).waitFor({ timeout: 20_000 });
+  assert.ok(recipientActiveReads > receiverReadsBeforeInvite, 'the already-open recipient screen refreshes the new invitation without reload');
+  const incoming = recipientLobby.locator('.cl-lobby-row').filter({ hasText: 'Входящее' });
+  await incoming.getByRole('button', { name: 'Принять' }).click();
+  await incoming.getByText(/Принято/).waitFor();
+  assert.deepEqual(lobbyMutations, ['POST'], 'the primary member sent one play intent; the recipient uses its own separate browser session');
+  await browserPage.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await lobby.getByText(/Принято/).waitFor({ timeout: 8000 });
+  assert.equal(await lobbyRecipientPage.locator('section[aria-label="MAD Lobby"]').count(), 1, 'recipient remains in the same mounted screen throughout invitation and acceptance');
+  const lobbyRows = await database.prepare(`SELECT status, revision FROM community_lobby_invitations`).all();
+  assert.equal(lobbyRows.results.length, 1);
+  assert.equal(lobbyRows.results[0].status, 'accepted', 'the accepted invitation is confirmed in the isolated D1 store');
+
+  const readsBeforePostAcceptRefresh = recipientActiveReads;
+  const responsesBeforePostAcceptRefresh = recipientActiveStatuses.length;
+  await lobbyRecipientPage.bringToFront();
+  await lobbyRecipientPage.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('focus'));
+  });
+  const postAcceptReadDeadline = Date.now() + 3000;
+  while (recipientActiveStatuses.length === responsesBeforePostAcceptRefresh && Date.now() < postAcceptReadDeadline) await lobbyRecipientPage.waitForTimeout(100);
+  assert.equal(recipientActiveReads, readsBeforePostAcceptRefresh + 1, 'returning to the recipient screen refreshes its protected projection once');
+  const readsBeforeRevocation = recipientActiveReads;
+  recipientCookieForRequests = recipientCookie;
+  await database.prepare(`UPDATE community_roster_members SET membership_status = 'former', revision = 'community-tech-r3' WHERE person_ref = ?`)
+    .bind(TECHNICAL_PERSON_REF).run();
+  await lobbyRecipientPage.evaluate(() => window.dispatchEvent(new Event('focus')));
+  const revokeReadDeadline = Date.now() + 5000;
+  while (recipientActiveStatuses.length === responsesBeforePostAcceptRefresh + 1 && Date.now() < revokeReadDeadline) await lobbyRecipientPage.waitForTimeout(100);
+  assert.equal(recipientActiveReads, readsBeforeRevocation + 1, 'the open Lobby performs one fresh read after access context changes');
+  assert.equal(recipientActiveStatuses.at(-1), 403, 'the current Worker denies the former member');
+  await recipientLobby.getByText('Доступ к приглашениям ограничен.', { exact: true }).waitFor({ timeout: 8000 });
+  assert.equal(await recipientLobby.getByText('Принято', { exact: true }).count(), 0, '403 clears the previously protected invitation projection');
+  assert.equal(await recipientLobby.getByRole('button', { name: 'Принять' }).count(), 0, 'revoked access removes invitation actions');
+  await lobbyRecipientPage.close();
+  lobbyRecipientPage = null;
+
   await lobby.getByRole('button', { name: 'Отозвать намерение' }).click();
   await lobby.getByText('Намерение отозвано', { exact: true }).waitFor();
-  assert.deepEqual(lobbyMutations, ['POST', 'DELETE'], 'the member UI sends one join and one self-withdrawal');
+  assert.deepEqual(lobbyMutations, ['POST', 'DELETE'], 'the primary UI sends one join and one own-intent withdrawal');
   await browserPage.reload();
   await browserPage.locator('section[aria-label="MAD Lobby"]').getByText('Намерение отозвано', { exact: true }).waitFor();
-  assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM community_lobby_play_intents').first()).count, 1);
+  assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM community_lobby_play_intents').first()).count, 2,
+    'the two independently authorized play-intent rows are durable in the isolated D1');
   assert.notEqual((await database.prepare('SELECT withdrawn_at FROM community_lobby_play_intents WHERE person_ref = ?').bind(PERSON_REF).first()).withdrawn_at, null,
     'the browser withdrawal is persisted in the isolated D1 row');
 
