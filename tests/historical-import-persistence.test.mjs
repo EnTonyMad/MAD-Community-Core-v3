@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { HistoricalImportRepository, preflightHistoricalImport } from '../modules/matches/src/persistence/historical-import-repository.ts';
+import { HistoricalImportRepository, preflightHistoricalImport, summarizeHistoricalImportPreflight } from '../modules/matches/src/persistence/historical-import-repository.ts';
 import { InMemoryHistoricalImportTransactionBoundary } from '../modules/matches/src/testing/in-memory-historical-import-transaction.ts';
 import { EXPECTED_FIRST_IMPORT, importInput } from './support/persistence/historical-import-fixtures.mjs';
 
@@ -47,6 +47,22 @@ test('no-write legacy preflight separates missing archive basis, ambiguous assoc
     association: { status: 'quarantine', reason: 'insufficient-match-evidence' },
   }));
   assert.deepEqual(ambiguous.disposition, { status: 'quarantined', reason: 'insufficient-match-evidence' });
+
+  const summary = summarizeHistoricalImportPreflight([existing, unknownOutcome, noArchiveBasis, ambiguous]);
+  assert.equal(summary.total, 4);
+  assert.equal(summary.staticInputChecksPassed, 2, 'static checks passing is not admission or authorization to write');
+  assert.equal(summary.nonAdmissionReasons['archive-rights-unconfirmed'], 1);
+  assert.equal(summary.nonAdmissionReasons['insufficient-match-evidence'], 1);
+  assert.equal(summary.statisticalEligibility.statisticalScope.unknown, 2);
+  assert.equal(summary.statisticalEligibility.statisticalScope.notEvaluated, 2);
+  assert.equal(summary.statisticalEligibility.statistics.unknown, 2);
+  assert.equal(summary.statisticalEligibility.statistics.notEvaluated, 2);
+  assert.deepEqual(summary.checksNotPerformedByThisHelper, {
+    purposeSpecificRights: 4, currentReceiptState: 4, currentSourceAssociation: 4,
+    currentSuppression: 4, currentCanonicalRevision: 4,
+  });
+  assert.equal(summary.writes, 0);
+  assert.equal(/sourceId|sourceRecordId|recordId|personId|matchId|evidenceRef|payloadDigest/i.test(JSON.stringify(summary)), false, 'summary contains no row, source, or evidence identifiers');
 
   assert.deepEqual(await boundary.snapshot(), before, 'read-only preflight writes no receipts, dispositions, or canonical rows');
 });
