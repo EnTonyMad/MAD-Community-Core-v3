@@ -25,6 +25,8 @@ const copy = {
     chronicleTitle: 'Хроника MAD',
     openChronicle: 'Вся хроника',
     chronicleEmpty: 'Подтверждённых записей хроники пока нет.',
+    onThisDayTitle: 'В этот день',
+    anniversaryMissing: 'Среди доступных опубликованных записей годовщина не найдена. История может быть неполной.',
     assemblyTitle: 'MAD Assembly',
     openAssembly: 'Все обсуждения',
     assemblyEmpty: 'Активных обсуждений пока нет.',
@@ -49,6 +51,8 @@ const copy = {
     chronicleTitle: 'Хроніка MAD',
     openChronicle: 'Уся хроніка',
     chronicleEmpty: 'Підтверджених записів хроніки поки немає.',
+    onThisDayTitle: 'Цього дня',
+    anniversaryMissing: 'Серед доступних опублікованих записів річницю не знайдено. Історія може бути неповною.',
     assemblyTitle: 'MAD Assembly',
     openAssembly: 'Усі обговорення',
     assemblyEmpty: 'Активних обговорень поки немає.',
@@ -73,6 +77,8 @@ const copy = {
     chronicleTitle: 'MAD Chronicle',
     openChronicle: 'Full chronicle',
     chronicleEmpty: 'No confirmed chronicle entries yet.',
+    onThisDayTitle: 'On this day',
+    anniversaryMissing: 'No anniversary was found among available published entries. The history may be incomplete.',
     assemblyTitle: 'MAD Assembly',
     openAssembly: 'All threads',
     assemblyEmpty: 'No active discussion threads yet.',
@@ -153,36 +159,72 @@ function CardShell({
   );
 }
 
+function kyivMonthDay(now: number): Readonly<{ year: number; month: number; day: number }> {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Europe/Kyiv', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(now);
+  const value = (type: 'year' | 'month' | 'day') => Number(parts.find(part => part.type === type)?.value);
+  return Object.freeze({ year: value('year'), month: value('month'), day: value('day') });
+}
+
+function selectChronicleAnniversary(entries: readonly ChronicleEntryDto[], now: number): ChronicleEntryDto | null {
+  const today = kyivMonthDay(now);
+  let selected: ChronicleEntryDto | null = null;
+  let selectedYear = -1;
+  for (const entry of entries) {
+    if (entry.status !== 'published' || entry.datePrecision !== 'day') continue;
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(entry.eventDate);
+    if (!match) continue;
+    const year = Number(match[1]);
+    if (year > today.year || Number(match[2]) !== today.month || Number(match[3]) !== today.day) continue;
+    if (year > selectedYear) { selected = entry; selectedYear = year; }
+  }
+  return selected;
+}
+
 export function HomeChronicleCard({ locale, feed }: { locale: Locale; feed: CommunityLifeHomeFeed }) {
   const t = copy[locale];
-  const state = useLiveResource<readonly ChronicleEntryDto[]>('/api/community-life/chronicle', body => {
+  const state = useLiveResource<Readonly<{ latest: readonly ChronicleEntryDto[]; anniversary: ChronicleEntryDto | null }>>('/api/community-life/chronicle', body => {
     if (!isCommunityChronicleListResponse(body)) return null;
     const published = body.items.filter(item => item.status === 'published');
-    return published.length > 0 ? { status: 'ready', data: published.slice(0, 3) } : { status: 'empty' };
+    return published.length > 0
+      ? { status: 'ready', data: Object.freeze({ latest: published.slice(0, 3), anniversary: selectChronicleAnniversary(published, Date.now()) }) }
+      : { status: 'empty' };
   });
-
-  if (state.status === 'not_mounted') {
-    return <CommunityLifeHomeWidgets locale={locale} feed={feed} area="chronicle" />;
-  }
+  const anniversary = state.status === 'ready' ? state.data.anniversary : null;
 
   return (
-    <CardShell title={t.chronicleTitle} href="#history" actionLabel={t.openChronicle}>
-      {state.status === 'loading' && <p className="home-state" role="status">{t.loading}</p>}
-      {state.status === 'restricted' && <p className="home-state" role="status">{t.restricted}</p>}
-      {state.status === 'unavailable' && <p className="home-state" role="status">{t.unavailable}</p>}
-      {state.status === 'empty' && <p className="home-muted">{t.chronicleEmpty}</p>}
-      {state.status === 'ready' && (
-        <ul className="cl-home-list">
-          {state.data.map(entry => (
-            <li key={entry.id} className="cl-home-item">
-              <span className="cl-meta-line">{entry.eventDate}</span>
-              <strong>{entry.title[locale]}</strong>
-              <p className="home-muted">{entry.summary[locale]}</p>
-            </li>
-          ))}
-        </ul>
-      )}
-    </CardShell>
+    <>
+      {state.status === 'not_mounted' ? <CommunityLifeHomeWidgets locale={locale} feed={feed} area="chronicle" />
+        : <CardShell title={t.chronicleTitle} href="#history" actionLabel={t.openChronicle}>
+          {state.status === 'loading' && <p className="home-state" role="status">{t.loading}</p>}
+          {state.status === 'restricted' && <p className="home-state" role="status">{t.restricted}</p>}
+          {state.status === 'unavailable' && <p className="home-state" role="status">{t.unavailable}</p>}
+          {state.status === 'empty' && <p className="home-muted">{t.chronicleEmpty}</p>}
+          {state.status === 'ready' && (
+            <ul className="cl-home-list">
+              {state.data.latest.map(entry => (
+                <li key={entry.id} className="cl-home-item">
+                  <span className="cl-meta-line">{entry.eventDate}</span>
+                  <strong>{entry.title[locale]}</strong>
+                  <p className="home-muted">{entry.summary[locale]}</p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardShell>}
+      <CardShell title={t.onThisDayTitle} href="#history" actionLabel={t.openChronicle}>
+        {state.status === 'loading' && <p className="home-state" role="status">{t.loading}</p>}
+        {state.status === 'restricted' && <p className="home-state" role="status">{t.restricted}</p>}
+        {(state.status === 'unavailable' || state.status === 'not_mounted') && <p className="home-state" role="status">{t.unavailable}</p>}
+        {(state.status === 'empty' || (state.status === 'ready' && !anniversary)) && <p className="home-muted" role="status">{t.anniversaryMissing}</p>}
+        {anniversary && <ul className="cl-home-list"><li className="cl-home-item">
+          <span className="cl-meta-line">{anniversary.eventDate}</span>
+          <strong>{anniversary.title[locale]}</strong>
+          <p className="home-muted">{anniversary.summary[locale]}</p>
+        </li></ul>}
+      </CardShell>
+    </>
   );
 }
 
