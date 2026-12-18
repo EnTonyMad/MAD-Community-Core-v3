@@ -147,7 +147,7 @@ export function RosterView({ locale }: { locale: Locale }) {
   }[locale];
   return <section className="roster-connected" aria-labelledby="roster-heading">
     <div className="page-heading"><div><p className="eyebrow">{text.eyebrow}</p><h1 id="roster-heading">{text.title}</h1></div><div className="heading-meta"><span className="demo-badge"><span className="demo-dot" />{text.mock}</span></div></div>
-    {!rosterUnavailable() && <SteamJourneyEntry locale={locale} state={journeyState} />}
+    {!rosterUnavailable() && <SteamJourneyEntry locale={locale} state={journeyState} onLogoutUncertain={loadRoster} />}
     {!selected && !['restricted', 'error', 'unavailable'].includes(state) && <MemberAdmissionAdmin locale={locale} rosterCount={members.length} rosterReady={state === 'ready' || state === 'empty'} onRefreshRoster={loadRoster} />}
     {!selected && <MemberRemovalAdmin locale={locale} onRefreshRoster={loadRoster} />}
     {!selected && <section className="matches-panel" aria-labelledby="roster-list-heading">

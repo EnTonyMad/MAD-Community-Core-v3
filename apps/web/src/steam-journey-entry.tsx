@@ -32,6 +32,7 @@ const copy: Record<Locale, { title: string; action: string; logout: string; logo
     error: 'Access could not be confirmed. Protected data is hidden.',
   },
 };
+const LOGOUT_REQUEST_TIMEOUT_MS = 8_000;
 
 const stateText = (locale: Locale, state: SteamJourneyState) => {
   const t = copy[locale];
@@ -66,7 +67,7 @@ function trustedSteamPaths(): { start: string; logout: string | null } | null {
  * `<script id="mad-runtime-bootstrap" type="application/json">{"steamStartPath":"/auth/steam/start","steamLogoutPath":"/auth/steam/logout"}</script>`.
  * JSON must be HTML-safe (`<` escaped as `\u003c`). Static Preview HTML has no config and stays inert.
  */
-export function SteamJourneyEntry({ locale, state, home = false }: { locale: Locale; state?: SteamJourneyState; home?: boolean }) {
+export function SteamJourneyEntry({ locale, state, home = false, onLogoutUncertain }: { locale: Locale; state?: SteamJourneyState; home?: boolean; onLogoutUncertain?: () => unknown | Promise<unknown> }) {
   const t = copy[locale];
   const paths = trustedSteamPaths();
   const [logoutPending, setLogoutPending] = React.useState(false);
@@ -77,13 +78,44 @@ export function SteamJourneyEntry({ locale, state, home = false }: { locale: Loc
     if (!paths.logout || logoutPending) return;
     setLogoutPending(true);
     setLogoutError(false);
+    const controller = new AbortController();
+    let requestTimeout: number | undefined;
+    let recoveryTimeout: number | undefined;
+    let confirmed = false;
     try {
-      const response = await fetch(paths.logout, { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' } });
-      if (response.status !== 204) { setLogoutError(true); setLogoutPending(false); return; }
-      window.location.reload();
+      requestTimeout = window.setTimeout(() => controller.abort(), LOGOUT_REQUEST_TIMEOUT_MS);
+      const response = await fetch(paths.logout, { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal: controller.signal });
+      window.clearTimeout(requestTimeout);
+      requestTimeout = undefined;
+      if (response.status === 204) {
+        confirmed = true;
+        window.location.reload();
+        return;
+      }
     } catch {
-      setLogoutError(true);
+      if (requestTimeout !== undefined) window.clearTimeout(requestTimeout);
+      requestTimeout = undefined;
+    }
+    // The request may have reached the server even when its response was lost.
+    // Never replay the mutation; clear and revalidate through the owning view instead.
+    setLogoutError(true);
+    if (!onLogoutUncertain) {
+      window.location.reload();
       setLogoutPending(false);
+      return;
+    }
+    try {
+      const refresh = Promise.resolve().then(onLogoutUncertain);
+      const timedOut = await Promise.race([
+        refresh.then(() => false, () => true),
+        new Promise<boolean>(resolve => { recoveryTimeout = window.setTimeout(() => resolve(true), LOGOUT_REQUEST_TIMEOUT_MS); }),
+      ]);
+      if (timedOut) window.location.reload();
+    } catch {
+      window.location.reload();
+    } finally {
+      if (recoveryTimeout !== undefined) window.clearTimeout(recoveryTimeout);
+      if (!confirmed) setLogoutPending(false);
     }
   };
   return <section className="steam-journey-entry matches-panel" aria-labelledby="steam-journey-heading">
@@ -97,7 +129,7 @@ export function SteamJourneyEntry({ locale, state, home = false }: { locale: Loc
       {state === 'authorized' && paths.logout
         ? <button className="button secondary" type="button" disabled={logoutPending} aria-busy={logoutPending} onClick={() => void signOut()}>{logoutPending ? t.logoutPending : t.logout}</button>
         : <a className="button primary" href={paths.start}>{t.action}</a>}
-      {logoutError && <span className="steam-journey-entry__state" role="alert">{t.logoutError}</span>}
+      {logoutError && state === 'authorized' && <span className="steam-journey-entry__state" role="alert">{t.logoutError}</span>}
       {home && <a className="home-text-link" href="#matches">{t.archive}</a>}
     </div>
   </section>;

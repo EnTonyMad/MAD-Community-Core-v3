@@ -45,7 +45,15 @@ async function verifySteamShellBootstrap() {
   let configuredPath;
   let logoutStatus = 503;
   let signedOut = false;
+  let commitLogoutResponse = false;
   let logoutCalls = 0;
+  let listReadCalls = 0;
+  let holdNextListRead = false;
+  let signalListRead = () => {};
+  let releaseListRead = () => {};
+  let holdLogoutResponse = false;
+  let signalLogoutResponse = () => {};
+  let releaseLogoutResponse = () => {};
   const origin = new URL(demo.url).origin;
   await page.route('**/*', async route => {
     const url = new URL(route.request().url());
@@ -58,13 +66,32 @@ async function verifySteamShellBootstrap() {
     }
     await route.fulfill({ response, body: html });
   });
-  await page.route('**/auth/steam/logout', route => {
+  await page.route('**/auth/steam/logout', async route => {
     logoutCalls += 1;
+    if (commitLogoutResponse) signedOut = true;
+    if (holdLogoutResponse) {
+      holdLogoutResponse = false;
+      signalLogoutResponse();
+      await new Promise(resolve => { releaseLogoutResponse = resolve; });
+      try { await route.fulfill({ status: logoutStatus, headers: { 'cache-control': 'private, no-store' } }); } catch { /* The browser may have timed out the request. */ }
+      return;
+    }
     return route.fulfill({ status: logoutStatus, headers: { 'cache-control': 'private, no-store' } });
   });
-  await page.route('**/api/matches**', route => signedOut
-    ? route.fulfill({ status: 403, contentType: 'application/json', headers: { 'cache-control': 'private, no-store' }, body: '{"error":"restricted"}' })
-    : route.continue());
+  await page.route('**/api/matches**', async route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/api/matches' && url.searchParams.get('limit') === '10') {
+      listReadCalls += 1;
+      if (holdNextListRead) {
+        holdNextListRead = false;
+        signalListRead();
+        await new Promise(resolve => { releaseListRead = resolve; });
+      }
+    }
+    return signedOut
+      ? route.fulfill({ status: 403, contentType: 'application/json', headers: { 'cache-control': 'private, no-store' }, body: '{"error":"restricted"}' })
+      : route.continue();
+  });
 
   configuredPath = '/steam/openid/start';
   await page.goto(`${demo.url}/`, { waitUntil: 'domcontentloaded' });
@@ -84,18 +111,65 @@ async function verifySteamShellBootstrap() {
   assert.doesNotMatch(await entry.innerText(), /steamStartPath|\/steam\/openid\/start/);
   assert.match(page.url(), /#matches$/, 'the verification remains on the archive without starting a login flow');
 
+  let listReadStartedResolve;
+  const listReadStarted = new Promise(resolve => { listReadStartedResolve = resolve; });
+  signalListRead = () => listReadStartedResolve();
+  holdNextListRead = true;
+  const firstReadBeforeLogout = listReadCalls;
   await signOut.click();
-  await entry.getByRole('alert').filter({ hasText: 'Сервер не подтвердил выход' }).waitFor();
-  assert.ok(await page.locator('.match-card').count() > 0, 'failed logout is not reported as successful and does not clear the current projection');
+  await listReadStarted;
+  assert.equal(await page.locator('.match-card').count(), 0, 'an uncertain logout immediately hides the old protected projection');
+  assert.equal(listReadCalls, firstReadBeforeLogout + 1, 'uncertain logout starts one fresh archive authorization read');
   assert.equal(logoutCalls, 1);
+  releaseListRead();
+  await page.locator('.match-card').first().waitFor();
+  await entry.getByRole('alert').filter({ hasText: 'Сервер не подтвердил выход' }).waitFor();
+  await page.waitForTimeout(100);
+  assert.equal(logoutCalls, 1, 'the uncertain outcome never retries the logout POST automatically');
+  await page.getByRole('button', { name: 'UK', exact: true }).click();
+  await entry.getByRole('alert').filter({ hasText: 'Сервер не підтвердив вихід' }).waitFor();
+  await page.getByRole('button', { name: 'EN', exact: true }).click();
+  await entry.getByRole('alert').filter({ hasText: 'The server did not confirm sign out' }).waitFor();
   logoutStatus = 204;
-  signedOut = true;
-  await entry.getByRole('button', { name: 'Выйти из MAD' }).click();
+  commitLogoutResponse = true;
+  await entry.getByRole('button', { name: 'Sign out of MAD' }).click();
   await page.waitForLoadState('networkidle');
-  await page.getByRole('link', { name: 'Войти через Steam' }).waitFor();
+  await page.getByRole('link', { name: 'Sign in with Steam' }).waitFor();
   assert.equal(logoutCalls, 2);
   assert.equal(await page.locator('.match-card').count(), 0, 'after confirmed logout, reload and a denied read clear protected matches');
   assert.equal(await page.locator('.steam-journey-entry button').count(), 0, 'the authorized logout control is cleared with the session state');
+
+  signedOut = false;
+  logoutStatus = 503;
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.locator('.match-card').first().waitFor();
+  const committedReadBeforeLogout = listReadCalls;
+  commitLogoutResponse = true;
+  await page.locator('.steam-journey-entry').getByRole('button', { name: 'Sign out of MAD' }).click();
+  await page.getByRole('link', { name: 'Sign in with Steam' }).waitFor();
+  assert.equal(await page.locator('.match-card').count(), 0, 'a lost non-204 response after server-side revoke cannot retain or restore protected rows');
+  assert.equal(listReadCalls, committedReadBeforeLogout + 1, 'committed uncertain logout performs one fresh authorization read');
+  await page.waitForTimeout(100);
+  assert.equal(logoutCalls, 3, 'committed uncertain logout also has no automatic POST replay');
+
+  signedOut = false;
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.locator('.match-card').first().waitFor();
+  let logoutResponseStartedResolve;
+  const logoutResponseStarted = new Promise(resolve => { logoutResponseStartedResolve = resolve; });
+  signalLogoutResponse = () => logoutResponseStartedResolve();
+  holdLogoutResponse = true;
+  const timedOutReadBeforeLogout = listReadCalls;
+  await page.clock.install();
+  await page.locator('.steam-journey-entry').getByRole('button', { name: 'Sign out of MAD' }).click();
+  await logoutResponseStarted;
+  await page.clock.fastForward(8_000);
+  await page.getByRole('link', { name: 'Sign in with Steam' }).waitFor();
+  assert.equal(await page.locator('.match-card').count(), 0, 'timed-out logout leaves no protected rows after the fresh denied read');
+  assert.equal(listReadCalls, timedOutReadBeforeLogout + 1, 'timed-out logout performs one fresh authorization read');
+  assert.equal(logoutCalls, 4, 'timed-out logout is not automatically replayed');
+  await page.clock.resume();
+  releaseLogoutResponse();
 
   const invalidPaths = [
     'https://evil.example/steam/start', '//evil.example/steam/start',

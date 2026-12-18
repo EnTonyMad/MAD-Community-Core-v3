@@ -999,7 +999,10 @@ function App() {
             <h1>{text("title")}</h1>
             <span className="demo-badge"><span className="demo-dot" />{text("mock")}</span>
           </div>
-          {!rosterUnavailable() && <SteamJourneyEntry locale={locale} state={steamJourneyState} />}
+          {!rosterUnavailable() && <SteamJourneyEntry locale={locale} state={steamJourneyState} onLogoutUncertain={async () => {
+            discardProtectedData("error");
+            await loadList(null);
+          }} />}
           <section className="matches-panel" aria-labelledby="list-heading">
             <div className="panel-head">
               <h2 id="list-heading">{text("all")}</h2>
