@@ -11,13 +11,16 @@ import { chromium } from 'playwright';
 import { resolveChromiumExecutablePath } from './support/chromium-executable.mjs';
 import { createCloudflareApiWorker, createD1SteamMatchComposition } from '../apps/api/src/index.ts';
 import { canonicalMatchRecencyKey } from '../modules/matches/src/application.ts';
-import { createD1SteamCommunityReaders } from '../modules/community/src/persistence/d1-steam-readers.ts';
+import { createD1SteamCommunityReaders, D1SteamRosterDirectory } from '../modules/community/src/persistence/d1-steam-readers.ts';
+import { RosterReadApplication } from '../modules/community/src/roster-application.ts';
+import { D1MatchReadRepository } from '../modules/matches/src/persistence/d1-match-read-repository.ts';
 import { createSyntheticCommunityLifeContent } from '../modules/community/src/community-life-synthetic-content.ts';
 
 const NOW = Date.parse('2026-12-15T10:00:00Z');
 const SESSION_COOKIE = '__Host-mad_session';
 const STEAM_SUBJECT = '76561198000000001';
 const PERSON_REF = 'server-resolved-person';
+const JUNIOR_PERSON_REF = 'canonical-junior-person';
 const TECHNICAL_STEAM_SUBJECT = '76561198000000002';
 const TECHNICAL_PERSON_REF = 'technical-only-principal';
 
@@ -165,6 +168,16 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   await database.prepare(`INSERT INTO community_roster_members (
     person_ref, revision, identity_status, membership_status, role_status, role_value
   ) VALUES (?, 'community-r1', 'confirmed', 'active', 'confirmed', 'Member')`).bind(PERSON_REF).run();
+  await database.prepare(`INSERT INTO community_roster_members (
+    person_ref, revision, identity_status, membership_status, role_status, role_value
+  ) VALUES (?, 'community-junior-r1', 'confirmed', 'active', 'confirmed', 'MAD Junior')`).bind(JUNIOR_PERSON_REF).run();
+  await database.prepare(`INSERT INTO community_nickname_periods (
+    nickname_period_id, person_ref, nickname, status, source_kind, start_status, effective_from,
+    effective_from_evidence_ref, end_status, effective_until, end_evidence_ref, evidence_ref,
+    identity_link_evidence_ref, confirmed_by, confirmed_at
+  ) VALUES ('np-worker-junior', ?, 'JuniorTest', 'confirmed', 'roster-entry', 'confirmed',
+    '2020-01-01T00:00:00.000Z', 'ev-worker-junior-start', 'open', NULL, NULL, 'ev-worker-junior',
+    'evidence:synthetic-junior-link', 'person:synthetic-admin', '2020-01-01T00:00:00.000Z')`).bind(JUNIOR_PERSON_REF).run();
   await database.prepare(`INSERT INTO community_external_account_links (
     account_link_id, provider, subject, person_ref, status, evidence_ref, confirmed_by, valid_from, valid_until
   ) VALUES (?, 'steam', ?, ?, 'confirmed', ?, ?, ?, NULL)`)
@@ -174,6 +187,20 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   ) VALUES (?, 'community-tech-r1', 'confirmed', 'active', 'confirmed', 'Warden')`).bind(TECHNICAL_PERSON_REF).run();
 
   const record = matchRecord();
+  const juniorRecord = {
+    ...matchRecord(),
+    matchId: 'canonical-junior-match-private-d1-test', revision: 'junior-match-r1',
+    playedAt: { status: 'confirmed', value: { instant: '2026-11-30T18:30:00Z', precision: 'date-time' }, evidenceRef: 'private-junior-time-evidence' },
+    matchDate: { status: 'confirmed', precision: 'date-time', instant: '2026-11-30T18:30:00Z', evidenceRef: 'private-junior-date-evidence' },
+    map: { status: 'confirmed', value: 'Junior Test Map', evidenceRef: 'private-junior-map-evidence' },
+    outcome: 'unknown',
+    participants: [{
+      personId: JUNIOR_PERSON_REF, identityStatus: 'confirmed', teamId: 'team-private', teamAssignment: 'confirmed', membershipAtMatch: 'confirmed',
+      membershipPeriods: [{ startsAt: { status: 'confirmed', precision: 'date-time', instant: '2020-01-01T00:00:00Z', evidenceRef: 'private-junior-membership-start' }, endsAt: null }],
+      currentMadNickname: { status: 'confirmed', value: 'JuniorTest', evidenceRef: 'private-junior-current-nickname' },
+      organizationRole: { status: 'confirmed', value: 'MAD Junior', evidenceRef: 'private-junior-role-evidence' },
+    }],
+  };
   await database.batch([
     database.prepare('INSERT INTO match_canonical_revisions(match_id, revision, expected_revision, record_json, evidence_ref) VALUES(?, ?, NULL, ?, ?)')
       .bind(record.matchId, record.revision, JSON.stringify(record), 'private-revision-evidence'),
@@ -231,14 +258,14 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
     async authorizeList(context) {
       assert.equal(context.principalId, 'server-resolved-person');
       return matchAllowed
-        ? { allowed: true, accessRevision: 'access-r1', fields: ['result', 'completeness', 'map', 'matchDate', 'matchFormat'] }
+        ? { allowed: true, accessRevision: 'access-r1', fields: ['result', 'completeness', 'map', 'matchDate', 'matchFormat', 'memberProfile', 'matchHistory', 'profileNickname', 'profileRole', 'currentMadNickname', 'organizationRole'] }
         : { allowed: false, accessRevision: 'access-r2' };
     },
     async authorizeCard(context, matchId) {
       assert.equal(context.principalId, 'server-resolved-person');
-      assert.equal(matchId, record.matchId);
+      assert.ok([record.matchId, juniorRecord.matchId].includes(matchId));
       return matchAllowed
-        ? { allowed: true, accessRevision: 'access-r1', fields: ['result', 'completeness', 'map', 'matchDate', 'matchFormat'] }
+        ? { allowed: true, accessRevision: 'access-r1', fields: ['result', 'completeness', 'map', 'matchDate', 'matchFormat', 'memberProfile', 'matchHistory', 'profileNickname', 'profileRole', 'currentMadNickname', 'organizationRole'] }
         : { allowed: false, accessRevision: 'access-r2' };
     },
   };
@@ -280,7 +307,33 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
         createId: () => 'synthetic-calendar-api-worker-event',
       },
     });
-    return composition.dependencies;
+    const matchRepository = new D1MatchReadRepository(bindings.DB);
+    const rosterFields = [
+      ['memberProfile', 'memberProfile'], ['currentMadNickname', 'currentMadNickname'], ['organizationRole', 'organizationRole'],
+      ['profileNickname', 'profileNickname'], ['profileRole', 'profileRole'], ['membershipHistory', 'membershipHistory'],
+      ['matchHistory', 'matchHistory'], ['profileStatistics', 'profileStatistics'],
+    ];
+    const toRosterDecision = async context => {
+      const decision = await access.authorizeList(context);
+      return decision.allowed
+        ? { allowed: true, accessRevision: decision.accessRevision, fields: rosterFields.filter(([, field]) => decision.fields.includes(field)).map(([field]) => field) }
+        : { allowed: false, accessRevision: decision.accessRevision };
+    };
+    const rosterApplication = new RosterReadApplication({
+      authorizeRoster: toRosterDecision,
+      authorizeProfile: toRosterDecision,
+    }, new D1SteamRosterDirectory(bindings.DB, matchRepository), {
+      async profile(context, profileRef, range) {
+        return composition.dependencies.reads.matches.application.profile(context, profileRef, range);
+      },
+    });
+    return {
+      ...composition.dependencies,
+      reads: {
+        ...composition.dependencies.reads,
+        roster: { application: rosterApplication, resolvePrincipal: composition.binding.resolvePrincipal },
+      },
+    };
   });
   let worker = createWorker();
   let bindings = { DB: database };
@@ -397,6 +450,20 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   assert.match(cardResponse.headers.get('cache-control') ?? '', /no-store/);
   assert.equal((await cardResponse.json()).result, 'unknown');
 
+  await database.batch([
+    database.prepare('INSERT INTO match_canonical_revisions(match_id, revision, expected_revision, record_json, evidence_ref) VALUES(?, ?, NULL, ?, ?)')
+      .bind(juniorRecord.matchId, juniorRecord.revision, JSON.stringify(juniorRecord), 'private-junior-revision-evidence'),
+    database.prepare('INSERT INTO match_canonical_records(match_id, revision, date_sort_key, record_json) VALUES(?, ?, ?, ?)')
+      .bind(juniorRecord.matchId, juniorRecord.revision, canonicalMatchRecencyKey(juniorRecord), JSON.stringify(juniorRecord)),
+    database.prepare('INSERT INTO match_participations(match_id, person_id) VALUES(?, ?)')
+      .bind(juniorRecord.matchId, JUNIOR_PERSON_REF),
+  ]);
+  const juniorRosterResponse = await worker.fetch(new Request('https://worker.invalid/api/roster', { headers: { cookie } }), bindings);
+  assert.equal(juniorRosterResponse.status, 200, `Worker must return the current roster for the Junior UI: ${await juniorRosterResponse.clone().text()}`);
+  const juniorRosterBody = await juniorRosterResponse.json();
+  assert.ok(juniorRosterBody.items.some(item => item.role === 'MAD Junior'), `Worker roster should contain the canonical Junior role: ${JSON.stringify(juniorRosterBody)}`);
+  assert.doesNotMatch(JSON.stringify(juniorRosterBody), new RegExp(JUNIOR_PERSON_REF), 'the roster projection never exposes the canonical person identifier');
+
   const calendarInput = {
     title: 'Synthetic API composition event',
     time: '2026-12-20T23:30:00+02:00',
@@ -499,6 +566,36 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
     }
     await route.fulfill({ response });
   }));
+  await browserPage.goto(`${uiServer.url}/#roster/junior`, { waitUntil: 'domcontentloaded' });
+  await browserPage.getByRole('heading', { name: 'MAD Junior', exact: true }).waitFor();
+  try { await browserPage.getByLabel('Участник MAD Junior').waitFor({ timeout: 5000 }); }
+  catch { throw new Error(`Junior activity selector missing; page=${await browserPage.locator('body').innerText()}`); }
+  const juniorActivitySelect = browserPage.getByLabel('Участник MAD Junior');
+  await juniorActivitySelect.selectOption({ label: 'JuniorTest' });
+  const juniorProfileRead = await browserPage.waitForResponse(response => new URL(response.url()).pathname.startsWith('/api/roster/profiles/'));
+  assert.equal(juniorProfileRead.status(), 200, 'selecting one current Junior member reads their existing protected profile through the Worker');
+  const juniorProfilePayload = await juniorProfileRead.json();
+  assert.ok(juniorProfilePayload.history?.length, `the canonical Junior profile history is expected from the isolated match fixture: ${JSON.stringify(juniorProfilePayload)}`);
+  assert.deepEqual(juniorProfilePayload.history[0].map, { status: 'confirmed', name: 'Junior Test Map' });
+  assert.ok(juniorProfilePayload.history.every(row => !('cardRef' in row) && !('matchId' in row) && !('personId' in row)),
+    'the existing protected profile contract exposes no card link or internal identity/match identifier');
+  await browserPage.getByText(/Junior Test Map/).waitFor();
+  await browserPage.getByText(/Исход неизвестен/).waitFor();
+  assert.equal(await browserPage.getByText(/индивидуальная история выбранного участника/i).count(), 1,
+    'the section labels the rows as individual authorized activity, with unknown archive completeness');
+  await browserPage.reload();
+  await browserPage.getByRole('heading', { name: 'MAD Junior', exact: true }).waitFor();
+  assert.equal(await browserPage.getByText(/Junior Test Map/).count(), 0,
+    'protected activity selection and projection are not restored from browser storage after reload');
+  await browserPage.getByLabel('Участник MAD Junior').selectOption({ label: 'JuniorTest' });
+  await browserPage.getByText(/Junior Test Map/).waitFor();
+  await database.prepare(`UPDATE community_roster_members SET membership_status = 'former', revision = 'community-junior-revoked' WHERE person_ref = ?`).bind(JUNIOR_PERSON_REF).run();
+  await browserPage.reload();
+  await browserPage.getByText('Участников MAD Junior пока нет', { exact: true }).waitFor();
+  assert.equal(await browserPage.getByText(/Junior Test Map/).count(), 0,
+    'a fresh Worker roster read after Junior membership revocation removes the former member activity');
+  assert.equal(await browserPage.getByLabel('Участник MAD Junior').count(), 0,
+    'the revoked Junior is no longer offered as an activity selection');
   await browserPage.goto(`${uiServer.url}/#calendar`, { waitUntil: 'domcontentloaded' });
   await browserPage.getByRole('button', { name: 'Повестка' }).click();
   await browserPage.getByRole('button', { name: 'Synthetic API composition event' }).click();

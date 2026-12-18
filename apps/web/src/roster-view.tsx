@@ -3,6 +3,7 @@ import React, { useLayoutEffect, useRef, useState } from 'react';
 import type { RosterMemberDto, RosterProfileResponseDto } from '../../../packages/contracts/src/roster-http.js';
 import { InfoCell, InfoGrid } from './info-cell';
 import { MatchProfileDisplay, ActiveMemberRoster } from './roster-profile';
+import { formatMatchDate } from './match-date';
 import { MemberRemovalAdmin } from './member-removal-admin';
 import { MemberAdmissionAdmin } from './member-admission-admin';
 import { SteamJourneyEntry, type SteamJourneyState } from './steam-journey-entry';
@@ -29,6 +30,8 @@ const juniorCopy: Record<Locale, {
   eyebrow: string; title: string; list: string; empty: string; emptyBody: string; back: string;
   summaryHeading: string; activeCount: string; accessLevel: string; accessValue: string; telegramPolicy: string; telegramValue: string;
   dp08Notice: string; activityHeading: string; activityBody: string; openCalendar: string; openMatches: string;
+  chooseActivityMember: string; activityLoading: string; activityRetry: string; activityUnknown: string; activityEmpty: string;
+  activityFailure: string; activityScope: string; activityMember: string;
 }> = {
   ru: {
     eyebrow: 'MAD / MAD JUNIOR',
@@ -45,9 +48,10 @@ const juniorCopy: Record<Locale, {
     telegramValue: 'Ограничено (DP-08)',
     dp08Notice: 'MAD Junior использует общее ядро членства и профилей MAD Core: доступ уровня Member без общеклановых руководящих полномочий. Доступ к закрытой группе Telegram не предоставляется до отдельного решения владельца (DP-08).',
     activityHeading: 'Активность и статистика',
-    activityBody: 'Индивидуальная статистика CS2, история матчей и персональный MAD Wrapped открываются в профиле каждого участника. Общие события и матчи доступны в разделах сообщества.',
+    activityBody: 'Выберите участника MAD Junior, чтобы увидеть его недавнюю индивидуальную активность из разрешённой истории. Это не командный результат; полнота архива неизвестна. Общие события и архив открываются отдельно.',
     openCalendar: 'Календарь и тренировки',
     openMatches: 'Архив матчей CS2',
+    chooseActivityMember: 'Показать недавнюю активность участника', activityMember: 'Участник MAD Junior', activityLoading: 'Загружаем разрешённую историю матчей…', activityRetry: 'Повторить чтение', activityUnknown: 'История недоступна или неизвестна.', activityEmpty: 'В доступной истории нет подтверждённых матчей.', activityFailure: 'Не удалось загрузить активность.', activityScope: 'Показана индивидуальная история выбранного участника из разрешённых данных. Полнота архива неизвестна.',
   },
   uk: {
     eyebrow: 'MAD / MAD JUNIOR',
@@ -64,9 +68,10 @@ const juniorCopy: Record<Locale, {
     telegramValue: 'Обмежено (DP-08)',
     dp08Notice: 'MAD Junior використовує спільне ядро членства та профілів MAD Core: доступ рівня Member без загальнокланових керівних повноважень. Доступ до закритої групи Telegram не надається до окремого рішення власника (DP-08).',
     activityHeading: 'Активність і статистика',
-    activityBody: 'Індивідуальна статистика CS2, історія матчів і персональний MAD Wrapped відкриваються у профілі кожного учасника. Спільні події та матчі доступні у розділах спільноти.',
+    activityBody: 'Оберіть учасника MAD Junior, щоб побачити його нещодавню індивідуальну активність із дозволеної історії. Це не командний результат; повнота архіву невідома. Спільні події та архів відкриваються окремо.',
     openCalendar: 'Календар і тренування',
     openMatches: 'Архів матчів CS2',
+    chooseActivityMember: 'Показати нещодавню активність учасника', activityMember: 'Учасник MAD Junior', activityLoading: 'Завантажуємо дозволену історію матчів…', activityRetry: 'Повторити читання', activityUnknown: 'Історія недоступна або невідома.', activityEmpty: 'У доступній історії немає підтверджених матчів.', activityFailure: 'Не вдалося завантажити активність.', activityScope: 'Показано індивідуальну історію обраного учасника з дозволених даних. Повнота архіву невідома.',
   },
   en: {
     eyebrow: 'MAD / MAD JUNIOR',
@@ -83,9 +88,10 @@ const juniorCopy: Record<Locale, {
     telegramValue: 'Restricted (DP-08)',
     dp08Notice: 'MAD Junior runs on the shared MAD Core membership and profile core: Member-level site access without clan-wide leadership permissions. Private Telegram group access remains closed pending an owner decision (DP-08).',
     activityHeading: 'Activity and statistics',
-    activityBody: 'Individual CS2 statistics, match history, and personal MAD Wrapped open inside each member profile. Shared events and matches are available in the community sections.',
+    activityBody: 'Choose a MAD Junior member to see their recent individual activity from the authorized history. This is not a team result; archive completeness is unknown. Shared events and the archive open separately.',
     openCalendar: 'Calendar and practice',
     openMatches: 'CS2 match archive',
+    chooseActivityMember: 'Show a member’s recent activity', activityMember: 'MAD Junior member', activityLoading: 'Loading authorized match history…', activityRetry: 'Retry read', activityUnknown: 'History is unavailable or unknown.', activityEmpty: 'No confirmed matches are present in the accessible history.', activityFailure: 'Could not load activity.', activityScope: 'This is the selected member’s individual history from authorized data. Archive completeness is unknown.',
   },
 };
 const searchCopy: Record<Locale, { label: string; clear: string; noMatches: string }> = {
@@ -107,10 +113,15 @@ export function RosterView({ locale, mode = 'all' }: { locale: Locale; mode?: 'a
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [search, setSearch] = useState('');
+  const [activityMember, setActivityMember] = useState<RosterMemberDto | null>(null);
+  const [activityProfile, setActivityProfile] = useState<RosterProfileResponseDto | null>(null);
+  const [activityState, setActivityState] = useState<'idle' | 'loading' | 'ready' | 'empty' | 'unknown' | 'error'>('idle');
   const listSequence = useRef(0);
   const listAbort = useRef<AbortController | null>(null);
   const profileSequence = useRef(0);
   const profileAbort = useRef<AbortController | null>(null);
+  const activitySequence = useRef(0);
+  const activityAbort = useRef<AbortController | null>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const rosterHeadingRef = useRef<HTMLHeadingElement>(null);
   const selectedRef = selected?.member.profileRef;
@@ -122,6 +133,8 @@ export function RosterView({ locale, mode = 'all' }: { locale: Locale; mode?: 'a
     const sequence = ++listSequence.current;
     listAbort.current?.abort();
     profileSequence.current += 1; profileAbort.current?.abort(); profileAbort.current = null;
+    activitySequence.current += 1; activityAbort.current?.abort(); activityAbort.current = null;
+    setActivityMember(null); setActivityProfile(null); setActivityState('idle');
     const controller = new AbortController(); listAbort.current = controller;
     setMembers([]); setSelected(null); setProfile(null); setProfileState('idle'); setState('loading');
     try {
@@ -145,6 +158,44 @@ export function RosterView({ locale, mode = 'all' }: { locale: Locale; mode?: 'a
       if (sequence !== listSequence.current || controller.signal.aborted) return null;
       setMembers([]); setSelected(null); setProfile(null); setSearch(''); setState('error');
       return null;
+    }
+  };
+
+  const loadJuniorActivity = async (member: RosterMemberDto | null) => {
+    const sequence = ++activitySequence.current;
+    activityAbort.current?.abort(); activityAbort.current = null;
+    setActivityMember(member); setActivityProfile(null);
+    if (!member?.profileRef) { setActivityState('idle'); return; }
+    const controller = new AbortController(); activityAbort.current = controller;
+    setActivityState('loading');
+    try {
+      const response = await fetch(`/api/roster/profiles/${encodeURIComponent(member.profileRef)}?period=all`, {
+        credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal: controller.signal,
+      });
+      if (sequence !== activitySequence.current || controller.signal.aborted) return;
+      if (response.status === 401) {
+        setMembers([]); setSelected(null); setProfile(null); setSearch(''); setActivityMember(null); setActivityProfile(null); setActivityState('idle'); setState('unauthenticated'); return;
+      }
+      if (response.status === 403) {
+        setMembers([]); setSelected(null); setProfile(null); setSearch(''); setActivityMember(null); setActivityProfile(null); setActivityState('idle'); setState('restricted'); return;
+      }
+      if (response.status === 404) { setActivityMember(null); setActivityProfile(null); setActivityState('unknown'); return; }
+      if (response.status === 503) {
+        const body = await response.clone().json().catch(() => null) as Record<string, unknown> | null;
+        if (sequence !== activitySequence.current || controller.signal.aborted) return;
+        if (body?.error === 'service_unavailable') {
+          setMembers([]); setSelected(null); setProfile(null); setSearch(''); setActivityMember(null); setActivityProfile(null); setActivityState('idle'); setState('worker-unavailable'); return;
+        }
+      }
+      const body: unknown = await response.json();
+      if (sequence !== activitySequence.current || controller.signal.aborted) return;
+      if (!response.ok || !isRosterProfile(body)) throw new Error('invalid-junior-activity-response');
+      setActivityProfile(body);
+      setActivityState(body.history === undefined ? 'unknown' : body.history.length ? 'ready' : 'empty');
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return;
+      if (sequence !== activitySequence.current || controller.signal.aborted) return;
+      setActivityProfile(null); setActivityState('error');
     }
   };
 
@@ -188,7 +239,7 @@ export function RosterView({ locale, mode = 'all' }: { locale: Locale; mode?: 'a
     profileSequence.current += 1; profileAbort.current?.abort(); profileAbort.current = null;
     void loadRoster();
   };
-  React.useEffect(() => () => { listSequence.current += 1; listAbort.current?.abort(); profileSequence.current += 1; profileAbort.current?.abort(); }, []);
+  React.useEffect(() => () => { listSequence.current += 1; listAbort.current?.abort(); profileSequence.current += 1; profileAbort.current?.abort(); activitySequence.current += 1; activityAbort.current?.abort(); }, []);
   React.useEffect(() => { void loadRoster(); }, [mode]);
 
   const sectionTitle = isJunior ? jText.title : text.title;
@@ -255,6 +306,27 @@ export function RosterView({ locale, mode = 'all' }: { locale: Locale; mode?: 'a
       <div className="panel-head"><h2 id="roster-junior-activity-heading">{jText.activityHeading}</h2><span className="panel-note">MAD Core</span></div>
       <div className="home-panel-body">
         <p className="home-muted">{jText.activityBody}</p>
+        {state === 'ready' && <div className="profile-period-controls">
+          <label htmlFor="junior-activity-member">{jText.activityMember}</label>
+          <select id="junior-activity-member" value={activityMember?.profileRef ?? ''} onChange={event => {
+            const member = members.find(item => item.profileRef === event.target.value) ?? null;
+            void loadJuniorActivity(member);
+          }}>
+            <option value="">{jText.chooseActivityMember}</option>
+            {members.filter(member => member.profileRef).map(member => <option key={member.profileRef} value={member.profileRef!}>{member.nickname ?? text.unknown}</option>)}
+          </select>
+        </div>}
+        {activityState === 'loading' && <p role="status">{jText.activityLoading}</p>}
+        {activityState === 'error' && <div className="state-inline" role="alert"><span>{jText.activityFailure}</span><button className="button quiet" type="button" onClick={() => void loadJuniorActivity(activityMember)}>{jText.activityRetry}</button></div>}
+        {activityState === 'unknown' && <p role="status">{jText.activityUnknown}</p>}
+        {activityState === 'empty' && <p role="status">{jText.activityEmpty}</p>}
+        {activityState === 'ready' && activityMember && activityProfile?.history && <div aria-label={jText.activityHeading}>
+          <p className="panel-note">{activityMember.nickname ?? text.unknown}</p>
+          <ul>{activityProfile.history.slice(0, 5).map((row, index) => <li key={index}>
+            {row.date ? formatMatchDate(row.date, locale, true) : text.noData} · {row.result === 'win' ? text.win : row.result === 'draw' ? text.draw : row.result === 'loss' ? text.loss : text.unknownOutcome} · {row.map?.status === 'confirmed' ? row.map.name : text.noData}
+          </li>)}</ul>
+          <p className="panel-note">{jText.activityScope}</p>
+        </div>}
         <div className="community-life__actions">
           <a className="button quiet" href="#calendar">{jText.openCalendar}</a>
           <a className="button quiet" href="#matches">{jText.openMatches}</a>
