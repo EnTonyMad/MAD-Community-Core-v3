@@ -897,6 +897,510 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+  /api/community-life/chronicle:
+    get:
+      operationId: listCommunityChronicle
+      summary: List confirmed MAD Chronicle entries (F07)
+      description: Returns confirmed historical Chronicle entries for active internal community members. Starts empty until leadership records entries.
+      security: []
+      responses:
+        '200':
+          description: Chronicle entries and caller edit permission.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityChronicleListResponse' }
+        '403':
+          description: Internal community membership required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityChronicleError' }
+        '503':
+          description: Chronicle storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityChronicleError' }
+    post:
+      operationId: createCommunityChronicleEntry
+      summary: Create a confirmed MAD Chronicle entry (F07)
+      description: Authorized only for MAD DAD, President, and active Site Administrator. Deduplicated by Idempotency-Key.
+      security: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 8, maxLength: 128 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CommunityChronicleCreateRequest' }
+      responses:
+        '201':
+          description: Chronicle entry created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityChronicleMutationResponse' }
+        '400':
+          description: Validation error.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityChronicleError' }
+        '403':
+          description: Chronicle editor privileges required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityChronicleError' }
+        '503':
+          description: Chronicle storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityChronicleError' }
+  /api/community-life/chronicle/{entryId}:
+    patch:
+      operationId: updateCommunityChronicleEntry
+      summary: Update or archive a MAD Chronicle entry (F07)
+      description: Authorized only for MAD DAD, President, and active Site Administrator. Requires optimistic expectedRevision and writes append-only audit.
+      security: []
+      parameters:
+        - name: entryId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CommunityChronicleUpdateRequest' }
+      responses:
+        '200':
+          description: Chronicle entry updated.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityChronicleMutationResponse' }
+        '400':
+          description: Validation error.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityChronicleError' }
+        '403':
+          description: Chronicle editor privileges required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityChronicleError' }
+        '404':
+          description: Entry not found.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityChronicleError' }
+        '409':
+          description: Optimistic revision conflict.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityChronicleError' }
+        '503':
+          description: Chronicle storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityChronicleError' }
+  /api/admin/overview:
+    get:
+      operationId: getCommunityAdminOverview
+      summary: Read F11 Admin Panel overview (MAC-01–20 & AUTH-05)
+      description: Available only to MAD DAD, President, Vice-President, and active Site Administrator.
+      security: []
+      responses:
+        '200':
+          description: Admin permissions, automation controls, and technical grant candidates.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminOverviewResponse' }
+        '403':
+          description: Administrative privileges required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+        '503':
+          description: Admin storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+  /api/admin/automation/{controlKey}:
+    patch:
+      operationId: updateCommunityAutomationControl
+      summary: Update an approved MAC-01–20 automation control
+      description: Restricted to MAD DAD and President. Enforces MAC-06 mandatory security guards, MAC-08 dependencies, MAC-09 critical confirmation, and MAC-19 optimistic revision.
+      security: []
+      parameters:
+        - name: controlKey
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CommunityAdminUpdateControlRequest' }
+      responses:
+        '200':
+          description: Automation control updated.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminControlMutationResponse' }
+        '400':
+          description: Invalid payload, dependency failure, or missing critical confirmation.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+        '403':
+          description: Unauthorized role or attempt to disable mandatory security control.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+        '404':
+          description: Control not found.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+        '409':
+          description: Optimistic revision conflict.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+        '503':
+          description: Admin storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+  /api/admin/automation/{controlKey}/rollback:
+    post:
+      operationId: rollbackCommunityAutomationControl
+      summary: Roll back an automation control to its prior valid configuration (MAC-11)
+      description: Restricted to MAD DAD and President. Never restores revoked membership rights.
+      security: []
+      parameters:
+        - name: controlKey
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CommunityAdminRollbackControlRequest' }
+      responses:
+        '200':
+          description: Previous valid configuration restored.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminControlMutationResponse' }
+        '400':
+          description: No previous state or dependency check failed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+        '403':
+          description: Unauthorized role or mandatory security control.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+        '404':
+          description: Control not found.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+        '409':
+          description: Optimistic revision conflict.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+        '503':
+          description: Admin storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+  /api/admin/technical-grants/site-administrator:
+    post:
+      operationId: grantSiteAdministrator
+      summary: Grant Site Administrator technical privilege (AUTH-05)
+      description: Restricted to MAD DAD, President, and Vice-President. Requires explicit confirmation and Idempotency-Key.
+      security: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 8, maxLength: 128 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CommunityAdminGrantSiteAdminRequest' }
+      responses:
+        '200':
+          description: Site Administrator grant confirmed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminGrantSiteAdminResponse' }
+        '400':
+          description: Invalid payload or missing confirmation.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+        '403':
+          description: Grantor role required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+        '404':
+          description: Active member not found.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+        '503':
+          description: Admin storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+  /api/admin/audit:
+    get:
+      operationId: listCommunityAdminAudit
+      summary: Read immutable technical audit log (AUTH-07)
+      description: Read-only audit trail for MAD DAD, President, and active Site Administrator.
+      security: []
+      responses:
+        '200':
+          description: Chronological read-only audit records.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminAuditResponse' }
+        '403':
+          description: Audit viewer privileges required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+        '503':
+          description: Admin storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+  /api/community-life/lobby/active:
+    get:
+      operationId: listCommunityLobbyActive
+      summary: List active MAD Lobby members and in-app invitations (F20)
+      description: Projects active non-expired intents from community_lobby_play_intents using canonical nicknames and opaque memberRefs.
+      security: []
+      responses:
+        '200':
+          description: Active Lobby players and caller invitations.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyActiveResponse' }
+        '403':
+          description: Internal community membership required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyGroupError' }
+        '503':
+          description: Lobby storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyGroupError' }
+  /api/community-life/lobby/invitations:
+    post:
+      operationId: createCommunityLobbyInvitation
+      summary: Send an in-app MAD Lobby lineup invitation (F20)
+      description: Requires caller to have an active Lobby play intent and deduplicates by Idempotency-Key.
+      security: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 8, maxLength: 128 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CommunityLobbyCreateInvitationRequest' }
+      responses:
+        '201':
+          description: Invitation created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyInvitationMutationResponse' }
+        '400':
+          description: Validation error or caller intent not active.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyGroupError' }
+        '403':
+          description: Internal community membership required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyGroupError' }
+        '404':
+          description: Target member is not active in Lobby.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyGroupError' }
+        '503':
+          description: Lobby storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyGroupError' }
+  /api/community-life/lobby/invitations/{invitationId}/respond:
+    post:
+      operationId: respondCommunityLobbyInvitation
+      summary: Accept, decline, or cancel a MAD Lobby invitation (F20)
+      security: []
+      parameters:
+        - name: invitationId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CommunityLobbyRespondInvitationRequest' }
+      responses:
+        '200':
+          description: Invitation state updated.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyInvitationMutationResponse' }
+        '400':
+          description: Validation error or invitation expired.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyGroupError' }
+        '403':
+          description: Caller is not allowed to perform this action on the invitation.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyGroupError' }
+        '404':
+          description: Invitation not found.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyGroupError' }
+        '409':
+          description: Optimistic revision conflict.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyGroupError' }
+        '503':
+          description: Lobby storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyGroupError' }
+  /api/community-life/achievements:
+    get:
+      operationId: listCommunityAchievements
+      summary: List verified MAD community achievements and records (F06)
+      description: Returns verified community records and milestones for active internal members. Starts empty until recorded with confirmed evidence.
+      security: []
+      responses:
+        '200':
+          description: Verified achievements list and caller permissions.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAchievementsListResponse' }
+        '403':
+          description: Internal community membership required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAchievementsError' }
+        '503':
+          description: Achievements storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAchievementsError' }
+    post:
+      operationId: createCommunityAchievement
+      summary: Record a verified MAD achievement or record (F06, IF-02)
+      description: Restricted to MAD DAD and President. Requires confirmed evidenceNote and Idempotency-Key.
+      security: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 8, maxLength: 128 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CommunityAchievementCreateRequest' }
+      responses:
+        '201':
+          description: Verified achievement recorded.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAchievementMutationResponse' }
+        '400':
+          description: Validation error or missing confirmed evidence.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAchievementsError' }
+        '403':
+          description: MAD DAD or President role required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAchievementsError' }
+        '404':
+          description: Selected holder not found.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAchievementsError' }
+        '503':
+          description: Achievements storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAchievementsError' }
+  /api/community-life/achievements/{achievementId}:
+    patch:
+      operationId: updateCommunityAchievement
+      summary: Update or archive a verified MAD achievement (F06)
+      security: []
+      parameters:
+        - name: achievementId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CommunityAchievementUpdateRequest' }
+      responses:
+        '200':
+          description: Achievement updated.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAchievementMutationResponse' }
+        '400':
+          description: Validation error.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAchievementsError' }
+        '403':
+          description: MAD DAD or President role required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAchievementsError' }
+        '404':
+          description: Achievement not found.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAchievementsError' }
+        '409':
+          description: Optimistic revision conflict.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAchievementsError' }
+        '503':
+          description: Achievements storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAchievementsError' }
 components:
   headers:
     CommunityLifeNoStore:
@@ -1816,6 +2320,350 @@ components:
         error:
           type: string
           const: internal_error
+    LocalizedTextTriple:
+      type: object
+      additionalProperties: false
+      required: [ru, uk, en]
+      properties:
+        ru: { type: string, minLength: 1 }
+        uk: { type: string, minLength: 1 }
+        en: { type: string, minLength: 1 }
+    ChronicleEntry:
+      type: object
+      additionalProperties: false
+      required: [id, eventDate, datePrecision, title, summary, sourceNote, status, revision, updatedAt]
+      properties:
+        id: { type: string }
+        eventDate: { type: string }
+        datePrecision: { type: string, enum: [day, month, year] }
+        title: { $ref: '#/components/schemas/LocalizedTextTriple' }
+        summary: { $ref: '#/components/schemas/LocalizedTextTriple' }
+        sourceNote: { type: [string, 'null'] }
+        status: { type: string, enum: [published, archived] }
+        revision: { type: integer, minimum: 1 }
+        updatedAt: { type: string, format: date-time }
+    CommunityChronicleListResponse:
+      type: object
+      additionalProperties: false
+      required: [status, items, permissions]
+      properties:
+        status: { type: string, enum: [ready, empty] }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/ChronicleEntry' }
+        permissions:
+          type: object
+          additionalProperties: false
+          required: [canEdit]
+          properties:
+            canEdit: { type: boolean }
+    CommunityChronicleCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [eventDate, datePrecision, title, summary]
+      properties:
+        eventDate: { type: string }
+        datePrecision: { type: string, enum: [day, month, year] }
+        title: { $ref: '#/components/schemas/LocalizedTextTriple' }
+        summary: { $ref: '#/components/schemas/LocalizedTextTriple' }
+        sourceNote: { type: [string, 'null'] }
+    CommunityChronicleUpdateRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision]
+      properties:
+        expectedRevision: { type: integer, minimum: 1 }
+        eventDate: { type: string }
+        datePrecision: { type: string, enum: [day, month, year] }
+        title: { $ref: '#/components/schemas/LocalizedTextTriple' }
+        summary: { $ref: '#/components/schemas/LocalizedTextTriple' }
+        sourceNote: { type: [string, 'null'] }
+        status: { type: string, enum: [published, archived] }
+        reason: { type: string }
+    CommunityChronicleMutationResponse:
+      type: object
+      additionalProperties: false
+      required: [status, item]
+      properties:
+        status: { type: string, enum: [created, updated] }
+        item: { $ref: '#/components/schemas/ChronicleEntry' }
+    CommunityChronicleError:
+      type: object
+      additionalProperties: false
+      required: [status, error]
+      properties:
+        status: { type: string, enum: [restricted, invalid, not_found, conflict, unavailable] }
+        error: { type: string }
+    AutomationControl:
+      type: object
+      additionalProperties: false
+      required: [key, title, description, impact, mandatory, critical, enabled, mode, allowedModes, dependsOn, revision, canRollback, updatedAt]
+      properties:
+        key: { type: string }
+        title: { $ref: '#/components/schemas/LocalizedTextTriple' }
+        description: { $ref: '#/components/schemas/LocalizedTextTriple' }
+        impact: { $ref: '#/components/schemas/LocalizedTextTriple' }
+        mandatory: { type: boolean }
+        critical: { type: boolean }
+        enabled: { type: boolean }
+        mode: { type: string, enum: [enforced, automatic, manual_confirm, manual_verified, disabled] }
+        allowedModes:
+          type: array
+          items: { type: string, enum: [enforced, automatic, manual_confirm, manual_verified, disabled] }
+        dependsOn:
+          type: array
+          items: { type: string }
+        revision: { type: integer, minimum: 1 }
+        canRollback: { type: boolean }
+        updatedAt: { type: [string, 'null'], format: date-time }
+    TechnicalGrantMember:
+      type: object
+      additionalProperties: false
+      required: [memberRef, nickname, organizationalRole, hasSiteAdministrator, grantedAt, note]
+      properties:
+        memberRef: { type: string }
+        nickname: { type: string }
+        organizationalRole: { type: string }
+        hasSiteAdministrator: { type: boolean }
+        grantedAt: { type: [string, 'null'], format: date-time }
+        note: { type: [string, 'null'] }
+    CommunityAdminOverviewResponse:
+      type: object
+      additionalProperties: false
+      required: [status, permissions, controls, technicalGrants]
+      properties:
+        status: { type: string, const: ready }
+        permissions:
+          type: object
+          additionalProperties: false
+          required: [canManageAutomation, canGrantSiteAdmin, canViewAudit, actorRole, isSiteAdministrator]
+          properties:
+            canManageAutomation: { type: boolean }
+            canGrantSiteAdmin: { type: boolean }
+            canViewAudit: { type: boolean }
+            actorRole: { type: string }
+            isSiteAdministrator: { type: boolean }
+        controls:
+          type: array
+          items: { $ref: '#/components/schemas/AutomationControl' }
+        technicalGrants:
+          type: array
+          items: { $ref: '#/components/schemas/TechnicalGrantMember' }
+    CommunityAdminUpdateControlRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision, enabled, mode]
+      properties:
+        expectedRevision: { type: integer, minimum: 1 }
+        enabled: { type: boolean }
+        mode: { type: string, enum: [enforced, automatic, manual_confirm, manual_verified, disabled] }
+        confirmCritical: { type: boolean }
+        reason: { type: string }
+    CommunityAdminRollbackControlRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision]
+      properties:
+        expectedRevision: { type: integer, minimum: 1 }
+        confirmCritical: { type: boolean }
+        reason: { type: string }
+    CommunityAdminControlMutationResponse:
+      type: object
+      additionalProperties: false
+      required: [status, control]
+      properties:
+        status: { type: string, enum: [updated, rolled_back] }
+        control: { $ref: '#/components/schemas/AutomationControl' }
+    CommunityAdminGrantSiteAdminRequest:
+      type: object
+      additionalProperties: false
+      required: [memberRef, confirmCritical]
+      properties:
+        memberRef: { type: string }
+        confirmCritical: { type: boolean }
+        note: { type: string }
+    CommunityAdminGrantSiteAdminResponse:
+      type: object
+      additionalProperties: false
+      required: [status, member]
+      properties:
+        status: { type: string, const: granted }
+        member: { $ref: '#/components/schemas/TechnicalGrantMember' }
+    AdminAuditEntry:
+      type: object
+      additionalProperties: false
+      required: [id, source, target, action, actorNickname, previousState, nextState, reason, recordedAt]
+      properties:
+        id: { type: string }
+        source: { type: string, enum: [automation_control, technical_grant, chronicle, media_moderation, achievements] }
+        target: { type: string }
+        action: { type: string }
+        actorNickname: { type: string }
+        previousState: { type: [string, 'null'] }
+        nextState: { type: string }
+        reason: { type: [string, 'null'] }
+        recordedAt: { type: string, format: date-time }
+    CommunityAdminAuditResponse:
+      type: object
+      additionalProperties: false
+      required: [status, items]
+      properties:
+        status: { type: string, enum: [ready, empty] }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/AdminAuditEntry' }
+    CommunityAdminError:
+      type: object
+      additionalProperties: false
+      required: [status, error]
+      properties:
+        status: { type: string, enum: [restricted, invalid, not_found, conflict, unavailable] }
+        error: { type: string }
+    LobbyActiveMember:
+      type: object
+      additionalProperties: false
+      required: [memberRef, nickname, role, expiresAt, isSelf]
+      properties:
+        memberRef: { type: string }
+        nickname: { type: string }
+        role: { type: string }
+        expiresAt: { type: string, format: date-time }
+        isSelf: { type: boolean }
+    LobbyInvitation:
+      type: object
+      additionalProperties: false
+      required: [id, direction, counterpartyNickname, counterpartyRole, status, note, revision, createdAt, expiresAt, respondedAt]
+      properties:
+        id: { type: string }
+        direction: { type: string, enum: [incoming, outgoing] }
+        counterpartyNickname: { type: string }
+        counterpartyRole: { type: string }
+        status: { type: string, enum: [pending, accepted, declined, cancelled, expired] }
+        note: { type: [string, 'null'] }
+        revision: { type: integer, minimum: 1 }
+        createdAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+        respondedAt: { type: [string, 'null'], format: date-time }
+    CommunityLobbyActiveResponse:
+      type: object
+      additionalProperties: false
+      required: [status, activeMembers, invitations]
+      properties:
+        status: { type: string, const: ready }
+        activeMembers:
+          type: array
+          items: { $ref: '#/components/schemas/LobbyActiveMember' }
+        invitations:
+          type: array
+          items: { $ref: '#/components/schemas/LobbyInvitation' }
+    CommunityLobbyCreateInvitationRequest:
+      type: object
+      additionalProperties: false
+      required: [targetMemberRef]
+      properties:
+        targetMemberRef: { type: string }
+        note: { type: [string, 'null'] }
+    CommunityLobbyRespondInvitationRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision, action]
+      properties:
+        expectedRevision: { type: integer, minimum: 1 }
+        action: { type: string, enum: [accept, decline, cancel] }
+    CommunityLobbyInvitationMutationResponse:
+      type: object
+      additionalProperties: false
+      required: [status, invitation]
+      properties:
+        status: { type: string, enum: [created, updated] }
+        invitation: { $ref: '#/components/schemas/LobbyInvitation' }
+    CommunityLobbyGroupError:
+      type: object
+      additionalProperties: false
+      required: [status, error]
+      properties:
+        status: { type: string, enum: [restricted, invalid, not_found, conflict, unavailable] }
+        error: { type: string }
+    AchievementHolderOption:
+      type: object
+      additionalProperties: false
+      required: [memberRef, nickname, role]
+      properties:
+        memberRef: { type: string }
+        nickname: { type: string }
+        role: { type: string }
+    CommunityAchievement:
+      type: object
+      additionalProperties: false
+      required: [id, category, title, description, holderNickname, metricValue, evidenceNote, achievedDate, datePrecision, status, revision, updatedAt]
+      properties:
+        id: { type: string }
+        category: { type: string, enum: [record, milestone, community_award] }
+        title: { $ref: '#/components/schemas/LocalizedTextTriple' }
+        description: { $ref: '#/components/schemas/LocalizedTextTriple' }
+        holderNickname: { type: [string, 'null'] }
+        metricValue: { type: [string, 'null'] }
+        evidenceNote: { type: string }
+        achievedDate: { type: [string, 'null'] }
+        datePrecision: { type: string, enum: [day, month, year, unknown] }
+        status: { type: string, enum: [verified, archived] }
+        revision: { type: integer, minimum: 1 }
+        updatedAt: { type: string, format: date-time }
+    CommunityAchievementsListResponse:
+      type: object
+      additionalProperties: false
+      required: [status, items, permissions]
+      properties:
+        status: { type: string, enum: [ready, empty] }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/CommunityAchievement' }
+        permissions:
+          type: object
+          additionalProperties: false
+          required: [canManage]
+          properties:
+            canManage: { type: boolean }
+        holders:
+          type: array
+          items: { $ref: '#/components/schemas/AchievementHolderOption' }
+    CommunityAchievementCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [category, title, description, evidenceNote, datePrecision]
+      properties:
+        category: { type: string, enum: [record, milestone, community_award] }
+        title: { $ref: '#/components/schemas/LocalizedTextTriple' }
+        description: { $ref: '#/components/schemas/LocalizedTextTriple' }
+        holderMemberRef: { type: [string, 'null'] }
+        metricValue: { type: [string, 'null'] }
+        evidenceNote: { type: string }
+        achievedDate: { type: [string, 'null'] }
+        datePrecision: { type: string, enum: [day, month, year, unknown] }
+    CommunityAchievementUpdateRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision]
+      properties:
+        expectedRevision: { type: integer, minimum: 1 }
+        status: { type: string, enum: [verified, archived] }
+        metricValue: { type: [string, 'null'] }
+        evidenceNote: { type: string }
+        reason: { type: string }
+    CommunityAchievementMutationResponse:
+      type: object
+      additionalProperties: false
+      required: [status, item]
+      properties:
+        status: { type: string, enum: [created, updated] }
+        item: { $ref: '#/components/schemas/CommunityAchievement' }
+    CommunityAchievementsError:
+      type: object
+      additionalProperties: false
+      required: [status, error]
+      properties:
+        status: { type: string, enum: [restricted, invalid, not_found, conflict, unavailable] }
+        error: { type: string }
   responses:
     CommunityLifeInvalidQuery:
       description: This read endpoint does not accept query parameters.

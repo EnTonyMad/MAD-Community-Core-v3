@@ -14,6 +14,7 @@ import type { AssemblyThread, CalendarEvent, CalendarPeriod, ChronicleEntry, Loc
 import type { CommunityLobbyIntentDto, CommunityLobbyResponseDto } from "../../../../packages/contracts/src/community-lobby-http.js";
 import { parseRetryAfterDeadline } from "../retry-after";
 import { createCalendarEvent, updateCalendarEvent } from "./community-life-calendar-client";
+import { LobbyGroupPanel } from "./lobby-group-panel.tsx";
 import "./community-life.css";
 
 const copy = {
@@ -598,6 +599,7 @@ export function LobbyWidget({ locale = "ru", mode = "application" }: { locale?: 
       {intent?.status === "active" && <button className="button quiet" type="button" disabled={pending} onClick={() => void applyIntentAction("DELETE")}>{pending ? t.loading : t.lobbyWithdraw}</button>}
       {panel.status === "ready" && intent?.status !== "active" && <button className="button primary" type="button" disabled={pending} onClick={() => void applyIntentAction("POST")}>{pending ? t.loading : t.want}</button>}
       {(panel.status === "restricted" || panel.status === "unavailable" || panel.status === "error" || panel.status === "uncertain" || panel.status === "limited") && <button className="button quiet" type="button" disabled={pending || Date.now() < retryDeadline} onClick={() => refreshRef.current(true)}>{t.lobbyRetry}</button>}
+      {panel.status === "ready" && <LobbyGroupPanel locale={locale} ownIntentActive={intent?.status === "active"} />}
     </Widget>;
   }
   return <Widget title={title(locale, "lobby")}>

@@ -15,6 +15,9 @@ import { CommunityLifeHomeWidgets, type CommunityLifeHomeFeed } from "./communit
 import { CharterView } from "./community-life/charter-view";
 import { MediaView } from "./community-life/media-view";
 import { AssemblyView } from "./community-life/assembly-view";
+import { ChronicleView } from "./community-life/chronicle-view";
+import { AdminPanelControl } from "./community-life/admin-panel";
+import { AchievementsView } from "./community-life/achievements-view";
 import { PRIMARY_NAVIGATION, analyticsPeriodFromHash, analyticsPeriodHash, isCs2Section, productNestedView, sectionFromHash, wrappedPeriodFromHash, wrappedPeriodHash, type AnalyticsPeriodState, type WrappedPeriod } from "./navigation";
 import { ProductSubnavigation } from "./product-subsections";
 import { SteamJourneyEntry, type SteamJourneyState } from "./steam-journey-entry";
@@ -935,6 +938,7 @@ function App() {
         {(["ru", "uk", "en"] as Locale[]).map(lang => <button className={`locale-button ${locale === lang ? "is-selected" : ""}`}
           key={lang} type="button" onClick={() => { setLocale(lang); saveLocalePreference(lang); }} aria-pressed={locale === lang}>{lang.toUpperCase()}</button>)}
       </div>
+      <AdminPanelControl locale={locale} />
       <RadioControl locale={locale} />
     </header>
     <div className="workspace">
@@ -971,11 +975,12 @@ function App() {
           to: analyticsTo,
           setTo: to => updateAnalyticsFilter({ ...analyticsFilter, to }),
         }} />}
-        {section === "achievements" && <ArchiveSummaryPanel locale={locale} mode="records" />}
+        {section === "achievements" && <AchievementsView locale={locale} />}
         {section === "assembly" && !nestedView && <AssemblyView locale={locale} />}
-        {!nestedView && (section === "history" || section === "calendar") &&
+        {section === "history" && !nestedView && <ChronicleView locale={locale} />}
+        {!nestedView && section === "calendar" &&
           <CommunityLifeRoute title={text(section)} locale={locale}>
-            <CommunityLifeFeedView locale={locale} area={section === "history" ? "chronicle" : section} />
+            <CommunityLifeFeedView locale={locale} area="calendar" />
           </CommunityLifeRoute>}
         {section === "matches" && <>
           <div className="page-heading">
