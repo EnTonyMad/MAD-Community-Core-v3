@@ -94,6 +94,10 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   let browserPage;
   const lobbyMutations = [];
   const calendarPatches = [];
+  let delayNextCalendarPatch = false;
+  let delayedPatchStartedResolve;
+  let releaseDelayedPatchResolve;
+  let delayedPatchRelease;
   t.after(async () => {
     await browser?.close();
     if (uiServer) {
@@ -467,7 +471,15 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   });
   await browserPage.route('**/api/**', route => route.fetch({
     headers: { ...route.request().headers(), cookie },
-  }).then(response => route.fulfill({ response })));
+  }).then(async response => {
+    const url = new URL(route.request().url());
+    if (delayNextCalendarPatch && url.pathname.startsWith('/api/community-life/calendar/events/') && route.request().method() === 'PATCH') {
+      delayNextCalendarPatch = false;
+      delayedPatchStartedResolve?.(response.status());
+      await delayedPatchRelease;
+    }
+    await route.fulfill({ response });
+  }));
   await browserPage.goto(`${uiServer.url}/#calendar`, { waitUntil: 'domcontentloaded' });
   await browserPage.getByRole('button', { name: 'Повестка' }).click();
   await browserPage.getByRole('button', { name: 'Synthetic API composition event' }).click();
@@ -496,6 +508,8 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   assert.equal(await editForm.locator('textarea').inputValue(), 'Updated through the authorized calendar form');
   assert.equal(await editForm.getByRole('button', { name: 'Сохранить изменения', exact: true }).isDisabled(), true,
     'stale draft cannot be resubmitted before an explicit rebase');
+  await editForm.evaluate(form => form.requestSubmit());
+  await browserPage.waitForTimeout(100);
   assert.equal(calendarPatches.length, 1, 'the UI sent only its original stale update before the user action');
   await editForm.getByRole('button', { name: 'Продолжить с текущей версией', exact: true }).click();
   assert.equal(await editForm.locator('input').nth(0).inputValue(), 'Synthetic event edited in Worker UI', 'rebasing preserves user-entered fields');
@@ -543,6 +557,32 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   assert.equal(JSON.parse(storedCalendarHistory.results[2].event_json).revision, 'synthetic-r3');
   assert.equal(JSON.parse(storedCalendarHistory.results[2].event_json).title, 'Synthetic event edited in Worker UI',
     'the denied edit did not alter the canonical D1 record');
+
+  await browserPage.reload();
+  await browserPage.getByRole('button', { name: 'Повестка' }).click();
+  await browserPage.getByRole('button', { name: /Synthetic event edited in Worker UI/ }).click();
+  await browserPage.getByRole('button', { name: 'Изменить событие', exact: true }).click();
+  await editForm.locator('input').nth(0).fill('Late response must not restore revoked projection');
+  await editForm.locator('textarea').fill('This write completes before its response reaches the browser');
+  const latePatchStarted = new Promise(resolve => { delayedPatchStartedResolve = resolve; });
+  delayedPatchRelease = new Promise(resolve => { releaseDelayedPatchResolve = resolve; });
+  delayNextCalendarPatch = true;
+  const latePatchResponse = browserPage.waitForResponse(response => new URL(response.url()).pathname === `/api/community-life/calendar/events/${calendarEvent.id}`
+    && response.request().method() === 'PATCH');
+  await editForm.getByRole('button', { name: 'Сохранить изменения', exact: true }).click();
+  assert.equal(await latePatchStarted, 200, 'the Worker commits the authorized write while its response is held in the browser route');
+  calendarReadAllowed = false;
+  await browserPage.getByText('Доступ ограничен.', { exact: true }).waitFor({ timeout: 7500 });
+  assert.equal(await browserPage.getByRole('button', { name: 'Изменить событие', exact: true }).count(), 0,
+    'the fresh restricted projection removes the edit action before the delayed write response returns');
+  releaseDelayedPatchResolve?.();
+  assert.equal((await latePatchResponse).status(), 200);
+  await browserPage.waitForTimeout(100);
+  assert.equal(await browserPage.getByText('Late response must not restore revoked projection', { exact: true }).count(), 0,
+    'a late successful response cannot restore protected event data after the read grant is revoked');
+  assert.equal(await browserPage.locator('form.community-life__create-form').count(), 0,
+    'the protected edit draft remains cleared after the delayed response');
+  calendarReadAllowed = true;
 
   await browserPage.goto(`${uiServer.url}/public-preview.html#calendar`, { waitUntil: 'domcontentloaded' });
   await browserPage.getByRole('heading', { name: 'Календарь', exact: true }).waitFor();

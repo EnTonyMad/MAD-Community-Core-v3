@@ -211,6 +211,9 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
   const [writeRestricted, setWriteRestricted] = useState(false);
   const [writeNotice, setWriteNotice] = useState<"denied" | "missing" | null>(null);
   const editSequence = useRef(0);
+  const writeSequence = useRef(0);
+  const loadStateRef = useRef(loadState);
+  loadStateRef.current = loadState;
   const editLabels = editCopy[locale];
   const publicPreview = !!document.querySelector(".public-preview-banner");
   const [title, setTitle] = useState("");
@@ -219,21 +222,29 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
   const events = [...sourceEvents.map(event => updatedEvents[event.id] ?? event), ...createdEvents];
   useEffect(() => {
     if (loadState !== "restricted") return;
+    writeSequence.current++;
     editSequence.current++;
     setCreatedEvents([]); setUpdatedEvents({}); setEditingId(null); setEditExpected(null);
     setEditTitle(""); setEditDescription(""); setEditTime(""); setConflictEvent(null); setConflictLoading(false);
+    setTitle(""); setDescription(""); setTime(""); setSubmitState("denied"); setEditState("denied");
     setWriteRestricted(true); setWriteNotice("denied");
   }, [loadState]);
   function clearProtectedWriteState(notice: "denied" | "missing") {
+    writeSequence.current++;
     editSequence.current++;
     setCreatedEvents([]); setUpdatedEvents({}); setEditingId(null); setEditExpected(null);
     setEditTitle(""); setEditDescription(""); setEditTime(""); setConflictEvent(null); setConflictLoading(false);
+    setTitle(""); setDescription(""); setTime(""); setSubmitState("denied"); setEditState("denied");
     setWriteRestricted(true); setWriteNotice(notice);
   }
   async function refreshConflict(eventId: string, sequence: number) {
     setConflictLoading(true);
     const result = await readCalendarProjection(eventId);
     if (sequence !== editSequence.current) return;
+    if (loadStateRef.current === "restricted") {
+      clearProtectedWriteState("denied");
+      return;
+    }
     setConflictLoading(false);
     if (result.status === "restricted") {
       clearProtectedWriteState("denied");
@@ -245,10 +256,22 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
   }
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!showCreateForm || !onCreate || submitState === "sending") return;
+    if (!showCreateForm || writeRestricted || !onCreate || submitState === "sending") return;
+    const sequence = writeSequence.current;
     setSubmitState("sending");
-    try { await onCreate({ title: title.trim(), description: description.trim(), time: new Date(time).toISOString().replace(/\.000Z$/, "Z") }); setSubmitState("saved"); setTitle(""); setDescription(""); setTime(""); }
-    catch (error) { setSubmitState(error instanceof Error && error.message === "conflict" ? "conflict" : error instanceof Error && error.message === "denied" ? "denied" : "error"); }
+    try {
+      await onCreate({ title: title.trim(), description: description.trim(), time: new Date(time).toISOString().replace(/\.000Z$/, "Z") });
+      if (sequence !== writeSequence.current || loadStateRef.current === "restricted") return;
+      setSubmitState("saved"); setTitle(""); setDescription(""); setTime("");
+    } catch (error) {
+      if (sequence !== writeSequence.current || loadStateRef.current === "restricted") return;
+      if (error instanceof Error && (error.message === "denied" || error.message === "unauthenticated")) {
+        clearProtectedWriteState("denied");
+        onAccessDenied?.();
+        return;
+      }
+      setSubmitState(error instanceof Error && error.message === "conflict" ? "conflict" : "error");
+    }
   }
   function beginEdit(event: CalendarEvent) {
     if (publicPreview || writeRestricted || !event.revision || event.time?.status !== "confirmed") return;
@@ -265,12 +288,13 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
   }
   async function submitEdit(formEvent: React.FormEvent<HTMLFormElement>, eventId: string) {
     formEvent.preventDefault();
-    if (publicPreview || !editExpected || editState === "sending") return;
+    if (publicPreview || writeRestricted || !editExpected || editState === "sending" || editState === "conflict") return;
     const time = kyivInputInstant(editTime);
     if (!time) { setEditState("error"); return; }
-    if (editState === "conflict" && !conflictEvent) return;
+    const sequence = editSequence.current;
     setEditState("sending");
     const result = await updateCalendarEvent({ eventId, expected: editExpected, title: editTitle.trim(), description: editDescription.trim(), time: new Date(time).toISOString().replace(/\.000Z$/, "Z") });
+    if (sequence !== editSequence.current || loadStateRef.current === "restricted") return;
     if (result.status !== "updated" && result.status !== "replayed") {
       if (result.status === "denied" || result.status === "unauthenticated") {
         clearProtectedWriteState("denied");
@@ -425,7 +449,7 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
         </div>
       </section>
       {writeNotice && <p className="community-life__empty" role="alert">{writeNotice === "denied" ? editLabels.denied : editLabels.missing}</p>}
-      {showCreateForm && <section className="matches-panel community-life__event-details" aria-labelledby="calendar-create-heading">
+      {showCreateForm && !writeRestricted && <section className="matches-panel community-life__event-details" aria-labelledby="calendar-create-heading">
         <div className="panel-head"><h2 id="calendar-create-heading">{locale === "en" ? "Add event" : locale === "uk" ? "Додати подію" : "Добавить событие"}</h2></div>
         <form className="community-life__body community-life__create-form" onSubmit={submit}>
           <label>{locale === "en" ? "Title" : locale === "uk" ? "Назва" : "Название"}<input required maxLength={160} value={title} onChange={event => setTitle(event.target.value)} /></label>
