@@ -402,7 +402,8 @@ export class MatchReadApplication {
     if (bounds === 'invalid') return { status: 'invalid-period' };
     const required = ['result', 'completeness', 'playerStatistics'] as const;
     const listDecision = await this.authorize(() => this.access.authorizeList(context));
-    if (!listDecision || required.some(field => !listDecision.fields.includes(field))) return { status: 'restricted' };
+    if (!listDecision || required.some(field => !listDecision.fields.includes(field))
+      || (bounds && !listDecision.fields.includes('matchDate'))) return { status: 'restricted' };
     if (!this.matches.readCanonicalSnapshot) return { status: 'internal-error' };
 
     const decisionsFor = async (record: CanonicalMatchReadRecord) => {
@@ -440,35 +441,43 @@ export class MatchReadApplication {
         && first.items.every((record, index) => record.matchId === second.items[index]?.matchId && record.revision === second.items[index]?.revision);
       if (!sameSnapshot) return { status: 'restricted' };
 
+      const finalCardAccess = await Promise.all(records.map(decisionsFor));
+      if (finalCardAccess.some((decision, index) => !sameDecision(initialCardAccess[index]!, decision))) return { status: 'restricted' };
       const currentList = await this.authorize(() => this.access.authorizeList(context));
       if (!currentList || currentList.accessRevision !== listDecision.accessRevision || !sameFields(currentList.fields, listDecision.fields)) return { status: 'restricted' };
-      const finalCardAccess = await Promise.all(records.map(decisionsFor));
-      if (finalCardAccess.some((decision, index) => !sameDecision(initialCardAccess[index]!, decision)
-        || (decision?.accessRevision !== listDecision.accessRevision))) return { status: 'restricted' };
 
-      const requiredCardFields = ['result', 'completeness', 'playerStatistics'] as const;
-      const viewable = records.filter((record, index) => {
-        const fields = initialCardAccess[index]?.fields;
-        return fields !== null && fields !== undefined && requiredCardFields.every(field => fields.includes(field));
-      });
-      // This is the canonical structural assessment emitted by import; gaming-statistic
-      // eligibility remains separately governed by `statistics` and its existing rules.
-      const inScope = viewable.filter(record => record.statisticalScope === 'eligible');
-      const dateUncertainMatches = inScope.filter(record => input.period === 'all'
-        ? dateWindow(record.matchDate) === null
-        : !dateWithinRange(record.matchDate, bounds) && dateMayOverlapRange(record.matchDate, bounds!)).length;
-      const eligible = input.period === 'all' ? inScope : inScope.filter(record => dateWithinRange(record.matchDate, bounds));
-      const knownOutcomeMatches = eligible.filter(record => ['win', 'draw', 'loss'].includes(record.outcome)).length;
-      const wins = eligible.filter(record => record.outcome === 'win').length;
-      const draws = eligible.filter(record => record.outcome === 'draw').length;
-      const losses = eligible.filter(record => record.outcome === 'loss').length;
+      let dateUncertainMatches = 0;
+      let eligibleMatches = 0;
+      let wins = 0;
+      let draws = 0;
+      let losses = 0;
+      for (const [index, record] of records.entries()) {
+        const fields = finalCardAccess[index]?.fields;
+        if (!fields || !required.every(field => fields.includes(field)) || record.statisticalScope !== 'eligible') continue;
+        // Period membership and the uncertainty count can both disclose a protected date.
+        const canReadDate = currentList.fields.includes('matchDate') && fields.includes('matchDate');
+        if (bounds) {
+          if (!canReadDate) continue;
+          if (!dateWithinRange(record.matchDate, bounds)) {
+            if (dateMayOverlapRange(record.matchDate, bounds)) dateUncertainMatches++;
+            continue;
+          }
+        } else if (canReadDate && dateWindow(record.matchDate) === null) {
+          dateUncertainMatches++;
+        }
+        eligibleMatches++;
+        if (record.outcome === 'win') wins++;
+        if (record.outcome === 'draw') draws++;
+        if (record.outcome === 'loss') losses++;
+      }
+      const knownOutcomeMatches = wins + draws + losses;
       return { status: 'ok', value: {
         period: input.period,
         ...(input.period === 'custom' ? { from: input.from, to: input.to } : {}),
         dateUncertainMatches,
-        eligibleMatches: eligible.length,
+        eligibleMatches,
         knownOutcomeMatches,
-        unknownOutcomeMatches: eligible.length - knownOutcomeMatches,
+        unknownOutcomeMatches: eligibleMatches - knownOutcomeMatches,
         confirmedOutcomes: {
           wins, draws, losses,
         },
@@ -572,9 +581,12 @@ export class MatchReadApplication {
     const baseline = profileAccess[0]!.decision;
     if (profileAccess.some(row => row.decision.accessRevision !== baseline.accessRevision || !sameFields(row.decision.fields, baseline.fields))) return { status: 'not-found' };
     // Only contributing reads are restricted by the period and fully proven membership interval.
+    const canUsePeriod = !bounds || baseline.fields.includes('matchDate');
     const authorized = profileAccess.filter(({ record }) => {
-      const participant = record.participants.find(row => row.personId === personId && row.identityStatus === 'confirmed' && row.membershipAtMatch === 'confirmed');
-      return !!participant && hasConfirmedMembershipForDate(record.matchDate, participant.membershipPeriods) && dateWithinRange(record.matchDate, bounds);
+      if (!canUsePeriod) return false;
+      const participant = record.participants.find(row => row.personId === personId && row.identityStatus === 'confirmed' && row.membershipAtMatch === 'confirmed'
+        && hasConfirmedMembershipForDate(record.matchDate, row.membershipPeriods));
+      return !!participant && dateWithinRange(record.matchDate, bounds);
     });
     const projection: MatchProfileProjection = {};
     const participants = profileAccess.flatMap(row => row.record.participants).filter(row => row.personId === personId && row.identityStatus === 'confirmed' && row.membershipAtMatch === 'confirmed');
@@ -587,7 +599,7 @@ export class MatchReadApplication {
       projection.role = role?.status === 'confirmed' ? role.value.trim().slice(0, 80) || null : null;
     }
     if (baseline.fields.includes('profileAvatar')) projection.avatar = null;
-    if (baseline.fields.includes('matchHistory') && ['matchDate', 'result', 'map'].some(field => baseline.fields.includes(field as MatchReadField))) projection.history = authorized.map(({ record }) => ({
+    if (canUsePeriod && baseline.fields.includes('matchHistory') && ['matchDate', 'result', 'map'].some(field => baseline.fields.includes(field as MatchReadField))) projection.history = authorized.map(({ record }) => ({
       ...(baseline.fields.includes('matchDate') ? { date: project(record, ['matchDate']).matchDate ?? { status: 'unknown' as const } } : {}),
       ...(baseline.fields.includes('result') ? { result: record.outcome === 'conflicted' ? null : record.outcome } : {}),
       ...(baseline.fields.includes('map') ? { map: project(record, ['map']).map ?? { status: 'unknown' as const } } : {}),
@@ -610,7 +622,8 @@ export class MatchReadApplication {
     }
     if (baseline.fields.includes('profileStatistics') && authorized.length > 0) {
       const rows: StatisticMatchInput[] = authorized.map(({ record }) => {
-        const participant = record.participants.find(row => row.personId === personId)!;
+        const participant = record.participants.find(row => row.personId === personId && row.identityStatus === 'confirmed' && row.membershipAtMatch === 'confirmed'
+          && hasConfirmedMembershipForDate(record.matchDate, row.membershipPeriods))!;
         const eligible = record.statistics === 'eligible';
         return { canonicalMatchId: record.matchId, revision: record.revision, outcome: record.outcome, eligible, completeness: record.completeness, statistics: participant.statistics ?? {} };
       });

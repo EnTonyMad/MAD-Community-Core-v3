@@ -25,6 +25,10 @@ jobs:
       - run: npm run build:web
       - name: All discovered test suites
         run: npm test
+      - name: Verify CS2 analytics in Chromium
+        run: |
+          npx playwright install --with-deps chromium
+          node tools/check-cs2-analytics-browser.mjs
       - name: Check immutable migrations
         env:
           MAD_MIGRATION_BASE_SHA: ${{ github.event.pull_request.base.sha }}

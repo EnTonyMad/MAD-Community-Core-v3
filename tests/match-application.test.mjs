@@ -159,7 +159,7 @@ test('archive periods reuse Kyiv boundaries and require full date-precision cont
     { ...record('date-unknown', 'r1', 'unknown'), matchDate: { status: 'unknown' } },
   ];
   const repo = new InMemoryMatchReadRepository(rows);
-  const fields = ['result', 'completeness', 'playerStatistics'];
+  const fields = ['result', 'completeness', 'playerStatistics', 'matchDate'];
   const access = { async authorizeList() { return { allowed: true, accessRevision: 'access-r1', fields }; }, async authorizeCard() { return { allowed: true, accessRevision: 'access-r1', fields }; } };
   const app = new MatchReadApplication(access, repo);
   const march = await app.archiveSummary(allowedContext, { period: 'current-month', now: '2026-03-29T00:30:00Z' });
