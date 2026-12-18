@@ -581,6 +581,7 @@ test('default Worker readiness is fail-closed until mounted D1 Identity, Communi
       '0004_identity_sessions.sql',
       '0005_community_identity_reads.sql',
       '0010_community_lobby_play_intents.sql',
+      '0011_community_nickname_periods.sql',
     ]) db.exec(await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
 
     const missingNicknameSchema = await productionWorker.fetch(new Request('https://mad.example/ready'), bindings);
