@@ -12,6 +12,14 @@ type Period = 'all' | 'current-month' | 'current-year' | 'custom';
 type ProfileResult = { statistics?: MatchProfileStatisticsDto; history?: MatchProfileResponseDto['history']; projectionContext: string };
 type State = 'loading' | 'ready' | 'empty' | 'error' | 'restricted' | 'unavailable';
 type CompareState = 'idle' | 'loading' | 'ready' | 'error' | 'unavailable';
+// This app-lifetime memory stores only the two opaque selection inputs. Profile DTOs and
+// comparison results remain component-local and are always fetched again after navigation.
+let rememberedAnalyticsSelection: { firstRef: string; secondRef: string } | null = null;
+
+function rememberAnalyticsSelection(firstRef: string, secondRef: string): void {
+  rememberedAnalyticsSelection = firstRef || secondRef ? { firstRef, secondRef } : null;
+}
+
 const individualCopy = {
   ru: { title: 'Статистика игрока', wins: 'Победы', draws: 'Ничьи', losses: 'Поражения', open: 'Показать статистику', choose: 'Выберите игрока A.', noStatistics: 'Нет доступной статистики за выбранный период.', wrapped: 'Личный MAD Wrapped', eligibleMatches: 'Пригодные матчи', knownOutcomes: 'Матчи с известным исходом', unknownOutcomes: 'Неизвестный исход', coverage: 'Охват доступной истории', coverageUnknown: 'Неизвестен', noKnownOutcomes: 'Нет известных исходов для расчёта WIN%', period: 'Период', complete: 'Полная', incomplete: 'Неполная', historyUnknown: 'Счётчики относятся только к разрешённым матчам профиля; полнота истории неизвестна.' },
   uk: { title: 'Статистика гравця', wins: 'Перемоги', draws: 'Нічиї', losses: 'Поразки', open: 'Показати статистику', choose: 'Оберіть гравця A.', noStatistics: 'Немає доступної статистики за вибраний період.', wrapped: 'Особистий MAD Wrapped', eligibleMatches: 'Придатні матчі', knownOutcomes: 'Матчі з відомим результатом', unknownOutcomes: 'Невідомий результат', coverage: 'Охоплення доступної історії', coverageUnknown: 'Невідоме', noKnownOutcomes: 'Немає відомих результатів для розрахунку WIN%', period: 'Період', complete: 'Повна', incomplete: 'Неповна', historyUnknown: 'Лічильники стосуються лише дозволених матчів профілю; повнота історії невідома.' },
@@ -127,6 +135,7 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
 
   const clearRosterAfterAccessChange = (nextState: 'restricted' | 'error') => {
     rosterSequence.current += 1; rosterAbort.current?.abort(); rosterAbort.current = null; rosterPending.current = false;
+    rememberedAnalyticsSelection = null;
     setMembers([]); setFirstRef(''); setSecondRef(''); setListState(nextState);
   };
   const clearCompare = () => { focusResultsAfterExplicitRead.current = false; compareSequence.current += 1; compareAbort.current?.abort(); compareAbort.current = null; setProfiles(null); setCompareState('idle'); setMessage(''); };
@@ -151,9 +160,13 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
       if (sequence !== rosterSequence.current || controller.signal.aborted) return;
       if (!response.ok || !isRosterList(body)) throw new Error('invalid-roster-response');
       const selectable = body.items.filter(row => !!row.profileRef);
+      const remembered = rememberedAnalyticsSelection;
+      const nextFirstRef = remembered && selectable.some(member => member.profileRef === remembered.firstRef) ? remembered.firstRef : '';
+      const nextSecondRef = remembered && selectable.some(member => member.profileRef === remembered.secondRef) ? remembered.secondRef : '';
+      rememberAnalyticsSelection(nextFirstRef, nextSecondRef);
       setMembers(selectable);
-      setFirstRef(ref => selectable.some(member => member.profileRef === ref) ? ref : '');
-      setSecondRef(ref => selectable.some(member => member.profileRef === ref) ? ref : '');
+      setFirstRef(nextFirstRef);
+      setSecondRef(nextSecondRef);
       setListState(selectable.length ? 'ready' : 'empty');
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') return;
@@ -364,8 +377,8 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
     <div className="content"><p className="analytics-intro">{text.intro}</p><ArchiveSummaryPanel locale={locale} {...(periodState ? { periodState } : {})} />
       <section className="matches-panel" aria-labelledby="analytics-heading"><div className="panel-head"><div><h2 id="analytics-heading">{text.compare}</h2><span className="panel-note">{listState === 'loading' ? text.loading : listState === 'ready' || listState === 'empty' ? members.length : null}</span></div><button className="button quiet" type="button" onClick={() => void loadRoster()} disabled={listState === 'loading'}>{text.refresh}</button></div>
         <form className="analytics-form" onSubmit={event => { event.preventDefault(); void readStatistics(); }}>
-          <div className="analytics-control"><label htmlFor="analytics-player-a">{text.selectA}</label><select id="analytics-player-a" value={firstRef} disabled={listState !== 'ready'} onChange={event => { setFirstRef(event.target.value); clearCompare(); }}><option value="">{text.choose}</option>{members.map((member, index) => <option key={member.profileRef} value={member.profileRef}>{member.nickname ?? `${text.selectA} ${index + 1}`}</option>)}</select></div>
-          <div className="analytics-control"><label htmlFor="analytics-player-b">{text.selectB}</label><select id="analytics-player-b" value={secondRef} disabled={listState !== 'ready'} onChange={event => { setSecondRef(event.target.value); clearCompare(); }}><option value="">{text.choose}</option>{members.map((member, index) => <option key={member.profileRef} value={member.profileRef}>{member.nickname ?? `${text.selectB} ${index + 1}`}</option>)}</select></div>
+          <div className="analytics-control"><label htmlFor="analytics-player-a">{text.selectA}</label><select id="analytics-player-a" value={firstRef} disabled={listState !== 'ready'} onChange={event => { const value = event.target.value; setFirstRef(value); rememberAnalyticsSelection(value, secondRef); clearCompare(); }}><option value="">{text.choose}</option>{members.map((member, index) => <option key={member.profileRef} value={member.profileRef}>{member.nickname ?? `${text.selectA} ${index + 1}`}</option>)}</select></div>
+          <div className="analytics-control"><label htmlFor="analytics-player-b">{text.selectB}</label><select id="analytics-player-b" value={secondRef} disabled={listState !== 'ready'} onChange={event => { const value = event.target.value; setSecondRef(value); rememberAnalyticsSelection(firstRef, value); clearCompare(); }}><option value="">{text.choose}</option>{members.map((member, index) => <option key={member.profileRef} value={member.profileRef}>{member.nickname ?? `${text.selectB} ${index + 1}`}</option>)}</select></div>
           <div className="analytics-control"><label htmlFor="analytics-period">{text.period}</label><select id="analytics-period" value={period} onChange={event => { setPeriod(event.target.value as Period); clearCompare(); }}><option value="all">{text.all}</option><option value="current-month">{text.month}</option><option value="current-year">{text.year}</option><option value="custom">{text.custom}</option></select></div>
           {period === 'custom' && <div className="analytics-period-dates"><div className="analytics-control"><label htmlFor="analytics-from">{text.from}</label><input id="analytics-from" type="date" value={from} onChange={event => { setFrom(event.target.value); clearCompare(); }} /></div><div className="analytics-control"><label htmlFor="analytics-to">{text.to}</label><input id="analytics-to" type="date" value={to} onChange={event => { setTo(event.target.value); clearCompare(); }} /></div></div>}
           <p className="analytics-period-note">{text.timezone}</p>

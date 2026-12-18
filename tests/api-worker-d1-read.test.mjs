@@ -371,7 +371,7 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
     notAfter: NOW + 24 * 60 * 60_000,
   });
   assert.equal(issued.status, 'issued');
-  const cookie = `${SESSION_COOKIE}=${issued.token}`;
+  let cookie = `${SESSION_COOKIE}=${issued.token}`;
   browserCookie = cookie;
   const technicalLink = await community.accountLinks.resolveConfirmed({ provider: 'steam', subject: TECHNICAL_STEAM_SUBJECT, at: clock });
   assert.equal(technicalLink.status, 'confirmed');
@@ -873,6 +873,80 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
     'the weekly card shows its Monday-to-Monday half-open interval');
   assert.equal(await weeklyCard.getByText(/полный охват неизвестен/i).count(), 1,
     'the widget does not claim complete archive coverage');
+
+  const analyticsProfileRequests = [];
+  browserPage.on('request', request => {
+    const requestUrl = new URL(request.url());
+    if (requestUrl.pathname.startsWith('/api/roster/profiles/')) analyticsProfileRequests.push(requestUrl.pathname);
+  });
+  await browserPage.locator('.mobile-nav-toggle').click();
+  await browserPage.locator('#main-nav-list a[href="#matches"]').click();
+  const analyticsRosterRead = browserPage.waitForResponse(response => new URL(response.url()).pathname === '/api/roster');
+  await browserPage.locator('.section-tabs a[href="#analytics"]').click();
+  const analyticsMembers = (await (await analyticsRosterRead).json()).items.filter(item => item.profileRef);
+  const analyticsMember = analyticsMembers[0];
+  const analyticsSecondMember = analyticsMembers[1];
+  assert.ok(analyticsMember?.profileRef && analyticsSecondMember?.profileRef,
+    `the Worker roster supplies two authorized profile references: ${JSON.stringify(analyticsMembers.map(item => ({ role: item.role, hasProfile: !!item.profileRef })))}`);
+  await browserPage.waitForFunction(() => document.querySelector('#analytics-player-a')?.disabled === false);
+  const optionValues = await browserPage.locator('#analytics-player-b option').evaluateAll(options => options.map(option => option.value));
+  assert.ok(optionValues.includes(analyticsSecondMember.profileRef), 'the fresh Analytics roster includes the selected second player');
+  await browserPage.locator('#analytics-period').selectOption('current-month');
+  await browserPage.locator('#analytics-player-a').selectOption({ value: analyticsMember.profileRef });
+  await browserPage.locator('#analytics-player-b').selectOption({ value: analyticsSecondMember.profileRef });
+  await browserPage.getByRole('button', { name: 'Сравнить', exact: true }).click();
+  await browserPage.locator('.analytics-results').first().waitFor();
+  assert.equal(analyticsProfileRequests.length, 2, 'the initial comparison reads both profiles through the authorized Worker');
+  assert.equal(await browserPage.locator('#analytics-period').inputValue(), 'current-month');
+  assert.equal(await browserPage.evaluate(refs => {
+    const stored = [localStorage, sessionStorage].flatMap(storage => Object.keys(storage).map(key => `${key}:${storage.getItem(key)}`)).join('\n');
+    return refs.every(ref => !location.href.includes(ref) && !stored.includes(ref));
+  }, [analyticsMember.profileRef, analyticsSecondMember.profileRef]), true, 'profile references stay out of URL and browser storage');
+
+  const comparisonRequestsBeforeNavigation = analyticsProfileRequests.length;
+  await browserPage.locator('.section-tabs a[href="#matches"]').click();
+  await browserPage.goBack();
+  await browserPage.waitForFunction(() => document.querySelector('#analytics-period')?.value === 'current-month'
+    && document.querySelector('#analytics-player-a')?.disabled === false);
+  await browserPage.waitForFunction((values) => document.querySelector('#analytics-player-a')?.value === values.first
+    && document.querySelector('#analytics-player-b')?.value === values.second,
+  { first: analyticsMember.profileRef, second: analyticsSecondMember.profileRef });
+  assert.equal(await browserPage.locator('.analytics-results').count(), 0, 'the comparison result is not restored from memory');
+  assert.equal(analyticsProfileRequests.length, comparisonRequestsBeforeNavigation, 'returning restores only inputs and sends no automatic profile reads');
+  await browserPage.getByRole('button', { name: 'Сравнить', exact: true }).click();
+  await browserPage.locator('.analytics-results').first().waitFor();
+  assert.equal(analyticsProfileRequests.length, comparisonRequestsBeforeNavigation + 2,
+    'the user can explicitly request a fresh comparison for the restored selections');
+
+  await browserPage.locator('.section-tabs a[href="#matches"]').click();
+  sessionAllowed = false;
+  const revokedAnalyticsRoster = browserPage.waitForResponse(response => new URL(response.url()).pathname === '/api/roster');
+  await browserPage.goBack();
+  assert.equal((await revokedAnalyticsRoster).status(), 403, 'a revoked session is rejected during the fresh roster check on return');
+  await browserPage.getByText('Ростер недоступен.', { exact: true }).waitFor();
+  assert.equal(await browserPage.locator('#analytics-player-a').inputValue(), '');
+  assert.equal(await browserPage.locator('#analytics-player-b').inputValue(), '');
+  assert.equal(await browserPage.locator('.analytics-results').count(), 0, 'revoked access clears both selections and prior results');
+  sessionAllowed = true;
+  const restoredAnalyticsSession = await composition.binding.sessions.issueSession({
+    personRef: PERSON_REF, provider: 'steam', subject: STEAM_SUBJECT,
+    authenticationMethod: 'steam-openid-2.0', identityRevision: confirmedLink.identityRevision,
+    expectedCommunityRevision: 'community-r1', notAfter: clock + 24 * 60 * 60_000,
+  });
+  assert.equal(restoredAnalyticsSession.status, 'issued', 'the isolated provider can establish a new session after the revoked one');
+  if (restoredAnalyticsSession.status !== 'issued') return;
+  cookie = `${SESSION_COOKIE}=${restoredAnalyticsSession.token}`;
+  browserCookie = cookie;
+  const retryAnalyticsRoster = browserPage.waitForResponse(response => new URL(response.url()).pathname === '/api/roster');
+  await browserPage.getByRole('button', { name: 'Обновить ростер', exact: true }).click();
+  assert.equal((await retryAnalyticsRoster).status(), 200, 'the explicit retry reads a new authorized roster');
+  await browserPage.waitForFunction(() => document.querySelector('#analytics-player-a')?.disabled === false);
+  assert.equal(await browserPage.locator('#analytics-player-a').inputValue(), '', 'a fresh authorized roster does not revive selections cleared by 403');
+  assert.equal(await browserPage.locator('#analytics-player-b').inputValue(), '');
+  await browserPage.locator('.mobile-nav-toggle').click();
+  await browserPage.locator('#main-nav-list a[href="#home"]').click();
+  await browserPage.locator('section[aria-label="В этот день"]').waitFor();
+
   const onThisDayCard = browserPage.locator('section[aria-label="В этот день"]');
   await onThisDayCard.getByText('Годовщина сегодня', { exact: true }).waitFor();
   assert.equal(await onThisDayCard.getByText('Запись только с месяцем', { exact: false }).count(), 0,
