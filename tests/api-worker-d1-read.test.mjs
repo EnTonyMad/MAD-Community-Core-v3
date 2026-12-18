@@ -95,6 +95,11 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   const lobbyMutations = [];
   const calendarPatches = [];
   const chroniclePatches = [];
+  const mediaModerationRequests = [];
+  let delayNextMediaModerationResponse = false;
+  let mediaModerationResponseStartedResolve;
+  let releaseMediaModerationResponseResolve;
+  let delayedMediaModerationRelease;
   let delayNextCalendarPatch = false;
   let delayedPatchStartedResolve;
   let releaseDelayedPatchResolve;
@@ -475,11 +480,18 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
     if (url.pathname === '/api/community-life/lobby/intent' && request.method() !== 'GET') lobbyMutations.push(request.method());
     if (url.pathname.startsWith('/api/community-life/calendar/events/') && request.method() === 'PATCH') calendarPatches.push(request);
     if (url.pathname.startsWith('/api/community-life/chronicle/') && request.method() === 'PATCH') chroniclePatches.push(request);
+    if (url.pathname.startsWith('/api/community-life/media/') && url.pathname.endsWith('/moderation') && request.method() === 'POST') mediaModerationRequests.push(url.pathname);
   });
   await browserPage.route('**/api/**', route => route.fetch({
     headers: { ...route.request().headers(), cookie: browserCookie },
   }).then(async response => {
     const url = new URL(route.request().url());
+    if (delayNextMediaModerationResponse && url.pathname.startsWith('/api/community-life/media/')
+      && url.pathname.endsWith('/moderation') && route.request().method() === 'POST') {
+      delayNextMediaModerationResponse = false;
+      mediaModerationResponseStartedResolve?.(response.status());
+      await delayedMediaModerationRelease;
+    }
     if (delayNextCalendarPatch && url.pathname.startsWith('/api/community-life/calendar/events/') && route.request().method() === 'PATCH') {
       delayNextCalendarPatch = false;
       delayedPatchStartedResolve?.(response.status());
@@ -768,6 +780,157 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   await archivedChronicleCard.getByText(/Ревизия #5/).waitFor();
   await archivedChronicleCard.locator('.cl-meta-line').filter({ hasText: 'В архиве' }).waitFor();
   await database.prepare(`UPDATE community_roster_members SET role_value = 'Warden', revision = 'community-tech-r7' WHERE person_ref = ?`)
+    .bind(TECHNICAL_PERSON_REF).run();
+
+  // F16: submit through the real Media UI, moderate through the protected queue,
+  // then revoke moderation while that queue is open and verify the UI drops it.
+  browserCookie = cookie;
+  await browserPage.goto(`${uiServer.url}/#history/media`, { waitUntil: 'domcontentloaded' });
+  await browserPage.locator('.media-section').waitFor();
+  await browserPage.getByRole('button', { name: 'Предложить материал', exact: true }).click();
+  const mediaForm = browserPage.locator('form.community-life__create-form');
+  await mediaForm.getByLabel('Заголовок').fill('Изолированный клип для медиагалереи');
+  await mediaForm.getByLabel('Описание').fill('Тестовая публикация через интерфейс Worker.');
+  const mediaSubmitResponse = browserPage.waitForResponse(response => new URL(response.url()).pathname === '/api/community-life/media'
+    && response.request().method() === 'POST');
+  await mediaForm.getByRole('button', { name: 'Отправить на модерацию', exact: true }).click();
+  const mediaSubmitResult = await mediaSubmitResponse;
+  assert.equal(mediaSubmitResult.status(), 201, 'an eligible member submits through the real Worker-backed Media form');
+  await browserPage.getByText('Материал принят в очередь модерации.', { exact: true }).waitFor();
+  const firstMediaSubmission = await database.prepare(`SELECT media_id AS mediaId FROM community_media_items WHERE title = ?`)
+    .bind('Изолированный клип для медиагалереи').first();
+  assert.ok(firstMediaSubmission?.mediaId, 'the submitted UI record is durable in the test D1');
+  assert.equal(await browserPage.locator('.media-card').filter({ hasText: 'Изолированный клип для медиагалереи' }).count(), 0,
+    'pending material is not exposed in the approved gallery');
+  await browserPage.reload();
+  await browserPage.locator('.media-section').waitFor();
+  await browserPage.getByRole('button', { name: 'Предложить материал', exact: true }).waitFor();
+  assert.equal(await browserPage.getByRole('button', { name: 'Предложить материал', exact: true }).count(), 1,
+    'the submission capability is restored only from the fresh Worker projection after reload');
+
+  browserCookie = `${SESSION_COOKIE}=${technicalSession.token}`;
+  const mediaModeratorRead = await worker.fetch(new Request('https://worker.invalid/api/community-life/media', { headers: { cookie: browserCookie } }), bindings);
+  const mediaModeratorBody = await mediaModeratorRead.clone().text();
+  assert.equal(mediaModeratorRead.status, 200, `the current Warden has Media read access: ${mediaModeratorBody}`);
+  const mediaModeratorProjection = await mediaModeratorRead.json();
+  assert.equal(mediaModeratorProjection.permissions.canModerate, true);
+  assert.equal(mediaModeratorProjection.moderationQueue.length, 1);
+  const mediaUiListResponse = browserPage.waitForResponse(response => new URL(response.url()).pathname === '/api/community-life/media'
+    && response.request().method() === 'GET');
+  await browserPage.reload();
+  const mediaUiProjection = await (await mediaUiListResponse).json();
+  assert.deepEqual({ status: mediaUiProjection.status, canModerate: mediaUiProjection.permissions?.canModerate, pending: mediaUiProjection.moderationQueue?.length },
+    { status: 'empty', canModerate: true, pending: 1 }, 'the browser Worker request receives the fresh Warden projection');
+  try { await browserPage.getByRole('heading', { name: 'Очередь модерации', exact: true }).waitFor({ timeout: 7000 }); }
+  catch { throw new Error(`Media moderation queue was not rendered after fresh Warden access; page=${await browserPage.locator('body').innerText()}`); }
+  const firstQueueItem = browserPage.locator('.community-life__record').filter({ hasText: 'Изолированный клип для медиагалереи' });
+  await firstQueueItem.getByRole('button', { name: 'Одобрить', exact: true }).waitFor();
+  const approveMediaResponse = browserPage.waitForResponse(response => new URL(response.url()).pathname === `/api/community-life/media/${firstMediaSubmission.mediaId}/moderation`
+    && response.request().method() === 'POST');
+  await firstQueueItem.getByRole('button', { name: 'Одобрить', exact: true }).click();
+  assert.equal((await approveMediaResponse).status(), 200, 'the authorized moderator approves through the protected Media queue');
+  await browserPage.getByText('Решение модерации сохранено.', { exact: true }).waitFor();
+  browserCookie = cookie;
+  await browserPage.reload();
+  await browserPage.locator('.media-card').filter({ hasText: 'Изолированный клип для медиагалереи' }).waitFor();
+
+  await browserPage.getByRole('button', { name: 'Предложить материал', exact: true }).click();
+  await mediaForm.getByLabel('Заголовок').fill('Конкурирующее решение модерации');
+  await mediaForm.getByLabel('Описание').fill('Устаревшая карточка должна получить 409 без повтора.');
+  const secondSubmitResponse = browserPage.waitForResponse(response => new URL(response.url()).pathname === '/api/community-life/media'
+    && response.request().method() === 'POST');
+  await mediaForm.getByRole('button', { name: 'Отправить на модерацию', exact: true }).click();
+  const secondSubmit = await secondSubmitResponse;
+  assert.equal(secondSubmit.status(), 201);
+  await browserPage.getByText('Материал принят в очередь модерации.', { exact: true }).waitFor();
+  const secondMediaSubmission = await database.prepare(`SELECT media_id AS mediaId FROM community_media_items WHERE title = ?`)
+    .bind('Конкурирующее решение модерации').first();
+  assert.ok(secondMediaSubmission?.mediaId);
+
+  browserCookie = `${SESSION_COOKIE}=${technicalSession.token}`;
+  await browserPage.reload();
+  await browserPage.getByRole('heading', { name: 'Очередь модерации', exact: true }).waitFor();
+  const staleQueueItem = browserPage.locator('.community-life__record').filter({ hasText: 'Конкурирующее решение модерации' });
+  await staleQueueItem.getByRole('button', { name: 'Одобрить', exact: true }).waitFor();
+  const concurrentApproval = await worker.fetch(new Request(`https://worker.invalid/api/community-life/media/${secondMediaSubmission.mediaId}/moderation`, {
+    method: 'POST', headers: { cookie: browserCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'approve', expectedRevision: 1 }),
+  }), bindings);
+  assert.equal(concurrentApproval.status, 200, 'the concurrent moderator action advances the server revision first');
+  const staleApproval = browserPage.waitForResponse(response => new URL(response.url()).pathname === `/api/community-life/media/${secondMediaSubmission.mediaId}/moderation`
+    && response.request().method() === 'POST');
+  await staleQueueItem.getByRole('button', { name: 'Одобрить', exact: true }).click();
+  assert.equal((await staleApproval).status(), 409, 'the stale UI action is rejected against the current revision');
+  await browserPage.getByText('Состояние материала уже изменилось. Список обновлён.', { exact: true }).waitFor();
+  await browserPage.getByText('Конкурирующее решение модерации', { exact: true }).waitFor();
+  assert.equal(mediaModerationRequests.filter(path => path.endsWith(`/${secondMediaSubmission.mediaId}/moderation`)).length, 1,
+    'the 409 does not automatically repeat moderation with the stale revision');
+
+  browserCookie = cookie;
+  await browserPage.reload();
+  await browserPage.locator('.media-card').filter({ hasText: 'Конкурирующее решение модерации' }).waitFor();
+  await browserPage.getByRole('button', { name: 'Предложить материал', exact: true }).click();
+  await mediaForm.getByLabel('Заголовок').fill('Ожидает модерации после отзыва');
+  await mediaForm.getByLabel('Описание').fill('Запись останется закрытой после потери права модерации.');
+  const thirdSubmitResponse = browserPage.waitForResponse(response => new URL(response.url()).pathname === '/api/community-life/media'
+    && response.request().method() === 'POST');
+  await mediaForm.getByRole('button', { name: 'Отправить на модерацию', exact: true }).click();
+  const thirdSubmit = await thirdSubmitResponse;
+  assert.equal(thirdSubmit.status(), 201);
+  await browserPage.getByText('Материал принят в очередь модерации.', { exact: true }).waitFor();
+  const thirdMediaSubmission = await database.prepare(`SELECT media_id AS mediaId FROM community_media_items WHERE title = ?`)
+    .bind('Ожидает модерации после отзыва').first();
+  assert.ok(thirdMediaSubmission?.mediaId);
+
+  browserCookie = `${SESSION_COOKIE}=${technicalSession.token}`;
+  await browserPage.reload();
+  await browserPage.getByRole('heading', { name: 'Очередь модерации', exact: true }).waitFor();
+  const revokedQueueItem = browserPage.locator('.community-life__record').filter({ hasText: 'Ожидает модерации после отзыва' });
+  await revokedQueueItem.getByRole('button', { name: 'Одобрить', exact: true }).waitFor();
+  await browserPage.getByRole('button', { name: 'Предложить материал', exact: true }).click();
+  const staleModeratorDraft = browserPage.locator('form.community-life__create-form');
+  await staleModeratorDraft.getByLabel('Заголовок').fill('Черновик удаляется при отзыве права');
+  await database.prepare(`UPDATE community_roster_members SET role_value = 'Member', revision = 'community-tech-media-revoked' WHERE person_ref = ?`)
+    .bind(TECHNICAL_PERSON_REF).run();
+  const moderationStarted = new Promise(resolve => { mediaModerationResponseStartedResolve = resolve; });
+  delayedMediaModerationRelease = new Promise(resolve => { releaseMediaModerationResponseResolve = resolve; });
+  delayNextMediaModerationResponse = true;
+  const revokedModerationResponse = browserPage.waitForResponse(response => new URL(response.url()).pathname === `/api/community-life/media/${thirdMediaSubmission.mediaId}/moderation`
+    && response.request().method() === 'POST');
+  await revokedQueueItem.getByRole('button', { name: 'Одобрить', exact: true }).click();
+  assert.equal(await moderationStarted, 403, 'the Worker denies moderation after the current role is revoked');
+  const freshRevokedMediaRead = browserPage.waitForResponse(response => new URL(response.url()).pathname === '/api/community-life/media'
+    && response.request().method() === 'GET');
+  await browserPage.getByRole('button', { name: 'Фото', exact: true }).click();
+  const freshMediaResponse = await freshRevokedMediaRead;
+  const freshMediaProjection = await freshMediaResponse.json();
+  assert.deepEqual(freshMediaProjection.permissions, { canSubmit: true, canModerate: false },
+    'the fresh list reflects current Member permissions before the delayed moderation response returns');
+  await browserPage.getByRole('button', { name: 'Предложить материал', exact: true }).waitFor();
+  assert.equal(await browserPage.getByRole('heading', { name: 'Очередь модерации', exact: true }).count(), 0,
+    'the fresh read removes the protected queue for a member while the denied write response is still pending');
+  assert.equal(await browserPage.locator('form.community-life__create-form').count(), 0,
+    'the submission draft and form are cleared when the fresh projection reports moderator-right loss');
+  assert.equal(await browserPage.getByText('Черновик удаляется при отзыве права', { exact: true }).count(), 0);
+  assert.equal(await browserPage.locator('.media-card').filter({ hasText: 'Ожидает модерации после отзыва' }).count(), 0,
+    'pending content remains excluded from the accessible gallery');
+  releaseMediaModerationResponseResolve?.();
+  assert.equal((await revokedModerationResponse).status(), 403);
+  await browserPage.waitForTimeout(50);
+  assert.equal(await browserPage.getByRole('heading', { name: 'Очередь модерации', exact: true }).count(), 0,
+    'the late 403 response cannot restore the revoked moderation queue');
+  assert.equal(await browserPage.getByText('Черновик удаляется при отзыве права', { exact: true }).count(), 0,
+    'the late response cannot restore the cleared moderator draft');
+  const mediaRows = await database.prepare(`SELECT media_id, moderation_status, revision FROM community_media_items`).all();
+  assert.equal(mediaRows.results.length, 3, 'only the three intentional UI submissions exist in the test D1');
+  const mediaById = new Map(mediaRows.results.map(row => [row.media_id, row]));
+  assert.equal(mediaById.get(firstMediaSubmission.mediaId).moderation_status, 'approved');
+  assert.equal(mediaById.get(secondMediaSubmission.mediaId).moderation_status, 'approved');
+  assert.equal(mediaById.get(thirdMediaSubmission.mediaId).moderation_status, 'pending', 'the denied moderator action did not alter the D1 row');
+  const mediaAudit = await database.prepare(`SELECT media_id, action FROM community_media_audit ORDER BY rowid`).all();
+  assert.deepEqual(mediaAudit.results.map(row => row.action), ['submitted', 'approved', 'submitted', 'approved', 'submitted'],
+    'D1 retains successful submission and moderation audit actions only');
+  await database.prepare(`UPDATE community_roster_members SET role_value = 'Warden', revision = 'community-tech-r8' WHERE person_ref = ?`)
     .bind(TECHNICAL_PERSON_REF).run();
   browserCookie = cookie;
 

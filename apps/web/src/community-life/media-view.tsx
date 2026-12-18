@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   MediaCategoryDto,
   MediaItemDto,
@@ -203,9 +203,45 @@ export function MediaView({ locale }: { locale: Locale }) {
   const [pendingActionId, setPendingActionId] = useState<string | null>(null);
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
   const [moderationMessage, setModerationMessage] = useState<'ok' | 'conflict' | 'error' | null>(null);
+  const readSequenceRef = useRef(0);
+  const accessEpochRef = useRef(0);
+  const canSubmitRef = useRef(false);
+  const canModerateRef = useRef(false);
+
+  const clearSubmissionDraft = useCallback(() => {
+    setFormOpen(false);
+    setTitle('');
+    setDescription('');
+    setSourceUrl('');
+    setSubmitStatus('idle');
+  }, []);
+
+  const clearModerationContext = useCallback(() => {
+    setQueue([]);
+    setConfirmRemoveId(null);
+    setPendingActionId(null);
+    setModerationMessage(null);
+  }, []);
+
+  const clearProtectedContext = useCallback((nextState: LoadState, refresh: boolean) => {
+    accessEpochRef.current++;
+    readSequenceRef.current++;
+    canSubmitRef.current = false;
+    canModerateRef.current = false;
+    setItems([]);
+    setQueue([]);
+    setCanSubmit(false);
+    setCanModerate(false);
+    clearSubmissionDraft();
+    clearModerationContext();
+    setState(nextState);
+    if (refresh) setAttempt(value => value + 1);
+  }, [clearModerationContext, clearSubmissionDraft]);
 
   useEffect(() => {
     let disposed = false;
+    const readSequence = ++readSequenceRef.current;
+    const accessEpoch = accessEpochRef.current;
     const controller = new AbortController();
     setState('loading');
     void (async () => {
@@ -218,38 +254,48 @@ export function MediaView({ locale }: { locale: Locale }) {
           headers: { Accept: 'application/json' },
           signal: controller.signal,
         });
-        if (disposed || controller.signal.aborted) return;
+        if (disposed || controller.signal.aborted || readSequence !== readSequenceRef.current || accessEpoch !== accessEpochRef.current) return;
         if (response.status === 401 || response.status === 403) {
-          setItems([]); setQueue([]); setCanSubmit(false); setCanModerate(false); setState('restricted'); return;
+          clearProtectedContext('restricted', false); return;
         }
         if (response.status === 503) {
-          setItems([]); setQueue([]); setCanSubmit(false); setCanModerate(false); setState('worker-unavailable'); return;
+          clearProtectedContext('worker-unavailable', false); return;
         }
         if (!response.ok) {
-          setItems([]); setQueue([]); setCanSubmit(false); setCanModerate(false); setState('error'); return;
+          clearProtectedContext('error', false); return;
         }
         const body: unknown = await response.json();
-        if (disposed || controller.signal.aborted) return;
+        if (disposed || controller.signal.aborted || readSequence !== readSequenceRef.current || accessEpoch !== accessEpochRef.current) return;
         if (!isCommunityMediaListResponse(body)) {
-          setItems([]); setQueue([]); setCanSubmit(false); setCanModerate(false); setState('error'); return;
+          clearProtectedContext('error', false); return;
         }
+        const lostSubmit = canSubmitRef.current && !body.permissions.canSubmit;
+        const lostModeration = canModerateRef.current && !body.permissions.canModerate;
+        if (lostSubmit || lostModeration) {
+          accessEpochRef.current++;
+          clearSubmissionDraft();
+          if (lostModeration) clearModerationContext();
+        }
+        canSubmitRef.current = body.permissions.canSubmit;
+        canModerateRef.current = body.permissions.canModerate;
         setItems(body.items);
         setQueue(body.moderationQueue ?? []);
         setCanSubmit(body.permissions.canSubmit);
         setCanModerate(body.permissions.canModerate);
         setState(body.status);
       } catch {
-        if (!disposed && !controller.signal.aborted) {
-          setItems([]); setQueue([]); setCanSubmit(false); setCanModerate(false); setState('error');
+        if (!disposed && !controller.signal.aborted && readSequence === readSequenceRef.current && accessEpoch === accessEpochRef.current) {
+          clearProtectedContext('error', false);
         }
       }
     })();
     return () => { disposed = true; controller.abort(); };
-  }, [category, attempt]);
+  }, [category, attempt, clearModerationContext, clearProtectedContext, clearSubmissionDraft]);
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!canSubmit || submitStatus === 'sending') return;
+    const requestEpoch = accessEpochRef.current;
     const checkedUrl = validatePermittedMediaUrl(sourceUrl);
     if (!checkedUrl.ok) { setSubmitStatus('invalid-url'); return; }
     setSubmitStatus('sending');
@@ -270,7 +316,8 @@ export function MediaView({ locale }: { locale: Locale }) {
           ...(checkedUrl.value ? { sourceUrl: checkedUrl.value } : {}),
         }),
       });
-      if (response.status === 401 || response.status === 403) { setSubmitStatus('denied'); return; }
+      if (requestEpoch !== accessEpochRef.current) return;
+      if (response.status === 401 || response.status === 403) { clearProtectedContext('loading', true); return; }
       if (response.status === 409) { setSubmitStatus('conflict'); return; }
       if (!response.ok) { setSubmitStatus('error'); return; }
       setSubmitStatus('saved');
@@ -279,12 +326,15 @@ export function MediaView({ locale }: { locale: Locale }) {
       setSourceUrl('');
       setAttempt(n => n + 1);
     } catch {
-      setSubmitStatus('error');
+      if (requestEpoch === accessEpochRef.current) setSubmitStatus('error');
+    } finally {
+      if (requestEpoch === accessEpochRef.current) setSubmitStatus(current => current === 'sending' ? 'idle' : current);
     }
   };
 
   const applyModeration = async (item: MediaItemDto, action: MediaModerationActionDto) => {
     if (!canModerate || pendingActionId) return;
+    const requestEpoch = accessEpochRef.current;
     setPendingActionId(item.mediaId);
     setModerationMessage(null);
     try {
@@ -295,9 +345,15 @@ export function MediaView({ locale }: { locale: Locale }) {
         headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
         body: JSON.stringify({ action, expectedRevision: item.revision }),
       });
+      if (requestEpoch !== accessEpochRef.current) return;
+      if (response.status === 401 || response.status === 403) {
+        clearProtectedContext('loading', true);
+        return;
+      }
       if (response.status === 409) {
         setModerationMessage('conflict');
         setConfirmRemoveId(null);
+        setQueue([]);
         setAttempt(n => n + 1);
         return;
       }
@@ -309,9 +365,9 @@ export function MediaView({ locale }: { locale: Locale }) {
       setConfirmRemoveId(null);
       setAttempt(n => n + 1);
     } catch {
-      setModerationMessage('error');
+      if (requestEpoch === accessEpochRef.current) setModerationMessage('error');
     } finally {
-      setPendingActionId(null);
+      if (requestEpoch === accessEpochRef.current) setPendingActionId(null);
     }
   };
 
