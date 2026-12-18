@@ -58,7 +58,8 @@ test('no-write legacy preflight separates missing archive basis, ambiguous assoc
   assert.equal(summary.statisticalEligibility.statistics.unknown, 2);
   assert.equal(summary.statisticalEligibility.statistics.notEvaluated, 2);
   assert.deepEqual(summary.unverifiedExternalGates, {
-    purposeSpecificRights: 4, currentSuppression: 4, currentCanonicalRevision: 4,
+    purposeSpecificRights: 4, currentReceiptState: 4, currentSourceAssociation: 4,
+    currentSuppression: 4, currentCanonicalRevision: 4,
   });
   assert.equal(summary.writes, 0);
   assert.equal(/sourceId|recordId|personId|evidenceRef|payloadDigest/.test(JSON.stringify(summary)), false, 'operator aggregate has no row or source data');

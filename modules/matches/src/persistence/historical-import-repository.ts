@@ -253,6 +253,8 @@ export function summarizeHistoricalImportPreflight(results: readonly HistoricalI
     statisticalEligibility: { statisticalScope, statistics },
     unverifiedExternalGates: {
       purposeSpecificRights: results.length,
+      currentReceiptState: results.length,
+      currentSourceAssociation: results.length,
       currentSuppression: results.length,
       currentCanonicalRevision: results.length,
     },
