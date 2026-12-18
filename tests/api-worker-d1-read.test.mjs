@@ -263,14 +263,14 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
     async authorizeList(context) {
       assert.equal(context.principalId, 'server-resolved-person');
       return matchAllowed
-        ? { allowed: true, accessRevision: 'access-r1', fields: ['result', 'completeness', 'map', 'matchDate', 'matchFormat', 'memberProfile', 'matchHistory', 'profileNickname', 'profileRole', 'currentMadNickname', 'organizationRole', ...(matchStatisticsAllowed ? ['playerStatistics'] : [])] }
+        ? { allowed: true, accessRevision: 'access-r1', fields: ['result', 'completeness', 'map', 'matchDate', 'matchFormat', 'memberProfile', 'matchHistory', 'profileNickname', 'profileRole', 'currentMadNickname', 'organizationRole', ...(matchStatisticsAllowed ? ['playerStatistics', 'profileStatistics'] : [])] }
         : { allowed: false, accessRevision: 'access-r2' };
     },
     async authorizeCard(context, matchId) {
       assert.equal(context.principalId, 'server-resolved-person');
       assert.ok([record.matchId, juniorRecord.matchId, ...additionalMatchIds].includes(matchId));
       return matchAllowed
-        ? { allowed: true, accessRevision: 'access-r1', fields: ['result', 'completeness', 'map', 'matchDate', 'matchFormat', 'memberProfile', 'matchHistory', 'profileNickname', 'profileRole', 'currentMadNickname', 'organizationRole', ...(matchStatisticsAllowed ? ['playerStatistics'] : [])] }
+        ? { allowed: true, accessRevision: 'access-r1', fields: ['result', 'completeness', 'map', 'matchDate', 'matchFormat', 'memberProfile', 'matchHistory', 'profileNickname', 'profileRole', 'currentMadNickname', 'organizationRole', ...(matchStatisticsAllowed ? ['playerStatistics', 'profileStatistics'] : [])] }
         : { allowed: false, accessRevision: 'access-r2' };
     },
   };
@@ -906,9 +906,20 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   });
   const inWeekRecord = weeklyMatch('canonical-weekly-match-private', 'weekly-match-r1', weekStartDay, 30);
   const outsideWeekRecord = weeklyMatch('canonical-outside-week-match-private', 'outside-week-match-r1', outsideWeekDay, 99);
+  const personalMatch = (matchId, revision, day, outcome) => ({
+    ...weeklyMatch(matchId, revision, day, 4), outcome,
+    participants: [{ personId: PERSON_REF, identityStatus: 'confirmed', teamId: 'team-personal', teamAssignment: 'confirmed', membershipAtMatch: 'confirmed',
+      membershipPeriods: [{ startsAt: { status: 'confirmed', precision: 'date-time', instant: '2020-01-01T00:00:00Z', evidenceRef: `private-${revision}-membership-start` }, endsAt: null }],
+      statistics: { kills: 4, deaths: 2, assists: 1 } }],
+  });
+  const priorMonthWin = personalMatch('personal-prior-month-win', 'personal-r1', '2026-11-12', 'win');
+  const priorMonthUnknown = personalMatch('personal-prior-month-unknown', 'personal-r1', '2026-11-28', 'unknown');
+  const outsidePriorMonth = personalMatch('personal-outside-prior-month', 'personal-r1', '2026-12-02', 'loss');
+  const priorYearUnknown = personalMatch('personal-prior-year-unknown', 'personal-r1', '2025-06-15', 'unknown');
+  for (const canonical of [priorMonthWin, priorMonthUnknown, outsidePriorMonth, priorYearUnknown]) additionalMatchIds.add(canonical.matchId);
   additionalMatchIds.add(inWeekRecord.matchId);
   additionalMatchIds.add(outsideWeekRecord.matchId);
-  for (const canonical of [inWeekRecord, outsideWeekRecord]) {
+  for (const canonical of [inWeekRecord, outsideWeekRecord, priorMonthWin, priorMonthUnknown, outsidePriorMonth, priorYearUnknown]) {
     await database.batch([
       database.prepare('INSERT INTO match_canonical_revisions(match_id, revision, expected_revision, record_json, evidence_ref) VALUES(?, ?, NULL, ?, ?)')
         .bind(canonical.matchId, canonical.revision, JSON.stringify(canonical), `private-${canonical.revision}-evidence`),
@@ -1015,6 +1026,62 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   await browserPage.waitForFunction(() => document.querySelector('#analytics-player-a')?.disabled === false);
   assert.equal(await browserPage.locator('#analytics-player-a').inputValue(), '', 'a fresh authorized roster does not revive selections cleared by 403');
   assert.equal(await browserPage.locator('#analytics-player-b').inputValue(), '');
+
+  await browserPage.addInitScript(() => {
+    const NativeDate = Date;
+    const fixedNow = NativeDate.parse('2026-12-15T10:00:00Z');
+    globalThis.Date = class extends NativeDate {
+      constructor(...args) { super(...(args.length ? args : [fixedNow])); }
+      static now() { return fixedNow; }
+    };
+  });
+  const profileRosterResponse = browserPage.waitForResponse(response => new URL(response.url()).pathname === '/api/roster');
+  await browserPage.goto(`${uiServer.url}/#roster`, { waitUntil: 'domcontentloaded' });
+  const profileRoster = await (await profileRosterResponse).json();
+  const personalMemberIndex = profileRoster.items.findIndex(item => item.nickname === null && item.profileRef && item.role === 'Member');
+  assert.ok(personalMemberIndex >= 0, 'the existing authorized roster includes the test member profile without exposing an internal identity');
+  const openPersonalProfile = browserPage.locator(`[data-roster-profile-trigger="${personalMemberIndex}"]`);
+  await openPersonalProfile.click();
+  await browserPage.locator('#roster-period').selectOption('previous-month');
+  const priorMonthProfileResponse = await browserPage.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname.startsWith('/api/roster/profiles/') && url.searchParams.get('period') === 'custom'
+      && url.searchParams.get('from') === '2026-11-01' && url.searchParams.get('to') === '2026-12-01';
+  });
+  assert.equal(priorMonthProfileResponse.status(), 200, 'the previous-month profile uses the existing authorized custom-range read');
+  const priorMonthProfile = await priorMonthProfileResponse.json();
+  assert.deepEqual(priorMonthProfile.statistics.wrapped.confirmedOutcomes, { wins: 1, draws: 0, losses: 0 });
+  assert.equal(priorMonthProfile.statistics.wrapped.unknownOutcomeMatches, 1);
+  assert.equal(priorMonthProfile.statistics.wrapped.eligibleMatches, 2);
+  await browserPage.locator('.profile-wrapped').getByText('2026-11-01 — 2026-12-01', { exact: false }).waitFor();
+  assert.equal(await browserPage.locator('.profile-wrapped').getByText(/1 \/ 0 \/ 0/).count(), 1,
+    'the personal summary shows the canonical W/D/L for the previous month');
+  assert.match(await browserPage.locator('.profile-wrapped').innerText(), /Неизвестный исход\s+1/,
+    'unknown outcomes remain separate from the known W/D/L denominator');
+  assert.equal(await browserPage.locator('.profile-wrapped').getByText('personal-outside-prior-month', { exact: false }).count(), 0,
+    'the UI never exposes canonical match identifiers');
+  await browserPage.locator('#roster-period').selectOption('previous-year');
+  const priorYearProfileResponse = await browserPage.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname.startsWith('/api/roster/profiles/') && url.searchParams.get('period') === 'custom'
+      && url.searchParams.get('from') === '2025-01-01' && url.searchParams.get('to') === '2026-01-01';
+  });
+  assert.equal(priorYearProfileResponse.status(), 200, 'the previous-year profile uses the existing authorized custom-range read');
+  const priorYearProfile = await priorYearProfileResponse.json();
+  assert.deepEqual(priorYearProfile.statistics.wrapped.confirmedOutcomes, { wins: 0, draws: 0, losses: 0 });
+  assert.equal(priorYearProfile.statistics.wrapped.unknownOutcomeMatches, 1);
+  assert.equal(priorYearProfile.statistics.wrapped.winPercent, null, 'WIN% is absent when there are no known outcomes');
+  await browserPage.locator('.profile-wrapped').getByText('2025-01-01 — 2026-01-01', { exact: false }).waitFor();
+  await browserPage.locator('#roster-period').selectOption('previous-month');
+  await browserPage.locator('.profile-wrapped').getByText('2026-11-01 — 2026-12-01', { exact: false }).waitFor();
+  matchAllowed = false;
+  const deniedPersonalProfileResponse = browserPage.waitForResponse(response => new URL(response.url()).pathname.startsWith('/api/roster/profiles/'));
+  await browserPage.locator('#roster-period').selectOption('previous-year');
+  assert.equal((await deniedPersonalProfileResponse).status(), 404, 'the Worker masks a profile denial as not found when the current match grant is revoked');
+  await browserPage.getByRole('status').getByText('Профиль недоступен', { exact: true }).waitFor();
+  assert.equal(await browserPage.locator('.profile-wrapped').count(), 0, 'a revoked profile read clears the protected Wrapped projection');
+  matchAllowed = true;
+
   await browserPage.locator('.mobile-nav-toggle').click();
   await browserPage.locator('#main-nav-list a[href="#home"]').click();
   await browserPage.locator('section[aria-label="В этот день"]').waitFor();

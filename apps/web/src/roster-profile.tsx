@@ -66,7 +66,7 @@ export function MatchParticipantTable({ participants, labels, onOpenProfile, tri
   </div>;
 }
 
-export function MatchProfileDisplay({ profile, locale, period, labels }: { profile: MatchProfileResponseDto; locale: "ru" | "uk" | "en"; period: "all" | "current-month" | "current-year" | "custom"; labels: { noData: string; incomplete: string; matches: string; wins: string; draws: string; losses: string; kills: string; deaths: string; assists: string; plusMinus: string; kd: string; adr: string; hs: string; winRate: string; kast: string; rating: string; accuracy: string; history: string; membershipHistory: string; present: string; win: string; draw: string; loss: string; unknownOutcome: string } }) {
+export function MatchProfileDisplay({ profile, locale, period, periodRange, labels }: { profile: MatchProfileResponseDto; locale: "ru" | "uk" | "en"; period: "all" | "current-month" | "current-year" | "previous-month" | "previous-year" | "custom"; periodRange?: { from: string; to: string }; labels: { noData: string; incomplete: string; matches: string; wins: string; draws: string; losses: string; kills: string; deaths: string; assists: string; plusMinus: string; kd: string; adr: string; hs: string; winRate: string; kast: string; rating: string; accuracy: string; history: string; membershipHistory: string; present: string; win: string; draw: string; loss: string; unknownOutcome: string } }) {
   const stats = profile.statistics;
   const fraction = (value: NonNullable<NonNullable<MatchProfileResponseDto["statistics"]>["kd"]>, scale: number, digits: number) => value.status === "confirmed" && value.denominator > 0
     ? `${((value.numerator / value.denominator) * scale).toFixed(digits)}${scale === 100 ? "%" : ""}${value.coverage === "incomplete" ? ` · ${labels.incomplete}` : ""}` : "—";
@@ -89,14 +89,20 @@ export function MatchProfileDisplay({ profile, locale, period, labels }: { profi
     en: { title: "Personal MAD Wrapped", eligible: "Eligible matches", known: "Matches with known outcome", unknown: "Unknown outcome", wdl: "Wins / draws / losses", coverage: "Available history coverage", coverageUnknown: "Unknown", noKnownOutcomes: "No known outcomes to calculate WIN%", scope: "Counts cover only authorized profile matches; completeness of the history is unknown." },
   }[locale];
   const wrapped = stats?.wrapped;
-  const showWrapped = (period === "current-month" || period === "current-year") && wrapped !== undefined;
+  const isWrappedPeriod = period === "current-month" || period === "current-year" || period === "previous-month" || period === "previous-year";
+  const showWrapped = isWrappedPeriod && wrapped !== undefined;
+  const wrappedPeriodLabel = period === "current-month" ? (locale === "en" ? "Current month · Europe/Kyiv" : locale === "uk" ? "Поточний місяць · Europe/Kyiv" : "Текущий месяц · Europe/Kyiv")
+    : period === "current-year" ? (locale === "en" ? "Current year · Europe/Kyiv" : locale === "uk" ? "Поточний рік · Europe/Kyiv" : "Текущий год · Europe/Kyiv")
+      : period === "previous-month" ? (locale === "en" ? "Previous month · Europe/Kyiv" : locale === "uk" ? "Попередній місяць · Europe/Kyiv" : "Предыдущий месяц · Europe/Kyiv")
+        : period === "previous-year" ? (locale === "en" ? "Previous year · Europe/Kyiv" : locale === "uk" ? "Попередній рік · Europe/Kyiv" : "Предыдущий год · Europe/Kyiv") : "";
+  const exclusiveEndText = locale === "en" ? "to exclusive" : locale === "uk" ? "до не включно" : "не включая конечную дату";
   const winValue = wrapped?.winPercent !== null && wrapped?.winPercent !== undefined && Number.isFinite(wrapped.winPercent)
     ? `${wrapped.winPercent.toFixed(1)}%` : "—";
   const formatCount = (value: number | undefined) => value === undefined ? "—" : new Intl.NumberFormat(locale === "uk" ? "uk-UA" : locale === "ru" ? "ru-RU" : "en-GB").format(value);
   return <section className="profile-statistics" aria-label={labels.history}>
     {stats && <><InfoGrid columns={4} className="profile-stats-grid">{cells.map(cell => <InfoCell key={cell.label} label={cell.label} value={cell.value} unknown={cell.unknown ?? cell.value === "—"} unknownLabel={labels.noData} numeric />)}</InfoGrid>{stats.completeness === "incomplete" && <p className="panel-note">{labels.incomplete}</p>}</>}
     {showWrapped && wrapped && <section className="matches-panel profile-wrapped" aria-label={wrappedText.title}>
-      <div className="panel-head"><h3>{wrappedText.title}</h3><span className="panel-note">{period === "current-month" ? (locale === "en" ? "Current month · Europe/Kyiv" : locale === "uk" ? "Поточний місяць · Europe/Kyiv" : "Текущий месяц · Europe/Kyiv") : (locale === "en" ? "Current year · Europe/Kyiv" : locale === "uk" ? "Поточний рік · Europe/Kyiv" : "Текущий год · Europe/Kyiv")}</span></div>
+      <div className="panel-head"><h3>{wrappedText.title}</h3><span className="panel-note">{wrappedPeriodLabel}{(period === "previous-month" || period === "previous-year") && periodRange && <><br />{periodRange.from} — {periodRange.to} · {exclusiveEndText}</>}</span></div>
       {stats ? <><InfoGrid columns={2}>
         <InfoCell label={wrappedText.eligible} value={formatCount(wrapped.eligibleMatches)} numeric unknownLabel={labels.noData} />
         <InfoCell label={wrappedText.known} value={formatCount(wrapped.knownOutcomeMatches)} numeric unknownLabel={labels.noData} />
