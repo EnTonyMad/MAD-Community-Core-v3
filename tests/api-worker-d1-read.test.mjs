@@ -93,6 +93,7 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   let browser;
   let browserPage;
   const lobbyMutations = [];
+  const calendarPatches = [];
   t.after(async () => {
     await browser?.close();
     if (uiServer) {
@@ -458,10 +459,11 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   uiServer = await startWorkerUiServer(worker, () => bindings);
   const chromiumPath = resolveChromiumExecutablePath(chromium);
   browser = await chromium.launch({ headless: true, ...(chromiumPath ? { executablePath: chromiumPath } : {}) });
-  browserPage = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  browserPage = await browser.newPage({ viewport: { width: 390, height: 844 } });
   browserPage.on('request', request => {
     const url = new URL(request.url());
     if (url.pathname === '/api/community-life/lobby/intent' && request.method() !== 'GET') lobbyMutations.push(request.method());
+    if (url.pathname.startsWith('/api/community-life/calendar/events/') && request.method() === 'PATCH') calendarPatches.push(request);
   });
   await browserPage.route('**/api/**', route => route.fetch({
     headers: { ...route.request().headers(), cookie },
@@ -476,13 +478,34 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   await editForm.locator('input').nth(0).fill('Synthetic event edited in Worker UI');
   await editForm.locator('textarea').fill('Updated through the authorized calendar form');
   await editForm.locator('input[type="datetime-local"]').fill('2026-12-22T18:15');
+  const concurrentEdit = await worker.fetch(new Request(`https://worker.invalid/api/community-life/calendar/events/${calendarEvent.id}`, {
+    method: 'PATCH', headers: { cookie, 'content-type': 'application/json', 'idempotency-key': 'calendar-concurrent-edit' },
+    body: JSON.stringify({
+      expected: { revision: calendarEvent.revision, title: calendarEvent.title, description: calendarEvent.description, time: calendarEvent.time },
+      title: 'Updated by concurrent organizer', description: 'Current server version', time: '2026-12-23T18:00:00Z',
+    }),
+  }), bindings);
+  assert.equal(concurrentEdit.status, 200, 'the isolated Worker accepts a concurrent authorized update before the stale UI submit');
   const editedResponse = browserPage.waitForResponse(response => new URL(response.url()).pathname === `/api/community-life/calendar/events/${calendarEvent.id}`
     && response.request().method() === 'PATCH');
   await browserPage.getByRole('button', { name: 'Сохранить изменения', exact: true }).click();
   const editResponse = await editedResponse;
-  const editBody = await editResponse.json();
-  assert.equal(editResponse.status(), 200, JSON.stringify(editBody));
-  assert.equal(editBody.event.revision, 'synthetic-r2');
+  assert.equal(editResponse.status(), 409, 'stale expected revision is rejected without overwriting the server version');
+  await browserPage.getByText('Updated by concurrent organizer', { exact: true }).waitFor();
+  assert.equal(await editForm.locator('input').nth(0).inputValue(), 'Synthetic event edited in Worker UI', 'the local draft survives the conflict');
+  assert.equal(await editForm.locator('textarea').inputValue(), 'Updated through the authorized calendar form');
+  assert.equal(await editForm.getByRole('button', { name: 'Сохранить изменения', exact: true }).isDisabled(), true,
+    'stale draft cannot be resubmitted before an explicit rebase');
+  assert.equal(calendarPatches.length, 1, 'the UI sent only its original stale update before the user action');
+  await editForm.getByRole('button', { name: 'Продолжить с текущей версией', exact: true }).click();
+  assert.equal(await editForm.locator('input').nth(0).inputValue(), 'Synthetic event edited in Worker UI', 'rebasing preserves user-entered fields');
+  const editedResponse2 = browserPage.waitForResponse(response => new URL(response.url()).pathname === `/api/community-life/calendar/events/${calendarEvent.id}`
+    && response.request().method() === 'PATCH');
+  await editForm.getByRole('button', { name: 'Сохранить изменения', exact: true }).click();
+  const editResponse2 = await editedResponse2;
+  const editBody = await editResponse2.json();
+  assert.equal(editResponse2.status(), 200, JSON.stringify(editBody));
+  assert.equal(editBody.event.revision, 'synthetic-r3');
   try { await browserPage.getByText('Изменение сохранено', { exact: true }).waitFor({ timeout: 3000 }); }
   catch { throw new Error(`Calendar edit result was not shown; response=${JSON.stringify(editBody)}; page=${await browserPage.locator('body').innerText()}`); }
   await browserPage.reload();
@@ -494,24 +517,31 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   assert.equal(new URL(browserPage.url()).hash, '#calendar', 'the internal event reference is not added to browser navigation');
 
   calendarCommandAllowed = false;
+  calendarReadAllowed = false;
   await browserPage.getByRole('button', { name: 'Изменить событие', exact: true }).click();
   await editForm.locator('input').nth(0).fill('Denied edit must not persist');
   const deniedEditResponse = browserPage.waitForResponse(response => new URL(response.url()).pathname === `/api/community-life/calendar/events/${calendarEvent.id}`
     && response.request().method() === 'PATCH');
   await browserPage.getByRole('button', { name: 'Сохранить изменения', exact: true }).click();
   assert.equal((await deniedEditResponse).status(), 403);
-  await browserPage.getByRole('alert').filter({ hasText: 'Нет права менять это событие' }).waitFor();
+  await browserPage.getByText('Доступ ограничен.', { exact: true }).waitFor();
+  assert.equal(await browserPage.getByRole('button', { name: 'Изменить событие', exact: true }).count(), 0,
+    'after the refreshed read is restricted, unavailable calendar actions are removed');
+  assert.equal(await browserPage.locator('form.community-life__create-form').count(), 0,
+    'protected drafts are removed after access revocation');
   calendarCommandAllowed = true;
+  calendarReadAllowed = true;
   const storedCalendarHistory = await database.prepare(`
     SELECT actor_id, event_json FROM community_calendar_creations
     WHERE json_extract(event_json, '$.id') = ?
     ORDER BY CAST(substr(json_extract(event_json, '$.revision'), 12) AS INTEGER)
   `).bind(calendarEvent.id).all();
-  assert.equal(storedCalendarHistory.results.length, 2, 'one creation and one authorized update are persisted');
+  assert.equal(storedCalendarHistory.results.length, 3, 'one creation and two authorized updates are persisted; the denied update adds no row');
   assert.ok(storedCalendarHistory.results.every(row => row.actor_id === PERSON_REF
     && JSON.parse(row.event_json).audience === calendarAudience));
-  assert.equal(JSON.parse(storedCalendarHistory.results[1].event_json).revision, 'synthetic-r2');
-  assert.equal(JSON.parse(storedCalendarHistory.results[1].event_json).title, 'Synthetic event edited in Worker UI',
+  assert.equal(JSON.parse(storedCalendarHistory.results[1].event_json).title, 'Updated by concurrent organizer', 'the winning concurrent version remains intact after conflict');
+  assert.equal(JSON.parse(storedCalendarHistory.results[2].event_json).revision, 'synthetic-r3');
+  assert.equal(JSON.parse(storedCalendarHistory.results[2].event_json).title, 'Synthetic event edited in Worker UI',
     'the denied edit did not alter the canonical D1 record');
 
   await browserPage.goto(`${uiServer.url}/public-preview.html#calendar`, { waitUntil: 'domcontentloaded' });

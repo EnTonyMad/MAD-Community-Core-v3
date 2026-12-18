@@ -356,7 +356,7 @@ function CommunityLifeFeedView({ locale, area }: { locale: Locale; area: "chroni
   const { feed, retry, refreshing } = useCommunityLifeFeed();
   // Calendar edits are offered only for records carrying a server-owned revision;
   // the Worker independently rechecks organizer rights and the current revision.
-  return <><CommunityLifeHomeWidgets locale={locale} feed={feed} area={area} /><CommunityLifeRetry feed={feed} locale={locale} onRetry={retry} refreshing={refreshing} /></>;
+  return <><CommunityLifeHomeWidgets locale={locale} feed={feed} area={area} onAccessDenied={retry} /><CommunityLifeRetry feed={feed} locale={locale} onRetry={retry} refreshing={refreshing} /></>;
 }
 
 function App() {
