@@ -47,6 +47,7 @@ function createAdminDb() {
     '../migrations/0016_community_admin_controls.sql',
     '../migrations/0017_community_lobby_invitations.sql',
     '../migrations/0019_community_remediation_guards.sql',
+    '../migrations/0020_community_ag05_security_remediation.sql',
   ]) {
     sqlite.exec(fs.readFileSync(new URL(file, import.meta.url), 'utf8'));
   }

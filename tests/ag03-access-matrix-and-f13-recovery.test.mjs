@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,6 +15,8 @@ import {
   inspectD1Database,
   reconcileRestoredD1Database,
   restoreD1Backup,
+  signReconciliationAuthorityAttestation,
+  signReconciliationLedger,
   verifyD1Backup,
 } from '../tools/d1-operational-recovery.mjs';
 
@@ -36,6 +39,7 @@ const MIGRATION_FILES = [
   '0017_community_lobby_invitations.sql',
   '0018_community_achievements.sql',
   '0019_community_remediation_guards.sql',
+  '0020_community_ag05_security_remediation.sql',
 ];
 
 function sqliteD1(sqlite) {
@@ -347,10 +351,47 @@ test('AG-03 convergence: sequential 0001-0018 migrations, full role matrix acros
     assert.equal(inspectedRestored.tableRowCounts.community_achievements, 2);
     assert.equal(inspectedRestored.tableRowCounts.community_technical_grants, 1);
 
-    // Explicit leadership reconciliation unlocks the recovery gate while keeping sessions cleared
+    // Explicit leadership reconciliation with signed complete ledger & independent trusted authority
+    const ledgerKeys = generateKeyPairSync('ed25519');
+    const authorityKeys = generateKeyPairSync('ed25519');
+    const reconcileNow = Date.parse(backupManifest.createdAt) + 60_000;
+    const signedLedger = signReconciliationLedger({
+      schemaVersion: 'mad-reconciliation-ledger-v1',
+      sourceId: 'mad-audit-ledger-primary',
+      backupSha256: backupManifest.backupSha256,
+      backupCreatedAt: backupManifest.createdAt,
+      coverageFrom: backupManifest.createdAt,
+      coverageThrough: new Date(reconcileNow).toISOString(),
+      completenessAttested: true,
+      entries: {
+        membershipRevocations: [],
+        technicalGrantRevocations: [],
+        mediaRemovals: [],
+        chronicleArchives: [],
+        achievementArchives: [],
+        automationPolicies: [],
+        processingRestrictions: [],
+        pendingExternalObligations: [],
+      },
+    }, ledgerKeys.privateKey.export({ type: 'pkcs8', format: 'pem' }));
+    const authorityAttestation = signReconciliationAuthorityAttestation({
+      schemaVersion: 'mad-reconciliation-authority-v1',
+      backupSha256: backupManifest.backupSha256,
+      ledgerSha256: signedLedger.ledgerSha256,
+      confirmedByRef: 'person:mad-dad',
+      confirmedRole: 'MAD DAD',
+      membershipStatus: 'active',
+      issuedAt: new Date(reconcileNow).toISOString(),
+      expiresAt: new Date(reconcileNow + 10 * 60_000).toISOString(),
+    }, authorityKeys.privateKey.export({ type: 'pkcs8', format: 'pem' }));
+
     const reconciled = reconcileRestoredD1Database(restoredPath, {
       confirmedByRef: 'person:mad-dad',
-      ledger: {},
+      ledger: signedLedger,
+      authorityAttestation,
+      trustedLedgerPublicKeyPem: ledgerKeys.publicKey.export({ type: 'spki', format: 'pem' }),
+      trustedAuthorityPublicKeyPem: authorityKeys.publicKey.export({ type: 'spki', format: 'pem' }),
+      now: reconcileNow,
     });
     assert.equal(reconciled.status, 'reconciled_open');
     const inspectedOpen = inspectD1Database(restoredPath);

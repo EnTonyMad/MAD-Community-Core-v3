@@ -55,6 +55,7 @@ async function databaseWithMember(role = 'Member', revision = 'community-policy-
     '0017_community_lobby_invitations.sql',
     '0018_community_achievements.sql',
     '0019_community_remediation_guards.sql',
+    '0020_community_ag05_security_remediation.sql',
   ]) db.exec(await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
   db.prepare(`INSERT INTO community_external_account_links (
     account_link_id, provider, subject, person_ref, status, evidence_ref, confirmed_by, valid_from, valid_until
@@ -603,6 +604,7 @@ test('default Worker readiness is fail-closed until mounted D1 Identity, Communi
       '0017_community_lobby_invitations.sql',
       '0018_community_achievements.sql',
       '0019_community_remediation_guards.sql',
+      '0020_community_ag05_security_remediation.sql',
     ]) db.exec(await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
     const readyResponse = await productionWorker.fetch(new Request('https://mad.example/ready'), bindings);
     assert.equal(readyResponse.status, 200, 'readiness follows the schema consumed by the real default adapters');

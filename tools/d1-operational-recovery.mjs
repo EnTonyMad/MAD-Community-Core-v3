@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, randomBytes, sign as cryptoSign, verify as cryptoVerify } from 'node:crypto';
 import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
@@ -29,12 +29,35 @@ export const CANONICAL_D1_TABLES = Object.freeze([
   'community_achievements',
   'community_achievements_audit',
   'community_recovery_gate',
+  'community_processing_restrictions',
+  'community_recovery_obligations',
 ]);
 
 export const MANDATORY_AUTOMATION_CONTROLS = Object.freeze([
   'security_access_revocation_guard',
   'security_audit_logging_guard',
 ]);
+
+export const REQUIRED_LEDGER_CATEGORIES = Object.freeze([
+  'membershipRevocations',
+  'technicalGrantRevocations',
+  'mediaRemovals',
+  'chronicleArchives',
+  'achievementArchives',
+  'automationPolicies',
+  'processingRestrictions',
+  'pendingExternalObligations',
+]);
+
+export const DEFAULT_MAX_LEDGER_AGE_MS = 15 * 60 * 1000;
+const MAX_ALLOWED_LEDGER_AGE_MS = 24 * 60 * 60 * 1000;
+const MAX_CLOCK_SKEW_MS = 60 * 1000;
+const VALID_RESTRICTION_SCOPES = new Set(['public_display', 'external_publication', 'analytics_export', 'all_non_essential']);
+const VALID_RESTRICTION_STATUSES = new Set(['active', 'lifted']);
+const VALID_OBLIGATION_SYSTEMS = new Set(['discord', 'telegram', 'steam_session', 'external_integration']);
+const VALID_OBLIGATION_ACTIONS = new Set(['revoke_access', 'delete_data', 'restrict_processing']);
+const VALID_OBLIGATION_STATUSES = new Set(['pending', 'confirmed_completed']);
+const LEADERSHIP_ROLES = new Set(['MAD DAD', 'President']);
 
 export const F13_POLICY_TARGETS = Object.freeze({
   rtoTargetHours: 4,
@@ -44,8 +67,12 @@ export const F13_POLICY_TARGETS = Object.freeze({
   sessionMaxDays: 90,
 });
 
+function sha256Hex(data) {
+  return createHash('sha256').update(data).digest('hex');
+}
+
 function sha256File(filePath) {
-  return createHash('sha256').update(readFileSync(filePath)).digest('hex');
+  return sha256Hex(readFileSync(filePath));
 }
 
 function sqlStringLiteral(value) {
@@ -54,6 +81,78 @@ function sqlStringLiteral(value) {
 
 function makeAuditId(prefix) {
   return `${prefix}-${randomBytes(8).toString('hex')}`;
+}
+
+/**
+ * Deterministic canonical JSON serialization for cryptographic hashing and Ed25519 verification.
+ */
+export function canonicalJson(value) {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map(item => canonicalJson(item)).join(',')}]`;
+  }
+  const keys = Object.keys(value).sort();
+  return `{${keys.map(k => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
+}
+
+export function digestCanonicalPayload(payload) {
+  return sha256Hex(Buffer.from(canonicalJson(payload), 'utf8'));
+}
+
+export function keyFingerprintSha256(publicKeyPem) {
+  const normalized = createPublicKey(publicKeyPem).export({ type: 'spki', format: 'der' });
+  return sha256Hex(normalized);
+}
+
+/**
+ * Out-of-band helper for signing a complete reconciliation ledger payload using Ed25519.
+ */
+export function signReconciliationLedger(payload, privateKeyPem) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new TypeError('Reconciliation ledger payload must be an object');
+  }
+  const key = createPrivateKey(privateKeyPem);
+  const signature = cryptoSign(null, Buffer.from(canonicalJson(payload), 'utf8'), key).toString('base64');
+  return Object.freeze({
+    payload,
+    signature,
+    ledgerSha256: digestCanonicalPayload(payload),
+  });
+}
+
+/**
+ * Out-of-band helper for signing an independent trusted reconciliation authority attestation using Ed25519.
+ */
+export function signReconciliationAuthorityAttestation(payload, privateKeyPem) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new TypeError('Authority attestation payload must be an object');
+  }
+  const key = createPrivateKey(privateKeyPem);
+  const signature = cryptoSign(null, Buffer.from(canonicalJson(payload), 'utf8'), key).toString('base64');
+  return Object.freeze({
+    payload,
+    signature,
+  });
+}
+
+function verifyEd25519Envelope(envelope, publicKeyPem) {
+  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return false;
+  if (!envelope.payload || typeof envelope.payload !== 'object' || Array.isArray(envelope.payload)) return false;
+  if (typeof envelope.signature !== 'string' || !envelope.signature.trim()) return false;
+  if (typeof publicKeyPem !== 'string' || !publicKeyPem.trim()) return false;
+  try {
+    const publicKey = createPublicKey(publicKeyPem);
+    return cryptoVerify(
+      null,
+      Buffer.from(canonicalJson(envelope.payload), 'utf8'),
+      publicKey,
+      Buffer.from(envelope.signature, 'base64'),
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function inspectD1Database(dbPath) {
@@ -78,16 +177,40 @@ export function inspectD1Database(dbPath) {
       const gateRow = db.prepare(`SELECT state FROM community_recovery_gate WHERE gate_id = 'primary'`).get();
       recoveryGateState = gateRow?.state ?? 'missing';
     }
+
+    // Strict mandatory guard completeness check: missing rows ARE violations.
+    let mandatoryGuardsMissing = [...MANDATORY_AUTOMATION_CONTROLS];
     let mandatoryGuardsViolated = [];
     if (tableSet.has('community_automation_controls')) {
       const rows = db.prepare(`
         SELECT control_key, enabled, mode FROM community_automation_controls
         WHERE control_key IN (${MANDATORY_AUTOMATION_CONTROLS.map(() => '?').join(', ')})
       `).all(...MANDATORY_AUTOMATION_CONTROLS);
-      mandatoryGuardsViolated = rows
-        .filter(row => row.enabled !== 1 || row.mode !== 'enforced')
-        .map(row => row.control_key);
+      const byKey = new Map(rows.map(row => [row.control_key, row]));
+      mandatoryGuardsMissing = [];
+      for (const mandatoryKey of MANDATORY_AUTOMATION_CONTROLS) {
+        const row = byKey.get(mandatoryKey);
+        if (!row) {
+          mandatoryGuardsMissing.push(mandatoryKey);
+        } else if (row.enabled !== 1 || row.mode !== 'enforced') {
+          mandatoryGuardsViolated.push(mandatoryKey);
+        }
+      }
     }
+
+    let pendingRecoveryObligations = 0;
+    if (tableSet.has('community_recovery_obligations')) {
+      const pendingRow = db.prepare(`
+        SELECT COUNT(*) AS count FROM community_recovery_obligations WHERE status = 'pending'
+      `).get();
+      pendingRecoveryObligations = Number(pendingRow?.count ?? 0);
+    }
+
+    const mandatoryGuardsEnforced = missingTables.length === 0
+      && mandatoryGuardsMissing.length === 0
+      && mandatoryGuardsViolated.length === 0
+      && recoveryGateState === 'open';
+
     return {
       integrity,
       foreignKeyViolations: fkViolations.length,
@@ -95,8 +218,10 @@ export function inspectD1Database(dbPath) {
       totalCanonicalTables: CANONICAL_D1_TABLES.length,
       missingTables,
       recoveryGateState,
-      mandatoryGuardsEnforced: missingTables.length === 0 && mandatoryGuardsViolated.length === 0 && recoveryGateState === 'open',
+      mandatoryGuardsEnforced,
+      mandatoryGuardsMissing,
       mandatoryGuardsViolated,
+      pendingRecoveryObligations,
       tableRowCounts,
     };
   } finally {
@@ -104,7 +229,7 @@ export function inspectD1Database(dbPath) {
   }
 }
 
-export function backupD1Database(sourcePath, destinationPath, manifestPath = `${destinationPath}.manifest.json`) {
+export function backupD1Database(sourcePath, destinationPath, manifestPath = `${destinationPath}.manifest.json`, options = {}) {
   if (!sourcePath || !destinationPath || sourcePath === destinationPath) {
     throw new TypeError('Provide distinct source and destination SQLite paths');
   }
@@ -127,11 +252,12 @@ export function backupD1Database(sourcePath, destinationPath, manifestPath = `${
     throw new Error(`Backup schema incomplete; missing tables: ${inspection.missingTables.join(', ')}`);
   }
 
+  const createdAtMs = Number.isSafeInteger(options?.now) ? options.now : Date.now();
   const checksumsUrl = new URL('../migrations/checksums.json', import.meta.url);
   const migrationsDigest = createHash('sha256').update(readFileSync(checksumsUrl)).digest('hex');
   const manifest = {
-    schemaVersion: 'mad-d1-backup-v2',
-    createdAt: new Date().toISOString(),
+    schemaVersion: 'mad-d1-backup-v3',
+    createdAt: new Date(createdAtMs).toISOString(),
     backupSha256: sha256File(destinationPath),
     migrationsChecksumsSha256: migrationsDigest,
     policyTargets: F13_POLICY_TARGETS,
@@ -146,6 +272,10 @@ export function verifyD1Backup(backupPath, manifestPath = `${backupPath}.manifes
   if (!existsSync(manifestPath)) return { status: 'failed', reason: 'manifest_missing' };
 
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  const backupCreatedAtMs = typeof manifest.createdAt === 'string' ? Date.parse(manifest.createdAt) : Number.NaN;
+  if (!Number.isFinite(backupCreatedAtMs)) {
+    return { status: 'failed', reason: 'manifest_missing_created_at' };
+  }
   const actualSha = sha256File(backupPath);
   if (actualSha !== manifest.backupSha256) {
     return { status: 'failed', reason: 'sha256_mismatch', expected: manifest.backupSha256, actual: actualSha };
@@ -161,15 +291,15 @@ export function verifyD1Backup(backupPath, manifestPath = `${backupPath}.manifes
       return { status: 'failed', reason: `row_count_mismatch:${table}` };
     }
   }
-  return { status: 'verified', sha256: actualSha, inspection };
+  return { status: 'verified', sha256: actualSha, backupCreatedAt: manifest.createdAt, backupCreatedAtMs, inspection };
 }
 
 /**
  * FG-05 / DP-07 / ML-19 Safe Restore:
  * - Unconditionally revokes ALL stored sessions and OpenID states (cannot be disabled).
  * - Unconditionally places the restored database into `locked_pending_reconciliation`
- *   so internal access stays closed until post-backup revocations, deletions, and policies
- *   are reconciled and confirmed via `reconcileRestoredD1Database`.
+ *   recording exact backup SHA-256 and backup timestamp so internal access stays closed
+ *   until a verified post-backup ledger and independent trusted authority confirm safety.
  */
 export function restoreD1Backup(backupPath, targetPath, options = {}) {
   if (!backupPath || !targetPath || backupPath === targetPath) {
@@ -201,15 +331,21 @@ export function restoreD1Backup(backupPath, targetPath, options = {}) {
       clearedSignInStates = Number(restoredDb.prepare('DELETE FROM steam_sign_in_states').run().changes);
       // Mandatory FG-05 / DP-07 closed recovery mode until reconciliation confirms safety.
       restoredDb.prepare(`
-        INSERT INTO community_recovery_gate (gate_id, state, restored_from_sha256, reconciled_by_ref, reconciled_at, updated_at)
-        VALUES ('primary', 'locked_pending_reconciliation', ?, NULL, NULL, ?)
+        INSERT INTO community_recovery_gate (
+          gate_id, state, restored_from_sha256, backup_created_at,
+          reconciled_by_ref, reconciled_at, reconciled_ledger_sha256, authority_key_fingerprint, updated_at
+        )
+        VALUES ('primary', 'locked_pending_reconciliation', ?, ?, NULL, NULL, NULL, NULL, ?)
         ON CONFLICT(gate_id) DO UPDATE SET
           state = 'locked_pending_reconciliation',
           restored_from_sha256 = excluded.restored_from_sha256,
+          backup_created_at = excluded.backup_created_at,
           reconciled_by_ref = NULL,
           reconciled_at = NULL,
+          reconciled_ledger_sha256 = NULL,
+          authority_key_fingerprint = NULL,
           updated_at = excluded.updated_at
-      `).run(verification.sha256, now);
+      `).run(verification.sha256, verification.backupCreatedAtMs, now);
       restoredDb.exec('COMMIT');
     } catch (error) {
       restoredDb.exec('ROLLBACK');
@@ -227,6 +363,7 @@ export function restoreD1Backup(backupPath, targetPath, options = {}) {
   return {
     status: 'restored_locked_pending_reconciliation',
     verifiedBackupSha256: verification.sha256,
+    backupCreatedAt: verification.backupCreatedAt,
     revokedSessions,
     clearedSignInStates,
     recoveryGateState: postRestore.recoveryGateState,
@@ -234,43 +371,226 @@ export function restoreD1Backup(backupPath, targetPath, options = {}) {
   };
 }
 
+function validateAndParseLedger(ledger, { expectedBackupSha256, expectedBackupCreatedAtMs, trustedLedgerPublicKeyPem, now, maxLedgerAgeMs }) {
+  if (typeof trustedLedgerPublicKeyPem !== 'string' || !trustedLedgerPublicKeyPem.trim()) {
+    throw new Error('blocker_missing_trusted_ledger_authority');
+  }
+  if (!ledger || typeof ledger !== 'object' || Array.isArray(ledger)
+    || !ledger.payload || typeof ledger.payload !== 'object' || Array.isArray(ledger.payload)
+    || typeof ledger.signature !== 'string' || !ledger.signature.trim()) {
+    throw new Error('reconciliation_ledger_missing_or_unsigned');
+  }
+  if (!verifyEd25519Envelope(ledger, trustedLedgerPublicKeyPem)) {
+    throw new Error('reconciliation_ledger_signature_invalid');
+  }
+
+  const p = ledger.payload;
+  if (p.schemaVersion !== 'mad-reconciliation-ledger-v1') {
+    throw new Error('reconciliation_ledger_invalid_schema');
+  }
+  if (typeof p.sourceId !== 'string' || !p.sourceId.trim()) {
+    throw new Error('reconciliation_ledger_missing_source');
+  }
+  if (p.completenessAttested !== true) {
+    throw new Error('reconciliation_ledger_incomplete');
+  }
+  if (typeof p.backupSha256 !== 'string' || p.backupSha256 !== expectedBackupSha256) {
+    throw new Error('reconciliation_ledger_backup_mismatch');
+  }
+
+  const backupCreatedAtMs = typeof p.backupCreatedAt === 'string' ? Date.parse(p.backupCreatedAt) : Number.NaN;
+  if (!Number.isFinite(backupCreatedAtMs)) {
+    throw new Error('reconciliation_ledger_invalid_backup_timestamp');
+  }
+  if (Number.isSafeInteger(expectedBackupCreatedAtMs) && backupCreatedAtMs !== expectedBackupCreatedAtMs) {
+    throw new Error('reconciliation_ledger_backup_timestamp_mismatch');
+  }
+
+  const coverageFromMs = typeof p.coverageFrom === 'string' ? Date.parse(p.coverageFrom) : Number.NaN;
+  const coverageThroughMs = typeof p.coverageThrough === 'string' ? Date.parse(p.coverageThrough) : Number.NaN;
+  if (!Number.isFinite(coverageFromMs) || !Number.isFinite(coverageThroughMs)) {
+    throw new Error('reconciliation_ledger_invalid_coverage_window');
+  }
+  if (coverageFromMs > backupCreatedAtMs) {
+    throw new Error('reconciliation_ledger_coverage_gap');
+  }
+  if (coverageThroughMs < backupCreatedAtMs) {
+    throw new Error('reconciliation_ledger_predates_backup');
+  }
+  if (coverageThroughMs > now + MAX_CLOCK_SKEW_MS) {
+    throw new Error('reconciliation_ledger_future_timestamp');
+  }
+  if ((now - coverageThroughMs) > maxLedgerAgeMs) {
+    throw new Error('reconciliation_ledger_stale');
+  }
+
+  if (!p.entries || typeof p.entries !== 'object' || Array.isArray(p.entries)) {
+    throw new Error('reconciliation_ledger_missing_entries');
+  }
+  for (const category of REQUIRED_LEDGER_CATEGORIES) {
+    if (!Array.isArray(p.entries[category])) {
+      throw new Error(`reconciliation_ledger_missing_category:${category}`);
+    }
+  }
+
+  return {
+    ledgerSha256: digestCanonicalPayload(p),
+    sourceId: p.sourceId.trim(),
+    entries: p.entries,
+  };
+}
+
+function validateIndependentAuthority({
+  authorityAttestation,
+  trustedAuthorityPublicKeyPem,
+  expectedBackupSha256,
+  expectedLedgerSha256,
+  confirmedByRef,
+  now,
+}) {
+  if (typeof trustedAuthorityPublicKeyPem !== 'string' || !trustedAuthorityPublicKeyPem.trim()) {
+    throw new Error('blocker_missing_trusted_reconciliation_authority');
+  }
+  if (!authorityAttestation || typeof authorityAttestation !== 'object' || Array.isArray(authorityAttestation)
+    || !authorityAttestation.payload || typeof authorityAttestation.payload !== 'object' || Array.isArray(authorityAttestation.payload)
+    || typeof authorityAttestation.signature !== 'string' || !authorityAttestation.signature.trim()) {
+    throw new Error('blocker_missing_authority_attestation');
+  }
+  if (!verifyEd25519Envelope(authorityAttestation, trustedAuthorityPublicKeyPem)) {
+    throw new Error('authority_attestation_signature_invalid');
+  }
+
+  const a = authorityAttestation.payload;
+  if (a.schemaVersion !== 'mad-reconciliation-authority-v1') {
+    throw new Error('authority_attestation_invalid_schema');
+  }
+  if (a.backupSha256 !== expectedBackupSha256) {
+    throw new Error('authority_attestation_backup_mismatch');
+  }
+  if (a.ledgerSha256 !== expectedLedgerSha256) {
+    throw new Error('authority_attestation_ledger_mismatch');
+  }
+  if (a.confirmedByRef !== confirmedByRef) {
+    throw new Error('authority_attestation_confirmer_mismatch');
+  }
+  if (a.membershipStatus !== 'active' || !LEADERSHIP_ROLES.has(a.confirmedRole)) {
+    throw new Error('authority_confirmer_not_active_leadership');
+  }
+
+  const issuedAtMs = typeof a.issuedAt === 'string' ? Date.parse(a.issuedAt) : Number.NaN;
+  const expiresAtMs = typeof a.expiresAt === 'string' ? Date.parse(a.expiresAt) : Number.NaN;
+  if (!Number.isFinite(issuedAtMs) || !Number.isFinite(expiresAtMs) || expiresAtMs <= issuedAtMs) {
+    throw new Error('authority_attestation_invalid_validity_window');
+  }
+  if (issuedAtMs > now + MAX_CLOCK_SKEW_MS) {
+    throw new Error('authority_attestation_not_yet_valid');
+  }
+  if (now > expiresAtMs || (expiresAtMs - issuedAtMs) > MAX_ALLOWED_LEDGER_AGE_MS) {
+    throw new Error('authority_attestation_expired');
+  }
+
+  return {
+    authorityKeyFingerprint: keyFingerprintSha256(trustedAuthorityPublicKeyPem),
+    confirmedRole: a.confirmedRole,
+  };
+}
+
 /**
  * FG-05 / DP-07 / ML-19 Reconciliation Gate:
- * Replays post-backup critical revocations, lawful deletions, and policy updates atomically,
- * verifies active leadership authority of `confirmedByRef`, ensures mandatory MAC-06 guards
- * remain enforced and sessions remain cleared, and only then unlocks internal access.
+ * - Requires a cryptographically signed, complete, fresh, backup-bound reconciliation ledger
+ *   verified against an out-of-band trusted ledger public key (empty/partial/stale ledgers rejected).
+ * - Requires an independent out-of-band trusted reconciliation authority attestation proving
+ *   current active leadership of `confirmedByRef` bound to the exact backup and ledger SHA-256
+ *   (restored DB alone is NEVER sufficient proof of current authority).
+ * - Replays membership revocations, standalone technical grant revocations, lawful media removals,
+ *   chronicle/achievement archives, automation policy updates, processing restrictions, and
+ *   pending/completed external obligations atomically.
+ * - Verifies complete presence and enforcement of ALL mandatory MAC-06 guards (missing row = error).
+ * - Keeps `community_recovery_gate` locked if any mandatory recovery obligation remains `pending`.
  */
-export function reconcileRestoredD1Database(targetPath, { ledger, confirmedByRef, now = Date.now() } = {}) {
+export function reconcileRestoredD1Database(
+  targetPath,
+  {
+    ledger,
+    authorityAttestation,
+    confirmedByRef,
+    trustedLedgerPublicKeyPem,
+    trustedAuthorityPublicKeyPem,
+    now = Date.now(),
+    maxLedgerAgeMs = DEFAULT_MAX_LEDGER_AGE_MS,
+  } = {},
+) {
   if (!targetPath || !existsSync(targetPath)) {
     throw new Error(`Restored database does not exist: ${targetPath}`);
   }
   if (typeof confirmedByRef !== 'string' || !confirmedByRef.trim()) {
     throw new Error('reconciliation_confirmer_required');
   }
-  if (!ledger || typeof ledger !== 'object' || Array.isArray(ledger)) {
-    throw new Error('reconciliation_ledger_required');
+  if (!Number.isSafeInteger(now) || now < 0) {
+    throw new Error('invalid_reconciliation_timestamp');
   }
-
-  const membershipRevocations = Array.isArray(ledger.membershipRevocations) ? ledger.membershipRevocations : [];
-  const mediaRemovals = Array.isArray(ledger.mediaRemovals) ? ledger.mediaRemovals : [];
-  const chronicleArchives = Array.isArray(ledger.chronicleArchives) ? ledger.chronicleArchives : [];
-  const achievementArchives = Array.isArray(ledger.achievementArchives) ? ledger.achievementArchives : [];
-  const automationPolicies = Array.isArray(ledger.automationPolicies) ? ledger.automationPolicies : [];
+  if (!Number.isSafeInteger(maxLedgerAgeMs) || maxLedgerAgeMs <= 0 || maxLedgerAgeMs > MAX_ALLOWED_LEDGER_AGE_MS) {
+    throw new Error('invalid_max_ledger_age_ms');
+  }
 
   const db = new DatabaseSync(targetPath);
   let appliedRevocations = 0;
+  let appliedTechnicalGrantRevocations = 0;
   let appliedMediaRemovals = 0;
   let appliedChronicleArchives = 0;
   let appliedAchievementArchives = 0;
   let appliedPolicies = 0;
+  let appliedProcessingRestrictions = 0;
+  let appliedObligations = 0;
+  let unresolvedObligations = [];
+  let verifiedLedgerSha256 = '';
+  let authorityKeyFingerprint = '';
 
   try {
     db.exec('BEGIN IMMEDIATE');
     try {
-      const gate = db.prepare(`SELECT state, restored_from_sha256 FROM community_recovery_gate WHERE gate_id = 'primary'`).get();
+      const gate = db.prepare(`
+        SELECT state, restored_from_sha256, backup_created_at
+        FROM community_recovery_gate WHERE gate_id = 'primary'
+      `).get();
       if (!gate || gate.state !== 'locked_pending_reconciliation') {
         throw new Error('recovery_gate_not_locked');
       }
+      if (typeof gate.restored_from_sha256 !== 'string' || !gate.restored_from_sha256) {
+        throw new Error('recovery_gate_missing_backup_sha256');
+      }
+
+      // Verify signed complete ledger bound to this exact restored backup BEFORE mutating state.
+      const parsedLedger = validateAndParseLedger(ledger, {
+        expectedBackupSha256: gate.restored_from_sha256,
+        expectedBackupCreatedAtMs: gate.backup_created_at,
+        trustedLedgerPublicKeyPem,
+        now,
+        maxLedgerAgeMs,
+      });
+      verifiedLedgerSha256 = parsedLedger.ledgerSha256;
+
+      // Verify independent out-of-band reconciliation authority bound to backup + ledger + active confirmer.
+      const verifiedAuthority = validateIndependentAuthority({
+        authorityAttestation,
+        trustedAuthorityPublicKeyPem,
+        expectedBackupSha256: gate.restored_from_sha256,
+        expectedLedgerSha256: verifiedLedgerSha256,
+        confirmedByRef,
+        now,
+      });
+      authorityKeyFingerprint = verifiedAuthority.authorityKeyFingerprint;
+
+      const {
+        membershipRevocations,
+        technicalGrantRevocations,
+        mediaRemovals,
+        chronicleArchives,
+        achievementArchives,
+        automationPolicies,
+        processingRestrictions,
+        pendingExternalObligations,
+      } = parsedLedger.entries;
 
       // Ensure sessions remain cleared prior to opening access.
       db.prepare('DELETE FROM access_sessions').run();
@@ -278,7 +598,7 @@ export function reconcileRestoredD1Database(targetPath, { ledger, confirmedByRef
 
       // 1. Replay post-backup membership revocations (ML-19 / FG-05: 0 resurrected privileges).
       for (const entry of membershipRevocations) {
-        if (!entry || typeof entry.personRef !== 'string' || !entry.personRef) {
+        if (!entry || typeof entry.personRef !== 'string' || !entry.personRef.trim()) {
           throw new Error('invalid_membership_revocation_entry');
         }
         const nextRevision = typeof entry.revision === 'string' && entry.revision.trim()
@@ -298,7 +618,35 @@ export function reconcileRestoredD1Database(targetPath, { ledger, confirmedByRef
         `).run(now, entry.personRef, entry.personRef);
       }
 
-      // 2. Verify confirmer is STILL an active confirmed MAD DAD or President AFTER replaying revocations.
+      // 2. Replay standalone technical grant revocations (e.g. revoking site_administrator for an active member).
+      for (const entry of technicalGrantRevocations) {
+        if (!entry || typeof entry.personRef !== 'string' || !entry.personRef.trim()
+          || typeof entry.grantKey !== 'string' || !entry.grantKey.trim()) {
+          throw new Error('invalid_technical_grant_revocation_entry');
+        }
+        const changed = Number(db.prepare(`
+          DELETE FROM community_technical_grants
+          WHERE person_ref = ? AND grant_key = ?
+        `).run(entry.personRef, entry.grantKey).changes);
+        appliedTechnicalGrantRevocations += changed;
+        if (changed > 0) {
+          db.prepare(`
+            INSERT INTO community_admin_audit (
+              audit_id, category, target_key, action, actor_ref, previous_state, next_state, reason, recorded_at
+            ) VALUES (?, 'technical_grant', ?, 'reconcile_revoke_grant', ?, ?, 'revoked', ?, ?)
+          `).run(
+            makeAuditId('recaudit'),
+            entry.personRef,
+            confirmedByRef,
+            `${entry.grantKey}:active`,
+            typeof entry.reason === 'string' && entry.reason.trim() ? entry.reason.trim() : 'FG-05 reconciled technical grant revocation',
+            now,
+          );
+        }
+      }
+
+      // 3. Defense-in-depth: confirmer MUST ALSO remain active MAD DAD/President in the reconciled DB
+      //    (independent out-of-band authority AND reconciled DB must both agree!).
       const confirmer = db.prepare(`
         SELECT person_ref, role_value FROM community_roster_members
         WHERE person_ref = ? AND identity_status = 'confirmed' AND membership_status = 'active'
@@ -308,46 +656,43 @@ export function reconcileRestoredD1Database(targetPath, { ledger, confirmedByRef
         throw new Error('reconciliation_confirmer_not_authorized');
       }
 
-      // 3. Replay post-backup lawful deletions / redactions (DP-06 / DP-07 / FG-05: 0 resurrected deleted data).
+      // 4. Replay post-backup lawful deletions / redactions (DP-06 / DP-07 / FG-05: 0 resurrected deleted data).
       for (const entry of mediaRemovals) {
-        if (!entry || typeof entry.mediaId !== 'string' || !entry.mediaId) {
+        if (!entry || typeof entry.mediaId !== 'string' || !entry.mediaId.trim()) {
           throw new Error('invalid_media_removal_entry');
         }
         const reason = typeof entry.reason === 'string' && entry.reason.trim() ? entry.reason.trim() : 'DP-06/FG-05 reconciled removal';
-        const changed = Number(db.prepare(`
+        appliedMediaRemovals += Number(db.prepare(`
           UPDATE community_media_items
           SET moderation_status = 'removed', source_url = NULL, description = '[removed]',
               moderated_by = ?, moderated_at = ?, moderation_reason = ?, revision = revision + 1
           WHERE media_id = ?
         `).run(confirmedByRef, new Date(now).toISOString(), reason, entry.mediaId).changes);
-        appliedMediaRemovals += changed;
       }
 
       for (const entry of chronicleArchives) {
-        if (!entry || typeof entry.entryId !== 'string' || !entry.entryId) {
+        if (!entry || typeof entry.entryId !== 'string' || !entry.entryId.trim()) {
           throw new Error('invalid_chronicle_archive_entry');
         }
-        const changed = Number(db.prepare(`
+        appliedChronicleArchives += Number(db.prepare(`
           UPDATE community_chronicle_entries
           SET status = 'archived', revision = revision + 1, updated_by_ref = ?, updated_at = ?
           WHERE entry_id = ?
         `).run(confirmedByRef, now, entry.entryId).changes);
-        appliedChronicleArchives += changed;
       }
 
       for (const entry of achievementArchives) {
-        if (!entry || typeof entry.achievementId !== 'string' || !entry.achievementId) {
+        if (!entry || typeof entry.achievementId !== 'string' || !entry.achievementId.trim()) {
           throw new Error('invalid_achievement_archive_entry');
         }
-        const changed = Number(db.prepare(`
+        appliedAchievementArchives += Number(db.prepare(`
           UPDATE community_achievements
           SET status = 'archived', revision = revision + 1, updated_by_ref = ?, updated_at = ?
           WHERE achievement_id = ?
         `).run(confirmedByRef, now, entry.achievementId).changes);
-        appliedAchievementArchives += changed;
       }
 
-      // 4. Replay post-backup automation policy changes (MAC-06 mandatory guards cannot be disabled).
+      // 5. Replay post-backup automation policy changes (MAC-06 mandatory guards cannot be disabled).
       for (const policy of automationPolicies) {
         if (!policy || typeof policy.controlKey !== 'string' || typeof policy.enabled !== 'boolean' || typeof policy.mode !== 'string') {
           throw new Error('invalid_automation_policy_entry');
@@ -371,32 +716,103 @@ export function reconcileRestoredD1Database(targetPath, { ledger, confirmedByRef
         appliedPolicies += 1;
       }
 
-      // 5. Enforce mandatory MAC-06 controls in DB and verify no violated mandatory guard remains.
+      // 6. Replay DP-06/DP-07 processing restrictions so restrictions are never lost on restore.
+      for (const entry of processingRestrictions) {
+        if (!entry || typeof entry.restrictionId !== 'string' || !entry.restrictionId.trim()
+          || typeof entry.subjectRef !== 'string' || !entry.subjectRef.trim()
+          || !VALID_RESTRICTION_SCOPES.has(entry.scope)
+          || !VALID_RESTRICTION_STATUSES.has(entry.status)
+          || typeof entry.reason !== 'string' || !entry.reason.trim()) {
+          throw new Error('invalid_processing_restriction_entry');
+        }
+        db.prepare(`
+          INSERT INTO community_processing_restrictions (
+            restriction_id, subject_ref, scope, status, reason, recorded_by_ref, recorded_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(restriction_id) DO UPDATE SET
+            subject_ref = excluded.subject_ref,
+            scope = excluded.scope,
+            status = excluded.status,
+            reason = excluded.reason,
+            recorded_by_ref = excluded.recorded_by_ref,
+            recorded_at = excluded.recorded_at
+        `).run(entry.restrictionId.trim(), entry.subjectRef.trim(), entry.scope, entry.status, entry.reason.trim(), confirmedByRef, now);
+        appliedProcessingRestrictions += 1;
+      }
+
+      // 7. Replay CR-02 / DP-07 / FG-05 pending & completed external obligations.
+      for (const entry of pendingExternalObligations) {
+        if (!entry || typeof entry.obligationId !== 'string' || !entry.obligationId.trim()
+          || typeof entry.subjectRef !== 'string' || !entry.subjectRef.trim()
+          || !VALID_OBLIGATION_SYSTEMS.has(entry.targetSystem)
+          || !VALID_OBLIGATION_ACTIONS.has(entry.action)
+          || !VALID_OBLIGATION_STATUSES.has(entry.status)
+          || typeof entry.reason !== 'string' || !entry.reason.trim()) {
+          throw new Error('invalid_external_obligation_entry');
+        }
+        const completedAt = entry.status === 'confirmed_completed' ? now : null;
+        db.prepare(`
+          INSERT INTO community_recovery_obligations (
+            obligation_id, subject_ref, target_system, action, status, reason, recorded_by_ref, recorded_at, completed_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(obligation_id) DO UPDATE SET
+            subject_ref = excluded.subject_ref,
+            target_system = excluded.target_system,
+            action = excluded.action,
+            status = excluded.status,
+            reason = excluded.reason,
+            recorded_by_ref = excluded.recorded_by_ref,
+            recorded_at = excluded.recorded_at,
+            completed_at = excluded.completed_at
+        `).run(entry.obligationId.trim(), entry.subjectRef.trim(), entry.targetSystem, entry.action, entry.status, entry.reason.trim(), confirmedByRef, now, completedAt);
+        appliedObligations += 1;
+      }
+
+      // 8. Strict completeness check on ALL mandatory MAC-06 controls (absence IS a violation!).
       for (const mandatoryKey of MANDATORY_AUTOMATION_CONTROLS) {
-        const violated = db.prepare(`
-          SELECT control_key FROM community_automation_controls
-          WHERE control_key = ? AND (enabled <> 1 OR mode <> 'enforced')
+        const row = db.prepare(`
+          SELECT control_key, enabled, mode FROM community_automation_controls
+          WHERE control_key = ?
         `).get(mandatoryKey);
-        if (violated) {
+        if (!row) {
+          throw new Error(`mandatory_guard_missing:${mandatoryKey}`);
+        }
+        if (row.enabled !== 1 || row.mode !== 'enforced') {
           throw new Error(`mandatory_guard_violated:${mandatoryKey}`);
         }
       }
 
-      // 6. Unlock recovery gate and record immutable audit log entry.
+      // 9. Check whether any mandatory recovery obligation remains pending.
+      //    If pending obligations remain, persist all reconciled records but KEEP the recovery gate LOCKED!
+      unresolvedObligations = db.prepare(`
+        SELECT obligation_id, subject_ref, target_system, action, reason
+        FROM community_recovery_obligations
+        WHERE status = 'pending'
+        ORDER BY recorded_at ASC
+      `).all();
+
+      const nextGateState = unresolvedObligations.length === 0 ? 'open' : 'locked_pending_reconciliation';
       db.prepare(`
         UPDATE community_recovery_gate
-        SET state = 'open', reconciled_by_ref = ?, reconciled_at = ?, updated_at = ?
+        SET state = ?,
+            reconciled_by_ref = ?,
+            reconciled_at = ?,
+            reconciled_ledger_sha256 = ?,
+            authority_key_fingerprint = ?,
+            updated_at = ?
         WHERE gate_id = 'primary'
-      `).run(confirmedByRef, now, now);
+      `).run(nextGateState, confirmedByRef, now, verifiedLedgerSha256, authorityKeyFingerprint, now);
 
       db.prepare(`
         INSERT INTO community_admin_audit (
           audit_id, category, target_key, action, actor_ref, previous_state, next_state, reason, recorded_at
-        ) VALUES (?, 'automation_control', 'community_recovery_gate', 'reconcile_restore', ?, 'locked_pending_reconciliation', 'open', ?, ?)
+        ) VALUES (?, 'automation_control', 'community_recovery_gate', ?, ?, 'locked_pending_reconciliation', ?, ?, ?)
       `).run(
         makeAuditId('recaudit'),
+        nextGateState === 'open' ? 'reconcile_restore' : 'reconcile_restore_pending_obligations',
         confirmedByRef,
-        `FG-05/DP-07 reconciled: revocations=${appliedRevocations}, media=${appliedMediaRemovals}, chronicle=${appliedChronicleArchives}, achievements=${appliedAchievementArchives}, policies=${appliedPolicies}`,
+        nextGateState,
+        `FG-05/DP-07 source=${parsedLedger.sourceId} ledger=${verifiedLedgerSha256.slice(0, 12)} auth=${authorityKeyFingerprint.slice(0, 12)} revocations=${appliedRevocations} grantRevocations=${appliedTechnicalGrantRevocations} media=${appliedMediaRemovals} chronicle=${appliedChronicleArchives} achievements=${appliedAchievementArchives} policies=${appliedPolicies} restrictions=${appliedProcessingRestrictions} obligations=${appliedObligations} pendingObligations=${unresolvedObligations.length}`,
         now,
       );
 
@@ -410,24 +826,55 @@ export function reconcileRestoredD1Database(targetPath, { ledger, confirmedByRef
   }
 
   const inspection = inspectD1Database(targetPath);
-  if (inspection.integrity !== 'ok' || inspection.foreignKeyViolations !== 0
-    || inspection.recoveryGateState !== 'open' || !inspection.mandatoryGuardsEnforced) {
+  if (inspection.integrity !== 'ok' || inspection.foreignKeyViolations !== 0) {
+    throw new Error('Post-reconciliation integrity check failed');
+  }
+  if (unresolvedObligations.length > 0) {
+    return {
+      status: 'locked_pending_obligations',
+      ledgerSha256: verifiedLedgerSha256,
+      authorityKeyFingerprint,
+      appliedRevocations,
+      appliedTechnicalGrantRevocations,
+      appliedMediaRemovals,
+      appliedChronicleArchives,
+      appliedAchievementArchives,
+      appliedPolicies,
+      appliedProcessingRestrictions,
+      appliedObligations,
+      unresolvedObligations,
+      inspection,
+    };
+  }
+  if (inspection.recoveryGateState !== 'open' || !inspection.mandatoryGuardsEnforced) {
     throw new Error('Post-reconciliation verification failed');
   }
 
   return {
     status: 'reconciled_open',
+    ledgerSha256: verifiedLedgerSha256,
+    authorityKeyFingerprint,
     appliedRevocations,
+    appliedTechnicalGrantRevocations,
     appliedMediaRemovals,
     appliedChronicleArchives,
     appliedAchievementArchives,
     appliedPolicies,
+    appliedProcessingRestrictions,
+    appliedObligations,
+    unresolvedObligations: [],
     inspection,
   };
 }
 
+function readKeyFromEnv(pemEnv, fileEnv) {
+  if (process.env[pemEnv]?.trim()) return process.env[pemEnv];
+  if (process.env[fileEnv]?.trim()) return readFileSync(process.env[fileEnv], 'utf8');
+  return '';
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [, , command, arg1, arg2, arg3] = process.argv;
+  const [, , command, arg1, arg2, arg3, arg4] = process.argv;
   if (command === 'backup' && arg1 && arg2) {
     console.log(JSON.stringify(backupD1Database(arg1, arg2, arg3), null, 2));
   } else if (command === 'verify' && arg1) {
@@ -436,16 +883,25 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (result.status !== 'verified') process.exitCode = 1;
   } else if (command === 'restore' && arg1 && arg2) {
     console.log(JSON.stringify(restoreD1Backup(arg1, arg2, arg3 ? { manifestPath: arg3 } : {}), null, 2));
-  } else if (command === 'reconcile' && arg1 && arg2 && arg3) {
+  } else if (command === 'reconcile' && arg1 && arg2 && arg3 && arg4) {
     const ledger = JSON.parse(readFileSync(arg2, 'utf8'));
-    console.log(JSON.stringify(reconcileRestoredD1Database(arg1, { ledger, confirmedByRef: arg3 }), null, 2));
+    const authorityAttestation = JSON.parse(readFileSync(arg3, 'utf8'));
+    const trustedLedgerPublicKeyPem = readKeyFromEnv('MAD_TRUSTED_LEDGER_PUBLIC_KEY_PEM', 'MAD_TRUSTED_LEDGER_PUBLIC_KEY_FILE');
+    const trustedAuthorityPublicKeyPem = readKeyFromEnv('MAD_TRUSTED_AUTHORITY_PUBLIC_KEY_PEM', 'MAD_TRUSTED_AUTHORITY_PUBLIC_KEY_FILE');
+    console.log(JSON.stringify(reconcileRestoredD1Database(arg1, {
+      ledger,
+      authorityAttestation,
+      confirmedByRef: arg4,
+      trustedLedgerPublicKeyPem,
+      trustedAuthorityPublicKeyPem,
+    }), null, 2));
   } else {
     throw new Error(
       'Usage:\n'
       + '  node tools/d1-operational-recovery.mjs backup <source.sqlite> <backup.sqlite> [manifest.json]\n'
       + '  node tools/d1-operational-recovery.mjs verify <backup.sqlite> [manifest.json]\n'
       + '  node tools/d1-operational-recovery.mjs restore <backup.sqlite> <target.sqlite> [manifest.json]\n'
-      + '  node tools/d1-operational-recovery.mjs reconcile <restored.sqlite> <ledger.json> <confirmedByRef>',
+      + '  node tools/d1-operational-recovery.mjs reconcile <restored.sqlite> <signed-ledger.json> <authority-attestation.json> <confirmedByRef>',
     );
   }
 }
