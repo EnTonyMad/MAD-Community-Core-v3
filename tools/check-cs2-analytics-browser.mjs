@@ -28,6 +28,10 @@ try {
     await page.getByRole('heading', { name: 'Статистика игрока' }).waitFor();
     await cell(results, 'Убийства', 40).waitFor();
     await cell(results, 'Матчи', 4).waitFor();
+    await page.getByText('Учитываются только матчи с подтверждённой датой и членством, целиком попадающими в выбранный период.').waitFor();
+    await page.getByRole('button', { name: 'EN', exact: true }).click();
+    await page.getByText('Only matches with confirmed dates and membership fully within the selected period are included.').waitFor();
+    await page.getByRole('button', { name: 'RU', exact: true }).click();
 
     assert.equal(demo.fixture.acceptSyntheticCorrection({
       matchId: 'canonical-match-private-a', expectedRevision: 'match-r1', revision: 'match-correction-r2',
@@ -59,7 +63,7 @@ try {
     await archive.getByText('Сводка недоступна для текущего доступа.').waitFor();
     assert.equal(await results.count(), 0);
     assert.equal(await page.locator('option').filter({ hasText: 'CurrentNick' }).count(), 0);
-    console.log('CS2 analytics: archive period, individual stats, correction, replay, comparison and revocation passed in Chromium');
+    console.log('CS2 analytics: archive period, bounded-date explanation, explicit unknown profile outcome, correction, replay, comparison and revocation passed in Chromium');
   } finally {
     await browser.close();
   }
