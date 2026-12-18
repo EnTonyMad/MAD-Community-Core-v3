@@ -57,7 +57,7 @@ test('no-write legacy preflight separates missing archive basis, ambiguous assoc
   assert.equal(summary.statisticalEligibility.statisticalScope.notEvaluated, 2);
   assert.equal(summary.statisticalEligibility.statistics.unknown, 2);
   assert.equal(summary.statisticalEligibility.statistics.notEvaluated, 2);
-  assert.deepEqual(summary.unverifiedExternalGates, {
+  assert.deepEqual(summary.checksNotPerformedByThisHelper, {
     purposeSpecificRights: 4, currentReceiptState: 4, currentSourceAssociation: 4,
     currentSuppression: 4, currentCanonicalRevision: 4,
   });

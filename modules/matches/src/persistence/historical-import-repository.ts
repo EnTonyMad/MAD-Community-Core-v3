@@ -251,7 +251,7 @@ export function summarizeHistoricalImportPreflight(results: readonly HistoricalI
     staticInputChecksPassed,
     nonAdmissionReasons,
     statisticalEligibility: { statisticalScope, statistics },
-    unverifiedExternalGates: {
+    checksNotPerformedByThisHelper: {
       purposeSpecificRights: results.length,
       currentReceiptState: results.length,
       currentSourceAssociation: results.length,
