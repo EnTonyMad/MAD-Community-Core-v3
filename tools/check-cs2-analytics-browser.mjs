@@ -42,6 +42,18 @@ try {
     await cell(results, 'Убийства · CurrentNickA', 42).waitFor();
     await cell(results, 'Матчи · CurrentNickA', 4).waitFor();
 
+    await page.goto(new URL('/#roster', demo.url).href);
+    const member = page.locator('.match-card').filter({ hasText: 'CurrentNickA' }).first();
+    await member.getByRole('button', { name: 'Открыть профиль' }).click();
+    const unknownHistoryRow = page.locator('.profile-statistics li').filter({ hasText: 'Исход неизвестен' });
+    await unknownHistoryRow.first().waitFor();
+    assert.ok(await unknownHistoryRow.count() > 0, 'canonical unknown outcomes are explicit in the member match history');
+    await page.getByRole('button', { name: 'UK', exact: true }).click();
+    await page.locator('.profile-statistics li').filter({ hasText: 'Результат невідомий' }).first().waitFor();
+    await page.getByRole('button', { name: 'EN', exact: true }).click();
+    await page.locator('.profile-statistics li').filter({ hasText: 'Outcome unknown' }).first().waitFor();
+
+    await page.goto(new URL('/cs2-analytics.html', demo.url).href);
     demo.fixture.setGrant({ active: false, revision: 'access-r2' });
     await page.getByText('Ростер недоступен.', { exact: true }).waitFor();
     await archive.getByText('Сводка недоступна для текущего доступа.').waitFor();
