@@ -11,6 +11,7 @@ import type { CharterRevisionDto } from '../../../../packages/contracts/src/comm
 import { isCommunityCharterResponse } from '../../../../modules/community/src/community-charter.ts';
 import type { CommunityAchievementDto } from '../../../../packages/contracts/src/community-achievements-http.ts';
 import { isCommunityAchievementsListResponse } from '../../../../modules/community/src/community-achievements.ts';
+import type { MatchArchiveSummaryDto } from '../../../../packages/contracts/src/matches-http.js';
 
 type LiveState<T> =
   | { status: 'loading' }
@@ -27,6 +28,15 @@ const copy = {
     chronicleEmpty: 'Подтверждённых записей хроники пока нет.',
     onThisDayTitle: 'В этот день',
     anniversaryMissing: 'Среди доступных опубликованных записей годовщина не найдена. История может быть неполной.',
+    weeklyRecordTitle: 'Рекорд недели',
+    openWeeklyRecord: 'Статистика CS2',
+    weeklyRecordLoading: 'Проверяем доступные матчи за эту неделю…',
+    weeklyRecordMissing: 'Подтверждённого максимума в доступных данных за эту неделю нет. Охват архива неизвестен.',
+    weeklyRecordError: 'Не удалось проверить рекорд недели.',
+    weeklyRecordMaximum: 'Максимум подтверждённых убийств за матч',
+    weeklyRecordHolders: 'Держатели',
+    weeklyRecordRange: 'Период Europe/Kyiv, включая начало и не включая конец',
+    weeklyRecordCoverage: 'Значение рассчитано по доступным разрешённым матчам; полный охват неизвестен. Это не официальный рекорд MAD.',
     assemblyTitle: 'MAD Assembly',
     openAssembly: 'Все обсуждения',
     assemblyEmpty: 'Активных обсуждений пока нет.',
@@ -53,6 +63,15 @@ const copy = {
     chronicleEmpty: 'Підтверджених записів хроніки поки немає.',
     onThisDayTitle: 'Цього дня',
     anniversaryMissing: 'Серед доступних опублікованих записів річницю не знайдено. Історія може бути неповною.',
+    weeklyRecordTitle: 'Рекорд тижня',
+    openWeeklyRecord: 'Статистика CS2',
+    weeklyRecordLoading: 'Перевіряємо доступні матчі за цей тиждень…',
+    weeklyRecordMissing: 'Підтвердженого максимуму в доступних даних за цей тиждень немає. Охоплення архіву невідоме.',
+    weeklyRecordError: 'Не вдалося перевірити рекорд тижня.',
+    weeklyRecordMaximum: 'Максимум підтверджених убивств за матч',
+    weeklyRecordHolders: 'Власники рекорду',
+    weeklyRecordRange: 'Період Europe/Kyiv, початок включно, кінець не включно',
+    weeklyRecordCoverage: 'Значення розраховано за доступними дозволеними матчами; повне охоплення невідоме. Це не офіційний рекорд MAD.',
     assemblyTitle: 'MAD Assembly',
     openAssembly: 'Усі обговорення',
     assemblyEmpty: 'Активних обговорень поки немає.',
@@ -79,6 +98,15 @@ const copy = {
     chronicleEmpty: 'No confirmed chronicle entries yet.',
     onThisDayTitle: 'On this day',
     anniversaryMissing: 'No anniversary was found among available published entries. The history may be incomplete.',
+    weeklyRecordTitle: 'Record of the week',
+    openWeeklyRecord: 'CS2 statistics',
+    weeklyRecordLoading: 'Checking available matches for this week…',
+    weeklyRecordMissing: 'No confirmed maximum is available for this week. Archive coverage is unknown.',
+    weeklyRecordError: 'Could not verify the weekly record.',
+    weeklyRecordMaximum: 'Maximum confirmed kills in one match',
+    weeklyRecordHolders: 'Record holders',
+    weeklyRecordRange: 'Europe/Kyiv period, start inclusive and end exclusive',
+    weeklyRecordCoverage: 'This uses currently authorized available matches; full archive coverage is unknown. It is not an official MAD record.',
     assemblyTitle: 'MAD Assembly',
     openAssembly: 'All threads',
     assemblyEmpty: 'No active discussion threads yet.',
@@ -180,6 +208,85 @@ function selectChronicleAnniversary(entries: readonly ChronicleEntryDto[], now: 
     if (year > selectedYear) { selected = entry; selectedYear = year; }
   }
   return selected;
+}
+
+function kyivWeekRange(now: number): Readonly<{ from: string; to: string }> {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Europe/Kyiv', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(now);
+  const part = (type: 'year' | 'month' | 'day') => Number(parts.find(item => item.type === type)?.value);
+  const today = Date.UTC(part('year'), part('month') - 1, part('day'));
+  const weekday = new Date(today).getUTCDay();
+  const daysSinceMonday = (weekday + 6) % 7;
+  const from = new Date(today - daysSinceMonday * 86_400_000);
+  const to = new Date(from.getTime() + 7 * 86_400_000);
+  const isoDay = (date: Date) => date.toISOString().slice(0, 10);
+  return Object.freeze({ from: isoDay(from), to: isoDay(to) });
+}
+
+type ConfirmedWeeklyRecord = Extract<NonNullable<MatchArchiveSummaryDto['maximumKills']>, { status: 'confirmed' }>;
+type WeeklyRecordState =
+  | { status: 'loading' | 'restricted' | 'empty' | 'error' }
+  | { status: 'ready'; value: ConfirmedWeeklyRecord; range: Readonly<{ from: string; to: string }> };
+
+function validWeeklySummary(value: unknown, range: Readonly<{ from: string; to: string }>): value is MatchArchiveSummaryDto {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const summary = value as Record<string, unknown>;
+  if (summary.period !== 'custom' || summary.from !== range.from || summary.to !== range.to || summary.coverage !== 'unknown') return false;
+  const maximum = summary.maximumKills;
+  if (!maximum || typeof maximum !== 'object' || Array.isArray(maximum)) return false;
+  const record = maximum as Record<string, unknown>;
+  if (record.status === 'unknown') return Object.keys(record).length === 1;
+  return record.status === 'confirmed' && Number.isSafeInteger(record.kills) && Number(record.kills) >= 0
+    && record.coverage === 'unknown' && Array.isArray(record.holders) && record.holders.length > 0
+    && record.holders.every(holder => typeof holder === 'string' && holder.trim().length > 0 && holder.length <= 80)
+    && Object.keys(record).length === 4;
+}
+
+export function HomeWeeklyRecordCard({ locale, accessDenied = false }: { locale: Locale; accessDenied?: boolean }) {
+  const t = copy[locale];
+  const [state, setState] = useState<WeeklyRecordState>({ status: 'loading' });
+  useEffect(() => {
+    if (accessDenied) { setState({ status: 'restricted' }); return; }
+    const range = kyivWeekRange(Date.now());
+    const controller = new AbortController();
+    let active = true;
+    const query = new URLSearchParams({ period: 'custom', from: range.from, to: range.to });
+    void (async () => {
+      try {
+        const response = await fetch(`/api/matches/summary?${query}`, {
+          method: 'GET', credentials: 'same-origin', cache: 'no-store',
+          headers: { Accept: 'application/json' }, signal: controller.signal,
+        });
+        if (!active || controller.signal.aborted) return;
+        if (response.status === 401 || response.status === 403) { setState({ status: 'restricted' }); return; }
+        if (!response.ok) { setState({ status: 'error' }); return; }
+        const body: unknown = await response.json().catch(() => null);
+        if (!active || controller.signal.aborted) return;
+        if (!validWeeklySummary(body, range)) { setState({ status: 'error' }); return; }
+        const maximum = body.maximumKills!;
+        if (maximum.status === 'unknown') { setState({ status: 'empty' }); return; }
+        setState({ status: 'ready', value: maximum, range });
+      } catch {
+        if (active && !controller.signal.aborted) setState({ status: 'error' });
+      }
+    })();
+    return () => { active = false; controller.abort(); };
+  }, [accessDenied]);
+
+  const visibleState = accessDenied ? { status: 'restricted' as const } : state;
+  return <CardShell title={t.weeklyRecordTitle} href="#analytics" actionLabel={t.openWeeklyRecord}>
+    {visibleState.status === 'loading' && <p className="home-state" role="status">{t.weeklyRecordLoading}</p>}
+    {visibleState.status === 'restricted' && <p className="home-state" role="status">{t.restricted}</p>}
+    {visibleState.status === 'error' && <p className="home-state" role="status">{t.weeklyRecordError}</p>}
+    {visibleState.status === 'empty' && <p className="home-muted" role="status">{t.weeklyRecordMissing}</p>}
+    {visibleState.status === 'ready' && <div className="cl-home-item">
+      <span className="cl-meta-line">{visibleState.range.from} — {visibleState.range.to}</span>
+      <strong>{t.weeklyRecordMaximum}: {visibleState.value.kills}</strong>
+      <p className="home-muted">{t.weeklyRecordHolders}: {visibleState.value.holders.join(', ')}</p>
+      <p className="home-muted">{t.weeklyRecordRange}. {t.weeklyRecordCoverage}</p>
+    </div>}
+  </CardShell>;
 }
 
 export function HomeChronicleCard({ locale, feed }: { locale: Locale; feed: CommunityLifeHomeFeed }) {

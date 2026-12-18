@@ -252,6 +252,8 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
     },
   };
   let matchAllowed = true;
+  let matchStatisticsAllowed = false;
+  const additionalMatchIds = new Set();
   let calendarReadAllowed = true;
   let calendarCommandAllowed = true;
   let calendarAudienceAllowed = true;
@@ -261,14 +263,14 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
     async authorizeList(context) {
       assert.equal(context.principalId, 'server-resolved-person');
       return matchAllowed
-        ? { allowed: true, accessRevision: 'access-r1', fields: ['result', 'completeness', 'map', 'matchDate', 'matchFormat', 'memberProfile', 'matchHistory', 'profileNickname', 'profileRole', 'currentMadNickname', 'organizationRole'] }
+        ? { allowed: true, accessRevision: 'access-r1', fields: ['result', 'completeness', 'map', 'matchDate', 'matchFormat', 'memberProfile', 'matchHistory', 'profileNickname', 'profileRole', 'currentMadNickname', 'organizationRole', ...(matchStatisticsAllowed ? ['playerStatistics'] : [])] }
         : { allowed: false, accessRevision: 'access-r2' };
     },
     async authorizeCard(context, matchId) {
       assert.equal(context.principalId, 'server-resolved-person');
-      assert.ok([record.matchId, juniorRecord.matchId].includes(matchId));
+      assert.ok([record.matchId, juniorRecord.matchId, ...additionalMatchIds].includes(matchId));
       return matchAllowed
-        ? { allowed: true, accessRevision: 'access-r1', fields: ['result', 'completeness', 'map', 'matchDate', 'matchFormat', 'memberProfile', 'matchHistory', 'profileNickname', 'profileRole', 'currentMadNickname', 'organizationRole'] }
+        ? { allowed: true, accessRevision: 'access-r1', fields: ['result', 'completeness', 'map', 'matchDate', 'matchFormat', 'memberProfile', 'matchHistory', 'profileNickname', 'profileRole', 'currentMadNickname', 'organizationRole', ...(matchStatisticsAllowed ? ['playerStatistics'] : [])] }
         : { allowed: false, accessRevision: 'access-r2' };
     },
   };
@@ -809,7 +811,68 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   assert.equal(permittedChronicleItems.some(item => item.id === archivedEntry.id), false,
     'the ordinary member projection excludes the archived exact-day entry');
 
+  const kyivDateParts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Europe/Kyiv', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(Date.now());
+  const datePart = type => Number(kyivDateParts.find(part => part.type === type).value);
+  const kyivCivilToday = Date.UTC(datePart('year'), datePart('month') - 1, datePart('day'));
+  const kyivWeekday = new Date(kyivCivilToday).getUTCDay();
+  const weekStart = new Date(kyivCivilToday - ((kyivWeekday + 6) % 7) * 86_400_000);
+  const weekEnd = new Date(weekStart.getTime() + 7 * 86_400_000);
+  const weekStartDay = weekStart.toISOString().slice(0, 10);
+  const weekEndDay = weekEnd.toISOString().slice(0, 10);
+  const outsideWeekDay = new Date(weekStart.getTime() - 86_400_000).toISOString().slice(0, 10);
+  const weeklyMatch = (matchId, revision, day, kills) => ({
+    ...matchRecord(), matchId, revision, statisticalScope: 'eligible', statistics: 'eligible',
+    playedAt: { status: 'confirmed', value: { instant: `${day}T18:30:00Z`, precision: 'day' }, evidenceRef: `private-${revision}-time` },
+    matchDate: { status: 'confirmed', precision: 'day', day, evidenceRef: `private-${revision}-date` },
+    participants: [PERSON_REF, ...(matchId === 'canonical-weekly-match-private' ? ['canonical-weekly-tie-person'] : [])].map((personId, index) => ({
+      personId, identityStatus: 'confirmed', teamId: 'team-weekly', teamAssignment: 'confirmed', membershipAtMatch: 'confirmed',
+      currentMadNickname: { status: 'confirmed', value: index === 0 ? 'WeeklyHolder' : 'WeeklyTieHolder', evidenceRef: `private-${revision}-nickname-${index}` },
+      statistics: { kills, deaths: 1, assists: 2, damage: 500, roundsPlayed: 20, headshotKills: 4, kast: { numerator: 18, denominator: 20, method: 'synthetic' }, rating: { value: 1.2, method: 'synthetic' } },
+    })),
+  });
+  const inWeekRecord = weeklyMatch('canonical-weekly-match-private', 'weekly-match-r1', weekStartDay, 30);
+  const outsideWeekRecord = weeklyMatch('canonical-outside-week-match-private', 'outside-week-match-r1', outsideWeekDay, 99);
+  additionalMatchIds.add(inWeekRecord.matchId);
+  additionalMatchIds.add(outsideWeekRecord.matchId);
+  for (const canonical of [inWeekRecord, outsideWeekRecord]) {
+    await database.batch([
+      database.prepare('INSERT INTO match_canonical_revisions(match_id, revision, expected_revision, record_json, evidence_ref) VALUES(?, ?, NULL, ?, ?)')
+        .bind(canonical.matchId, canonical.revision, JSON.stringify(canonical), `private-${canonical.revision}-evidence`),
+      database.prepare('INSERT INTO match_canonical_records(match_id, revision, date_sort_key, record_json) VALUES(?, ?, ?, ?)')
+        .bind(canonical.matchId, canonical.revision, canonicalMatchRecencyKey(canonical), JSON.stringify(canonical)),
+      ...canonical.participants.map(participant => database.prepare('INSERT INTO match_participations(match_id, person_id) VALUES(?, ?)')
+        .bind(canonical.matchId, participant.personId)),
+    ]);
+  }
+  matchStatisticsAllowed = true;
+  const weeklySummaryResponse = await worker.fetch(new Request(`https://worker.invalid/api/matches/summary?period=custom&from=${weekStartDay}&to=${weekEndDay}`, { headers: { cookie } }), bindings);
+  assert.equal(weeklySummaryResponse.status, 200, `the existing authorized summary accepts an explicit Kyiv-week custom period: ${await weeklySummaryResponse.clone().text()}`);
+  const weeklySummary = await weeklySummaryResponse.json();
+  assert.equal(weeklySummary.maximumKills.status, 'confirmed');
+  assert.equal(weeklySummary.maximumKills.kills, 30);
+  assert.deepEqual(weeklySummary.maximumKills.holders, ['WeeklyHolder', 'WeeklyTieHolder']);
+  assert.equal(weeklySummary.maximumKills.coverage, 'unknown');
+  assert.doesNotMatch(JSON.stringify(weeklySummary), /canonical-weekly-match-private|canonical-person-private|private-.*evidence/,
+    'the summary does not expose canonical IDs or evidence');
+  matchStatisticsAllowed = true;
+
+  const weeklyCardResponse = browserPage.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/matches/summary' && url.searchParams.get('period') === 'custom'
+      && url.searchParams.get('from') === weekStartDay && url.searchParams.get('to') === weekEndDay;
+  });
   await browserPage.goto(`${uiServer.url}/#home`, { waitUntil: 'domcontentloaded' });
+  assert.equal((await weeklyCardResponse).status(), 200, 'Home reads the maximum through the existing Worker summary endpoint');
+  const weeklyCard = browserPage.locator('section[aria-label="Рекорд недели"]');
+  await weeklyCard.getByText('WeeklyHolder, WeeklyTieHolder', { exact: false }).waitFor();
+  await weeklyCard.getByText('Максимум подтверждённых убийств за матч: 30', { exact: true }).waitFor();
+  assert.equal(await weeklyCard.getByText('99', { exact: true }).count(), 0, 'a result dated before the current Kyiv week is excluded');
+  assert.equal(await weeklyCard.getByText(`${weekStartDay} — ${weekEndDay}`, { exact: false }).count(), 1,
+    'the weekly card shows its Monday-to-Monday half-open interval');
+  assert.equal(await weeklyCard.getByText(/полный охват неизвестен/i).count(), 1,
+    'the widget does not claim complete archive coverage');
   const onThisDayCard = browserPage.locator('section[aria-label="В этот день"]');
   await onThisDayCard.getByText('Годовщина сегодня', { exact: true }).waitFor();
   assert.equal(await onThisDayCard.getByText('Запись только с месяцем', { exact: false }).count(), 0,
@@ -820,8 +883,10 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   assert.equal((await browserPage.evaluate(() => location.href)).includes(exactDayEntry.id), false,
     'no Chronicle identifier is added to the Home URL');
   await browserPage.getByRole('button', { name: 'UK', exact: true }).click();
+  await browserPage.locator('section[aria-label="Рекорд тижня"]').getByText('WeeklyHolder', { exact: false }).waitFor();
   await browserPage.locator('section[aria-label="Цього дня"]').getByText('Годовщина сегодня UA', { exact: true }).waitFor();
   await browserPage.getByRole('button', { name: 'EN', exact: true }).click();
+  await browserPage.locator('section[aria-label="Record of the week"]').getByText('WeeklyHolder', { exact: false }).waitFor();
   await browserPage.locator('section[aria-label="On this day"]').getByText('Годовщина сегодня EN', { exact: true }).waitFor();
   await browserPage.getByRole('button', { name: 'RU', exact: true }).click();
   const openChronicleFromAnniversary = onThisDayCard.getByRole('link', { name: 'Вся хроника', exact: true });
@@ -830,6 +895,23 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   assert.equal(new URL(browserPage.url()).hash, '#history', 'the anniversary card uses the existing Chronicle navigation');
 
   await browserPage.goto(`${uiServer.url}/#home`, { waitUntil: 'domcontentloaded' });
+  const noWeeklyStatistics = { ...inWeekRecord, statistics: 'unknown' };
+  await database.batch([
+    database.prepare('UPDATE match_canonical_records SET record_json = ? WHERE match_id = ?')
+      .bind(JSON.stringify(noWeeklyStatistics), inWeekRecord.matchId),
+    database.prepare('UPDATE match_canonical_revisions SET record_json = ? WHERE match_id = ? AND revision = ?')
+      .bind(JSON.stringify(noWeeklyStatistics), inWeekRecord.matchId, inWeekRecord.revision),
+  ]);
+  await browserPage.reload();
+  await browserPage.locator('section[aria-label="Рекорд недели"]').getByText('Подтверждённого максимума в доступных данных за эту неделю нет.', { exact: false }).waitFor();
+  assert.equal(await browserPage.locator('section[aria-label="Рекорд недели"]').getByText('WeeklyHolder', { exact: false }).count(), 0,
+    'a week without confirmed statistics is distinct from a confirmed record');
+  await database.batch([
+    database.prepare('UPDATE match_canonical_records SET record_json = ? WHERE match_id = ?')
+      .bind(JSON.stringify(inWeekRecord), inWeekRecord.matchId),
+    database.prepare('UPDATE match_canonical_revisions SET record_json = ? WHERE match_id = ? AND revision = ?')
+      .bind(JSON.stringify(inWeekRecord), inWeekRecord.matchId, inWeekRecord.revision),
+  ]);
   const revokedChronicleSession = await composition.binding.sessions.issueSession({
     personRef: PERSON_REF, provider: 'steam', subject: STEAM_SUBJECT,
     authenticationMethod: 'steam-openid-2.0', identityRevision: confirmedLink.identityRevision,
@@ -842,12 +924,19 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   browserCookie = `${SESSION_COOKIE}=${revokedChronicleSession.token}`;
   const revokedChronicleRead = browserPage.waitForResponse(response => new URL(response.url()).pathname === '/api/community-life/chronicle'
     && response.request().method() === 'GET');
+  const revokedSummaryRead = browserPage.waitForResponse(response => new URL(response.url()).pathname === '/api/matches/summary');
   await browserPage.reload();
+  assert.equal((await revokedSummaryRead).status(), 403, 'the Worker rejects the revoked session for the existing protected summary read');
+  const revokedWeeklyCard = browserPage.locator('section[aria-label="Рекорд недели"]');
+  await revokedWeeklyCard.getByText('Доступ ограничен.', { exact: true }).waitFor();
+  assert.equal(await revokedWeeklyCard.getByText('WeeklyHolder', { exact: false }).count(), 0,
+    'a denied refresh does not leave protected weekly holders visible');
   const deniedOnThisDayCard = browserPage.locator('section[aria-label="В этот день"]');
   assert.equal((await revokedChronicleRead).status(), 403, 'the current Worker rejects the durably revoked visitor session');
   await deniedOnThisDayCard.getByText('Доступ ограничен.', { exact: true }).waitFor();
   assert.equal(await deniedOnThisDayCard.getByText('Годовщина сегодня', { exact: true }).count(), 0,
     'a revoked Chronicle read cannot keep or restore the prior protected anniversary');
+  matchStatisticsAllowed = false;
   browserCookie = cookie;
   await browserPage.reload();
   browserCookie = `${SESSION_COOKIE}=${technicalSession.token}`;

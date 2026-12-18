@@ -13,6 +13,7 @@ import {
   HomeCharterCard,
   HomeChronicleCard,
   HomeMediaCard,
+  HomeWeeklyRecordCard,
 } from "./community-life/home-live-widgets";
 import "./home.css";
 
@@ -245,6 +246,7 @@ function Faces({ locale }: { locale: Locale }) {
 
 export function HomeView({ locale, feed, retry, onOpenMatch }: { locale: Locale; feed: CommunityLifeHomeFeed; retry: React.ReactNode; onOpenMatch: (cardRef: string) => void }) {
   const t = words[locale];
+  const [summaryAccessDenied, setSummaryAccessDenied] = useState(false);
   return <div className="home-page">
     <header className="page-heading home-heading">
       <div><h1>{t.title}</h1><p className="subtitle">{t.intro}</p></div>
@@ -257,13 +259,14 @@ export function HomeView({ locale, feed, retry, onOpenMatch }: { locale: Locale;
         {retry}
       </div>
       <div className="home-column home-column--personal">
-        <ArchiveSummaryPanel locale={locale} />
+        <ArchiveSummaryPanel locale={locale} onAccessStateChange={setSummaryAccessDenied} />
         <HomePanel title={t.activity} action={<a className="home-text-link" href="#analytics">{t.analytics}</a>}><p className="home-muted">{t.activityAnalytics}</p></HomePanel>
         <Faces locale={locale} />
         <HomeMediaCard locale={locale} />
         <HomePanel title={t.radio}><p className="home-muted">{t.radioInfo}</p></HomePanel>
       </div>
       <div className="home-column home-column--events">
+        <HomeWeeklyRecordCard locale={locale} accessDenied={summaryAccessDenied} />
         <CommunityLifeHomeWidgets locale={locale} feed={feed} area="upcoming" />
         <HomeCharterCard locale={locale} />
         <HomeAchievementsCard locale={locale} />

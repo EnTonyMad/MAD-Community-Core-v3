@@ -90,7 +90,7 @@ function isSummary(value: unknown, period: Period, from: string, to: string): va
 }
 
 type PeriodState<T extends Period> = { value: T; setValue: (value: T) => void; from: string; setFrom: (value: string) => void; to: string; setTo: (value: string) => void };
-export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', mode = 'summary', periodState, periodOptions = ['all', 'current-month', 'current-year', 'custom'] }: { locale?: Locale; mode?: 'summary' | 'records'; periodState?: PeriodState<T>; periodOptions?: readonly Period[] }) {
+export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', mode = 'summary', periodState, periodOptions = ['all', 'current-month', 'current-year', 'custom'], onAccessStateChange }: { locale?: Locale; mode?: 'summary' | 'records'; periodState?: PeriodState<T>; periodOptions?: readonly Period[]; onAccessStateChange?: (denied: boolean) => void }) {
   const t = text[locale];
   const [state, setState] = useState<SummaryState>({ status: 'loading' });
   const [refreshing, setRefreshing] = useState(false);
@@ -106,6 +106,8 @@ export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', 
   const to = periodState?.to ?? localTo;
   const [chemistryQuery, setChemistryQuery] = useState('');
   const [selectedChemistryRows, setSelectedChemistryRows] = useState<number[]>([]);
+  const accessStateCallback = useRef(onAccessStateChange);
+  accessStateCallback.current = onAccessStateChange;
   const setPeriod = (value: Period) => {
     rememberedPeriod = value;
     if (periodState) periodState.setValue(value as T);
@@ -168,7 +170,7 @@ export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', 
         }
         if (!response.ok) {
           const denied = response.status === 401 || response.status === 403;
-          if (denied) { stopPolling = true; setWaitingForRetry(false); lastConfirmedKey.current = null; setSelectedChemistryRows([]); setChemistryQuery(''); setState({ status: 'restricted' }); }
+          if (denied) { stopPolling = true; setWaitingForRetry(false); lastConfirmedKey.current = null; setSelectedChemistryRows([]); setChemistryQuery(''); setState({ status: 'restricted' }); accessStateCallback.current?.(true); }
           else if (response.status === 503) {
             const workerUnavailable = await response.clone().json()
               .then((body: unknown) => !!body && typeof body === 'object' && (body as Record<string, unknown>).error === 'service_unavailable')
@@ -200,6 +202,7 @@ export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', 
         // A late body cannot restore a projection after a newer revalidation or unmount.
         if (disposed || request.signal.aborted || current !== sequence) return;
         if (isSummary(body, requestPeriod, requestFrom, requestTo)) {
+          accessStateCallback.current?.(false);
           lastConfirmedKey.current = key;
           setSelectedChemistryRows([]);
           setChemistryQuery('');
