@@ -6,6 +6,7 @@ import type {
 } from '../../../packages/contracts/src/community-admin-http.ts';
 import {
   AUTOMATION_CATALOG_BY_KEY,
+  AUTOMATION_CONTROL_CATALOG,
   type CommunityAdminStorePort,
   type ControlMutationStoreResult,
   type SiteAdminGrantStoreResult,
@@ -47,6 +48,33 @@ type RawAuditRow = {
 };
 
 const INTERNAL_ROLES_SQL = `'MAD DAD', 'President', 'Vice-President', 'Main Warden', 'Warden', 'Game Warden', 'Ancient', 'Legend', 'Member', 'MAD Junior'`;
+const AUTOMATION_MANAGER_ROLES_SQL = `'MAD DAD', 'President'`;
+const SITE_ADMIN_GRANTOR_ROLES_SQL = `'MAD DAD', 'President', 'Vice-President'`;
+const RECOVERY_GATE_OPEN_SQL = `EXISTS (SELECT 1 FROM community_recovery_gate WHERE gate_id = 'primary' AND state = 'open')`;
+const ACTIVE_AUTOMATION_MANAGER_SQL = `EXISTS (
+  SELECT 1 FROM community_roster_members m_auth
+  WHERE m_auth.person_ref = ?
+    AND m_auth.identity_status = 'confirmed'
+    AND m_auth.membership_status = 'active'
+    AND m_auth.role_status = 'confirmed'
+    AND m_auth.role_value IN (${AUTOMATION_MANAGER_ROLES_SQL})
+)`;
+const ACTIVE_SITE_ADMIN_GRANTOR_SQL = `EXISTS (
+  SELECT 1 FROM community_roster_members m_auth
+  WHERE m_auth.person_ref = ?
+    AND m_auth.identity_status = 'confirmed'
+    AND m_auth.membership_status = 'active'
+    AND m_auth.role_status = 'confirmed'
+    AND m_auth.role_value IN (${SITE_ADMIN_GRANTOR_ROLES_SQL})
+)`;
+const ACTIVE_INTERNAL_MEMBER_SQL = `EXISTS (
+  SELECT 1 FROM community_roster_members m_target
+  WHERE m_target.person_ref = ?
+    AND m_target.identity_status = 'confirmed'
+    AND m_target.membership_status = 'active'
+    AND m_target.role_status = 'confirmed'
+    AND m_target.role_value IN (${INTERNAL_ROLES_SQL})
+)`;
 
 function rowsOf<T>(result: D1Rows<T>): readonly T[] {
   if (result.success !== true || !Array.isArray(result.results)) {
@@ -106,6 +134,24 @@ export class CommunityAdminD1Store implements CommunityAdminStorePort {
     this.db = db;
   }
 
+  private async isAuthorizedAutomationManagerAndOpenGate(actorRef: string): Promise<boolean> {
+    const row = await this.db.prepare(`
+      SELECT 1 AS ok
+      WHERE ${RECOVERY_GATE_OPEN_SQL}
+        AND ${ACTIVE_AUTOMATION_MANAGER_SQL}
+    `).bind(actorRef).first<{ ok: number }>();
+    return row?.ok === 1;
+  }
+
+  private async isAuthorizedSiteAdminGrantorAndOpenGate(actorRef: string): Promise<boolean> {
+    const row = await this.db.prepare(`
+      SELECT 1 AS ok
+      WHERE ${RECOVERY_GATE_OPEN_SQL}
+        AND ${ACTIVE_SITE_ADMIN_GRANTOR_SQL}
+    `).bind(actorRef).first<{ ok: number }>();
+    return row?.ok === 1;
+  }
+
   async readAutomationControls(): Promise<readonly StoredAutomationRow[]> {
     const result = await this.db.prepare(`
       SELECT control_key, enabled, mode, revision, previous_enabled, previous_mode, updated_at
@@ -147,8 +193,11 @@ export class CommunityAdminD1Store implements CommunityAdminStorePort {
         this.db.prepare(`
           INSERT OR IGNORE INTO community_automation_controls (
             control_key, enabled, mode, revision, previous_enabled, previous_mode, updated_by_ref, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        `).bind(controlKey, nextEnabledInt, next.mode, nextRevision, prevEnabled, prevMode, actorRef, now),
+          )
+          SELECT ?, ?, ?, ?, ?, ?, ?, ?
+          WHERE ${RECOVERY_GATE_OPEN_SQL}
+            AND ${ACTIVE_AUTOMATION_MANAGER_SQL}
+        `).bind(controlKey, nextEnabledInt, next.mode, nextRevision, prevEnabled, prevMode, actorRef, now, actorRef),
         this.db.prepare(`
           SELECT control_key, enabled, mode, revision, previous_enabled, previous_mode, updated_at
           FROM community_automation_controls
@@ -156,7 +205,10 @@ export class CommunityAdminD1Store implements CommunityAdminStorePort {
         `).bind(controlKey),
       ]);
       writeChanges = changesOf(batchRes[0] as D1Write);
-      if (writeChanges === 0) return { outcome: 'conflict' };
+      if (writeChanges === 0) {
+        if (!(await this.isAuthorizedAutomationManagerAndOpenGate(actorRef))) return { outcome: 'aborted' };
+        return { outcome: 'conflict' };
+      }
       const rows = rowsOf(batchRes[1] as D1Rows<ControlRow>);
       if (rows.length !== 1) throw new Error('Automation control not durable after insert');
 
@@ -184,7 +236,9 @@ export class CommunityAdminD1Store implements CommunityAdminStorePort {
             previous_enabled = ?, previous_mode = ?,
             updated_by_ref = ?, updated_at = ?
         WHERE control_key = ? AND revision = ?
-      `).bind(nextEnabledInt, next.mode, nextRevision, prevEnabled, prevMode, actorRef, now, controlKey, next.expectedRevision),
+          AND ${RECOVERY_GATE_OPEN_SQL}
+          AND ${ACTIVE_AUTOMATION_MANAGER_SQL}
+      `).bind(nextEnabledInt, next.mode, nextRevision, prevEnabled, prevMode, actorRef, now, controlKey, next.expectedRevision, actorRef),
       this.db.prepare(`
         SELECT control_key, enabled, mode, revision, previous_enabled, previous_mode, updated_at
         FROM community_automation_controls
@@ -192,7 +246,10 @@ export class CommunityAdminD1Store implements CommunityAdminStorePort {
       `).bind(controlKey),
     ]);
     writeChanges = changesOf(batchRes[0] as D1Write);
-    if (writeChanges === 0) return { outcome: 'conflict' };
+    if (writeChanges === 0) {
+      if (!(await this.isAuthorizedAutomationManagerAndOpenGate(actorRef))) return { outcome: 'aborted' };
+      return { outcome: 'conflict' };
+    }
     const rows = rowsOf(batchRes[1] as D1Rows<ControlRow>);
     if (rows.length !== 1) throw new Error('Automation control not durable after update');
 
@@ -245,14 +302,19 @@ export class CommunityAdminD1Store implements CommunityAdminStorePort {
             previous_enabled = ?, previous_mode = ?,
             updated_by_ref = ?, updated_at = ?
         WHERE control_key = ? AND revision = ?
-      `).bind(restoredEnabled, restoredMode, nextRevision, current.enabled, current.mode, actorRef, now, controlKey, expectedRevision),
+          AND ${RECOVERY_GATE_OPEN_SQL}
+          AND ${ACTIVE_AUTOMATION_MANAGER_SQL}
+      `).bind(restoredEnabled, restoredMode, nextRevision, current.enabled, current.mode, actorRef, now, controlKey, expectedRevision, actorRef),
       this.db.prepare(`
         SELECT control_key, enabled, mode, revision, previous_enabled, previous_mode, updated_at
         FROM community_automation_controls
         WHERE control_key = ?
       `).bind(controlKey),
     ]);
-    if (changesOf(batchRes[0] as D1Write) === 0) return { outcome: 'conflict' };
+    if (changesOf(batchRes[0] as D1Write) === 0) {
+      if (!(await this.isAuthorizedAutomationManagerAndOpenGate(actorRef))) return { outcome: 'aborted' };
+      return { outcome: 'conflict' };
+    }
     const rows = rowsOf(batchRes[1] as D1Rows<ControlRow>);
     if (rows.length !== 1) throw new Error('Automation control not durable after rollback');
 
@@ -350,6 +412,7 @@ export class CommunityAdminD1Store implements CommunityAdminStorePort {
     if (!matched) return { outcome: 'not_found' };
 
     if (matched.grant_status === 'active') {
+      if (!(await this.isAuthorizedSiteAdminGrantorAndOpenGate(actorRef))) return { outcome: 'aborted' };
       return {
         outcome: 'granted',
         member: Object.freeze({
@@ -366,17 +429,39 @@ export class CommunityAdminD1Store implements CommunityAdminStorePort {
     const insertRes = await this.db.prepare(`
       INSERT OR IGNORE INTO community_technical_grants (
         person_ref, grant_key, status, granted_by_ref, granted_at, note, idempotency_key
-      ) VALUES (?, 'site_administrator', 'active', ?, ?, ?, ?)
-    `).bind(matched.person_ref, actorRef, now, note, idempotencyKey).run();
+      )
+      SELECT ?, 'site_administrator', 'active', ?, ?, ?, ?
+      WHERE ${RECOVERY_GATE_OPEN_SQL}
+        AND ${ACTIVE_SITE_ADMIN_GRANTOR_SQL}
+        AND ${ACTIVE_INTERNAL_MEMBER_SQL}
+    `).bind(matched.person_ref, actorRef, now, note, idempotencyKey, actorRef, matched.person_ref).run();
     const inserted = changesOf(insertRes as D1Write);
 
-    if (inserted === 1) {
-      await this.db.prepare(`
-        INSERT INTO community_admin_audit (
-          audit_id, category, target_key, action, actor_ref, previous_state, next_state, reason, recorded_at
-        ) VALUES (?, 'technical_grant', ?, 'grant_site_administrator', ?, 'none', 'site_administrator:active', ?, ?)
-      `).bind(makeId('admaudit'), matched.nickname, actorRef, note, now).run();
+    if (inserted === 0) {
+      if (!(await this.isAuthorizedSiteAdminGrantorAndOpenGate(actorRef))) return { outcome: 'aborted' };
+      const activeGrant = await this.db.prepare(`
+        SELECT granted_at, note FROM community_technical_grants
+        WHERE person_ref = ? AND grant_key = 'site_administrator' AND status = 'active'
+      `).bind(matched.person_ref).first<{ granted_at: number; note: string | null }>();
+      if (!activeGrant) return { outcome: 'aborted' };
+      return {
+        outcome: 'granted',
+        member: Object.freeze({
+          memberRef,
+          nickname: matched.nickname,
+          organizationalRole: matched.organizational_role,
+          hasSiteAdministrator: true,
+          grantedAt: new Date(activeGrant.granted_at).toISOString(),
+          note: activeGrant.note,
+        }),
+      };
     }
+
+    await this.db.prepare(`
+      INSERT INTO community_admin_audit (
+        audit_id, category, target_key, action, actor_ref, previous_state, next_state, reason, recorded_at
+      ) VALUES (?, 'technical_grant', ?, 'grant_site_administrator', ?, 'none', 'site_administrator:active', ?, ?)
+    `).bind(makeId('admaudit'), matched.nickname, actorRef, note, now).run();
 
     return {
       outcome: 'granted',
@@ -495,6 +580,7 @@ export class CommunityAdminD1Store implements CommunityAdminStorePort {
       'community_technical_grants', 'community_automation_controls', 'community_admin_audit',
       'community_lobby_invitations',
       'community_achievements', 'community_achievements_audit',
+      'community_recovery_gate',
     ];
     const tableRows = rowsOf(await this.db.prepare(`
       SELECT name FROM sqlite_master WHERE type = 'table'
@@ -536,14 +622,39 @@ export class CommunityAdminD1Store implements CommunityAdminStorePort {
       safeCount('community_achievements_audit'),
     ]);
 
+    const mandatoryKeys = AUTOMATION_CONTROL_CATALOG.filter(c => c.mandatory).map(c => c.key);
+    let mandatoryControlsIntact = present.has('community_automation_controls') && present.has('community_admin_audit');
+    if (mandatoryControlsIntact && mandatoryKeys.length > 0) {
+      const storedMandatory = rowsOf(await this.db.prepare(`
+        SELECT control_key, enabled, mode
+        FROM community_automation_controls
+        WHERE control_key IN (${mandatoryKeys.map(() => '?').join(', ')})
+      `).bind(...mandatoryKeys).all<{ control_key: string; enabled: number; mode: string }>());
+      for (const row of storedMandatory) {
+        if (row.enabled !== 1 || row.mode !== 'enforced') {
+          mandatoryControlsIntact = false;
+          break;
+        }
+      }
+    }
+
+    let recoveryGateOpen = false;
+    if (present.has('community_recovery_gate')) {
+      const gate = await this.db.prepare(
+        `SELECT state FROM community_recovery_gate WHERE gate_id = 'primary'`,
+      ).first<{ state: string }>();
+      recoveryGateOpen = gate?.state === 'open';
+    }
+
+    const mandatoryGuardsEnforced = mandatoryControlsIntact && recoveryGateOpen;
     const schemaComplete = missingTables.length === 0;
     return Object.freeze({
-      status: schemaComplete ? 'ready' : 'degraded',
+      status: schemaComplete && mandatoryGuardsEnforced ? 'ready' : 'degraded',
       schemaComplete,
       presentTablesCount: expectedTables.length - missingTables.length,
       expectedTablesCount: expectedTables.length,
       missingTables: Object.freeze(missingTables),
-      mandatoryGuardsEnforced: true,
+      mandatoryGuardsEnforced,
       domainCounts: Object.freeze({
         activeRosterMembers,
         canonicalMatches,

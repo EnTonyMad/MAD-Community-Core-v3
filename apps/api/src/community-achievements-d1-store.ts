@@ -42,6 +42,24 @@ type MemberRow = {
 };
 
 const INTERNAL_ROLES_SQL = `'MAD DAD', 'President', 'Vice-President', 'Main Warden', 'Warden', 'Game Warden', 'Ancient', 'Legend', 'Member', 'MAD Junior'`;
+const ACHIEVEMENTS_MANAGER_ROLES_SQL = `'MAD DAD', 'President'`;
+const RECOVERY_GATE_OPEN_SQL = `EXISTS (SELECT 1 FROM community_recovery_gate WHERE gate_id = 'primary' AND state = 'open')`;
+const ACTIVE_ACHIEVEMENTS_MANAGER_SQL = `EXISTS (
+  SELECT 1 FROM community_roster_members m_auth
+  WHERE m_auth.person_ref = ?
+    AND m_auth.identity_status = 'confirmed'
+    AND m_auth.membership_status = 'active'
+    AND m_auth.role_status = 'confirmed'
+    AND m_auth.role_value IN (${ACHIEVEMENTS_MANAGER_ROLES_SQL})
+)`;
+const ACTIVE_INTERNAL_MEMBER_SQL = `EXISTS (
+  SELECT 1 FROM community_roster_members m_holder
+  WHERE m_holder.person_ref = ?
+    AND m_holder.identity_status = 'confirmed'
+    AND m_holder.membership_status = 'active'
+    AND m_holder.role_status = 'confirmed'
+    AND m_holder.role_value IN (${INTERNAL_ROLES_SQL})
+)`;
 
 function rowsOf<T>(result: D1Rows<T>): readonly T[] {
   if (result.success !== true || !Array.isArray(result.results)) {
@@ -122,6 +140,15 @@ export class CommunityAchievementsD1Store implements CommunityAchievementsStoreP
     this.db = db;
   }
 
+  private async isAuthorizedManagerAndOpenGate(actorRef: string): Promise<boolean> {
+    const row = await this.db.prepare(`
+      SELECT 1 AS ok
+      WHERE ${RECOVERY_GATE_OPEN_SQL}
+        AND ${ACTIVE_ACHIEVEMENTS_MANAGER_SQL}
+    `).bind(actorRef).first<{ ok: number }>();
+    return row?.ok === 1;
+  }
+
   async listAchievements(includeArchived: boolean): Promise<readonly CommunityAchievementDto[]> {
     const sql = includeArchived
       ? `${ACHIEVEMENT_SELECT} ORDER BY COALESCE(a.achieved_date, '0000') DESC, a.recorded_at DESC`
@@ -167,7 +194,10 @@ export class CommunityAchievementsD1Store implements CommunityAchievementsStoreP
       ${ACHIEVEMENT_SELECT}
       WHERE a.recorded_by_ref = ? AND a.idempotency_key = ?
     `).bind(actorRef, idempotencyKey).all<AchievementRow>());
-    if (existing.length > 0) return { outcome: 'created', item: projectRow(existing[0]!) };
+    if (existing.length > 0) {
+      if (!(await this.isAuthorizedManagerAndOpenGate(actorRef))) return { outcome: 'aborted' };
+      return { outcome: 'created', item: projectRow(existing[0]!) };
+    }
 
     let holderPersonRef: string | null = null;
     if (input.holderMemberRef) {
@@ -186,6 +216,32 @@ export class CommunityAchievementsD1Store implements CommunityAchievementsStoreP
     }
 
     const achievementId = makeId('ach');
+    const holderClause = holderPersonRef !== null ? ` AND ${ACTIVE_INTERNAL_MEMBER_SQL}` : '';
+    const insertBindings: unknown[] = [
+      achievementId,
+      input.category,
+      input.title.ru,
+      input.title.uk,
+      input.title.en,
+      input.description.ru,
+      input.description.uk,
+      input.description.en,
+      holderPersonRef,
+      input.metricValue,
+      input.evidenceNote,
+      input.achievedDate,
+      input.datePrecision,
+      idempotencyKey,
+      actorRef,
+      now,
+      actorRef,
+      now,
+      actorRef,
+    ];
+    if (holderPersonRef !== null) {
+      insertBindings.push(holderPersonRef);
+    }
+
     const batchRes = await this.db.batch([
       this.db.prepare(`
         INSERT OR IGNORE INTO community_achievements (
@@ -195,27 +251,11 @@ export class CommunityAchievementsD1Store implements CommunityAchievementsStoreP
           holder_person_ref, metric_value, evidence_note,
           achieved_date, date_precision, status, revision, idempotency_key,
           recorded_by_ref, recorded_at, updated_by_ref, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'verified', 1, ?, ?, ?, ?, ?)
-      `).bind(
-        achievementId,
-        input.category,
-        input.title.ru,
-        input.title.uk,
-        input.title.en,
-        input.description.ru,
-        input.description.uk,
-        input.description.en,
-        holderPersonRef,
-        input.metricValue,
-        input.evidenceNote,
-        input.achievedDate,
-        input.datePrecision,
-        idempotencyKey,
-        actorRef,
-        now,
-        actorRef,
-        now,
-      ),
+        )
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'verified', 1, ?, ?, ?, ?, ?
+        WHERE ${RECOVERY_GATE_OPEN_SQL}
+          AND ${ACTIVE_ACHIEVEMENTS_MANAGER_SQL}${holderClause}
+      `).bind(...insertBindings),
       this.db.prepare(`
         ${ACHIEVEMENT_SELECT}
         WHERE a.recorded_by_ref = ? AND a.idempotency_key = ?
@@ -223,15 +263,17 @@ export class CommunityAchievementsD1Store implements CommunityAchievementsStoreP
     ]);
     const inserted = changesOf(batchRes[0] as D1Write);
     const rows = rowsOf(batchRes[1] as D1Rows<AchievementRow>);
+    if (inserted === 0) {
+      if (rows.length === 1) return { outcome: 'created', item: projectRow(rows[0]!) };
+      return { outcome: 'aborted' };
+    }
     if (rows.length !== 1) throw new Error('Achievement not durable after create');
 
-    if (inserted === 1) {
-      await this.db.prepare(`
-        INSERT INTO community_achievements_audit (
-          audit_id, achievement_id, action, actor_ref, previous_revision, next_revision, reason, recorded_at
-        ) VALUES (?, ?, 'create', ?, NULL, 1, ?, ?)
-      `).bind(makeId('achaudit'), rows[0]!.achievement_id, actorRef, input.evidenceNote, now).run();
-    }
+    await this.db.prepare(`
+      INSERT INTO community_achievements_audit (
+        audit_id, achievement_id, action, actor_ref, previous_revision, next_revision, reason, recorded_at
+      ) VALUES (?, ?, 'create', ?, NULL, 1, ?, ?)
+    `).bind(makeId('achaudit'), rows[0]!.achievement_id, actorRef, input.evidenceNote, now).run();
 
     return { outcome: 'created', item: projectRow(rows[0]!) };
   }
@@ -266,13 +308,18 @@ export class CommunityAchievementsD1Store implements CommunityAchievementsStoreP
         UPDATE community_achievements
         SET status = ?, metric_value = ?, evidence_note = ?, revision = ?, updated_by_ref = ?, updated_at = ?
         WHERE achievement_id = ? AND revision = ?
-      `).bind(nextStatus, nextMetric, nextEvidence, nextRevision, actorRef, now, achievementId, input.expectedRevision),
+          AND ${RECOVERY_GATE_OPEN_SQL}
+          AND ${ACTIVE_ACHIEVEMENTS_MANAGER_SQL}
+      `).bind(nextStatus, nextMetric, nextEvidence, nextRevision, actorRef, now, achievementId, input.expectedRevision, actorRef),
       this.db.prepare(`
         ${ACHIEVEMENT_SELECT}
         WHERE a.achievement_id = ?
       `).bind(achievementId),
     ]);
-    if (changesOf(batchRes[0] as D1Write) === 0) return { outcome: 'conflict' };
+    if (changesOf(batchRes[0] as D1Write) === 0) {
+      if (!(await this.isAuthorizedManagerAndOpenGate(actorRef))) return { outcome: 'aborted' };
+      return { outcome: 'conflict' };
+    }
 
     await this.db.prepare(`
       INSERT INTO community_achievements_audit (

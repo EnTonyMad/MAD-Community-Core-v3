@@ -12,6 +12,7 @@ import { createD1SteamCommunityReaders } from '../modules/community/src/persiste
 import {
   backupD1Database,
   inspectD1Database,
+  reconcileRestoredD1Database,
   restoreD1Backup,
   verifyD1Backup,
 } from '../tools/d1-operational-recovery.mjs';
@@ -34,6 +35,7 @@ const MIGRATION_FILES = [
   '0016_community_admin_controls.sql',
   '0017_community_lobby_invitations.sql',
   '0018_community_achievements.sql',
+  '0019_community_remediation_guards.sql',
 ];
 
 function sqliteD1(sqlite) {
@@ -328,19 +330,32 @@ test('AG-03 convergence: sequential 0001-0018 migrations, full role matrix acros
     await writeFile(tamperedPath, Buffer.concat([await readFile(backupPath), Buffer.from('corrupt')]));
     assert.equal(verifyD1Backup(tamperedPath, manifestPath).reason, 'sha256_mismatch');
 
-    // Safe restore revokes all stored access_sessions (AUTH-03 / DP-07) while preserving all AG-01/AG-02 domain rows
+    // Safe restore revokes all stored access_sessions (AUTH-03 / DP-07) and locks recovery gate (FG-05 / ML-19)
     const restoredPath = join(dir, 'restored.sqlite');
-    const restored = restoreD1Backup(backupPath, restoredPath, { manifestPath, revokeSessions: true });
-    assert.equal(restored.status, 'restored');
+    const restored = restoreD1Backup(backupPath, restoredPath, { manifestPath });
+    assert.equal(restored.status, 'restored_locked_pending_reconciliation');
+    assert.equal(restored.recoveryGateState, 'locked_pending_reconciliation');
     assert.ok(restored.revokedSessions >= ALL_ROLES.length);
     const inspectedRestored = inspectD1Database(restoredPath);
     assert.equal(inspectedRestored.integrity, 'ok');
+    assert.equal(inspectedRestored.recoveryGateState, 'locked_pending_reconciliation');
+    assert.equal(inspectedRestored.mandatoryGuardsEnforced, false, 'locked recovery gate keeps operational readiness degraded');
     assert.equal(inspectedRestored.tableRowCounts.access_sessions, 0, 'safe restore revokes all sessions');
     assert.equal(inspectedRestored.tableRowCounts.community_chronicle_entries, 3);
     assert.equal(inspectedRestored.tableRowCounts.community_media_items, 1);
     assert.equal(inspectedRestored.tableRowCounts.community_assembly_threads, 1);
     assert.equal(inspectedRestored.tableRowCounts.community_achievements, 2);
     assert.equal(inspectedRestored.tableRowCounts.community_technical_grants, 1);
+
+    // Explicit leadership reconciliation unlocks the recovery gate while keeping sessions cleared
+    const reconciled = reconcileRestoredD1Database(restoredPath, {
+      confirmedByRef: 'person:mad-dad',
+      ledger: {},
+    });
+    assert.equal(reconciled.status, 'reconciled_open');
+    const inspectedOpen = inspectD1Database(restoredPath);
+    assert.equal(inspectedOpen.recoveryGateState, 'open');
+    assert.equal(inspectedOpen.mandatoryGuardsEnforced, true);
   } finally {
     try { sqlite.close(); } catch { /* already closed */ }
   }

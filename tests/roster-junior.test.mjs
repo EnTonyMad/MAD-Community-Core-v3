@@ -61,6 +61,8 @@ test('F17 MAD Junior runs on the shared MAD Core roster and session policy with 
       '0005_community_identity_reads.sql',
       '0010_community_lobby_play_intents.sql',
       '0011_community_nickname_periods.sql',
+      '0017_community_lobby_invitations.sql',
+      '0019_community_remediation_guards.sql',
     ]) {
       db.exec(await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
     }

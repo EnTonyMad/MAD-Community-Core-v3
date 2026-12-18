@@ -36,7 +36,9 @@ function createAchievementsDb() {
   for (const file of [
     '../migrations/0005_community_identity_reads.sql',
     '../migrations/0011_community_nickname_periods.sql',
+    '../migrations/0017_community_lobby_invitations.sql',
     '../migrations/0018_community_achievements.sql',
+    '../migrations/0019_community_remediation_guards.sql',
   ]) {
     sqlite.exec(fs.readFileSync(new URL(file, import.meta.url), 'utf8'));
   }

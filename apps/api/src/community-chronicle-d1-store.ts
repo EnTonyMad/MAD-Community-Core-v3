@@ -61,6 +61,29 @@ function makeId(prefix: string): string {
   return `${prefix}-${hex}`;
 }
 
+const INTERNAL_ROLES_SQL = `'MAD DAD', 'President', 'Vice-President', 'Main Warden', 'Warden', 'Game Warden', 'Ancient', 'Legend', 'Member', 'MAD Junior'`;
+const CHRONICLE_EDITOR_ROLES_SQL = `'MAD DAD', 'President'`;
+const RECOVERY_GATE_OPEN_SQL = `EXISTS (SELECT 1 FROM community_recovery_gate WHERE gate_id = 'primary' AND state = 'open')`;
+const ACTIVE_CHRONICLE_EDITOR_SQL = `EXISTS (
+  SELECT 1 FROM community_roster_members m_auth
+  WHERE m_auth.person_ref = ?
+    AND m_auth.identity_status = 'confirmed'
+    AND m_auth.membership_status = 'active'
+    AND m_auth.role_status = 'confirmed'
+    AND (
+      m_auth.role_value IN (${CHRONICLE_EDITOR_ROLES_SQL})
+      OR (
+        m_auth.role_value IN (${INTERNAL_ROLES_SQL})
+        AND EXISTS (
+          SELECT 1 FROM community_technical_grants g_auth
+          WHERE g_auth.person_ref = m_auth.person_ref
+            AND g_auth.grant_key = 'site_administrator'
+            AND g_auth.status = 'active'
+        )
+      )
+    )
+)`;
+
 export class CommunityChronicleD1Store implements CommunityChronicleStorePort {
   private readonly db: D1Database;
 
@@ -69,6 +92,15 @@ export class CommunityChronicleD1Store implements CommunityChronicleStorePort {
       throw new TypeError('Community Chronicle store requires the shared D1 binding');
     }
     this.db = db;
+  }
+
+  private async isAuthorizedEditorAndOpenGate(actorRef: string): Promise<boolean> {
+    const row = await this.db.prepare(`
+      SELECT 1 AS ok
+      WHERE ${RECOVERY_GATE_OPEN_SQL}
+        AND ${ACTIVE_CHRONICLE_EDITOR_SQL}
+    `).bind(actorRef).first<{ ok: number }>();
+    return row?.ok === 1;
   }
 
   async listEntries(includeArchived: boolean): Promise<readonly ChronicleEntryDto[]> {
@@ -101,7 +133,10 @@ export class CommunityChronicleD1Store implements CommunityChronicleStorePort {
       FROM community_chronicle_entries
       WHERE created_by_ref = ? AND idempotency_key = ?
     `).bind(actorRef, idempotencyKey).all<ChronicleRow>());
-    if (existing.length > 0) return projectRow(existing[0]!);
+    if (existing.length > 0) {
+      if (!(await this.isAuthorizedEditorAndOpenGate(actorRef))) return null;
+      return projectRow(existing[0]!);
+    }
 
     const entryId = makeId('chronicle');
     const auditId = makeId('chaudit');
@@ -114,7 +149,10 @@ export class CommunityChronicleD1Store implements CommunityChronicleStorePort {
           summary_ru, summary_uk, summary_en,
           source_note, status, revision, idempotency_key,
           created_by_ref, created_at, updated_by_ref, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'published', 1, ?, ?, ?, ?, ?)
+        )
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'published', 1, ?, ?, ?, ?, ?
+        WHERE ${RECOVERY_GATE_OPEN_SQL}
+          AND ${ACTIVE_CHRONICLE_EDITOR_SQL}
       `).bind(
         entryId,
         input.eventDate,
@@ -131,6 +169,7 @@ export class CommunityChronicleD1Store implements CommunityChronicleStorePort {
         now,
         actorRef,
         now,
+        actorRef,
       ),
       this.db.prepare(`
         SELECT entry_id, event_date, date_precision, title_ru, title_uk, title_en,
@@ -145,15 +184,17 @@ export class CommunityChronicleD1Store implements CommunityChronicleStorePort {
     }
     const inserted = changesOf(batchResult[0] as D1Write);
     const rows = rowsOf(batchResult[1] as D1Rows<ChronicleRow>);
+    if (inserted === 0) {
+      if (rows.length === 1) return projectRow(rows[0]!);
+      return null;
+    }
     if (rows.length !== 1) throw new Error('Chronicle entry was not durable after create');
 
-    if (inserted === 1) {
-      await this.db.prepare(`
-        INSERT INTO community_chronicle_audit (
-          audit_id, entry_id, action, actor_ref, previous_revision, next_revision, reason, recorded_at
-        ) VALUES (?, ?, 'create', ?, NULL, 1, NULL, ?)
-      `).bind(auditId, rows[0]!.entry_id, actorRef, now).run();
-    }
+    await this.db.prepare(`
+      INSERT INTO community_chronicle_audit (
+        audit_id, entry_id, action, actor_ref, previous_revision, next_revision, reason, recorded_at
+      ) VALUES (?, ?, 'create', ?, NULL, 1, NULL, ?)
+    `).bind(auditId, rows[0]!.entry_id, actorRef, now).run();
 
     return projectRow(rows[0]!);
   }
@@ -198,6 +239,8 @@ export class CommunityChronicleD1Store implements CommunityChronicleStorePort {
             source_note = ?, status = ?, revision = ?,
             updated_by_ref = ?, updated_at = ?
         WHERE entry_id = ? AND revision = ?
+          AND ${RECOVERY_GATE_OPEN_SQL}
+          AND ${ACTIVE_CHRONICLE_EDITOR_SQL}
       `).bind(
         nextDate,
         nextPrecision,
@@ -214,6 +257,7 @@ export class CommunityChronicleD1Store implements CommunityChronicleStorePort {
         now,
         entryId,
         input.expectedRevision,
+        actorRef,
       ),
       this.db.prepare(`
         SELECT entry_id, event_date, date_precision, title_ru, title_uk, title_en,
@@ -227,7 +271,10 @@ export class CommunityChronicleD1Store implements CommunityChronicleStorePort {
       throw new Error('Chronicle D1 update outcome was not confirmed');
     }
     const updated = changesOf(batchResult[0] as D1Write);
-    if (updated === 0) return { outcome: 'conflict' };
+    if (updated === 0) {
+      if (!(await this.isAuthorizedEditorAndOpenGate(actorRef))) return { outcome: 'aborted' };
+      return { outcome: 'conflict' };
+    }
 
     await this.db.prepare(`
       INSERT INTO community_chronicle_audit (
