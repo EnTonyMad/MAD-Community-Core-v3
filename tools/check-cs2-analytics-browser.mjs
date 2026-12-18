@@ -180,6 +180,12 @@ try {
     await page.getByRole('heading', { name: 'Статистика игрока' }).waitFor();
     await cell(results, 'Убийства', 40).waitFor();
     await cell(results, 'Матчи', 4).waitFor();
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'analytics-results-heading', 'an explicit statistics read focuses its localized results heading');
+    await page.getByRole('button', { name: 'EN', exact: true }).click();
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'EN', 'changing locale after a read does not steal focus');
+    assert.equal(await page.locator('#analytics-results-heading').innerText(), 'Player statistics');
+    assert.equal(await page.locator('.analytics-results > .panel-head .panel-note').innerText(), 'All time', 'the result period is localized');
+    await page.getByRole('button', { name: 'RU', exact: true }).click();
 
     assert.equal(demo.fixture.acceptSyntheticCorrection({
       matchId: 'canonical-match-private-a', expectedRevision: 'match-r1', revision: 'match-correction-r2',
@@ -194,10 +200,12 @@ try {
     const comparison = page.getByRole('region', { name: 'Сравнение игроков' });
     await cell(comparison, 'Убийства · CurrentNickA', 42).waitFor();
     await cell(comparison, 'Матчи · CurrentNickA', 4).waitFor();
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'analytics-results-heading', 'an explicit comparison also focuses its results');
 
     const selectedA = await page.locator('#analytics-player-a').inputValue();
     const selectedB = await page.locator('#analytics-player-b').inputValue();
     const readsBeforeResume = profileReads;
+    await page.locator('#analytics-period').focus();
     const resumedProfileRead = page.waitForResponse(response => new URL(response.url()).pathname.startsWith('/api/roster/profiles/'));
     await setVisibility('hidden');
     await setVisibility('visible');
@@ -208,6 +216,7 @@ try {
     assert.equal(await page.locator('#analytics-player-b').inputValue(), selectedB);
     await page.waitForTimeout(50);
     assert.equal(profileReads, readsBeforeResume + 2, 'resume revalidates each selected profile once despite a paired focus event');
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'analytics-period', 'background revalidation never steals focus from the active control');
 
     chemistryOverride = 'pairs';
     const selectedPairsResponse = page.waitForResponse(value => new URL(value.url()).pathname === '/api/matches/summary' && value.status() === 200);
@@ -217,11 +226,13 @@ try {
     await chemistry.locator('.archive-summary__chemistry-row').nth(1).getByRole('button', { name: 'Выбрать для сравнения' }).click();
     await chemistry.getByRole('region', { name: 'Сравнение выбранных пар' }).waitFor();
     chemistryOverride = null;
+    await page.locator('#analytics-period').focus();
     demo.fixture.setGrant({ active: false, revision: 'access-r2' });
     await page.getByText('Ростер недоступен.', { exact: true }).waitFor();
     await archive.getByText('Сводка недоступна для текущего доступа.').waitFor();
     assert.equal(await chemistry.getByRole('region', { name: 'Сравнение выбранных пар' }).count(), 0, 'revocation clears selected pair comparison');
     assert.equal(await results.count(), 0);
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'analytics-period', 'access revocation clears protected results without moving focus back to them');
     assert.equal(await page.locator('option').filter({ hasText: 'CurrentNick' }).count(), 0);
     console.log('CS2 analytics: archive period, individual stats, correction, replay, comparison and revocation passed in Chromium');
   } finally {
