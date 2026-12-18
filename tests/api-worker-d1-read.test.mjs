@@ -198,10 +198,11 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
     },
     async authorizeCurrentSession(input) {
       if (input.personRef === TECHNICAL_PERSON_REF) {
-        assert.deepEqual(input.organizationalRole, { status: 'confirmed', value: 'Warden' });
-        assert.equal(input.accessScope.system, 'policy-managed');
+        assert.equal(input.organizationalRole.status, 'confirmed');
+        assert.ok(['Warden', 'Member'].includes(input.organizationalRole.value));
+        assert.equal(input.accessScope.system, input.organizationalRole.value === 'Warden' ? 'policy-managed' : 'member');
         return sessionAllowed
-          ? { status: 'allowed', principalId: TECHNICAL_PERSON_REF, accessRevision: 'access-technical-r1' }
+          ? { status: 'allowed', principalId: TECHNICAL_PERSON_REF, accessRevision: `access-technical-${input.organizationalRole.value}` }
           : { status: 'denied' };
       }
       assert.equal(input.personRef, PERSON_REF);
@@ -216,6 +217,7 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   let calendarReadAllowed = true;
   let calendarCommandAllowed = true;
   let calendarAudienceAllowed = true;
+  let browserCookie;
   const calendarAudience = 'synthetic-event-audience';
   const access = {
     async authorizeList(context) {
@@ -304,6 +306,7 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   });
   assert.equal(issued.status, 'issued');
   const cookie = `${SESSION_COOKIE}=${issued.token}`;
+  browserCookie = cookie;
   const technicalLink = await community.accountLinks.resolveConfirmed({ provider: 'steam', subject: TECHNICAL_STEAM_SUBJECT, at: clock });
   assert.equal(technicalLink.status, 'confirmed');
   if (technicalLink.status !== 'confirmed') return;
@@ -470,7 +473,7 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
     if (url.pathname.startsWith('/api/community-life/calendar/events/') && request.method() === 'PATCH') calendarPatches.push(request);
   });
   await browserPage.route('**/api/**', route => route.fetch({
-    headers: { ...route.request().headers(), cookie },
+    headers: { ...route.request().headers(), cookie: browserCookie },
   }).then(async response => {
     const url = new URL(route.request().url());
     if (delayNextCalendarPatch && url.pathname.startsWith('/api/community-life/calendar/events/') && route.request().method() === 'PATCH') {
@@ -583,6 +586,60 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   assert.equal(await browserPage.locator('form.community-life__create-form').count(), 0,
     'the protected edit draft remains cleared after the delayed response');
   calendarReadAllowed = true;
+
+  browserCookie = `${SESSION_COOKIE}=${technicalSession.token}`;
+  await browserPage.goto(`${uiServer.url}/#assembly`, { waitUntil: 'domcontentloaded' });
+  await browserPage.getByRole('heading', { name: 'MAD Assembly', exact: true }).waitFor();
+  await browserPage.getByRole('button', { name: 'Новое предложение', exact: true }).click();
+  const proposalForm = browserPage.locator('form.community-life__create-form').first();
+  await proposalForm.getByLabel('Заголовок предложения').fill('Worker Assembly access recovery');
+  await proposalForm.getByLabel('Описание и аргументация').fill('A test topic created through the authorized interface.');
+  const createThreadResponse = browserPage.waitForResponse(response => new URL(response.url()).pathname === '/api/community-life/assembly/threads'
+    && response.request().method() === 'POST');
+  await proposalForm.getByRole('button', { name: 'Опубликовать тему', exact: true }).click();
+  assert.equal((await createThreadResponse).status(), 201, 'the authorized moderator creates a topic through the real Worker-backed UI');
+  await browserPage.getByRole('heading', { name: 'Worker Assembly access recovery', exact: true }).waitFor();
+  await browserPage.getByRole('button', { name: 'Открыть обсуждение', exact: true }).click();
+  const replyForm = browserPage.locator('form.community-life__create-form').last();
+  await replyForm.getByLabel('Добавить реплику в обсуждение').fill('Persisted through the Assembly UI.');
+  const createReplyResponse = browserPage.waitForResponse(response => new URL(response.url()).pathname.endsWith('/replies')
+    && response.request().method() === 'POST');
+  await replyForm.getByRole('button', { name: 'Отправить реплику', exact: true }).click();
+  assert.equal((await createReplyResponse).status(), 201, 'the authorized member posts a reply through the real Worker-backed UI');
+  await browserPage.getByText('Persisted through the Assembly UI.', { exact: true }).waitFor();
+  await browserPage.reload();
+  await browserPage.getByRole('button', { name: 'Открыть обсуждение', exact: true }).click();
+  await browserPage.getByText('Persisted through the Assembly UI.', { exact: true }).waitFor();
+
+  await replyForm.getByLabel('Добавить реплику в обсуждение').fill('Draft must be cleared after moderation access changes.');
+  await database.prepare(`UPDATE community_roster_members SET role_value = 'Member', revision = 'community-tech-r2' WHERE person_ref = ?`)
+    .bind(TECHNICAL_PERSON_REF).run();
+  const deniedStatusResponse = browserPage.waitForResponse(response => new URL(response.url()).pathname.endsWith('/status')
+    && response.request().method() === 'POST');
+  await browserPage.getByRole('button', { name: 'Перенести в архив', exact: true }).click();
+  assert.equal((await deniedStatusResponse).status(), 403, 'the Worker rejects a moderator action after the current role changes');
+  await browserPage.getByText('Права изменились. Показаны данные и действия, разрешённые сейчас.', { exact: true }).waitFor();
+  await browserPage.getByRole('button', { name: 'Открыть обсуждение', exact: true }).waitFor();
+  assert.equal(await browserPage.getByRole('button', { name: 'Перенести в архив', exact: true }).count(), 0,
+    'the fresh readable projection no longer offers the revoked moderation action');
+  assert.equal(await browserPage.getByRole('button', { name: 'Новое предложение', exact: true }).count(), 1,
+    'the fresh list restores a still-authorized proposal action');
+  assert.equal(await browserPage.locator('form.community-life__create-form').count(), 0,
+    'the stale reply draft and form are cleared while the current projection is reloaded');
+  const assemblyRows = await database.prepare(`
+    SELECT (SELECT COUNT(*) FROM community_assembly_threads) AS threads,
+      (SELECT COUNT(*) FROM community_assembly_replies) AS replies,
+      (SELECT status FROM community_assembly_threads LIMIT 1) AS status
+  `).first();
+  assert.deepEqual(assemblyRows, { threads: 1, replies: 1, status: 'open' },
+    'the denied status action writes nothing; created topic and reply remain persisted');
+  await browserPage.getByRole('button', { name: 'Открыть обсуждение', exact: true }).click();
+  await browserPage.getByText('Persisted through the Assembly UI.', { exact: true }).waitFor();
+  assert.equal(await browserPage.getByLabel('Добавить реплику в обсуждение').count(), 1,
+    'the current read/reply grant remains available after moderation-only access is removed');
+  await database.prepare(`UPDATE community_roster_members SET role_value = 'Warden', revision = 'community-tech-r3' WHERE person_ref = ?`)
+    .bind(TECHNICAL_PERSON_REF).run();
+  browserCookie = cookie;
 
   await browserPage.goto(`${uiServer.url}/public-preview.html#calendar`, { waitUntil: 'domcontentloaded' });
   await browserPage.getByRole('heading', { name: 'Календарь', exact: true }).waitFor();

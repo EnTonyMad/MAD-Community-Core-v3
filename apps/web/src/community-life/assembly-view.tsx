@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AssemblyThreadDto, AssemblyThreadStatusDto } from '../../../../packages/contracts/src/community-assembly-http.js';
 import { isCommunityAssemblyListResponse } from '../../../../modules/community/src/community-assembly';
 import { InfoCell, InfoGrid } from '../info-cell';
@@ -11,6 +11,7 @@ const copy: Record<Locale, {
   eyebrow: string; title: string; charterNote: string; openCharter: string; noData: string;
   openCount: string; archivedCount: string; modeLabel: string; modeValue: string;
   loading: string; retry: string; restricted: string; workerUnavailable: string; error: string;
+  accessChanged: string;
   emptyTitle: string; emptyBody: string;
   proposeToggle: string; proposeClose: string; proposeHeading: string;
   fieldTitle: string; fieldSummary: string; proposeSend: string; sending: string;
@@ -33,6 +34,7 @@ const copy: Record<Locale, {
     loading: 'Загружаем обсуждения…',
     retry: 'Проверить снова',
     restricted: 'Доступ к обсуждениям MAD Assembly ограничен для текущей сессии.',
+    accessChanged: 'Права изменились. Показаны данные и действия, разрешённые сейчас.',
     workerUnavailable: 'Сервис MAD Assembly недоступен в текущей конфигурации Worker (503).',
     error: 'Не удалось загрузить обсуждения.',
     emptyTitle: 'Обсуждений пока нет',
@@ -78,6 +80,7 @@ const copy: Record<Locale, {
     loading: 'Завантажуємо обговорення…',
     retry: 'Перевірити знову',
     restricted: 'Доступ до обговорень MAD Assembly обмежено для поточної сесії.',
+    accessChanged: 'Права змінилися. Показано дані та дії, дозволені зараз.',
     workerUnavailable: 'Сервіс MAD Assembly недоступний у поточній конфігурації Worker (503).',
     error: 'Не вдалося завантажити обговорення.',
     emptyTitle: 'Обговорень поки немає',
@@ -123,6 +126,7 @@ const copy: Record<Locale, {
     loading: 'Loading discussions…',
     retry: 'Check again',
     restricted: 'MAD Assembly access is restricted for the current session.',
+    accessChanged: 'Permissions changed. The current data and allowed actions are shown.',
     workerUnavailable: 'MAD Assembly service is unavailable in this Worker configuration (503).',
     error: 'Could not load discussions.',
     emptyTitle: 'No discussions yet',
@@ -172,6 +176,8 @@ export function AssemblyView({ locale }: { locale: Locale }) {
   const [permissions, setPermissions] = useState({ canPropose: false, canReply: false, canArchive: false });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const projectionEpoch = useRef(0);
+  const [accessChanged, setAccessChanged] = useState(false);
 
   const [formOpen, setFormOpen] = useState(false);
   const [title, setTitle] = useState('');
@@ -183,8 +189,27 @@ export function AssemblyView({ locale }: { locale: Locale }) {
   const [statusMessage, setStatusMessage] = useState<'updated' | 'conflict' | 'error' | null>(null);
   const [statusPending, setStatusPending] = useState(false);
 
+  const clearProtectedProjection = useCallback((nextState: LoadState, refresh: boolean) => {
+    projectionEpoch.current++;
+    setThreads([]);
+    setSelectedId(null);
+    setPermissions({ canPropose: false, canReply: false, canArchive: false });
+    setFormOpen(false);
+    setTitle('');
+    setSummary('');
+    setProposeState('idle');
+    setReplyBody('');
+    setReplyState('idle');
+    setStatusMessage(null);
+    setStatusPending(false);
+    setAccessChanged(refresh);
+    setState(nextState);
+    if (refresh) setAttempt(value => value + 1);
+  }, []);
+
   useEffect(() => {
     let disposed = false;
+    const requestEpoch = projectionEpoch.current;
     const controller = new AbortController();
     setState('loading');
     void (async () => {
@@ -196,33 +221,33 @@ export function AssemblyView({ locale }: { locale: Locale }) {
           headers: { Accept: 'application/json' },
           signal: controller.signal,
         });
-        if (disposed || controller.signal.aborted) return;
+        if (disposed || controller.signal.aborted || requestEpoch !== projectionEpoch.current) return;
         if (response.status === 401 || response.status === 403) {
-          setThreads([]); setSelectedId(null); setPermissions({ canPropose: false, canReply: false, canArchive: false }); setState('restricted'); return;
+          clearProtectedProjection('restricted', false); return;
         }
         if (response.status === 503) {
-          setThreads([]); setSelectedId(null); setPermissions({ canPropose: false, canReply: false, canArchive: false }); setState('worker-unavailable'); return;
+          clearProtectedProjection('worker-unavailable', false); return;
         }
         if (!response.ok) {
-          setThreads([]); setSelectedId(null); setPermissions({ canPropose: false, canReply: false, canArchive: false }); setState('error'); return;
+          clearProtectedProjection('error', false); return;
         }
         const body: unknown = await response.json();
-        if (disposed || controller.signal.aborted) return;
+        if (disposed || controller.signal.aborted || requestEpoch !== projectionEpoch.current) return;
         if (!isCommunityAssemblyListResponse(body)) {
-          setThreads([]); setSelectedId(null); setPermissions({ canPropose: false, canReply: false, canArchive: false }); setState('error'); return;
+          clearProtectedProjection('error', false); return;
         }
         setThreads(body.threads);
         setPermissions(body.permissions);
         setSelectedId(current => current && body.threads.some(item => item.threadId === current) ? current : null);
         setState(body.status);
       } catch {
-        if (!disposed && !controller.signal.aborted) {
-          setThreads([]); setSelectedId(null); setPermissions({ canPropose: false, canReply: false, canArchive: false }); setState('error');
+        if (!disposed && !controller.signal.aborted && requestEpoch === projectionEpoch.current) {
+          clearProtectedProjection('error', false);
         }
       }
     })();
     return () => { disposed = true; controller.abort(); };
-  }, [attempt]);
+  }, [attempt, clearProtectedProjection]);
 
   const selected = useMemo(() => threads.find(item => item.threadId === selectedId) ?? null, [threads, selectedId]);
   const openThreadsCount = useMemo(() => threads.filter(item => item.status === 'open').length, [threads]);
@@ -232,6 +257,8 @@ export function AssemblyView({ locale }: { locale: Locale }) {
   const handlePropose = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!permissions.canPropose || proposeState === 'sending') return;
+    const requestEpoch = projectionEpoch.current;
+    setAccessChanged(false);
     setProposeState('sending');
     try {
       const response = await fetch('/api/community-life/assembly/threads', {
@@ -245,20 +272,23 @@ export function AssemblyView({ locale }: { locale: Locale }) {
         },
         body: JSON.stringify({ title: title.trim(), summary: summary.trim() }),
       });
-      if (response.status === 401 || response.status === 403) { setProposeState('denied'); return; }
+      if (requestEpoch !== projectionEpoch.current) return;
+      if (response.status === 401 || response.status === 403) { clearProtectedProjection('loading', true); return; }
       if (!response.ok) { setProposeState('error'); return; }
       setProposeState('saved');
       setTitle('');
       setSummary('');
       setAttempt(n => n + 1);
     } catch {
-      setProposeState('error');
+      if (requestEpoch === projectionEpoch.current) setProposeState('error');
     }
   };
 
   const handleReply = async (event: React.FormEvent<HTMLFormElement>, threadId: string) => {
     event.preventDefault();
     if (!permissions.canReply || replyState === 'sending') return;
+    const requestEpoch = projectionEpoch.current;
+    setAccessChanged(false);
     setReplyState('sending');
     try {
       const response = await fetch(`/api/community-life/assembly/threads/${encodeURIComponent(threadId)}/replies`, {
@@ -272,17 +302,21 @@ export function AssemblyView({ locale }: { locale: Locale }) {
         },
         body: JSON.stringify({ body: replyBody.trim() }),
       });
+      if (requestEpoch !== projectionEpoch.current) return;
+      if (response.status === 401 || response.status === 403) { clearProtectedProjection('loading', true); return; }
       if (!response.ok) { setReplyState('error'); return; }
       setReplyState('saved');
       setReplyBody('');
       setAttempt(n => n + 1);
     } catch {
-      setReplyState('error');
+      if (requestEpoch === projectionEpoch.current) setReplyState('error');
     }
   };
 
   const handleStatusChange = async (thread: AssemblyThreadDto, nextStatus: AssemblyThreadStatusDto) => {
     if (!permissions.canArchive || statusPending) return;
+    const requestEpoch = projectionEpoch.current;
+    setAccessChanged(false);
     setStatusPending(true);
     setStatusMessage(null);
     try {
@@ -293,14 +327,16 @@ export function AssemblyView({ locale }: { locale: Locale }) {
         headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
         body: JSON.stringify({ status: nextStatus, expectedRevision: thread.revision }),
       });
+      if (requestEpoch !== projectionEpoch.current) return;
+      if (response.status === 401 || response.status === 403) { clearProtectedProjection('loading', true); return; }
       if (response.status === 409) { setStatusMessage('conflict'); setAttempt(n => n + 1); return; }
       if (!response.ok) { setStatusMessage('error'); return; }
       setStatusMessage('updated');
       setAttempt(n => n + 1);
     } catch {
-      setStatusMessage('error');
+      if (requestEpoch === projectionEpoch.current) setStatusMessage('error');
     } finally {
-      setStatusPending(false);
+      if (requestEpoch === projectionEpoch.current) setStatusPending(false);
     }
   };
 
@@ -309,11 +345,12 @@ export function AssemblyView({ locale }: { locale: Locale }) {
       <div><p className="eyebrow">{t.eyebrow}</p><h1 id="assembly-heading">{t.title}</h1></div>
       <div className="community-life__actions">
         <a className="button quiet" href="#assembly/charter">{t.openCharter}</a>
-        {permissions.canPropose && <button type="button" className={`button ${formOpen ? 'is-selected' : 'primary'}`} aria-expanded={formOpen} onClick={() => setFormOpen(open => !open)}>
+        {readyOrEmpty && permissions.canPropose && <button type="button" className={`button ${formOpen ? 'is-selected' : 'primary'}`} aria-expanded={formOpen} onClick={() => setFormOpen(open => !open)}>
           {formOpen ? t.proposeClose : t.proposeToggle}
         </button>}
       </div>
     </header>
+    {accessChanged && state !== 'loading' && <p role="status" className="community-life__notice">{t.accessChanged}</p>}
 
     <section className="matches-panel" aria-label={t.title}>
       <div className="home-panel-body">
@@ -326,7 +363,7 @@ export function AssemblyView({ locale }: { locale: Locale }) {
       </div>
     </section>
 
-    {permissions.canPropose && formOpen && <section className="matches-panel" aria-labelledby="assembly-propose-heading">
+    {readyOrEmpty && permissions.canPropose && formOpen && <section className="matches-panel" aria-labelledby="assembly-propose-heading">
       <div className="panel-head"><h2 id="assembly-propose-heading">{t.proposeHeading}</h2></div>
       <div className="community-life__body">
         <form className="community-life__create-form" onSubmit={event => void handlePropose(event)}>
