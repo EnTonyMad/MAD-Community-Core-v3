@@ -129,6 +129,7 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   const adminMigration = await readFile(new URL('../migrations/0016_community_admin_controls.sql', import.meta.url), 'utf8');
   const lobbyGroupMigration = await readFile(new URL('../migrations/0017_community_lobby_invitations.sql', import.meta.url), 'utf8');
   const achievementsMigration = await readFile(new URL('../migrations/0018_community_achievements.sql', import.meta.url), 'utf8');
+  const remediationMigration = await readFile(new URL('../migrations/0019_community_remediation_guards.sql', import.meta.url), 'utf8');
   await applyMigration(database, foundationMigration);
   await applyMigration(database, matchesMigration);
   await applyMigration(database, identityMigration);
@@ -143,6 +144,7 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   await applyMigration(database, adminMigration);
   await applyMigration(database, lobbyGroupMigration);
   await applyMigration(database, achievementsMigration);
+  await applyMigration(database, remediationMigration);
   await database.prepare(`INSERT INTO community_external_account_links (
     account_link_id, provider, subject, person_ref, status, evidence_ref, confirmed_by, valid_from, valid_until
   ) VALUES (?, 'steam', ?, ?, 'confirmed', ?, ?, ?, NULL)`)

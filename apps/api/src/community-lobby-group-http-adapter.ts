@@ -57,6 +57,9 @@ export function createCommunityLobbyGroupHttpAdapter(
     if (result.status === 'not_found') {
       return c.json<CommunityLobbyGroupErrorDto>({ status: 'not_found', error: 'member_not_active' }, 404, NO_STORE);
     }
+    if (result.status === 'conflict') {
+      return c.json<CommunityLobbyGroupErrorDto>({ status: 'conflict', error: 'idempotency_conflict' }, 409, NO_STORE);
+    }
     if (result.status === 'unavailable') {
       return c.json<CommunityLobbyGroupErrorDto>({ status: 'unavailable', error: 'service_unavailable' }, 503, NO_STORE);
     }

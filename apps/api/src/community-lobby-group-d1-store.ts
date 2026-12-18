@@ -29,6 +29,7 @@ type InvitationRow = {
   recipient_nickname: string;
   recipient_role: string;
   note: string | null;
+  request_digest: string | null;
   status: 'pending' | 'accepted' | 'declined' | 'cancelled';
   revision: number;
   created_at: number;
@@ -37,6 +38,15 @@ type InvitationRow = {
 };
 
 const INTERNAL_ROLES_SQL = `'MAD DAD', 'President', 'Vice-President', 'Main Warden', 'Warden', 'Game Warden', 'Ancient', 'Legend', 'Member', 'MAD Junior'`;
+const RECOVERY_GATE_OPEN_SQL = `EXISTS (SELECT 1 FROM community_recovery_gate WHERE gate_id = 'primary' AND state = 'open')`;
+const ACTIVE_INTERNAL_MEMBER_SQL = `EXISTS (
+  SELECT 1 FROM community_roster_members m_auth
+  WHERE m_auth.person_ref = ?
+    AND m_auth.identity_status = 'confirmed'
+    AND m_auth.membership_status = 'active'
+    AND m_auth.role_status = 'confirmed'
+    AND m_auth.role_value IN (${INTERNAL_ROLES_SQL})
+)`;
 
 function rowsOf<T>(result: D1Rows<T>): readonly T[] {
   if (result.success !== true || !Array.isArray(result.results)) {
@@ -64,6 +74,24 @@ export async function opaqueLobbyMemberRef(personRef: string): Promise<string> {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   const hex = Array.from(digest.slice(0, 16), b => b.toString(16).padStart(2, '0')).join('');
   return `lobby-member-${hex}`;
+}
+
+async function lobbyInvitationRequestDigest(targetMemberRef: string, note: string | null): Promise<string> {
+  const canonical = JSON.stringify({ targetMemberRef, note });
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical)));
+  return Array.from(digest, b => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function matchesExistingInvitationPayload(
+  row: InvitationRow,
+  targetMemberRef: string,
+  note: string | null,
+  requestDigest: string,
+): Promise<boolean> {
+  if (row.request_digest !== null) {
+    return row.request_digest === requestDigest;
+  }
+  return (await opaqueLobbyMemberRef(row.recipient_person_ref)) === targetMemberRef && row.note === note;
 }
 
 function projectInvitation(row: InvitationRow, viewerRef: string, now: number): LobbyInvitationDto {
@@ -100,6 +128,7 @@ const INVITATION_SELECT = `
     ) AS recipient_nickname,
     COALESCE(r.role_value, 'Member') AS recipient_role,
     i.note,
+    i.request_digest,
     i.status,
     i.revision,
     i.created_at,
@@ -118,6 +147,15 @@ export class CommunityLobbyGroupD1Store implements CommunityLobbyGroupStorePort 
       throw new TypeError('Community Lobby group store requires the shared D1 binding');
     }
     this.db = db;
+  }
+
+  private async hasActiveMemberAndOpenGate(personRef: string): Promise<boolean> {
+    const row = await this.db.prepare(`
+      SELECT 1 AS ok
+      WHERE ${RECOVERY_GATE_OPEN_SQL}
+        AND ${ACTIVE_INTERNAL_MEMBER_SQL}
+    `).bind(personRef).first<{ ok: number }>();
+    return row?.ok === 1;
   }
 
   async readActiveLobby(
@@ -177,11 +215,16 @@ export class CommunityLobbyGroupD1Store implements CommunityLobbyGroupStorePort 
   ): Promise<CreateInvitationStoreResult> {
     if (await canCommit() !== true) return { outcome: 'aborted' };
 
+    const requestDigest = await lobbyInvitationRequestDigest(targetMemberRef, note);
+
     const existing = rowsOf(await this.db.prepare(`
       ${INVITATION_SELECT}
       WHERE i.sender_person_ref = ? AND i.idempotency_key = ?
     `).bind(senderRef, idempotencyKey).all<InvitationRow>());
     if (existing.length > 0) {
+      if (!(await this.hasActiveMemberAndOpenGate(senderRef))) return { outcome: 'aborted' };
+      const samePayload = await matchesExistingInvitationPayload(existing[0]!, targetMemberRef, note, requestDigest);
+      if (!samePayload) return { outcome: 'conflict' };
       return { outcome: 'created', invitation: projectInvitation(existing[0]!, senderRef, now) };
     }
 
@@ -226,17 +269,52 @@ export class CommunityLobbyGroupD1Store implements CommunityLobbyGroupStorePort 
     const batchRes = await this.db.batch([
       this.db.prepare(`
         INSERT OR IGNORE INTO community_lobby_invitations (
-          invitation_id, sender_person_ref, recipient_person_ref, note, status,
+          invitation_id, sender_person_ref, recipient_person_ref, note, request_digest, status,
           revision, idempotency_key, created_at, expires_at, responded_at
-        ) VALUES (?, ?, ?, ?, 'pending', 1, ?, ?, ?, NULL)
-      `).bind(invitationId, senderRef, target.person_ref, note, idempotencyKey, now, expiresAt),
+        )
+        SELECT ?, ?, ?, ?, ?, 'pending', 1, ?, ?, ?, NULL
+        WHERE ${RECOVERY_GATE_OPEN_SQL}
+          AND ${ACTIVE_INTERNAL_MEMBER_SQL}
+          AND EXISTS (
+            SELECT 1 FROM community_lobby_play_intents
+            WHERE person_ref = ? AND withdrawn_at IS NULL AND expires_at > ?
+          )
+          AND ${ACTIVE_INTERNAL_MEMBER_SQL}
+          AND EXISTS (
+            SELECT 1 FROM community_lobby_play_intents
+            WHERE person_ref = ? AND withdrawn_at IS NULL AND expires_at > ?
+          )
+      `).bind(
+        invitationId,
+        senderRef,
+        target.person_ref,
+        note,
+        requestDigest,
+        idempotencyKey,
+        now,
+        expiresAt,
+        senderRef,
+        senderRef,
+        now,
+        target.person_ref,
+        target.person_ref,
+        now,
+      ),
       this.db.prepare(`
         ${INVITATION_SELECT}
         WHERE i.sender_person_ref = ? AND i.idempotency_key = ?
       `).bind(senderRef, idempotencyKey),
     ]);
-    changesOf(batchRes[0] as D1Write);
+    const inserted = changesOf(batchRes[0] as D1Write);
     const rows = rowsOf(batchRes[1] as D1Rows<InvitationRow>);
+    if (inserted === 0) {
+      if (rows.length === 1) {
+        const samePayload = await matchesExistingInvitationPayload(rows[0]!, targetMemberRef, note, requestDigest);
+        if (!samePayload) return { outcome: 'conflict' };
+        return { outcome: 'created', invitation: projectInvitation(rows[0]!, senderRef, now) };
+      }
+      return { outcome: 'aborted' };
+    }
     if (rows.length !== 1) throw new Error('Lobby invitation not durable after create');
     return { outcome: 'created', invitation: projectInvitation(rows[0]!, senderRef, now) };
   }
@@ -272,18 +350,45 @@ export class CommunityLobbyGroupD1Store implements CommunityLobbyGroupStorePort 
     const nextStatus = action === 'accept' ? 'accepted' : action === 'decline' ? 'declined' : 'cancelled';
     const nextRevision = current.revision + 1;
 
+    const senderActiveClause = action === 'accept'
+      ? ` AND ${ACTIVE_INTERNAL_MEMBER_SQL}`
+      : '';
+    const updateBindings: unknown[] = [
+      nextStatus,
+      nextRevision,
+      now,
+      invitationId,
+      expectedRevision,
+      now,
+      actorRef,
+    ];
+    if (action === 'accept') {
+      updateBindings.push(current.sender_person_ref);
+    }
+
     const batchRes = await this.db.batch([
       this.db.prepare(`
         UPDATE community_lobby_invitations
         SET status = ?, revision = ?, responded_at = ?
-        WHERE invitation_id = ? AND revision = ? AND status = 'pending' AND expires_at > ?
-      `).bind(nextStatus, nextRevision, now, invitationId, expectedRevision, now),
+        WHERE invitation_id = ?
+          AND revision = ?
+          AND status = 'pending'
+          AND expires_at > ?
+          AND ${RECOVERY_GATE_OPEN_SQL}
+          AND ${ACTIVE_INTERNAL_MEMBER_SQL}${senderActiveClause}
+      `).bind(...updateBindings),
       this.db.prepare(`
         ${INVITATION_SELECT}
         WHERE i.invitation_id = ?
       `).bind(invitationId),
     ]);
-    if (changesOf(batchRes[0] as D1Write) === 0) return { outcome: 'conflict' };
+    if (changesOf(batchRes[0] as D1Write) === 0) {
+      if (!(await this.hasActiveMemberAndOpenGate(actorRef))) return { outcome: 'aborted' };
+      if (action === 'accept' && !(await this.hasActiveMemberAndOpenGate(current.sender_person_ref))) {
+        return { outcome: 'aborted' };
+      }
+      return { outcome: 'conflict' };
+    }
     const rows = rowsOf(batchRes[1] as D1Rows<InvitationRow>);
     if (rows.length !== 1) throw new Error('Lobby invitation not durable after update');
     return { outcome: 'updated', invitation: projectInvitation(rows[0]!, actorRef, now) };

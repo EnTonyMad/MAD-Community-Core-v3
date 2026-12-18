@@ -33,7 +33,27 @@ function sqliteD1(sqlite) {
 
 function createChronicleDb() {
   const sqlite = new DatabaseSync(':memory:');
-  sqlite.exec(fs.readFileSync(new URL('../migrations/0015_community_chronicle_entries.sql', import.meta.url), 'utf8'));
+  for (const file of [
+    '../migrations/0005_community_identity_reads.sql',
+    '../migrations/0015_community_chronicle_entries.sql',
+    '../migrations/0016_community_admin_controls.sql',
+    '../migrations/0017_community_lobby_invitations.sql',
+    '../migrations/0019_community_remediation_guards.sql',
+  ]) {
+    sqlite.exec(fs.readFileSync(new URL(file, import.meta.url), 'utf8'));
+  }
+  sqlite.exec(`
+    INSERT INTO community_roster_members (person_ref, revision, identity_status, membership_status, role_status, role_value)
+    VALUES
+      ('member', 'rev-1', 'confirmed', 'active', 'confirmed', 'Member'),
+      ('president', 'rev-1', 'confirmed', 'active', 'confirmed', 'President'),
+      ('site-admin', 'rev-1', 'confirmed', 'active', 'confirmed', 'Member');
+    INSERT INTO community_technical_grants (
+      person_ref, grant_key, status, granted_by_ref, granted_at, note, idempotency_key
+    ) VALUES (
+      'site-admin', 'site_administrator', 'active', 'president', 1765000000000, 'test', 'grant-seed-001'
+    );
+  `);
   return { sqlite, db: sqliteD1(sqlite) };
 }
 

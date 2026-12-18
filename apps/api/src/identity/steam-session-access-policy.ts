@@ -159,6 +159,22 @@ export class SteamInternalMatchReadAccess implements MatchReadAccessPort {
   }
 }
 
+/**
+ * FG-05 / DP-07 fail-closed recovery gate check.
+ * After a D1 restore, community_recovery_gate is set to 'locked_pending_reconciliation'
+ * and all internal sessions/writes remain blocked until leadership confirms reconciliation.
+ */
+export async function isRecoveryGateOpen(db: D1Database): Promise<boolean> {
+  try {
+    const row = await db.prepare(
+      `SELECT state FROM community_recovery_gate WHERE gate_id = 'primary'`,
+    ).first<{ state: string }>();
+    return row?.state === 'open';
+  } catch {
+    return false;
+  }
+}
+
 export type D1SteamAccessBindingOptions = Omit<
   D1SteamOpenIdBindingOptions,
   'db' | 'accountLinks' | 'memberships' | 'authorization'
@@ -170,7 +186,7 @@ export type D1SteamAccessBindingOptions = Omit<
  * Access all share the same D1SteamIdentityStore instance.
  */
 export function createD1SteamAccessBinding(options: D1SteamAccessBindingOptions): Readonly<{
-  authorization: ApprovedSteamSessionAuthorization;
+  authorization: SteamSessionAuthorizationPort;
   binding: SteamPrivateRouteBinding;
   matchAccess: SteamInternalMatchReadAccess;
 }> {
@@ -179,7 +195,17 @@ export function createD1SteamAccessBinding(options: D1SteamAccessBindingOptions)
   }
   const now = options.now ?? Date.now;
   const community = createD1SteamCommunityReaders(options.db);
-  const authorization = new ApprovedSteamSessionAuthorization();
+  const baseAuthorization = new ApprovedSteamSessionAuthorization();
+  const authorization: SteamSessionAuthorizationPort = {
+    async authorizeNewSession(input) {
+      if (!(await isRecoveryGateOpen(options.db))) return { status: 'denied' };
+      return baseAuthorization.authorizeNewSession(input);
+    },
+    async authorizeCurrentSession(input) {
+      if (!(await isRecoveryGateOpen(options.db))) return { status: 'denied' };
+      return baseAuthorization.authorizeCurrentSession(input);
+    },
+  };
   const binding = createD1SteamOpenIdBinding({
     ...options,
     accountLinks: community.accountLinks,

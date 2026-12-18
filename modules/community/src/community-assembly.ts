@@ -35,7 +35,7 @@ export interface CommunityAssemblyRepositoryPort {
     canCommit: () => Promise<boolean>,
   ): Promise<Readonly<{ status: 'created' | 'replayed'; reply: AssemblyReplyDto }> | Readonly<{ status: 'not-found' | 'archived' | 'conflict' | 'denied' }>>;
   updateThreadStatus(
-    command: Readonly<{ threadId: string; status: AssemblyThreadStatusDto; expectedRevision: number; updatedAt: string }>,
+    command: Readonly<{ threadId: string; status: AssemblyThreadStatusDto; expectedRevision: number; updatedAt: string; actorRef?: string }>,
     canCommit: () => Promise<boolean>,
   ): Promise<Readonly<{ status: 'updated'; revision: number }> | Readonly<{ status: 'not-found' | 'conflict' | 'denied' }>>;
 }
@@ -260,6 +260,7 @@ export class CommunityAssemblyApplication {
         status: targetStatus,
         expectedRevision: Number(payload.expectedRevision),
         updatedAt: new Date(this.now()).toISOString(),
+        actorRef: context.principalId,
       }, async () => {
         const current = await this.authorize(context);
         return Boolean(current && current.canArchive && current.accessRevision === before.accessRevision);
