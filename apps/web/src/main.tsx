@@ -349,12 +349,12 @@ function CommunityLifeRetry({ feed, locale, onRetry, refreshing }: { feed: Commu
   if (!needsRetry) return null;
   return <button className="button quiet" type="button" disabled={refreshing} onClick={onRetry}>{locale === "en" ? "Retry Community Life" : locale === "uk" ? "Повторити завантаження" : "Повторить загрузку"}</button>;
 }
-function HomeConnectedView({ locale, onOpenMatch }: { locale: Locale; onOpenMatch: (cardRef: string) => void }) {
+function HomeConnectedView({ locale, onOpenMatch, onOpenAnniversary }: { locale: Locale; onOpenMatch: (cardRef: string) => void; onOpenAnniversary: (entryId: string) => void }) {
   const { feed, retry, refreshing } = useCommunityLifeFeed();
   return <>
     <SteamJourneyEntry locale={locale} home />
     <HomeView locale={locale} feed={feed}
-      retry={<CommunityLifeRetry feed={feed} locale={locale} onRetry={retry} refreshing={refreshing} />} onOpenMatch={onOpenMatch} />
+      retry={<CommunityLifeRetry feed={feed} locale={locale} onRetry={retry} refreshing={refreshing} />} onOpenMatch={onOpenMatch} onOpenAnniversary={onOpenAnniversary} />
   </>;
 }
 function CommunityLifeFeedView({ locale, area }: { locale: Locale; area: "chronicle" | "calendar" | "assembly" }) {
@@ -370,6 +370,10 @@ function App() {
   const section = sectionFromHash(hash);
   const nestedView = productNestedView(hash, section);
   const [wrappedPeriod, setWrappedPeriod] = useState<WrappedPeriod>(() => wrappedPeriodFromHash(window.location.hash));
+  const [chronicleYearFilter, setChronicleYearFilter] = useState("all");
+  const [chronicleSearch, setChronicleSearch] = useState("");
+  const [homeChronicleTargetId, setHomeChronicleTargetId] = useState<string | null>(null);
+  const clearHomeChronicleTarget = React.useCallback(() => setHomeChronicleTargetId(null), []);
   const [status, setStatus] = useState<ListStatus>("loading");
   const [items, setItems] = useState<MatchListItem[]>([]);
   const [archiveMapSearch, setArchiveMapSearch] = useState("");
@@ -483,6 +487,9 @@ function App() {
     if (pendingMainFocus.current !== section) return;
     pendingMainFocus.current = null;
     focusMainContent();
+  }, [section]);
+  useEffect(() => {
+    if (section !== "history") setHomeChronicleTargetId(null);
   }, [section]);
 
   const updateAnalyticsFilter = (filter: AnalyticsPeriodState) => {
@@ -997,7 +1004,7 @@ function App() {
           homeTargetPagesRemaining.current = HOME_MATCH_AUTO_PAGE_BUDGET - 1;
           setHomeTargetSearchLimited(false);
           expandedAcrossSections.current = null;
-        }} />}
+        }} onOpenAnniversary={entryId => setHomeChronicleTargetId(entryId)} />}
         {(section === "roster" || section === "history" || section === "assembly") &&
           <ProductSubnavigation parent={section} nestedView={nestedView} locale={locale} />}
         {section === "history" && nestedView === "media" && <MediaView locale={locale} />}
@@ -1019,7 +1026,13 @@ function App() {
         }} />}
         {section === "achievements" && <AchievementsView locale={locale} />}
         {section === "assembly" && !nestedView && <AssemblyView locale={locale} />}
-        {section === "history" && !nestedView && <ChronicleView locale={locale} />}
+        {section === "history" && !nestedView && <ChronicleView locale={locale}
+          homeTargetEntryId={homeChronicleTargetId}
+          onClearHomeTarget={clearHomeChronicleTarget}
+          yearFilter={chronicleYearFilter}
+          onYearFilterChange={setChronicleYearFilter}
+          search={chronicleSearch}
+          onSearchChange={setChronicleSearch} />}
         {!nestedView && section === "calendar" &&
           <CommunityLifeRoute title={text(section)} locale={locale}>
             <CommunityLifeFeedView locale={locale} area="calendar" />

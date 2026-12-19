@@ -107,6 +107,7 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   let releaseMediaModerationResponseResolve;
   let delayedMediaModerationRelease;
   let delayNextCalendarPatch = false;
+  let archiveChronicleBeforeNextReadId = null;
   let delayedPatchStartedResolve;
   let releaseDelayedPatchResolve;
   let delayedPatchRelease;
@@ -567,9 +568,20 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
     if (url.pathname.startsWith('/api/community-life/media/') && url.pathname.endsWith('/moderation') && request.method() === 'POST') mediaModerationRequests.push(url.pathname);
     if (url.pathname === '/api/admin/technical-grants/site-administrator' && request.method() === 'POST') adminGrantRequests.push(request);
   });
-  await browserPage.route('**/api/**', route => route.fetch({
-    headers: { ...route.request().headers(), cookie: browserCookie },
-  }).then(async response => {
+  await browserPage.route('**/api/**', async route => {
+    const requestUrl = new URL(route.request().url());
+    if (archiveChronicleBeforeNextReadId && requestUrl.pathname === '/api/community-life/chronicle' && route.request().method() === 'GET') {
+      const entryId = archiveChronicleBeforeNextReadId;
+      archiveChronicleBeforeNextReadId = null;
+      const archived = await worker.fetch(new Request(`https://worker.invalid/api/community-life/chronicle/${entryId}`, {
+        method: 'PATCH', headers: { cookie: adminUiCookie, 'content-type': 'application/json' },
+        body: JSON.stringify({ expectedRevision: 1, status: 'archived', reason: 'archive between Home selection and fresh read' }),
+      }), bindings);
+      assert.equal(archived.status, 200, 'the isolated fixture archives the selected item before the fresh Chronicle read');
+    }
+    return route.fetch({
+      headers: { ...route.request().headers(), cookie: browserCookie },
+    }).then(async response => {
     const url = new URL(route.request().url());
     if (delayNextMediaModerationResponse && url.pathname.startsWith('/api/community-life/media/')
       && url.pathname.endsWith('/moderation') && route.request().method() === 'POST') {
@@ -583,7 +595,8 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
       await delayedPatchRelease;
     }
     await route.fulfill({ response });
-  }));
+    });
+  });
   await browserPage.goto(`${uiServer.url}/#matches`, { waitUntil: 'domcontentloaded' });
   await browserPage.getByLabel('Поиск по карте', { exact: true }).fill('NoSuchMapForHomeFilter');
   await browserPage.getByText('Совпадений среди загруженных страниц пока нет.', { exact: true }).waitFor();
@@ -993,7 +1006,8 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   }).formatToParts(Date.now());
   const todayPart = (type) => kyivTodayParts.find(part => part.type === type).value;
   const anniversaryDate = `${Number(todayPart('year')) - 1}-${todayPart('month')}-${todayPart('day')}`;
-  const archivedDate = `${Number(todayPart('year')) - 2}-${todayPart('month')}-${todayPart('day')}`;
+  const olderAnniversaryDate = `${Number(todayPart('year')) - 2}-${todayPart('month')}-${todayPart('day')}`;
+  const archivedDate = `${Number(todayPart('year')) - 3}-${todayPart('month')}-${todayPart('day')}`;
   const createChronicleForHome = async (key, eventDate, datePrecision, title) => worker.fetch(new Request('https://worker.invalid/api/community-life/chronicle', {
     method: 'POST', headers: { cookie: browserCookie, 'content-type': 'application/json', 'idempotency-key': key },
     body: JSON.stringify({ eventDate, datePrecision,
@@ -1005,6 +1019,9 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   const exactDayEntryResponse = await createChronicleForHome('chronicle-home-day-2026', anniversaryDate, 'day', 'Годовщина сегодня');
   assert.equal(exactDayEntryResponse.status, 201, await exactDayEntryResponse.clone().text());
   const exactDayEntry = (await exactDayEntryResponse.json()).item;
+  const olderAnniversaryResponse = await createChronicleForHome('chronicle-home-day-older', olderAnniversaryDate, 'day', 'Другая годовщина');
+  assert.equal(olderAnniversaryResponse.status, 201, await olderAnniversaryResponse.clone().text());
+  const olderAnniversary = (await olderAnniversaryResponse.json()).item;
   const monthOnlyEntryResponse = await createChronicleForHome('chronicle-home-month-2026', `${Number(todayPart('year')) - 1}-${todayPart('month')}`, 'month', 'Запись только с месяцем');
   assert.equal(monthOnlyEntryResponse.status, 201, await monthOnlyEntryResponse.clone().text());
   const monthOnlyEntry = (await monthOnlyEntryResponse.json()).item;
@@ -1021,6 +1038,7 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   assert.equal(permittedChronicleRead.status, 200);
   const permittedChronicleItems = (await permittedChronicleRead.json()).items;
   assert.ok(permittedChronicleItems.some(item => item.id === exactDayEntry.id));
+  assert.ok(permittedChronicleItems.some(item => item.id === olderAnniversary.id));
   assert.ok(permittedChronicleItems.some(item => item.id === monthOnlyEntry.id && item.datePrecision === 'month'));
   assert.equal(permittedChronicleItems.some(item => item.id === archivedEntry.id), false,
     'the ordinary member projection excludes the archived exact-day entry');
@@ -1230,6 +1248,8 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
 
   const onThisDayCard = browserPage.locator('section[aria-label="В этот день"]');
   await onThisDayCard.getByText('Годовщина сегодня', { exact: true }).waitFor();
+  assert.equal(await onThisDayCard.getByText('Другая годовщина', { exact: true }).count(), 0,
+    'when two published records share a month and day, Home shows the most recent anniversary');
   assert.equal(await onThisDayCard.getByText('Запись только с месяцем', { exact: false }).count(), 0,
     'a month-precision record is not treated as a calendar day');
   assert.equal(await onThisDayCard.getByText('Архивная годовщина', { exact: false }).count(), 0,
@@ -1248,6 +1268,63 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   await openChronicleFromAnniversary.click();
   await browserPage.getByRole('heading', { name: 'Хроника MAD', exact: true }).waitFor();
   assert.equal(new URL(browserPage.url()).hash, '#history', 'the anniversary card uses the existing Chronicle navigation');
+
+  const olderYear = String(Number(todayPart('year')) - 2);
+  await browserPage.locator('.cl-toolbar select').first().selectOption(olderYear);
+  await browserPage.locator('.cl-toolbar input[type=search]').fill('Другая годовщина');
+  await browserPage.locator('.mobile-nav-toggle').click();
+  await browserPage.locator('#main-nav-list a[href="#home"]').click();
+  const selectAnniversaryLink = browserPage.locator('section[aria-label="В этот день"]').getByRole('link', { name: 'Открыть событие в хронике', exact: true });
+  await selectAnniversaryLink.waitFor();
+  await selectAnniversaryLink.click();
+  await browserPage.getByRole('heading', { name: 'Хроника MAD', exact: true }).waitFor();
+  const openedAnniversary = browserPage.locator('.cl-item-card').filter({ hasText: 'Годовщина сегодня' });
+  await openedAnniversary.waitFor();
+  assert.equal(await openedAnniversary.count(), 1, 'the fresh Chronicle read displays the exact anniversary selected on Home once');
+  await browserPage.locator('.cl-item-card').filter({ hasText: 'Другая годовщина' }).waitFor();
+  assert.equal(await browserPage.locator('.cl-toolbar select').first().inputValue(), olderYear,
+    'the Chronicle year filter survives leaving for Home and returning to the selected event');
+  assert.equal(await browserPage.locator('.cl-toolbar input[type=search]').inputValue(), 'Другая годовщина',
+    'the Chronicle search survives navigation to Home');
+  await browserPage.getByText('Выбранное событие открыто с Главной и не входит в текущий фильтр; оно показано отдельно.', { exact: true }).waitFor();
+  assert.equal(await browserPage.evaluate(() => document.activeElement?.textContent?.trim()), 'Годовщина сегодня',
+    'keyboard focus moves to the heading of the freshly confirmed selected event');
+  assert.equal((await browserPage.evaluate(() => location.href)).includes(exactDayEntry.id), false,
+    'the selected Chronicle reference is never added to the URL');
+
+  await browserPage.locator('.mobile-nav-toggle').click();
+  await browserPage.locator('#main-nav-list a[href="#home"]').click();
+  await browserPage.locator('section[aria-label="В этот день"]').getByText('Годовщина сегодня', { exact: true }).waitFor();
+  archiveChronicleBeforeNextReadId = exactDayEntry.id;
+  await browserPage.locator('section[aria-label="В этот день"]').getByRole('link', { name: 'Открыть событие в хронике', exact: true }).click();
+  await browserPage.getByRole('heading', { name: 'Хроника MAD', exact: true }).waitFor();
+  await browserPage.getByText('Выбранное событие больше недоступно. Открыта актуальная Хроника.', { exact: true }).waitFor();
+  assert.equal(await browserPage.locator('.cl-item-card').filter({ hasText: 'Годовщина сегодня' }).count(), 0,
+    'an entry archived between the Home click and the fresh Worker read is not shown');
+  assert.equal(await browserPage.locator('.cl-toolbar select').first().inputValue(), olderYear,
+    'an unavailable selection does not reset the Chronicle filter');
+
+  await browserPage.locator('.mobile-nav-toggle').click();
+  await browserPage.locator('#main-nav-list a[href="#home"]').click();
+  const nowSelectedOlderAnniversary = browserPage.locator('section[aria-label="В этот день"]');
+  await nowSelectedOlderAnniversary.getByText('Другая годовщина', { exact: true }).waitFor();
+  const revokedNavigationSession = await composition.binding.sessions.issueSession({
+    personRef: PERSON_REF, provider: 'steam', subject: STEAM_SUBJECT,
+    authenticationMethod: 'steam-openid-2.0', identityRevision: confirmedLink.identityRevision,
+    expectedCommunityRevision: 'community-r1', notAfter: clock + 24 * 60 * 60_000,
+  });
+  assert.equal(revokedNavigationSession.status, 'issued');
+  if (revokedNavigationSession.status !== 'issued') return;
+  assert.equal(await composition.binding.sessions.revokeCurrentSession(revokedNavigationSession.token, clock), true);
+  browserCookie = `${SESSION_COOKIE}=${revokedNavigationSession.token}`;
+  const revokedTargetRead = browserPage.waitForResponse(response => new URL(response.url()).pathname === '/api/community-life/chronicle'
+    && response.request().method() === 'GET');
+  await nowSelectedOlderAnniversary.getByRole('link', { name: 'Открыть событие в хронике', exact: true }).click();
+  assert.equal((await revokedTargetRead).status(), 403, 'the fresh Chronicle read rejects the revoked session after the Home click');
+  browserCookie = cookie;
+  await browserPage.getByRole('heading', { name: 'Доступ ограничен', exact: true }).waitFor();
+  assert.equal(await browserPage.locator('.cl-item-card').count(), 0,
+    'a denied fresh read clears the previously shown Home selection and protected Chronicle entries');
 
   await browserPage.goto(`${uiServer.url}/#home`, { waitUntil: 'domcontentloaded' });
   const noWeeklyStatistics = { ...inWeekRecord, statistics: 'unknown' };

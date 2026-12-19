@@ -27,6 +27,7 @@ const copy = {
     openChronicle: 'Вся хроника',
     chronicleEmpty: 'Подтверждённых записей хроники пока нет.',
     onThisDayTitle: 'В этот день',
+    openAnniversary: 'Открыть событие в хронике',
     anniversaryMissing: 'Среди доступных опубликованных записей годовщина не найдена. История может быть неполной.',
     weeklyRecordTitle: 'Рекорд недели',
     openWeeklyRecord: 'Статистика CS2',
@@ -62,6 +63,7 @@ const copy = {
     openChronicle: 'Уся хроніка',
     chronicleEmpty: 'Підтверджених записів хроніки поки немає.',
     onThisDayTitle: 'Цього дня',
+    openAnniversary: 'Відкрити подію в хроніці',
     anniversaryMissing: 'Серед доступних опублікованих записів річницю не знайдено. Історія може бути неповною.',
     weeklyRecordTitle: 'Рекорд тижня',
     openWeeklyRecord: 'Статистика CS2',
@@ -97,6 +99,7 @@ const copy = {
     openChronicle: 'Full chronicle',
     chronicleEmpty: 'No confirmed chronicle entries yet.',
     onThisDayTitle: 'On this day',
+    openAnniversary: 'Open event in Chronicle',
     anniversaryMissing: 'No anniversary was found among available published entries. The history may be incomplete.',
     weeklyRecordTitle: 'Record of the week',
     openWeeklyRecord: 'CS2 statistics',
@@ -289,7 +292,7 @@ export function HomeWeeklyRecordCard({ locale, accessDenied = false }: { locale:
   </CardShell>;
 }
 
-export function HomeChronicleCard({ locale, feed }: { locale: Locale; feed: CommunityLifeHomeFeed }) {
+export function HomeChronicleCard({ locale, feed, onOpenAnniversary }: { locale: Locale; feed: CommunityLifeHomeFeed; onOpenAnniversary: (entryId: string) => void }) {
   const t = copy[locale];
   const state = useLiveResource<Readonly<{ latest: readonly ChronicleEntryDto[]; anniversary: ChronicleEntryDto | null }>>('/api/community-life/chronicle', body => {
     if (!isCommunityChronicleListResponse(body)) return null;
@@ -329,6 +332,7 @@ export function HomeChronicleCard({ locale, feed }: { locale: Locale; feed: Comm
           <span className="cl-meta-line">{anniversary.eventDate}</span>
           <strong>{anniversary.title[locale]}</strong>
           <p className="home-muted">{anniversary.summary[locale]}</p>
+          <a className="home-text-link" href="#history" onClick={() => onOpenAnniversary(anniversary.id)}>{t.openAnniversary}</a>
         </li></ul>}
       </CardShell>
     </>

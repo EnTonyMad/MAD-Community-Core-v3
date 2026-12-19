@@ -30,6 +30,8 @@ const copy = {
     searchLabel: 'Поиск по хронике',
     searchPlaceholder: 'Событие, веха или источник',
     noMatches: 'По выбранному фильтру записей хроники не найдено.',
+    selectedOutsideFilter: 'Выбранное событие открыто с Главной и не входит в текущий фильтр; оно показано отдельно.',
+    selectedUnavailable: 'Выбранное событие больше недоступно. Открыта актуальная Хроника.',
     totalLabel: 'Записей',
     publishedLabel: 'Опубликовано',
     archivedLabel: 'В архиве',
@@ -93,6 +95,8 @@ const copy = {
     searchLabel: 'Пошук у хроніці',
     searchPlaceholder: 'Подія, віха або джерело',
     noMatches: 'За вибраним фільтром записів хроніки не знайдено.',
+    selectedOutsideFilter: 'Вибрану подію відкрито з Головної; вона не входить до поточного фільтра й показана окремо.',
+    selectedUnavailable: 'Вибрана подія більше недоступна. Відкрито актуальну Хроніку.',
     totalLabel: 'Записів',
     publishedLabel: 'Опубліковано',
     archivedLabel: 'В архіві',
@@ -156,6 +160,8 @@ const copy = {
     searchLabel: 'Search chronicle',
     searchPlaceholder: 'Event, milestone, or source',
     noMatches: 'No chronicle entries match the selected filter.',
+    selectedOutsideFilter: 'The event opened from Home is outside the current filter and is shown separately.',
+    selectedUnavailable: 'The selected event is no longer available. The current Chronicle is open.',
     totalLabel: 'Entries',
     publishedLabel: 'Published',
     archivedLabel: 'Archived',
@@ -249,12 +255,26 @@ function createIdempotencyKey(): string {
   return `chronicle-${Date.now()}-${Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')}`;
 }
 
-export function ChronicleView({ locale }: { locale: Locale }) {
+export function ChronicleView({
+  locale,
+  homeTargetEntryId,
+  onClearHomeTarget,
+  yearFilter,
+  onYearFilterChange,
+  search,
+  onSearchChange,
+}: {
+  locale: Locale;
+  homeTargetEntryId: string | null;
+  onClearHomeTarget: () => void;
+  yearFilter: string;
+  onYearFilterChange: (value: string) => void;
+  search: string;
+  onSearchChange: (value: string) => void;
+}) {
   const t = copy[locale];
   const [state, setState] = useState<LoadState>({ status: 'loading' });
   const [attempt, setAttempt] = useState(0);
-  const [yearFilter, setYearFilter] = useState('all');
-  const [search, setSearch] = useState('');
   const [showCreate, setShowCreate] = useState(false);
   const [editing, setEditing] = useState<ChronicleEntryDto | null>(null);
   const [draft, setDraft] = useState<FormDraft>(EMPTY_DRAFT);
@@ -264,6 +284,8 @@ export function ChronicleView({ locale }: { locale: Locale }) {
   const accessEpochRef = useRef(0);
   const canEditRef = useRef(false);
   const [conflict, setConflict] = useState<ChronicleConflict | null>(null);
+  const homeTargetHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const focusedHomeTargetRef = useRef<string | null>(null);
 
   const clearEditorDraft = React.useCallback(() => {
     accessEpochRef.current++;
@@ -288,8 +310,9 @@ export function ChronicleView({ locale }: { locale: Locale }) {
     setConflict(null);
     setFeedback(null);
     setSubmitting(false);
+    onClearHomeTarget();
     if (refresh) setAttempt(value => value + 1);
-  }, []);
+  }, [onClearHomeTarget]);
 
   useEffect(() => {
     const seq = ++seqRef.current;
@@ -363,6 +386,25 @@ export function ChronicleView({ locale }: { locale: Locale }) {
         || item.eventDate.includes(q);
     });
   }, [items, yearFilter, search, locale]);
+
+  const selectedHomeEntry = homeTargetEntryId
+    ? items.find(item => item.id === homeTargetEntryId && item.status === 'published') ?? null
+    : null;
+  const homeTargetMissing = Boolean(homeTargetEntryId && (state.status === 'ready' || state.status === 'empty') && !selectedHomeEntry);
+  const selectedHomeOutsideFilter = Boolean(selectedHomeEntry && !visibleItems.some(item => item.id === selectedHomeEntry.id));
+  const displayItems = selectedHomeEntry && selectedHomeOutsideFilter
+    ? [selectedHomeEntry, ...visibleItems]
+    : visibleItems;
+
+  useEffect(() => {
+    if (!selectedHomeEntry || focusedHomeTargetRef.current === selectedHomeEntry.id) return;
+    const frame = window.requestAnimationFrame(() => {
+      homeTargetHeadingRef.current?.scrollIntoView({ block: 'center' });
+      homeTargetHeadingRef.current?.focus({ preventScroll: true });
+      focusedHomeTargetRef.current = selectedHomeEntry.id;
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [selectedHomeEntry?.id]);
 
   const publishedCount = items.filter(i => i.status === 'published').length;
   const archivedCount = items.filter(i => i.status === 'archived').length;
@@ -581,6 +623,8 @@ export function ChronicleView({ locale }: { locale: Locale }) {
         </div>
       )}
 
+      {homeTargetMissing && <p className="cl-state" role="status">{t.selectedUnavailable}</p>}
+
       {(state.status === 'ready' || state.status === 'empty') && (
         <>
           <InfoGrid columns={canEdit ? 3 : 2}>
@@ -680,8 +724,9 @@ export function ChronicleView({ locale }: { locale: Locale }) {
               <div className="cl-toolbar">
                 <label className="cl-field">
                   <span>{t.yearFilter}</span>
-                  <select value={yearFilter} onChange={e => setYearFilter(e.target.value)}>
+                  <select value={yearFilter} onChange={e => onYearFilterChange(e.target.value)}>
                     <option value="all">{t.allYears}</option>
+                    {yearFilter !== 'all' && !years.includes(yearFilter) && <option value={yearFilter}>{yearFilter}</option>}
                     {years.map(year => <option key={year} value={year}>{year}</option>)}
                   </select>
                 </label>
@@ -691,23 +736,24 @@ export function ChronicleView({ locale }: { locale: Locale }) {
                     type="search"
                     value={search}
                     placeholder={t.searchPlaceholder}
-                    onChange={e => setSearch(e.target.value)}
+                    onChange={e => onSearchChange(e.target.value)}
                   />
                 </label>
               </div>
 
-              {visibleItems.length === 0 ? (
+          {visibleItems.length === 0 && !selectedHomeEntry ? (
                 <p className="cl-state" role="status">{t.noMatches}</p>
               ) : (
                 <div className="cl-card-list">
-                  {visibleItems.map(entry => (
+                  {selectedHomeOutsideFilter && <p className="cl-state" role="status">{t.selectedOutsideFilter}</p>}
+                  {displayItems.map(entry => (
                     <article key={entry.id} className={`cl-item-card ${entry.status === 'archived' ? 'is-archived' : ''}`}>
                       <div className="cl-item-head">
                         <div>
                           <span className="cl-meta-line">
                             <strong>{entry.eventDate}</strong> · {precisionLabel(entry.datePrecision)} · {entry.status === 'published' ? t.statusPublished : t.statusArchived} · {t.revisionLabel} #{entry.revision}
                           </span>
-                          <h3>{entry.title[locale]}</h3>
+                          <h3 ref={entry.id === selectedHomeEntry?.id ? homeTargetHeadingRef : undefined} tabIndex={entry.id === selectedHomeEntry?.id ? -1 : undefined}>{entry.title[locale]}</h3>
                         </div>
                         {canEdit && (
                           <div className="cl-item-actions">

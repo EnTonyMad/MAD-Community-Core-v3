@@ -244,7 +244,7 @@ function Faces({ locale }: { locale: Locale }) {
   </HomePanel>;
 }
 
-export function HomeView({ locale, feed, retry, onOpenMatch }: { locale: Locale; feed: CommunityLifeHomeFeed; retry: React.ReactNode; onOpenMatch: (cardRef: string) => void }) {
+export function HomeView({ locale, feed, retry, onOpenMatch, onOpenAnniversary }: { locale: Locale; feed: CommunityLifeHomeFeed; retry: React.ReactNode; onOpenMatch: (cardRef: string) => void; onOpenAnniversary: (entryId: string) => void }) {
   const t = words[locale];
   const [summaryAccessDenied, setSummaryAccessDenied] = useState(false);
   return <div className="home-page">
@@ -253,7 +253,7 @@ export function HomeView({ locale, feed, retry, onOpenMatch }: { locale: Locale;
     </header>
     <div className="home-grid">
       <div className="home-column home-column--community">
-        <HomeChronicleCard locale={locale} feed={feed} />
+        <HomeChronicleCard locale={locale} feed={feed} onOpenAnniversary={onOpenAnniversary} />
         <CommunityLifeHomeWidgets locale={locale} feed={feed} area="lobby" />
         <HomeAssemblyCard locale={locale} feed={feed} />
         {retry}
