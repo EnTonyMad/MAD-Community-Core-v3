@@ -531,7 +531,8 @@ export class MatchReadApplication {
       let wins = 0;
       let draws = 0;
       let losses = 0;
-      const maximumKillCandidates: { personId: string; kills: number; nickname: string }[] = [];
+      let maximumKillsValue: number | null = null;
+      const maximumKillHolders = new Map<string, string>();
       const pairMatches = new Map<string, { names: readonly [string, string]; outcomes: { win: number; draw: number; loss: number; unknown: number }; matches: Set<string> }>();
       let maximumKillFieldsAvailable = true;
       // An empty canonical snapshot is a proven empty chemistry slice when the list
@@ -579,7 +580,16 @@ export class MatchReadApplication {
               else matchKillRows.set(participant.personId, { kills: kills!, nickname });
             }
             if (conflictingPeople.size > 0) maximumKillFieldsAvailable = false;
-            for (const [personId, value] of matchKillRows) if (!conflictingPeople.has(personId)) maximumKillCandidates.push({ personId, ...value });
+            for (const [personId, value] of matchKillRows) {
+              if (conflictingPeople.has(personId)) continue;
+              if (maximumKillsValue === null || value.kills > maximumKillsValue) {
+                maximumKillsValue = value.kills;
+                maximumKillHolders.clear();
+                maximumKillHolders.set(personId, value.nickname);
+              } else if (value.kills === maximumKillsValue) {
+                maximumKillHolders.set(personId, value.nickname);
+              }
+            }
           }
         }
 
@@ -626,13 +636,8 @@ export class MatchReadApplication {
         }
       }
       const knownOutcomeMatches = wins + draws + losses;
-      const maximumKills = maximumKillFieldsAvailable && maximumKillCandidates.length > 0
-        ? (() => {
-          const kills = Math.max(...maximumKillCandidates.map(row => row.kills));
-          const holdersByPerson = new Map<string, string>();
-          for (const row of maximumKillCandidates) if (row.kills === kills) holdersByPerson.set(row.personId, row.nickname);
-          return { status: 'confirmed' as const, kills, holders: [...holdersByPerson.values()].sort((a, b) => a.localeCompare(b)), coverage: 'unknown' as const };
-        })()
+      const maximumKills = maximumKillFieldsAvailable && maximumKillsValue !== null
+        ? { status: 'confirmed' as const, kills: maximumKillsValue, holders: [...maximumKillHolders.values()].sort((a, b) => a.localeCompare(b)), coverage: 'unknown' as const }
         : { status: 'unknown' as const };
       const chemistry = [...pairMatches.values()].filter(pair => pair.matches.size >= 5)
         .map(pair => {
