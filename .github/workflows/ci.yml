@@ -73,13 +73,15 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run check
-      - name: Test exact PR source without deployment credentials
-        run: npm test
       - name: Record Preview build date
         run: echo "MAD_PREVIEW_BUILD_DATE=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_ENV"
       - run: npm run build:web
         env:
           MAD_PREVIEW_BUILD_SHA: ${{ github.event.pull_request.head.sha }}
+      - name: Install Chromium for browser-backed test suites
+        run: npx playwright install --with-deps chromium
+      - name: Test exact PR source without deployment credentials
+        run: npm test
       - name: Upload, smoke, and conditionally promote mad-30-preview
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
