@@ -8,6 +8,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const workerName = 'mad-30-preview';
 const expectedRepository = 'EnTonyMad/MAD-Community-Core-v3';
 const expectedBranch = 'feat/mad-unified-application-a';
+const expectedBaseBranch = 'feat/mad-03-3-connected-matches';
 const expectedPr = 44;
 
 export function assertExistingWorker(workerAbsent) {
@@ -207,9 +208,9 @@ function readJsonOutput(output, label) {
 export function assertCurrentPullRequest({ expectedSha, checkedOutSha, repository, event, current }) {
   if (repository !== expectedRepository || checkedOutSha !== expectedSha
     || event?.pull_request?.number !== expectedPr || event.pull_request.draft !== true || event.pull_request.head.ref !== expectedBranch
-    || event.pull_request.head.repo?.full_name !== repository || event.pull_request.base.ref !== 'main'
+    || event.pull_request.head.repo?.full_name !== repository || event.pull_request.base.ref !== expectedBaseBranch
     || event.pull_request.head.sha !== expectedSha || current?.state !== 'open' || current?.draft !== true
-    || current.base?.ref !== 'main' || current.head?.ref !== expectedBranch || current.head?.sha !== expectedSha
+    || current.base?.ref !== expectedBaseBranch || current.head?.ref !== expectedBranch || current.head?.sha !== expectedSha
     || current.head?.repo?.full_name !== repository) {
     throw new Error('PR #44 is stale, not the exact open same-repository draft head, or changed; deployment stopped.');
   }

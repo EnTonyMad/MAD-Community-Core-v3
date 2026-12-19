@@ -47,7 +47,7 @@ jobs:
       github.event_name == 'pull_request' &&
       github.event.pull_request.number == 44 &&
       github.event.pull_request.draft == true &&
-      github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.base.ref == 'feat/mad-03-3-connected-matches' &&
       github.event.pull_request.head.ref == 'feat/mad-unified-application-a' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       vars.MAD_30_PREVIEW_FREE_CONFIRMED == 'true'
