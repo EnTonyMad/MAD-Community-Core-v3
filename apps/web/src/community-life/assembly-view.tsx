@@ -18,7 +18,8 @@ const copy: Record<Locale, {
   proposeSaved: string; proposeDenied: string; proposeError: string;
   statusOpen: string; statusArchived: string; repliesCount: (n: number) => string;
   openDiscussion: string; back: string; repliesHeading: string; noReplies: string;
-  replyLabel: string; replySend: string; replySaved: string; replyClosed: string; replyError: string;
+  replyLabel: string; replySend: string; replySaved: string; replyClosed: string;
+  replyUncertain: string; replyRetrySame: string; replyRejected: string;
   archiveAction: string; reopenAction: string; statusUpdated: string; statusConflict: string; statusError: string;
 }> = {
   ru: {
@@ -60,7 +61,9 @@ const copy: Record<Locale, {
     replySend: 'Отправить реплику',
     replySaved: 'Реплика добавлена.',
     replyClosed: 'Тема перенесена в архив; добавление новых реплик закрыто.',
-    replyError: 'Не удалось добавить реплику.',
+    replyUncertain: 'Ответ не подтверждён: реплика могла сохраниться. Автоматического повтора нет. Повторите ту же реплику вручную.',
+    replyRetrySame: 'Повторить ту же реплику',
+    replyRejected: 'Сервер не принял реплику. Она не добавлена.',
     archiveAction: 'Перенести в архив',
     reopenAction: 'Открыть снова',
     statusUpdated: 'Статус темы обновлён.',
@@ -106,7 +109,9 @@ const copy: Record<Locale, {
     replySend: 'Надіслати репліку',
     replySaved: 'Репліку додано.',
     replyClosed: 'Тему перенесено в архів; додавання нових реплік закрито.',
-    replyError: 'Не вдалося додати репліку.',
+    replyUncertain: 'Відповідь не підтверджена: репліку могло бути збережено. Автоматичного повтору немає. Повторіть ту саму репліку вручну.',
+    replyRetrySame: 'Повторити ту саму репліку',
+    replyRejected: 'Сервер не прийняв репліку. Її не додано.',
     archiveAction: 'Перенести в архів',
     reopenAction: 'Відкрити знову',
     statusUpdated: 'Статус теми оновлено.',
@@ -152,7 +157,9 @@ const copy: Record<Locale, {
     replySend: 'Post reply',
     replySaved: 'Reply posted.',
     replyClosed: 'This topic is archived; new replies are closed.',
-    replyError: 'Could not post reply.',
+    replyUncertain: 'The outcome is unconfirmed; the reply may have been saved. No automatic retry was made. Manually retry this exact reply.',
+    replyRetrySame: 'Retry the same reply',
+    replyRejected: 'The server did not accept the reply. It was not added.',
     archiveAction: 'Archive topic',
     reopenAction: 'Reopen topic',
     statusUpdated: 'Topic status updated.',
@@ -185,7 +192,8 @@ export function AssemblyView({ locale }: { locale: Locale }) {
   const [proposeState, setProposeState] = useState<'idle' | 'sending' | 'saved' | 'denied' | 'error'>('idle');
 
   const [replyBody, setReplyBody] = useState('');
-  const [replyState, setReplyState] = useState<'idle' | 'sending' | 'saved' | 'error'>('idle');
+  const [replyState, setReplyState] = useState<'idle' | 'sending' | 'saved' | 'uncertain' | 'rejected'>('idle');
+  const [uncertainReply, setUncertainReply] = useState<Readonly<{ threadId: string; body: string; commandKey: string; epoch: number }> | null>(null);
   const [statusMessage, setStatusMessage] = useState<'updated' | 'conflict' | 'error' | null>(null);
   const [statusPending, setStatusPending] = useState(false);
 
@@ -200,6 +208,7 @@ export function AssemblyView({ locale }: { locale: Locale }) {
     setProposeState('idle');
     setReplyBody('');
     setReplyState('idle');
+    setUncertainReply(null);
     setStatusMessage(null);
     setStatusPending(false);
     setAccessChanged(refresh);
@@ -209,8 +218,11 @@ export function AssemblyView({ locale }: { locale: Locale }) {
 
   useEffect(() => {
     let disposed = false;
-    const requestEpoch = projectionEpoch.current;
+    const requestEpoch = ++projectionEpoch.current;
     const controller = new AbortController();
+    setReplyBody('');
+    setReplyState('idle');
+    setUncertainReply(null);
     setState('loading');
     void (async () => {
       try {
@@ -288,6 +300,18 @@ export function AssemblyView({ locale }: { locale: Locale }) {
     event.preventDefault();
     if (!permissions.canReply || replyState === 'sending') return;
     const requestEpoch = projectionEpoch.current;
+    const savedIntent = uncertainReply;
+    const retrying = replyState === 'uncertain';
+    if (retrying && (!savedIntent || savedIntent.threadId !== threadId || savedIntent.epoch !== requestEpoch
+      || replyBody.trim() !== savedIntent.body)) return;
+    const intent = retrying && savedIntent ? savedIntent : {
+      threadId,
+      body: replyBody.trim(),
+      commandKey: `assembly-reply-${crypto.randomUUID()}`,
+      epoch: requestEpoch,
+    };
+    if (!intent.body) return;
+    setUncertainReply(intent);
     setAccessChanged(false);
     setReplyState('sending');
     try {
@@ -298,18 +322,24 @@ export function AssemblyView({ locale }: { locale: Locale }) {
         headers: {
           Accept: 'application/json',
           'Content-Type': 'application/json',
-          'Idempotency-Key': `assembly-reply-${crypto.randomUUID()}`,
+          'Idempotency-Key': intent.commandKey,
         },
-        body: JSON.stringify({ body: replyBody.trim() }),
+        body: JSON.stringify({ body: intent.body }),
       });
       if (requestEpoch !== projectionEpoch.current) return;
       if (response.status === 401 || response.status === 403) { clearProtectedProjection('loading', true); return; }
-      if (!response.ok) { setReplyState('error'); return; }
+      if ([400, 404, 409].includes(response.status)) {
+        setUncertainReply(null);
+        setReplyState('rejected');
+        return;
+      }
+      if (!response.ok) { setReplyState('uncertain'); return; }
       setReplyState('saved');
+      setUncertainReply(null);
       setReplyBody('');
       setAttempt(n => n + 1);
     } catch {
-      if (requestEpoch === projectionEpoch.current) setReplyState('error');
+      if (requestEpoch === projectionEpoch.current) setReplyState('uncertain');
     }
   };
 
@@ -403,7 +433,7 @@ export function AssemblyView({ locale }: { locale: Locale }) {
               <h3>{thread.title}</h3>
               <p>{thread.summary}</p>
             </div>
-            <button type="button" className="button quiet" onClick={() => { setSelectedId(thread.threadId); setReplyState('idle'); setStatusMessage(null); }}>
+            <button type="button" className="button quiet" onClick={() => { setSelectedId(thread.threadId); setReplyState('idle'); setReplyBody(''); setUncertainReply(null); setStatusMessage(null); }}>
               {t.openDiscussion}
             </button>
           </li>)}
@@ -422,7 +452,7 @@ export function AssemblyView({ locale }: { locale: Locale }) {
             onClick={() => void handleStatusChange(selected, selected.status === 'open' ? 'archived' : 'open')}>
             {selected.status === 'open' ? t.archiveAction : t.reopenAction}
           </button>}
-          <button type="button" className="button quiet" onClick={() => setSelectedId(null)}>{t.back}</button>
+          <button type="button" className="button quiet" onClick={() => { setSelectedId(null); setReplyBody(''); setReplyState('idle'); setUncertainReply(null); }}>{t.back}</button>
         </div>
       </div>
       <div className="community-life__body">
@@ -444,15 +474,16 @@ export function AssemblyView({ locale }: { locale: Locale }) {
         {selected.status === 'archived' ? <p className="community-life__notice" role="status">{t.replyClosed}</p> : permissions.canReply && (
           <form className="community-life__create-form" onSubmit={event => void handleReply(event, selected.threadId)}>
             <label>{t.replyLabel}
-              <textarea required maxLength={2000} value={replyBody} onChange={event => setReplyBody(event.target.value)} />
+              <textarea required maxLength={2000} value={replyBody} disabled={replyState === 'sending' || replyState === 'uncertain'} onChange={event => setReplyBody(event.target.value)} />
             </label>
             <div className="community-life__actions">
               <button type="submit" className="button primary" disabled={replyState === 'sending'}>
-                {replyState === 'sending' ? t.sending : t.replySend}
+                {replyState === 'sending' ? t.sending : replyState === 'uncertain' ? t.replyRetrySame : t.replySend}
               </button>
             </div>
             {replyState === 'saved' && <p role="status" className="community-life__notice">{t.replySaved}</p>}
-            {replyState === 'error' && <p role="alert">{t.replyError}</p>}
+            {replyState === 'uncertain' && <p role="alert">{t.replyUncertain}</p>}
+            {replyState === 'rejected' && <p role="alert">{t.replyRejected}</p>}
           </form>
         )}
       </div>

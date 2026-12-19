@@ -269,9 +269,14 @@ test('AG-03 isolated E2E: Steam OpenID -> D1 Session -> Access -> F01 Home & AG-
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const browserErrors = [];
   let expectedAchievementConflict = false;
+  let expectedIndeterminateReply = false;
+  let expectedRevokedAssemblyRead = false;
   page.on('pageerror', err => browserErrors.push(`pageerror: ${err.message}`));
   page.on('console', msg => {
-    if (msg.type() === 'error' && !(expectedAchievementConflict && msg.text().includes('409 (Conflict)'))) {
+    if (msg.type() === 'error'
+      && !(expectedAchievementConflict && msg.text().includes('409 (Conflict)'))
+      && !(expectedIndeterminateReply && /failed|ERR_FAILED/i.test(msg.text()))
+      && !(expectedRevokedAssemblyRead && msg.text().includes('401 (Unauthorized)'))) {
       browserErrors.push(`console.error: ${msg.text()}`);
     }
   });
@@ -356,6 +361,84 @@ test('AG-03 isolated E2E: Steam OpenID -> D1 Session -> Access -> F01 Home & AG-
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.getByText('Черновик основания после конфликта', { exact: true }).waitFor({ state: 'visible', timeout: 5000 });
   assert.equal(await page.getByText('44 kills', { exact: true }).count(), 1, 'the confirmed correction persists after reload');
+
+  // F19: drop the response after the Worker has durably inserted a reply, then
+  // explicitly retry the same key/payload and verify D1 replay returns one row.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${uiUrl}/#assembly`, { waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: 'Новое предложение' }).click();
+  await page.getByLabel('Заголовок предложения').fill('Изолированная тема для повтора');
+  await page.getByLabel('Описание и аргументация').fill('Проверка безопасного повтора реплики.');
+  await page.getByRole('button', { name: 'Опубликовать тему' }).click();
+  await page.getByText('Изолированная тема для повтора', { exact: true }).waitFor({ state: 'visible', timeout: 5000 });
+  await page.getByRole('button', { name: 'Открыть обсуждение' }).click();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true,
+    'Assembly reply controls fit the mobile viewport');
+  await page.getByRole('button', { name: 'UK', exact: true }).click();
+  await page.getByLabel('Додати репліку в обговорення').waitFor({ state: 'visible' });
+  await page.getByRole('button', { name: 'EN', exact: true }).click();
+  await page.getByLabel('Add a reply to the discussion').waitFor({ state: 'visible' });
+  await page.getByRole('button', { name: 'RU', exact: true }).click();
+  const lostReplyBody = 'Реплика после потери ответа Worker';
+  await page.getByLabel('Добавить реплику в обсуждение').fill(lostReplyBody);
+  let dropReplyResponse = true;
+  let firstReplyCommandKey = '';
+  let replayedReplyCommandKey = '';
+  await page.route('**/api/community-life/assembly/threads/*/replies', async route => {
+    const commandKey = route.request().headers()['idempotency-key'] ?? '';
+    if (dropReplyResponse) {
+      dropReplyResponse = false;
+      firstReplyCommandKey = commandKey;
+      const committedResponse = await route.fetch({
+        headers: { ...route.request().headers(), cookie: sessionCookieHeader },
+      });
+      assert.equal(committedResponse.status(), 201, 'the first reply committed before its response was dropped');
+      await route.abort();
+      return;
+    }
+    replayedReplyCommandKey = commandKey;
+    await route.fallback();
+  });
+  expectedIndeterminateReply = true;
+  await page.getByRole('button', { name: 'Отправить реплику' }).click();
+  await page.getByText(/Ответ не подтверждён:/).waitFor({ state: 'visible', timeout: 5000 });
+  expectedIndeterminateReply = false;
+  assert.equal(await page.getByLabel('Добавить реплику в обсуждение').isDisabled(), true,
+    'the exact submitted payload remains locked while outcome is uncertain');
+  const assemblyThreadId = sqlite.prepare(`SELECT thread_id FROM community_assembly_threads WHERE title = ?`).get('Изолированная тема для повтора').thread_id;
+  assert.equal(sqlite.prepare(`SELECT COUNT(*) AS count FROM community_assembly_replies WHERE thread_id = ?`).get(assemblyThreadId).count, 1,
+    'the lost-response scenario has exactly one durable reply before retry');
+  await page.getByRole('button', { name: 'Повторить ту же реплику' }).click();
+  await page.getByText(lostReplyBody, { exact: true }).waitFor({ state: 'visible', timeout: 5000 });
+  assert.equal(replayedReplyCommandKey, firstReplyCommandKey, 'the conscious retry reuses the exact idempotency key');
+  assert.equal(sqlite.prepare(`SELECT COUNT(*) AS count FROM community_assembly_replies WHERE thread_id = ?`).get(assemblyThreadId).count, 1,
+    'the retry replays the stored D1 command instead of inserting a duplicate');
+  assert.equal(sqlite.prepare(`SELECT body FROM community_assembly_replies WHERE thread_id = ?`).get(assemblyThreadId).body, lostReplyBody);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.getByText('Изолированная тема для повтора', { exact: true }).waitFor({ state: 'visible', timeout: 5000 });
+  await page.getByRole('button', { name: 'Открыть обсуждение' }).click();
+  await page.getByText(lostReplyBody, { exact: true }).waitFor({ state: 'visible', timeout: 5000 });
+
+  // Revoke the second session before a new reply; UI and Worker fail closed and
+  // the existing reply count stays unchanged.
+  uiSessionCookieHeader = secondSessionCookie;
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.getByText('Изолированная тема для повтора', { exact: true }).waitFor({ state: 'visible', timeout: 5000 });
+  await page.getByRole('button', { name: 'Открыть обсуждение' }).click();
+  await page.getByText(lostReplyBody, { exact: true }).waitFor({ state: 'visible', timeout: 5000 });
+  await page.getByLabel('Добавить реплику в обсуждение').fill('Не должна сохраниться после отзыва');
+  sqlite.prepare(`UPDATE access_sessions SET revoked_at = ? WHERE token_digest = ?`).run(
+    Date.now(), createHash('sha256').update(secondToken).digest('hex'),
+  );
+  expectedRevokedAssemblyRead = true;
+  await page.getByRole('button', { name: 'Отправить реплику' }).click();
+  await page.getByText('Доступ к обсуждениям MAD Assembly ограничен для текущей сессии.', { exact: true }).waitFor({ state: 'visible', timeout: 5000 });
+  expectedRevokedAssemblyRead = false;
+  assert.equal(await page.getByText(lostReplyBody, { exact: true }).count(), 0, 'revoked UI session clears the protected thread projection');
+  assert.equal(sqlite.prepare(`SELECT COUNT(*) AS count FROM community_assembly_replies WHERE thread_id = ?`).get(assemblyThreadId).count, 1,
+    'revoked-session POST does not append another reply');
+  uiSessionCookieHeader = sessionCookieHeader;
+  await page.setViewportSize({ width: 1440, height: 900 });
 
   await page.goto(`${uiUrl}/#assembly/charter`, { waitUntil: 'domcontentloaded' });
   await page.getByRole('heading', { name: 'Хартия MAD', exact: true }).waitFor();
