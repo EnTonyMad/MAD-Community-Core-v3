@@ -77,6 +77,10 @@
 .charter-diff-section--added .charter-diff-status { color: var(--positive); }
 .charter-diff-section--removed .charter-diff-status { color: var(--accent); }
 .charter-diff-section--changed .charter-diff-status { color: var(--partial); }
+.charter-diff-heading-change { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-sm) var(--gap); margin: 0 0 var(--space-sm); }
+.charter-diff-heading-change > div { min-width: 0; }
+.charter-diff-heading-change dt { color: var(--muted); font-size: var(--type-caption); }
+.charter-diff-heading-change dd { margin: 0; overflow-wrap: anywhere; }
 .charter-diff-paragraphs { display: grid; gap: var(--space-xs); }
 .charter-diff-line { margin: 0; padding: var(--space-xs) var(--space-sm); border-radius: var(--control-radius); }
 .charter-diff-line--added { border-inline-start: 3px solid var(--positive); background: var(--panel); }
@@ -85,6 +89,9 @@
 
 @media (max-width: 820px) {
   .charter-layout { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 560px) {
+  .charter-diff-heading-change { grid-template-columns: minmax(0, 1fr); }
 }
 
 .media-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap); }

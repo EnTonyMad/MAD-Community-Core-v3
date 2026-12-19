@@ -97,6 +97,29 @@ test('F15 compareCharterRevisions computes added, removed, changed, and unchange
   assert.equal(diff.sections.find(s => s.sectionId === 'sec-2')?.kind, 'removed');
 });
 
+test('F15 detects a renamed and renumbered stable section without treating unchanged paragraphs as edits', () => {
+  const revision = (revisionId, section) => ({
+    revisionId, versionLabel: revisionId, effectiveAt: '2026-01-01T00:00:00Z', sourceRef: `test://${revisionId}`,
+    title: loc('Хартия', 'Хартія', 'Charter'), summary: loc('Сводка', 'Зведення', 'Summary'), sections: [section],
+  });
+  const from = revision('before', {
+    sectionId: 'stable-section', number: '3', heading: loc('Старый заголовок', 'Старий заголовок', 'Old heading'),
+    paragraphs: [loc('Одинаковый текст', 'Однаковий текст', 'Same text')],
+  });
+  const to = revision('after', {
+    sectionId: 'stable-section', number: '3.1', heading: loc('Новый заголовок', 'Новий заголовок', 'New heading'),
+    paragraphs: [loc('Одинаковый текст', 'Однаковий текст', 'Same text')],
+  });
+  const diff = compareCharterRevisions(from, to);
+  assert.deepEqual(diff.summary, { added: 0, removed: 0, changed: 1, unchanged: 0 });
+  assert.equal(diff.sections[0].kind, 'changed');
+  assert.equal(diff.sections[0].fromNumber, '3');
+  assert.equal(diff.sections[0].toNumber, '3.1');
+  assert.deepEqual(diff.sections[0].fromHeading, from.sections[0].heading);
+  assert.deepEqual(diff.sections[0].toHeading, to.sections[0].heading);
+  assert.deepEqual(diff.sections[0].paragraphs, [{ kind: 'unchanged', text: to.sections[0].paragraphs[0] }]);
+});
+
 test('F15 MAD Charter serves empty until verified revisions are loaded, enforces member Access, and reads D1 revisions', async () => {
   const db = new DatabaseSync(':memory:');
   try {

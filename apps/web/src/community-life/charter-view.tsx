@@ -18,6 +18,7 @@ const copy: Record<Locale, {
   compareNeedTwo: string; compareSame: string;
   added: string; removed: string; changed: string; unchanged: string;
   diffAddedPrefix: string; diffRemovedPrefix: string;
+  previousValue: string; currentValue: string;
 }> = {
   ru: {
     eyebrow: 'MAD ASSEMBLY / ХАРТИЯ',
@@ -56,6 +57,8 @@ const copy: Record<Locale, {
     unchanged: 'Без изменений',
     diffAddedPrefix: 'Добавлено',
     diffRemovedPrefix: 'Удалено',
+    previousValue: 'Было',
+    currentValue: 'Стало',
   },
   uk: {
     eyebrow: 'MAD ASSEMBLY / ХАРТІЯ',
@@ -94,6 +97,8 @@ const copy: Record<Locale, {
     unchanged: 'Без змін',
     diffAddedPrefix: 'Додано',
     diffRemovedPrefix: 'Вилучено',
+    previousValue: 'Було',
+    currentValue: 'Стало',
   },
   en: {
     eyebrow: 'MAD ASSEMBLY / CHARTER',
@@ -132,6 +137,8 @@ const copy: Record<Locale, {
     unchanged: 'Unchanged',
     diffAddedPrefix: 'Added',
     diffRemovedPrefix: 'Removed',
+    previousValue: 'Before',
+    currentValue: 'After',
   },
 };
 
@@ -364,11 +371,21 @@ export function CharterView({ locale }: { locale: Locale }) {
                   const statusLabel = sec.kind === 'added' ? t.added : sec.kind === 'removed' ? t.removed : sec.kind === 'changed' ? t.changed : t.unchanged;
                   const heading = sec.toHeading?.[locale] ?? sec.fromHeading?.[locale] ?? sec.sectionId;
                   const number = sec.toNumber ?? sec.fromNumber ?? '';
+                  const previousHeading = sec.fromHeading?.[locale] ?? '';
+                  const currentHeading = sec.toHeading?.[locale] ?? '';
+                  const headingChanged = sec.kind === 'changed'
+                    && (sec.fromNumber !== sec.toNumber || previousHeading !== currentHeading);
+                  const previousValue = [sec.fromNumber, previousHeading].filter(Boolean).join(' ');
+                  const currentValue = [sec.toNumber, currentHeading].filter(Boolean).join(' ');
                   return <article key={sec.sectionId} className={`charter-diff-section charter-diff-section--${sec.kind}`}>
                     <div className="charter-diff-section__head">
                       <h3>{number ? `${number} ` : ''}{heading}</h3>
                       <span className="charter-diff-status">{statusLabel}</span>
                     </div>
+                    {headingChanged && <dl className="charter-diff-heading-change">
+                      <div><dt>{t.previousValue}</dt><dd>{previousValue}</dd></div>
+                      <div><dt>{t.currentValue}</dt><dd>{currentValue}</dd></div>
+                    </dl>}
                     <div className="charter-diff-paragraphs">
                       {sec.paragraphs.map((paragraph, idx) => <p key={idx} className={`charter-diff-line charter-diff-line--${paragraph.kind}`}>
                         {paragraph.kind === 'added' && <strong className="charter-diff-marker">+ {t.diffAddedPrefix}: </strong>}

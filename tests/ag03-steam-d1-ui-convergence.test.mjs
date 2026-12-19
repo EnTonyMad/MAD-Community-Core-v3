@@ -181,6 +181,30 @@ test('AG-03 isolated E2E: Steam OpenID -> D1 Session -> Access -> F01 Home & AG-
   }), { DB: db });
   assert.equal(seedChronicle.status, 201);
 
+  const charterText = (ru, uk, en) => ({ ru, uk, en });
+  const charterSectionsV1 = [
+    { sectionId: 'stable-principle', number: '1', heading: charterText('Старое название', 'Стара назва', 'Old title'), paragraphs: [charterText('Неизменный пункт', 'Незмінний пункт', 'Unchanged clause')] },
+    { sectionId: 'removed-principle', number: '2', heading: charterText('Удалённый раздел', 'Вилучений розділ', 'Removed section'), paragraphs: [charterText('Старый пункт', 'Старий пункт', 'Old clause')] },
+  ];
+  const charterSectionsV2 = [
+    { sectionId: 'stable-principle', number: '1.1', heading: charterText('Новое название', 'Нова назва', 'New title'), paragraphs: [charterText('Неизменный пункт', 'Незмінний пункт', 'Unchanged clause')] },
+    { sectionId: 'added-principle', number: '2', heading: charterText('Новый раздел', 'Новий розділ', 'Added section'), paragraphs: [charterText('Новый пункт', 'Новий пункт', 'New clause')] },
+  ];
+  const insertCharterRevision = (revisionId, versionLabel, order, effectiveAt, sections, isCurrent) => {
+    const sectionsJson = JSON.stringify(sections);
+    const title = JSON.stringify(charterText('Тестовая редакция Хартии', 'Тестова редакція Хартії', 'Test Charter revision'));
+    const summary = JSON.stringify(charterText('Изолированная проверочная редакция.', 'Ізольована перевірна редакція.', 'Isolated verification revision.'));
+    sqlite.prepare(`INSERT INTO community_charter_revisions (
+      revision_id, version_label, revision_order, effective_at, published_at, source_ref,
+      title_json, summary_json, sections_json, content_digest, is_current
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      revisionId, versionLabel, order, effectiveAt, effectiveAt, `test://isolated-charter/${revisionId}`,
+      title, summary, sectionsJson, 'a'.repeat(64), isCurrent ? 1 : 0,
+    );
+  };
+  insertCharterRevision('isolated-charter-v1', 'Test v1', 1, '2025-01-01T00:00:00Z', charterSectionsV1, false);
+  insertCharterRevision('isolated-charter-v2', 'Test v2', 2, '2026-01-01T00:00:00Z', charterSectionsV2, true);
+
   // Step 2: Serve built Vite SPA + route /api/** through the real D1 Worker using the real D1 session cookie
   const distDir = new URL('../apps/web/dist/', import.meta.url).pathname;
   server = http.createServer(async (req, res) => {
@@ -257,6 +281,33 @@ test('AG-03 isolated E2E: Steam OpenID -> D1 Session -> Access -> F01 Home & AG-
     await page.goto(`${uiUrl}/${hash}`, { waitUntil: 'domcontentloaded' });
     await page.locator(selector).first().waitFor({ state: 'visible', timeout: 8000 });
   }
+  await page.goto(`${uiUrl}/#assembly/charter`, { waitUntil: 'domcontentloaded' });
+  await page.getByRole('heading', { name: 'Хартия MAD', exact: true }).waitFor();
+  const compareMode = page.getByRole('button', { name: 'Сравнить редакции', exact: true });
+  await compareMode.focus();
+  await page.keyboard.press('Enter');
+  await page.locator('.charter-diff-section').first().waitFor();
+  const renamedSection = page.locator('.charter-diff-section--changed');
+  const headingTransition = renamedSection.locator('.charter-diff-heading-change');
+  assert.equal(await headingTransition.count(), 1, 'same-identity section heading and number changes are reported as an explicit transition');
+  assert.match(await headingTransition.innerText(), /Было\s+1 Старое название\s+Стало\s+1\.1 Новое название/);
+  assert.match(await renamedSection.locator('.charter-diff-paragraphs').innerText(), /Неизменный пункт/);
+  assert.equal(await page.locator('.charter-diff-section--added').count(), 1, 'a new stable section is still shown as added, not renamed');
+  assert.equal(await page.locator('.charter-diff-section--removed').count(), 1, 'a missing stable section is still shown as removed, not renamed');
+  assert.equal(await page.locator('.charter-diff-heading-change').count(), 1, 'unchanged section headings do not receive duplicate before/after labels');
+  await page.getByRole('button', { name: 'UK', exact: true }).click();
+  await page.locator('.charter-diff-heading-change').getByText('Було', { exact: true }).waitFor();
+  assert.match(await headingTransition.innerText(), /1 Стара назва\s+Стало\s+1\.1 Нова назва/);
+  await page.getByRole('button', { name: 'EN', exact: true }).click();
+  await page.locator('.charter-diff-heading-change').getByText('Before', { exact: true }).waitFor();
+  assert.match(await headingTransition.innerText(), /1 Old title\s+After\s+1\.1 New title/);
+  await page.getByRole('button', { name: 'RU', exact: true }).click();
+  await page.locator('.charter-diff-heading-change').getByText('Было', { exact: true }).waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(await headingTransition.evaluate(node => getComputedStyle(node).gridTemplateColumns.split(' ').length), 1,
+    'the before/after information stacks on a narrow mobile viewport');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true,
+    'the mobile Charter comparison has no horizontal page overflow');
   assert.deepEqual(browserErrors, [], `Unexpected browser errors: ${browserErrors.join('; ')}`);
 
   // Step 4: Logout revokes D1 session immediately and drops API access to 403
@@ -269,4 +320,12 @@ test('AG-03 isolated E2E: Steam OpenID -> D1 Session -> Access -> F01 Home & AG-
     headers: { cookie: sessionCookieHeader },
   }), { DB: db });
   assert.equal(afterLogout.status, 403, 'revoked session must immediately fail closed');
+  const revokedCharterRead = await worker.fetch(new Request(`${PUBLIC_ORIGIN}/api/community-life/charter`, {
+    headers: { cookie: sessionCookieHeader },
+  }), { DB: db });
+  assert.ok([401, 403].includes(revokedCharterRead.status), 'the same revoked D1 session is denied by the Charter Worker route');
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  try { await page.getByText('Доступ к Хартии ограничен для текущей сессии.', { exact: true }).waitFor({ timeout: 5000 }); }
+  catch { throw new Error(`Revoked Charter UI state missing: ${await page.locator('body').innerText()}`); }
+  assert.equal(await page.locator('.charter-diff-section').count(), 0, 'the revoked Worker session renders no protected revision comparison');
 });
