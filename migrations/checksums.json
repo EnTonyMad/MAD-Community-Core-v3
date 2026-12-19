@@ -1,3 +1,21 @@
 {
-  "0001_foundation_event_receipts.sql": "611fba31417e5a003cfe410bfb8116bf47a156bca914b1bb3549c368d4bd7d7a"
+  "0001_foundation_event_receipts.sql": "611fba31417e5a003cfe410bfb8116bf47a156bca914b1bb3549c368d4bd7d7a",
+  "0002_matches_d1_core.sql": "104d6bc529d8b0056861eff3c8cd4f189482a739711bb3b487b4ee51d1899cd8",
+  "0003_matches_read_view_revision.sql": "882aa0b000cb286129bda91edbeff6846bd9f1a8629557d2116276ba3986d035",
+  "0004_identity_sessions.sql": "e5869d4027929ee50c1c53eb10c33e03c22fe0e288eaa46e3472542687cf5fda",
+  "0005_community_identity_reads.sql": "b88c062c11d63439d25e9408c4ae55083ef70e1f6d6bf73be0fc6016e7f5442a",
+  "0007_community_calendar_creations.sql": "c92cff0ab0caeb1fcdee2c4eea6bbf64f1de9134415f19bdf5362f7d64326f1d",
+  "0008_matches_statistics_contributions.sql": "43af868cdff0a48f016deb80c045e3f1e6c414a399d38ba652b5f065a7fdd072",
+  "0009_match_read_cursor_boundary.sql": "a04633f6f401df14302618565b08b4814aea14076cf3097f8799a42d8f0c7ad1",
+  "0010_community_lobby_play_intents.sql": "d875a8ce104288e7af0d22e96c3c3df9c477dd912524af25d980d5256e723fc2",
+  "0011_community_nickname_periods.sql": "7a84a1e9fe892ce5b03ea5d77b2c15f1849dbee9ae65e1be94e57fe8948db43f",
+  "0012_community_charter_revisions.sql": "2d16c5b4cfd8c5d8e9f2a50f325bf38033156edd20d783e22aaa2592e0a00f69",
+  "0013_community_media_items.sql": "56eba6cf52e20ed692d047afc007c33c3cd9059ee3e42c4e0ae8b176a70f72b0",
+  "0014_community_assembly_threads.sql": "c2682ffa1b9c41544613d667b9581cc568c7dbedbee104f7c56bad6a4dc60471",
+  "0015_community_chronicle_entries.sql": "69fe284d5ef4cf76d507c4e9d95387db10665c403ac1c70b4e271a4543bfb71f",
+  "0016_community_admin_controls.sql": "097195d6b2777f807eca5fb72cd44d49d30d4e6fb912b098c0781d3979542051",
+  "0017_community_lobby_invitations.sql": "e56d95d72ed8441b9c938e41555bd6ec92c0c212ea223693537c287fd22e5e3e",
+  "0018_community_achievements.sql": "14da87cff37c0c83a2c72e2643ab853edbb4deb83e7fc72752332b190ee22205",
+  "0019_community_remediation_guards.sql": "df3aed528696a59ff9285efc7a0a1e8b81b4192cb20699c1e10ef3a84ae2f0ba",
+  "0020_community_ag05_security_remediation.sql": "a235ce5c47ee5c20df9bf600f01e7ec106f19aa530e42b7934a00c5a709ddf2d"
 }

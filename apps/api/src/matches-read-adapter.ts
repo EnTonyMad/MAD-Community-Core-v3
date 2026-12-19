@@ -95,6 +95,7 @@ function projectHttpProfile(fields: MatchProfileProjection): MatchProfileRespons
       kills: stats.kills, deaths: stats.deaths, assists: stats.assists, plusMinus: stats.plusMinus, plusMinusCoverage: stats.plusMinusCoverage,
       kd: ratio(stats.kd), adr: ratio(stats.adr), headshotPercent: ratio(stats.headshotPercent), winPercent: ratio(stats.winPercent), kast: ratio(stats.kast),
       rating: stats.rating, accuracy: ratio(stats.accuracy), completeness: stats.completeness,
+      ...(stats.wrapped ? { wrapped: stats.wrapped } : {}),
     };
   }
   return output;

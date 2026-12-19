@@ -79,6 +79,14 @@ export type MatchCardResponseDto = MatchProjectionDto & {
 };
 
 export type MatchProfilePeriodDto = "all" | "current-month" | "current-year" | "custom";
+export type PersonalWrappedProfileDto = {
+  eligibleMatches: number;
+  knownOutcomeMatches: number;
+  unknownOutcomeMatches: number;
+  confirmedOutcomes: { wins: number; draws: number; losses: number };
+  winPercent: number | null;
+  coverage: "unknown";
+};
 export type MatchProfileStatisticsDto = {
   matches: number; wins: number; draws: number; losses: number;
   kills: number | null; deaths: number | null; assists: number | null; plusMinus: number | null;
@@ -86,6 +94,7 @@ export type MatchProfileStatisticsDto = {
   kd: MetricRatioDto; adr: MetricRatioDto; headshotPercent: MetricRatioDto; winPercent: MetricRatioDto; kast: MetricRatioDto;
   rating: { status: "confirmed"; value: number; coverage: "complete" | "incomplete" } | { status: "unknown" };
   accuracy: MetricRatioDto; completeness: MatchCompletenessDto;
+  wrapped?: PersonalWrappedProfileDto;
 };
 export type MatchProfileProjectionDto = {
   nickname?: string | null;
@@ -112,6 +121,17 @@ export type MatchArchiveSummaryDto = {
   metrics: { kd: 'unknown'; adr: 'unknown'; headshotPercent: 'unknown'; rating: 'unknown' };
   /** The current repository snapshot is not a claim that archive ingestion is complete. */
   coverage: "unknown";
+  /** Known maximum over currently authorized per-match K contributions; total archive coverage is unknown. */
+  maximumKills?: { status: 'unknown' } | { status: 'confirmed'; kills: number; holders: readonly string[]; coverage: 'unknown' };
+  /** Available qualifying same-side pairs; omitted when current display-name fields are not granted. */
+  chemistry?: readonly {
+    members: readonly [string, string];
+    eligibleMatches: number;
+    confirmedOutcomes: { wins: number; draws: number; losses: number };
+    unknownOutcomeMatches: number;
+    winPercent: number | null;
+    coverage: 'unknown';
+  }[];
 };
 
 export type MatchReadErrorDto =

@@ -100,6 +100,86 @@ test('profile periods require date containment in exactly one confirmed membersh
   }
 });
 
+test('personal Wrapped requires result grant and counts deduplicated authorized outcome facts', async () => {
+  const matchDate = { status: 'confirmed', precision: 'date-time', instant: '2026-12-02T18:00:00Z', evidenceRef: 'private-match-date' };
+  const membershipPeriods = [{ startsAt: { status: 'confirmed', precision: 'day', day: '2020-01-01', evidenceRef: 'private-membership' }, endsAt: null }];
+  const makeWrapped = (matchId, outcome, statisticalScope = 'eligible', statistics = 'unknown') => {
+    const value = record(matchId, 'canonical-current', outcome);
+    value.matchDate = matchDate;
+    value.statisticalScope = statisticalScope;
+    value.statistics = statistics;
+    value.participants = value.participants.map((participant, index) => ({
+      ...participant,
+      membershipPeriods: index === 0 ? membershipPeriods : undefined,
+      statistics: index === 0 && statistics === 'eligible' ? { kills: 10, deaths: 5, assists: 2, damage: 1000, roundsPlayed: 20, headshotKills: 4 } : undefined,
+    }));
+    return value;
+  };
+  const repository = new InMemoryMatchReadRepository([
+    makeWrapped('wrapped-win', 'win', 'eligible', 'eligible'),
+    makeWrapped('wrapped-draw', 'draw'),
+    makeWrapped('wrapped-unknown', 'unknown'),
+    makeWrapped('wrapped-excluded', 'loss', 'excluded'),
+    makeWrapped('wrapped-conflicted', 'conflicted', 'conflicted'),
+    makeWrapped('wrapped-win', 'win', 'eligible', 'eligible'),
+  ]);
+  const fields = ['memberProfile', 'profileStatistics', 'matchDate'];
+  const accessWith = grants => ({
+    async authorizeList() { return { allowed: true, accessRevision: 'access-wrapped', fields: [...fields, ...grants] }; },
+    async authorizeCard(_context, matchId) { return { allowed: matchId !== 'wrapped-excluded', accessRevision: 'access-wrapped', fields: [...fields, ...grants] }; },
+  });
+  const reference = await repository.profileReferenceFor('private-person-a');
+  const statsOnly = await new MatchReadApplication(accessWith([]), repository).profile(allowedContext, reference, { period: 'all' });
+  assert.equal(statsOnly.status, 'found');
+  if (statsOnly.status !== 'found') return;
+  assert.equal(statsOnly.fields.statistics.wrapped, undefined, 'profileStatistics alone cannot expose outcomes');
+  const granted = await new MatchReadApplication(accessWith(['result']), repository).profile(allowedContext, reference, { period: 'all' });
+  assert.equal(granted.status, 'found');
+  if (granted.status !== 'found') return;
+  assert.deepEqual(granted.fields.statistics.wrapped, {
+    eligibleMatches: 3, knownOutcomeMatches: 2, unknownOutcomeMatches: 1,
+    confirmedOutcomes: { wins: 1, draws: 1, losses: 0 }, winPercent: 50, coverage: 'unknown',
+  });
+  const unknownRepo = new InMemoryMatchReadRepository([makeWrapped('wrapped-only-unknown', 'unknown')]);
+  const unknownRef = await unknownRepo.profileReferenceFor('private-person-a');
+  const unknown = await new MatchReadApplication(accessWith(['result']), unknownRepo).profile(allowedContext, unknownRef, { period: 'all' });
+  assert.equal(unknown.status, 'found');
+  if (unknown.status === 'found') assert.equal(unknown.fields.statistics.wrapped.winPercent, null, 'WIN% is null without confirmed outcomes');
+  let checks = 0;
+  const revokingAccess = {
+    async authorizeList() { return { allowed: true, accessRevision: 'access-wrapped', fields: [...fields, 'result'] }; },
+    async authorizeCard() { checks++; return checks === 1 ? { allowed: true, accessRevision: 'access-wrapped', fields: [...fields, 'result'] } : { allowed: false, accessRevision: 'revoked' }; },
+  };
+  assert.deepEqual(await new MatchReadApplication(revokingAccess, unknownRepo).profile(allowedContext, unknownRef, { period: 'all' }), { status: 'not-found' });
+});
+
+test('profile final Access rechecks are bounded without omitting a candidate match', async () => {
+  const records = Array.from({ length: 40 }, (_, index) => record(`profile-access-${String(index).padStart(2, '0')}`));
+  const repository = new InMemoryMatchReadRepository(records);
+  let checks = 0;
+  let inFlight = 0;
+  let maximumInFlight = 0;
+  const fields = ['memberProfile'];
+  const access = {
+    async authorizeList() { return { allowed: true, accessRevision: 'access-r1', fields }; },
+    async authorizeCard() {
+      checks++;
+      inFlight++;
+      maximumInFlight = Math.max(maximumInFlight, inFlight);
+      try {
+        await new Promise(resolve => setTimeout(resolve, 1));
+        return { allowed: true, accessRevision: 'access-r1', fields };
+      } finally { inFlight--; }
+    },
+  };
+  const app = new MatchReadApplication(access, repository);
+  const reference = await repository.profileReferenceFor('private-person-a');
+  const result = await app.profile(allowedContext, reference, { period: 'all' });
+  assert.equal(result.status, 'found');
+  assert.equal(checks, records.length * 2, 'every candidate receives both initial and final independent Access checks');
+  assert.equal(maximumInFlight, 16, 'the final D1-backed Access pass runs in bounded batches');
+});
+
 test('correct continuation uses opaque cursor and deterministic order in the same view', async () => {
   const repository = new InMemoryMatchReadRepository([
     record('match-private-b', 'match-r2', 'loss'),
@@ -119,6 +199,59 @@ test('correct continuation uses opaque cursor and deterministic order in the sam
   assert.equal(second.projectionContext, first.projectionContext);
   assert.deepEqual(second.items, [{ cardRef: 'match-ref-2', revision: 'match-r2', fields: { result: 'loss' } }]);
   assert.notEqual(second.nextCursor, first.nextCursor);
+});
+
+test('canonical recency uses confirmed match time across pages and profile, with Kyiv-safe coarse-date periods', async () => {
+  const makeDated = (id, date, outcome = 'win') => {
+    const value = record(id, 'canonical-current', outcome);
+    value.matchDate = date;
+    value.statisticalScope = 'eligible';
+    value.statistics = 'eligible';
+    value.participants = value.participants.map(participant => ({
+      ...participant,
+      membershipPeriods: [{ startsAt: { status: 'confirmed', precision: 'date-time', instant: '2026-01-01T00:00:00Z', evidenceRef: 'synthetic-membership-start' }, endsAt: null }],
+      statistics: { kills: 9, deaths: 4, assists: 3, damage: 800, roundsPlayed: 20, headshotKills: 2 },
+      currentMadNickname: { status: 'confirmed', value: 'Synthetic Player', evidenceRef: 'synthetic-current-name' },
+    }));
+    return value;
+  };
+  const rows = [
+    makeDated('match-z-exact', { status: 'confirmed', precision: 'date-time', instant: '2026-03-29T00:30:00Z', evidenceRef: 'synthetic-exact-date' }, 'unknown'),
+    makeDated('match-a-coarse', { status: 'confirmed', precision: 'month', month: '2026-03', evidenceRef: 'synthetic-coarse-date' }, 'draw'),
+    makeDated('match-newest', { status: 'confirmed', precision: 'date-time', instant: '2026-04-01T00:00:00Z', evidenceRef: 'synthetic-newest-date' }, 'win'),
+    makeDated('match-unknown', { status: 'unknown' }, 'unknown'),
+  ];
+  const fields = ['result', 'completeness', 'playerStatistics', 'currentMadNickname', 'matchDate', 'memberProfile', 'matchHistory', 'profileStatistics'];
+  const access = { async authorizeList() { return { allowed: true, accessRevision: 'access-synthetic-current', fields }; }, async authorizeCard() { return { allowed: true, accessRevision: 'access-synthetic-current', fields }; } };
+  const repository = new InMemoryMatchReadRepository(rows, 'view-synthetic-current');
+  const app = new MatchReadApplication(access, repository);
+  const first = await app.list(allowedContext, { limit: 2 });
+  assert.equal(first.status, 'ok');
+  if (first.status !== 'ok') return;
+  assert.deepEqual(first.items.map(item => item.revision), ['canonical-current', 'canonical-current']);
+  assert.deepEqual(first.items.map(item => item.fields.matchDate?.status === 'confirmed' ? item.fields.matchDate.precision : 'unknown'), ['date-time', 'date-time']);
+  assert.ok(first.nextCursor);
+  const second = await app.list(allowedContext, { limit: 2, cursor: first.nextCursor });
+  assert.equal(second.status, 'ok');
+  if (second.status !== 'ok') return;
+  assert.deepEqual(second.items.map(item => item.fields.matchDate?.status === 'confirmed' ? item.fields.matchDate.precision : 'unknown'), ['month', 'unknown']);
+  assert.equal(second.items[1]?.fields.matchDate?.status, 'unknown');
+
+  const profileRef = await repository.profileReferenceFor('private-person-a');
+  const profile = await app.profile(allowedContext, profileRef, { period: 'all' });
+  assert.equal(profile.status, 'found');
+  if (profile.status !== 'found') return;
+  assert.deepEqual(profile.fields.history?.map(item => item.date?.status === 'confirmed' ? item.date.precision : 'unknown'), ['date-time', 'date-time', 'month']);
+  assert.equal(profile.fields.statistics?.matches, 3, 'unknown match date is excluded while unknown outcome preserves its eligible statistic row');
+
+  const march = await app.archiveSummary(allowedContext, { period: 'current-month', now: '2026-03-29T00:30:00Z' });
+  assert.equal(march.status, 'ok');
+  if (march.status !== 'ok') return;
+  assert.deepEqual({ eligible: march.value.eligibleMatches, uncertain: march.value.dateUncertainMatches, unknown: march.value.unknownOutcomeMatches }, { eligible: 2, uncertain: 1, unknown: 1 });
+  const custom = await app.archiveSummary(allowedContext, { period: 'custom', from: '2026-03-01', to: '2026-04-01' });
+  assert.equal(custom.status, 'ok');
+  if (custom.status !== 'ok') return;
+  assert.deepEqual({ eligible: custom.value.eligibleMatches, uncertain: custom.value.dateUncertainMatches, unknown: custom.value.unknownOutcomeMatches }, { eligible: 2, uncertain: 1, unknown: 1 });
 });
 
 test('archive summary requires a stable repository snapshot and never substitutes a cursor page', async () => {
@@ -159,12 +292,12 @@ test('archive periods reuse Kyiv boundaries and require full date-precision cont
     { ...record('date-unknown', 'r1', 'unknown'), matchDate: { status: 'unknown' } },
   ];
   const repo = new InMemoryMatchReadRepository(rows);
-  const fields = ['result', 'completeness', 'playerStatistics'];
+  const fields = ['result', 'completeness', 'playerStatistics', 'matchDate'];
   const access = { async authorizeList() { return { allowed: true, accessRevision: 'access-r1', fields }; }, async authorizeCard() { return { allowed: true, accessRevision: 'access-r1', fields }; } };
   const app = new MatchReadApplication(access, repo);
   const march = await app.archiveSummary(allowedContext, { period: 'current-month', now: '2026-03-29T00:30:00Z' });
   assert.equal(march.status, 'ok');
-  assert.deepEqual(march.value, { period: 'current-month', dateUncertainMatches: 1, eligibleMatches: 2, knownOutcomeMatches: 2, unknownOutcomeMatches: 0, confirmedOutcomes: { wins: 1, draws: 1, losses: 0 }, winPercent: 50, metrics: { kd: 'unknown', adr: 'unknown', headshotPercent: 'unknown', rating: 'unknown' }, coverage: 'unknown' });
+  assert.deepEqual(march.value, { period: 'current-month', dateUncertainMatches: 1, eligibleMatches: 2, knownOutcomeMatches: 2, unknownOutcomeMatches: 0, confirmedOutcomes: { wins: 1, draws: 1, losses: 0 }, winPercent: 50, metrics: { kd: 'unknown', adr: 'unknown', headshotPercent: 'unknown', rating: 'unknown' }, coverage: 'unknown', maximumKills: { status: 'unknown' } });
   const year = await app.archiveSummary(allowedContext, { period: 'current-year', now: '2026-03-29T00:30:00Z' });
   assert.equal(year.status, 'ok');
   assert.equal(year.value.eligibleMatches, 3);

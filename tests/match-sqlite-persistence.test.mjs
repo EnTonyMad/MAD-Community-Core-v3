@@ -85,7 +85,7 @@ test('synthetic persistent import survives rollback, process restart and receipt
   let { adapter, scenario } = openScenario(database);
   adapter.failBeforeCommitOnce();
   await assert.rejects(scenario.ingest(unifiedInput()), /synthetic interruption before commit/);
-  assert.deepEqual(adapter.manifest(), { receipts: 0, canonical: 0, outbox: 0, contributions: 0, revisions: [] });
+  assert.deepEqual(adapter.manifest(), { receipts: 0, canonical: 0, outbox: 0, contributions: 0, suppressedContributions: 0, revisions: [] });
 
   const first = await scenario.ingest(unifiedInput());
   assert.equal(first.status, UNIFIED_EXPECTED.first.status);
@@ -116,6 +116,150 @@ test('synthetic persistent import survives rollback, process restart and receipt
   assert.equal(adapter.manifest().receipts, 1);
   assert.equal(adapter.outboxState().length, 1);
   assert.equal(adapter.allContributions('match-stable-opaque-unified').length, 10);
+  adapter.close();
+});
+
+test('portable restore retains a suppressed contribution and rejects a source conflict without canonical changes', async t => {
+  const { directory, database } = scratch(t);
+  const { adapter, scenario } = openScenario(database);
+  const first = await scenario.ingest(unifiedInput());
+  await deliver(adapter);
+  assert.equal(adapter.allContributions('match-stable-opaque-unified').length, 10);
+  await adapter.suppressContribution({ personId: 'person-a', matchId: 'match-stable-opaque-unified', reason: 'synthetic-dp06-request' });
+  assert.equal(adapter.allContributions('match-stable-opaque-unified').some(row => row.personId === 'person-a'), false);
+
+  const beforeConflict = await adapter.snapshot();
+  const conflict = await scenario.ingest(unifiedInput({
+    digest: 'sha256:conflicting-synthetic-bytes',
+    version: 'upstream-r1',
+  }));
+  assert.equal(conflict.status, 'receipt-conflict');
+  assert.deepEqual(await adapter.snapshot(), beforeConflict, 'conflict records no receipt and changes no canonical row');
+
+  const backupPath = join(directory, 'restore.sqlite');
+  const backup = adapter.backupTo(backupPath);
+  assert.equal(SqlitePersistenceTestAdapter.verifyBackup(backupPath, backup).status, 'verified');
+  adapter.close();
+
+  const restored = new SqlitePersistenceTestAdapter(backupPath);
+  const restoredScenario = new UnifiedImportScenario({
+    allocateId: randomUUID,
+    importTransactions: restored,
+    statisticsTransactions: restored,
+    autoProjectStatistics: false,
+  });
+  assert.deepEqual(restored.suppressionState().map(row => ({ ...row })), [{
+    personId: 'person-a', matchId: 'match-stable-opaque-unified', reason: 'synthetic-dp06-request',
+  }]);
+  const replay = await restoredScenario.ingest(unifiedInput());
+  assert.equal(replay.status, 'replay');
+  assert.deepEqual(await deliver(restored), [], 'delivered outbox task is not replayed after restore');
+  assert.equal(restored.allContributions('match-stable-opaque-unified').length, 9);
+  assert.equal(restored.allContributions('match-stable-opaque-unified').some(row => row.personId === 'person-a'), false);
+  const canonical = (await restored.snapshot()).canonical.get('match-stable-opaque-unified');
+  const repeatedProjection = await restored.run(async transaction => transaction.replaceContributionsForMatch(
+    'match-stable-opaque-unified', canonical.revision,
+    contributionsForCanonical('match-stable-opaque-unified', canonical),
+  ));
+  assert.equal(repeatedProjection, 'replaced', 'a repeated projection attempt uses the existing transaction contract');
+  assert.equal(restored.allContributions('match-stable-opaque-unified').length, 9);
+  assert.equal(restored.allContributions('match-stable-opaque-unified').some(row => row.personId === 'person-a'), false,
+    'reprojection after restore does not revive suppressed contributions');
+  assert.equal((await restored.snapshot()).canonical.get('match-stable-opaque-unified').revision, first.canonicalRevision);
+  restored.close();
+});
+
+test('positioned import commits receipt and source position together and resumes only across contiguous dispositions', async t => {
+  const { database } = scratch(t);
+  let { adapter, scenario } = openScenario(database);
+  adapter.failBeforeCommitOnce();
+  await assert.rejects(scenario.ingest(unifiedInput({ sourcePosition: { sourceId: 'source-approved-synthetic', sequence: 1 } })), /synthetic interruption before commit/);
+  assert.equal(adapter.sourcePosition('source-approved-synthetic'), 0);
+  assert.equal(adapter.manifest().receipts, 0);
+
+  const first = await scenario.ingest(unifiedInput({ sourcePosition: { sourceId: 'source-approved-synthetic', sequence: 1 } }));
+  assert.equal(first.status, 'accepted');
+  assert.equal(adapter.sourcePosition('source-approved-synthetic'), 1, JSON.stringify(adapter.sourcePositionRows('source-approved-synthetic')));
+  const occupiedPosition = unifiedInput({
+    recordId: 'different-at-position-1', matchId: 'match-position-conflict', revision: 'revision-conflict',
+    sourcePosition: { sourceId: 'source-approved-synthetic', sequence: 1 },
+  });
+  await assert.rejects(scenario.ingest(occupiedPosition), /source position already has a different receipt/);
+  assert.equal(adapter.manifest().canonical, 1, 'position collision rolls back canonical and receipt writes');
+  const secondInput = unifiedInput({
+    recordId: 'historic-record-2', version: 'upstream-r1', digest: 'sha256:synthetic-content-2',
+    revision: 'match-r2', matchId: 'match-position-2', expectedRevision: null,
+    associationEvidence: 'evidence:confirmed-association-2',
+    sourcePosition: { sourceId: 'source-approved-synthetic', sequence: 3 },
+  });
+  adapter.failAfterCommitOnce();
+  await assert.rejects(scenario.ingest(secondInput), /synthetic lost acknowledgement after commit/);
+  assert.equal(adapter.sourcePosition('source-approved-synthetic'), 1, 'gap at sequence 2 prevents cursor advancement');
+  assert.equal(adapter.manifest().canonical, 2);
+  assert.equal(adapter.outboxState().length, 2);
+  adapter.close();
+
+  ({ adapter, scenario } = openScenario(database));
+  assert.equal((await scenario.ingest(unifiedInput({ sourcePosition: { sourceId: 'source-approved-synthetic', sequence: 1 } }))).status, 'replay');
+  assert.equal((await scenario.ingest(secondInput)).status, 'replay', 'restart resolves unknown commit outcome from the durable receipt');
+  assert.equal(adapter.sourcePosition('source-approved-synthetic'), 1);
+  assert.equal(adapter.manifest().canonical, 2);
+  assert.equal(adapter.outboxState().length, 2, 'replay does not create a second outbox task');
+  const gap = unifiedInput({
+    recordId: 'historic-record-gap', version: 'upstream-r1', digest: 'sha256:synthetic-gap',
+    revision: 'match-gap', matchId: 'match-position-gap', expectedRevision: null,
+    associationEvidence: 'evidence:confirmed-gap',
+    sourcePosition: { sourceId: 'source-approved-synthetic', sequence: 2 },
+  });
+  assert.equal((await scenario.ingest(gap)).status, 'accepted');
+  assert.equal(adapter.sourcePosition('source-approved-synthetic'), 3);
+  assert.equal(adapter.manifest().canonical, 3);
+  assert.equal(adapter.outboxState().length, 3);
+  const sourceConflict = unifiedInput({
+    digest: 'sha256:positioned-source-conflict',
+    sourcePosition: { sourceId: 'source-approved-synthetic', sequence: 4 },
+  });
+  assert.equal((await scenario.ingest(sourceConflict)).status, 'receipt-conflict');
+  assert.equal(adapter.sourcePosition('source-approved-synthetic'), 4);
+  assert.equal(adapter.manifest().canonical, 3, 'conflict is durably positioned without changing canonical state');
+  assert.equal(adapter.outboxState().length, 3);
+  adapter.close();
+
+  ({ adapter } = openScenario(database));
+  assert.equal(adapter.sourcePosition('source-approved-synthetic'), 4, 'contiguous source position survives SQLite restart');
+  assert.equal(adapter.manifest().canonical, 3);
+  adapter.close();
+});
+
+test('replay at a new source position advances once without repeating canonical or outbox effects', async t => {
+  const { database } = scratch(t);
+  let { adapter, scenario } = openScenario(database);
+  const original = unifiedInput({ sourcePosition: { sourceId: 'source-approved-synthetic', sequence: 1 } });
+  assert.equal((await scenario.ingest(original)).status, 'accepted');
+  const canonicalBefore = await adapter.snapshot();
+  const outboxBefore = adapter.outboxState();
+
+  const replayAtTwo = unifiedInput({ sourcePosition: { sourceId: 'source-approved-synthetic', sequence: 2 } });
+  assert.equal((await scenario.ingest(replayAtTwo)).status, 'replay');
+  assert.equal(adapter.sourcePosition('source-approved-synthetic'), 2);
+  assert.deepEqual(await adapter.snapshot(), canonicalBefore, 'replay position does not rewrite receipt or canonical state');
+  assert.deepEqual(adapter.outboxState(), outboxBefore, 'replay position does not add outbox work');
+  assert.equal((await scenario.ingest(replayAtTwo)).status, 'replay');
+  assert.equal(adapter.sourcePosition('source-approved-synthetic'), 2, 'same source position is idempotent');
+
+  const replayAtThree = unifiedInput({ sourcePosition: { sourceId: 'source-approved-synthetic', sequence: 3 } });
+  adapter.failBeforeCommitOnce();
+  await assert.rejects(scenario.ingest(replayAtThree), /synthetic interruption before commit/);
+  assert.equal(adapter.sourcePosition('source-approved-synthetic'), 2, 'rollback does not advance a replay position');
+  adapter.close();
+
+  ({ adapter, scenario } = openScenario(database));
+  assert.equal(adapter.sourcePosition('source-approved-synthetic'), 2, 'restart resumes at last contiguous terminal disposition');
+  assert.equal((await scenario.ingest(replayAtThree)).status, 'replay');
+  assert.equal(adapter.sourcePosition('source-approved-synthetic'), 3);
+  assert.equal(adapter.manifest().canonical, 1);
+  assert.equal(adapter.outboxState().length, 1);
+  assert.equal(adapter.manifest().receipts, 1);
   adapter.close();
 });
 
@@ -159,7 +303,36 @@ test('durable correction outbox retries idempotently and rejects stale revision 
   assert.equal((await scenario.snapshot()).canonical.get('match-stable-opaque-unified').revision, 'match-r2');
   assert.equal(adapter.outboxState().length, 2);
   assert.equal((await scenario.ingest(correction)).status, 'replay');
+  const afterReplay = await adapter.snapshot();
   assert.equal(adapter.manifest().receipts, 3, 'the stale correction has a durable quarantine receipt');
+  const stableRecordReceipts = afterReplay.receipts
+    .map(receipt => ({ ...receipt, identity: JSON.parse(receipt.key) }))
+    .filter(receipt => receipt.identity[0] === 'source-approved-synthetic' && receipt.identity[1] === 'historic-record-1');
+  assert.deepEqual(stableRecordReceipts.map(receipt => [receipt.identity[3], receipt.payloadDigest, receipt.disposition]).sort(), [
+    ['upstream-r1', 'sha256:synthetic-content-r1', 'accepted'],
+    ['upstream-r2', 'sha256:synthetic-content-r2', 'accepted'],
+    ['upstream-r3', 'sha256:synthetic-content-r3', 'quarantined'],
+  ], 'revisions retain separate source-version/digest receipts and the stale claim remains quarantined');
+  const latest = afterReplay.canonical.get('match-stable-opaque-unified');
+  assert.equal(latest.revision, 'match-r2');
+  assert.equal(latest.archiveReference, 'archive:historic-record-1:upstream-r2');
+  assert.equal(latest.archiveDigest, 'sha256:synthetic-content-r2');
+  assert.deepEqual(latest.sourceAssociations.map(({ sourceId, sourceRecordId }) => [sourceId, sourceRecordId]), [['source-approved-synthetic', 'historic-record-1']], 'stable source association is retained once across source revisions');
+  assert.deepEqual(latest.revisionEvidence, [
+    { revision: 'match-r1', evidenceRef: 'evidence:confirmed-association' },
+    { revision: 'match-r2', evidenceRef: 'evidence:confirmed-correction' },
+  ]);
+  assert.deepEqual(adapter.outboxState().map(row => [row.revision, row.state]), [['match-r1', 'delivered'], ['match-r2', 'delivered']]);
+  const currentContributions = adapter.allContributions('match-stable-opaque-unified');
+  assert.equal(currentContributions.length, 10, 'replacement plus replay leaves one current contribution per identified player');
+  assert.ok(currentContributions.every(row => row.revision === 'match-r2'));
+  assert.equal(currentContributions.find(row => row.personId === 'person-a').statistics.kills, 21);
+  const finalProfile = await scenario.readProfile('person-a');
+  assert.equal(finalProfile.status, 'found');
+  if (finalProfile.status === 'found') {
+    assert.equal(finalProfile.fields.statistics?.matches, 1);
+    assert.equal(finalProfile.fields.statistics?.kills, 21, 'read snapshot stays at one current match after replay');
+  }
   adapter.close();
 });
 
@@ -218,7 +391,7 @@ test('SQLite test backup captures a consistent synthetic receipt, canonical and 
   await deliver(adapter);
   const backup = adapter.backupTo(backupPath);
   assert.equal(SqlitePersistenceTestAdapter.verifyBackup(backupPath, backup).status, 'verified');
-  assert.deepEqual({ ...backup.manifest, revisions: backup.manifest.revisions.map(row => ({ ...row })) }, { receipts: 1, canonical: 1, outbox: 1, contributions: 10, revisions: [{ match_id: 'match-stable-opaque-unified', revision: 'match-r1' }] });
+  assert.deepEqual({ ...backup.manifest, revisions: backup.manifest.revisions.map(row => ({ ...row })) }, { receipts: 1, canonical: 1, outbox: 1, contributions: 10, suppressedContributions: 0, revisions: [{ match_id: 'match-stable-opaque-unified', revision: 'match-r1' }] });
 
   const restored = openScenario(backupPath);
   await restored.scenario.reloadReadPort();

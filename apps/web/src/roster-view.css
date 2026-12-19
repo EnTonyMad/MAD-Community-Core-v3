@@ -1,0 +1,20 @@
+.roster-member-row {
+  min-width: 0;
+  min-height: 68px;
+  padding: var(--pad);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-sm) var(--pad);
+}
+
+.roster-member-identity { min-width: 0; }
+.roster-member-identity .match-title { display: block; }
+.roster-member-identity .panel-note { color: var(--muted); }
+.roster-member-row > .button { justify-self: end; }
+.roster-junior-summary { margin-bottom: var(--gap); }
+.roster-junior-notice { margin: var(--pad) 0 0; color: var(--muted); font-size: var(--type-secondary); }
+
+@media (max-width: 700px) {
+  .roster-member-row { min-height: 60px; }
+}

@@ -12,20 +12,22 @@ type StoredState = {
   results: Map<string, Exclude<ImportDisposition, { status: 'replay' }>>;
   canonical: Map<string, { revision: string; observation: ImportCommitInput['observed']; archiveReference: string | null; archiveDigest: string | null; sourceAssociations: { sourceId: string; sourceRecordId: string; sourceRecordVersion: string | null; payloadDigest: `sha256:${string}` }[]; revisionEvidence: { revision: string; evidenceRef: string }[] }>;
   observations: Map<string, ImportCommitInput['observed']>;
+  positions: Map<string, { sourceId: string; sequence: number; sourceRecordKey: string; disposition: string; result: ImportDisposition }>;
 };
 
 const copyState = (state: StoredState): StoredState => structuredClone(state);
 
 /** Synthetic transaction reference only; it makes no durability/isolation claim for a real provider. */
 export class InMemoryHistoricalImportTransactionBoundary implements HistoricalImportTransactionBoundaryPort {
-  private state: StoredState = { receipts: new Map(), results: new Map(), canonical: new Map(), observations: new Map() };
+  private state: StoredState = { receipts: new Map(), results: new Map(), canonical: new Map(), observations: new Map(), positions: new Map() };
   private tail: Promise<void> = Promise.resolve();
 
-  async snapshot(): Promise<{ receipts: readonly ExistingReceipt[]; results: readonly ImportDisposition[]; canonical: ReadonlyMap<string, { revision: string; observation: ImportCommitInput['observed']; archiveReference: string | null; archiveDigest: string | null; sourceAssociations: { sourceId: string; sourceRecordId: string; sourceRecordVersion: string | null; payloadDigest: `sha256:${string}` }[]; revisionEvidence: { revision: string; evidenceRef: string }[] }> }> {
+  async snapshot(): Promise<{ receipts: readonly ExistingReceipt[]; results: readonly ImportDisposition[]; canonical: ReadonlyMap<string, { revision: string; observation: ImportCommitInput['observed']; archiveReference: string | null; archiveDigest: string | null; sourceAssociations: { sourceId: string; sourceRecordId: string; sourceRecordVersion: string | null; payloadDigest: `sha256:${string}` }[]; revisionEvidence: { revision: string; evidenceRef: string }[] }>; sourcePositions: readonly { sourceId: string; sequence: number; disposition: string }[] }> {
     return {
       receipts: [...this.state.receipts.values()].map(({ key, receiptId, payloadDigest, disposition }) => ({ key, receiptId, payloadDigest, disposition })),
       results: [...this.state.results.values()].map(value => structuredClone(value)),
       canonical: structuredClone(this.state.canonical),
+      sourcePositions: [...this.state.positions.values()].map(({ sourceId, sequence, disposition }) => ({ sourceId, sequence, disposition })),
     };
   }
 
@@ -46,6 +48,15 @@ export class InMemoryHistoricalImportTransactionBoundary implements HistoricalIm
       draft.results.set(key, structuredClone(result));
       return result;
     };
+    const receiptStorageKey = (identity: SourceReceiptIdentity) => JSON.stringify([identity.sourceId, identity.sourceRecordId, identity.reliableVersion && identity.sourceRecordVersion !== null ? 'version' : 'digest', identity.reliableVersion && identity.sourceRecordVersion !== null ? identity.sourceRecordVersion : identity.payloadDigest]);
+    const savePosition = (sourcePosition: ImportCommitInput['sourcePosition'], identity: SourceReceiptIdentity, result: ImportDisposition) => {
+      if (!sourcePosition) return;
+      const slot = JSON.stringify([sourcePosition.sourceId, sourcePosition.sequence]);
+      const key = receiptStorageKey(identity);
+      const existing = draft.positions.get(slot);
+      if (existing && existing.sourceRecordKey !== key) throw new Error('source position already has a different receipt');
+      draft.positions.set(slot, { ...sourcePosition, sourceRecordKey: key, disposition: result.status, result: structuredClone(result) });
+    };
     const transaction: HistoricalImportTransactionPort = {
       receiptsForRecord: async key => [...draft.receipts.values()].filter(item => item.sourceRecordKey === String(key)).map(({ key: receipt, receiptId, payloadDigest, disposition }) => ({ key: receipt, receiptId, payloadDigest, disposition })),
       previousResult: async key => {
@@ -54,25 +65,42 @@ export class InMemoryHistoricalImportTransactionBoundary implements HistoricalIm
         const result = draft.results.get(key);
         return result ? structuredClone(result) : null;
       },
-      recordDisposition: async input => record(input.identity, input.receiptId, input.processingKey, input.result),
+      recordDisposition: async input => {
+        const result = record(input.identity, input.receiptId, input.processingKey, input.result);
+        savePosition(input.sourcePosition, input.identity, result);
+        return result;
+      },
+      recordReplayPosition: async input => {
+        const key = receiptStorageKey(input.identity);
+        const receipt = draft.receipts.get(key);
+        if (!receipt || receipt.payloadDigest !== input.identity.payloadDigest || String(receipt.receiptId) !== input.receiptId) throw new Error('replay receipt no longer matches source input');
+        savePosition(input.sourcePosition, input.identity, input.result);
+        return input.result;
+      },
       commitImport: async input => {
         const key = JSON.stringify([input.identity.sourceId, input.identity.sourceRecordId, input.identity.reliableVersion && input.identity.sourceRecordVersion !== null ? 'version' : 'digest', input.identity.reliableVersion && input.identity.sourceRecordVersion !== null ? input.identity.sourceRecordVersion : input.identity.payloadDigest]);
         const prior = draft.receipts.get(key);
         if (prior && prior.payloadDigest !== input.identity.payloadDigest) {
-          return record(input.identity, prior.receiptId, input.processingKey, { status: 'receipt-conflict', receiptId: prior.receiptId, processingKey: input.processingKey, acceptedDigest: prior.payloadDigest, incomingDigest: input.identity.payloadDigest });
+          const result = record(input.identity, prior.receiptId, input.processingKey, { status: 'receipt-conflict', receiptId: prior.receiptId, processingKey: input.processingKey, acceptedDigest: prior.payloadDigest, incomingDigest: input.identity.payloadDigest });
+          savePosition(input.sourcePosition, input.identity, result);
+          return result;
         }
         if (input.association.status !== 'accepted') throw new Error('Canonical commit requires explicit accepted association');
         const association = input.association;
         const match = draft.canonical.get(association.canonicalMatchId);
         if ((match?.revision ?? null) !== association.expectedRevision) {
-          return record(input.identity, input.receiptId, input.processingKey, { status: 'quarantined', receiptId: input.receiptId, processingKey: input.processingKey, reason: 'revision-conflict' });
+          const result = record(input.identity, input.receiptId, input.processingKey, { status: 'quarantined', receiptId: input.receiptId, processingKey: input.processingKey, reason: 'revision-conflict' });
+          savePosition(input.sourcePosition, input.identity, result);
+          return result;
         }
         const existingAssociation = [...draft.canonical.entries()].find(([canonicalMatchId, item]) =>
           canonicalMatchId !== association.canonicalMatchId
           && item.observation.source.sourceId === input.identity.sourceId
           && item.observation.source.sourceRecordId === input.identity.sourceRecordId);
         if (existingAssociation) {
-          return record(input.identity, input.receiptId, input.processingKey, { status: 'quarantined', receiptId: input.receiptId, processingKey: input.processingKey, reason: 'source-association-conflict' });
+          const result = record(input.identity, input.receiptId, input.processingKey, { status: 'quarantined', receiptId: input.receiptId, processingKey: input.processingKey, reason: 'source-association-conflict' });
+          savePosition(input.sourcePosition, input.identity, result);
+          return result;
         }
         const observationId = input.observationId;
         draft.observations.set(observationId, structuredClone(input.observed));
@@ -87,7 +115,9 @@ export class InMemoryHistoricalImportTransactionBoundary implements HistoricalIm
           revisionEvidence: [...(match?.revisionEvidence ?? []), { revision: canonicalRevision, evidenceRef: association.evidenceRef }],
         });
         const incomplete = input.observed.map.status !== 'confirmed' || input.observed.playedAt.status !== 'confirmed' || input.observed.outcome.status !== 'confirmed' || input.observed.participants.some(participant => participant.identity !== 'confirmed');
-        return record(input.identity, input.receiptId, input.processingKey, { status: incomplete ? 'incomplete' : 'accepted', observationId, receiptId: input.receiptId, processingKey: input.processingKey, canonicalMatchId: association.canonicalMatchId, canonicalRevision });
+        const result = record(input.identity, input.receiptId, input.processingKey, { status: incomplete ? 'incomplete' : 'accepted', observationId, receiptId: input.receiptId, processingKey: input.processingKey, canonicalMatchId: association.canonicalMatchId, canonicalRevision });
+        savePosition(input.sourcePosition, input.identity, result);
+        return result;
       },
     };
     try {

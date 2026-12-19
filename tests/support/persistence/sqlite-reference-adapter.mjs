@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { sourceRecordKey } from '../../../modules/matches/src/domain.ts';
 
@@ -28,7 +28,16 @@ export class SqlitePersistenceTestAdapter {
         payload_digest TEXT NOT NULL,
         disposition TEXT NOT NULL,
         processing_key TEXT NOT NULL,
-        result_json TEXT NOT NULL
+        result_json TEXT NOT NULL,
+        source_position INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS import_positions (
+        source_id TEXT NOT NULL,
+        sequence INTEGER NOT NULL,
+        receipt_key TEXT NOT NULL,
+        disposition TEXT NOT NULL,
+        result_json TEXT NOT NULL,
+        PRIMARY KEY (source_id, sequence)
       );
       CREATE INDEX IF NOT EXISTS receipts_by_source ON receipts(source_key);
       CREATE TABLE IF NOT EXISTS canonical_matches (
@@ -64,6 +73,12 @@ export class SqlitePersistenceTestAdapter {
         task_key TEXT NOT NULL,
         handler_id TEXT NOT NULL,
         PRIMARY KEY (task_key, handler_id)
+      );
+      CREATE TABLE IF NOT EXISTS suppressed_contributions (
+        person_id TEXT NOT NULL,
+        match_id TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        PRIMARY KEY (person_id, match_id)
       );
     `);
   }
@@ -131,20 +146,32 @@ export class SqlitePersistenceTestAdapter {
         revisionEvidence: decode(row.revision_evidence_json),
       } : null;
     };
-    const recordResult = (identity, receiptId, processingKey, result) => {
+    const recordResult = (identity, receiptId, processingKey, result, sourcePosition) => {
       const key = JSON.stringify([
         identity.sourceId, identity.sourceRecordId,
         identity.reliableVersion && identity.sourceRecordVersion !== null ? 'version' : 'digest',
         identity.reliableVersion && identity.sourceRecordVersion !== null ? identity.sourceRecordVersion : identity.payloadDigest,
       ]);
       const prior = db.prepare('SELECT receipt_id, payload_digest FROM receipts WHERE receipt_key = ?').get(key);
-      if (prior && prior.payload_digest !== identity.payloadDigest) {
-        return { status: 'receipt-conflict', receiptId: prior.receipt_id, processingKey, acceptedDigest: prior.payload_digest, incomingDigest: identity.payloadDigest };
+      if (sourcePosition) {
+        const occupied = db.prepare('SELECT receipt_key FROM import_positions WHERE source_id = ? AND sequence = ?').get(sourcePosition.sourceId, sourcePosition.sequence);
+        if (occupied && occupied.receipt_key !== key) throw new Error('source position already has a different receipt');
       }
-      db.prepare(`INSERT INTO receipts(receipt_key, source_key, receipt_id, payload_digest, disposition, processing_key, result_json)
-        VALUES(?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(receipt_key) DO UPDATE SET disposition = excluded.disposition, processing_key = excluded.processing_key, result_json = excluded.result_json`)
-        .run(key, String(sourceRecordKey(identity)), prior?.receipt_id ?? receiptId, identity.payloadDigest, result.status, String(processingKey), json(result));
+      if (prior && prior.payload_digest !== identity.payloadDigest) {
+        const conflict = { status: 'receipt-conflict', receiptId: prior.receipt_id, processingKey, acceptedDigest: prior.payload_digest, incomingDigest: identity.payloadDigest };
+        if (sourcePosition) db.prepare(`INSERT INTO import_positions(source_id, sequence, receipt_key, disposition, result_json)
+          VALUES(?, ?, ?, ?, ?) ON CONFLICT(source_id, sequence) DO NOTHING`)
+          .run(sourcePosition.sourceId, sourcePosition.sequence, key, conflict.status, json(conflict));
+        return conflict;
+      }
+      db.prepare(`INSERT INTO receipts(receipt_key, source_key, receipt_id, payload_digest, disposition, processing_key, result_json, source_position)
+        VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(receipt_key) DO UPDATE SET disposition = excluded.disposition, processing_key = excluded.processing_key, result_json = excluded.result_json,
+        source_position = COALESCE(receipts.source_position, excluded.source_position)`)
+        .run(key, String(sourceRecordKey(identity)), prior?.receipt_id ?? receiptId, identity.payloadDigest, result.status, String(processingKey), json(result), sourcePosition?.sequence ?? null);
+      if (sourcePosition) db.prepare(`INSERT INTO import_positions(source_id, sequence, receipt_key, disposition, result_json)
+        VALUES(?, ?, ?, ?, ?) ON CONFLICT(source_id, sequence) DO UPDATE SET disposition = excluded.disposition, result_json = excluded.result_json`)
+        .run(sourcePosition.sourceId, sourcePosition.sequence, key, result.status, json(result));
       return result;
     };
     const replaceContributions = (matchId, expectedRevision, rows) => {
@@ -156,7 +183,10 @@ export class SqlitePersistenceTestAdapter {
       }
       db.prepare('DELETE FROM contributions WHERE match_id = ?').run(matchId);
       const insert = db.prepare('INSERT INTO contributions(match_id, person_id, revision, content_json) VALUES(?, ?, ?, ?)');
-      for (const item of rows) insert.run(matchId, item.personId, expectedRevision, json(item));
+      for (const item of rows) {
+        const suppressed = db.prepare('SELECT 1 FROM suppressed_contributions WHERE person_id = ? AND match_id = ?').get(item.personId, matchId);
+        if (!suppressed) insert.run(matchId, item.personId, expectedRevision, json(item));
+      }
       return 'replaced';
     };
     return {
@@ -165,14 +195,29 @@ export class SqlitePersistenceTestAdapter {
         const row = db.prepare('SELECT result_json FROM receipts WHERE receipt_key = ?').get(key);
         return row ? decode(row.result_json) : null;
       },
-      recordDisposition: async ({ identity, receiptId, processingKey, result }) => recordResult(identity, receiptId, processingKey, result),
+      recordDisposition: async ({ identity, receiptId, processingKey, result, sourcePosition }) => recordResult(identity, receiptId, processingKey, result, sourcePosition),
+      recordReplayPosition: async ({ identity, result, sourcePosition }) => {
+        const key = JSON.stringify([
+          identity.sourceId, identity.sourceRecordId,
+          identity.reliableVersion && identity.sourceRecordVersion !== null ? 'version' : 'digest',
+          identity.reliableVersion && identity.sourceRecordVersion !== null ? identity.sourceRecordVersion : identity.payloadDigest,
+        ]);
+        const current = db.prepare('SELECT payload_digest FROM receipts WHERE receipt_key = ?').get(key);
+        if (!current || current.payload_digest !== identity.payloadDigest) throw new Error('replay receipt no longer matches source input');
+        const occupied = db.prepare('SELECT receipt_key FROM import_positions WHERE source_id = ? AND sequence = ?').get(sourcePosition.sourceId, sourcePosition.sequence);
+        if (occupied && occupied.receipt_key !== key) throw new Error('source position already has a different receipt');
+        db.prepare(`INSERT INTO import_positions(source_id, sequence, receipt_key, disposition, result_json)
+          VALUES(?, ?, ?, 'replay', ?) ON CONFLICT(source_id, sequence) DO NOTHING`)
+          .run(sourcePosition.sourceId, sourcePosition.sequence, key, json(result));
+        return result;
+      },
       commitImport: async input => {
         const { identity, observation: _observation, ...values } = input;
         const matchId = values.association.canonicalMatchId;
         const prior = canonicalRow(matchId);
         if ((prior?.revision ?? null) !== values.association.expectedRevision) {
           const result = { status: 'quarantined', receiptId: input.receiptId, processingKey: input.processingKey, reason: 'revision-conflict' };
-          return recordResult(identity, input.receiptId, input.processingKey, result);
+          return recordResult(identity, input.receiptId, input.processingKey, result, input.sourcePosition);
         }
         const existingMatch = db.prepare('SELECT match_id FROM source_associations WHERE source_id = ? AND source_record_id = ?').get(identity.sourceId, identity.sourceRecordId);
         if (existingMatch && existingMatch.match_id !== matchId) {
@@ -207,7 +252,7 @@ export class SqlitePersistenceTestAdapter {
         const taskKey = `statistics-rebuild:${matchId}:${canonicalRevision}`;
         db.prepare('INSERT OR IGNORE INTO outbox(task_key, match_id, revision, payload_json, state) VALUES(?, ?, ?, ?, \'pending\')')
           .run(taskKey, matchId, canonicalRevision, json({ matchId, revision: canonicalRevision }));
-        return recordResult(identity, input.receiptId, input.processingKey, result);
+        return recordResult(identity, input.receiptId, input.processingKey, result, input.sourcePosition);
       },
       canonicalRevision: async matchId => canonicalRow(matchId)?.revision ?? null,
       contributionsForMatch: async matchId => db.prepare('SELECT content_json FROM contributions WHERE match_id = ? ORDER BY person_id').all(matchId).map(row => decode(row.content_json)),
@@ -271,18 +316,44 @@ export class SqlitePersistenceTestAdapter {
   outboxState() { return this.db.prepare('SELECT task_key, match_id, revision, state FROM outbox ORDER BY rowid').all(); }
   allContributions(matchId) { return this.db.prepare('SELECT content_json FROM contributions WHERE match_id = ? ORDER BY person_id').all(matchId).map(row => decode(row.content_json)); }
 
+  /** Synthetic DP-06 seam. Suppression survives backup/restore and filters later projection attempts. */
+  async suppressContribution({ personId, matchId, reason }) {
+    await this.run(async () => {
+      this.db.prepare('INSERT INTO suppressed_contributions(person_id, match_id, reason) VALUES(?, ?, ?) ON CONFLICT(person_id, match_id) DO NOTHING')
+        .run(personId, matchId, reason);
+      this.db.prepare('DELETE FROM contributions WHERE person_id = ? AND match_id = ?').run(personId, matchId);
+    });
+  }
+
+  suppressionState() {
+    return this.db.prepare('SELECT person_id AS personId, match_id AS matchId, reason FROM suppressed_contributions ORDER BY person_id, match_id').all();
+  }
+
+  sourcePosition(sourceId) {
+    const rows = this.db.prepare('SELECT sequence FROM import_positions WHERE source_id = ? AND disposition IN (\'accepted\', \'incomplete\', \'rejected\', \'quarantined\', \'receipt-conflict\', \'replay\') ORDER BY sequence').all(sourceId);
+    let sequence = 0;
+    for (const row of rows) {
+      if (row.sequence !== sequence + 1) break;
+      sequence = row.sequence;
+    }
+    return sequence;
+  }
+
+  sourcePositionRows(sourceId) { return this.db.prepare('SELECT * FROM import_positions WHERE source_id = ? ORDER BY sequence').all(sourceId).map(row => ({ ...row })); }
+
   manifest() {
     return {
       receipts: this.db.prepare('SELECT COUNT(*) AS count FROM receipts').get().count,
       canonical: this.db.prepare('SELECT COUNT(*) AS count FROM canonical_matches').get().count,
       outbox: this.db.prepare('SELECT COUNT(*) AS count FROM outbox').get().count,
       contributions: this.db.prepare('SELECT COUNT(*) AS count FROM contributions').get().count,
+      suppressedContributions: this.db.prepare('SELECT COUNT(*) AS count FROM suppressed_contributions').get().count,
       revisions: this.db.prepare('SELECT match_id, revision FROM canonical_matches ORDER BY match_id').all(),
     };
   }
 
   backupTo(destination) {
-    if (existsSync(destination)) rmSync(destination);
+    if (existsSync(destination)) throw new Error('backup destination already exists');
     this.db.prepare('VACUUM INTO ?').run(destination);
     const fileHash = createHash('sha256').update(readFileSync(destination)).digest('hex');
     const reopened = new SqlitePersistenceTestAdapter(destination);
@@ -295,8 +366,10 @@ export class SqlitePersistenceTestAdapter {
     const digest = createHash('sha256').update(readFileSync(path)).digest('hex');
     if (digest !== expected.sha256) return { status: 'invalid', reason: 'checksum-mismatch' };
     const reopened = new SqlitePersistenceTestAdapter(path);
+    const integrity = reopened.db.prepare('PRAGMA integrity_check').all().map(row => row.integrity_check);
     const actual = reopened.manifest();
     reopened.close();
+    if (integrity.length !== 1 || integrity[0] !== 'ok') return { status: 'invalid', reason: 'integrity-check-failed' };
     return json(actual) === json(expected.manifest)
       ? { status: 'verified', manifest: actual }
       : { status: 'invalid', reason: 'manifest-mismatch' };

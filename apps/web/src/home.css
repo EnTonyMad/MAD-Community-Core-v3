@@ -19,6 +19,8 @@
 .home-faces li { min-width: 0; overflow-wrap: anywhere; }
 .home-faces small { display: block; color: var(--muted); font-size: var(--type-caption); }
 .home-match-list { container-type: inline-size; }
+.home-match-link { display: block; border-radius: var(--radius); }
+.home-match-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .home-match + .home-match { margin-top: var(--space-sm); padding-top: var(--space-sm); border-top: 1px solid var(--line); }
 .match-summary.match-summary--compact { gap: var(--space-xs); grid-template-columns: minmax(0,1fr); }
 .match-summary--compact .match-outcome { grid-row: 1; justify-content: space-between; }

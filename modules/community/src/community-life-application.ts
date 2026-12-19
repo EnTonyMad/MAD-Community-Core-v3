@@ -18,6 +18,8 @@ export type CommunityLifeCalendarRecord = Readonly<{
   date: string;
   title: CommunityLifeLocaleText;
   description: CommunityLifeLocaleText;
+  /** Optional owner-store revision used for optimistic updates; base sources may omit it. */
+  revision?: string;
   time: { status: 'confirmed'; value: string } | { status: 'unknown' };
 }>;
 export type CommunityLifeAssemblyRecord = Readonly<{
@@ -103,13 +105,33 @@ function projectChronicle(rows: readonly CommunityLifeChronicleRecord[], fields:
 }
 function projectCalendar(rows: readonly CommunityLifeCalendarRecord[], fields: readonly string[]): CommunityLifeCalendarRecord[] {
   if (!exactlyGranted(fields, 'calendar')) return [];
-  return rows.flatMap(row => {
+  const projected = rows.flatMap(row => {
     const key = safeKey(row.key); const date = safeDate(row.date);
     const title = safeLocalized(row.title); const description = safeLocalized(row.description);
+    const revision = row.revision === undefined ? undefined
+      : typeof row.revision === 'string' && /^synthetic-r[1-9][0-9]*$/.test(row.revision) ? row.revision : null;
     const time = row.time?.status === 'confirmed' && safeText(row.time.value, 40)
       ? { status: 'confirmed' as const, value: safeText(row.time.value, 40)! }
       : { status: 'unknown' as const };
-    return key && date && title && description ? [{ key, date, title, description, time }] : [];
+    return key && date && title && description && revision !== null
+      ? [{ key, date, title, description, ...(revision ? { revision } : {}), time }] : [];
+  });
+  // Project one canonical calendar order regardless of source or storage order.
+  // Unknown times stay unknown: they are grouped after confirmed instants for
+  // that date and use the stable key only to order among themselves.
+  return projected.sort((left, right) => {
+    const dateOrder = left.date.localeCompare(right.date);
+    if (dateOrder) return dateOrder;
+    if (left.time.status === 'confirmed' && right.time.status === 'unknown') return -1;
+    if (left.time.status === 'unknown' && right.time.status === 'confirmed') return 1;
+    if (left.time.status === 'confirmed' && right.time.status === 'confirmed') {
+      const leftInstant = Date.parse(left.time.value);
+      const rightInstant = Date.parse(right.time.value);
+      if (Number.isFinite(leftInstant) && Number.isFinite(rightInstant) && leftInstant !== rightInstant) {
+        return leftInstant - rightInstant;
+      }
+    }
+    return left.key.localeCompare(right.key);
   });
 }
 function projectAssembly(rows: readonly CommunityLifeAssemblyRecord[], fields: readonly string[]): CommunityLifeAssemblyRecord[] {

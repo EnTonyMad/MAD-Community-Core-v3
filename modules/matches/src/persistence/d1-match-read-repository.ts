@@ -1,0 +1,266 @@
+import {
+  canonicalMatchRecencyKey,
+  type CanonicalMatchReadRecord,
+  type CanonicalMatchReadSnapshot,
+  type MatchListCursor,
+  type MatchReadRepositoryPort,
+  type OpaqueMatchReference,
+  type OpaqueProfileReference,
+  type RepositoryMatchListPage,
+} from '../application.ts';
+
+const VIEW = 'canonical-match-list-v1';
+const LIST_SQL = `
+WITH context AS (
+  SELECT state.revision AS view_revision,
+    cursor.cursor_id,
+    cursor.view_revision AS cursor_view_revision,
+    cursor.last_date_sort_key,
+    cursor.last_match_id
+  FROM match_read_state AS state
+  LEFT JOIN match_read_cursors AS cursor
+    ON cursor.cursor_id = ? AND cursor.view_id = state.view_id
+  WHERE state.view_id = ?
+)
+SELECT context.view_revision, context.cursor_id, context.cursor_view_revision,
+  match.match_id, match.revision, match.date_sort_key, match.record_json
+FROM context
+LEFT JOIN match_canonical_records AS match ON (
+  ? IS NULL OR (
+    context.cursor_id IS NOT NULL AND context.cursor_view_revision = context.view_revision AND (
+      (context.last_date_sort_key IS NOT NULL AND (
+        match.date_sort_key IS NULL OR match.date_sort_key < context.last_date_sort_key
+        OR (match.date_sort_key = context.last_date_sort_key AND match.match_id COLLATE BINARY > context.last_match_id COLLATE BINARY)
+      ))
+      OR (context.last_date_sort_key IS NULL AND match.date_sort_key IS NULL AND match.match_id COLLATE BINARY > context.last_match_id COLLATE BINARY)
+    )
+  )
+)
+ORDER BY match.date_sort_key DESC, match.match_id COLLATE BINARY ASC
+LIMIT ?`;
+
+// Keep the first page as a forward scan from the head of the recent index. For
+// continuation pages, split confirmed dates from the unknown-date tail so the
+// date predicate can seek into the existing (date_sort_key DESC, match_id ASC)
+// index instead of scanning and discarding every newer row before the cursor.
+const CURSOR_LIST_SQL = `
+WITH context AS (
+  SELECT state.revision AS view_revision,
+    cursor.cursor_id,
+    cursor.view_revision AS cursor_view_revision,
+    cursor.last_date_sort_key,
+    cursor.last_match_id
+  FROM match_read_state AS state
+  LEFT JOIN match_read_cursors AS cursor
+    ON cursor.cursor_id = ? AND cursor.view_id = state.view_id
+  WHERE state.view_id = ?
+), dated AS (
+  SELECT match.match_id, match.revision, match.date_sort_key, match.record_json
+  FROM context
+  CROSS JOIN match_canonical_records AS match
+  WHERE context.cursor_id IS NOT NULL
+    AND context.cursor_view_revision = context.view_revision
+    AND context.last_date_sort_key IS NOT NULL
+    AND match.date_sort_key <= context.last_date_sort_key
+    AND (
+      match.date_sort_key < context.last_date_sort_key
+      OR (match.date_sort_key = context.last_date_sort_key
+        AND match.match_id COLLATE BINARY > context.last_match_id COLLATE BINARY)
+    )
+  ORDER BY match.date_sort_key DESC, match.match_id COLLATE BINARY ASC
+  LIMIT ?
+), undated AS (
+  SELECT match.match_id, match.revision, match.date_sort_key, match.record_json
+  FROM context
+  CROSS JOIN match_canonical_records AS match
+  WHERE context.cursor_id IS NOT NULL
+    AND context.cursor_view_revision = context.view_revision
+    AND match.date_sort_key IS NULL
+    AND (context.last_date_sort_key IS NOT NULL
+      OR match.match_id COLLATE BINARY > context.last_match_id COLLATE BINARY)
+  ORDER BY match.match_id COLLATE BINARY ASC
+  LIMIT ?
+), candidates AS (
+  SELECT * FROM dated
+  UNION ALL
+  SELECT * FROM undated
+), page AS (
+  SELECT * FROM candidates
+  ORDER BY date_sort_key DESC, match_id COLLATE BINARY ASC
+  LIMIT ?
+)
+SELECT context.view_revision, context.cursor_id, context.cursor_view_revision,
+  context.last_date_sort_key, context.last_match_id,
+  page.match_id, page.revision, page.date_sort_key, page.record_json
+FROM context
+LEFT JOIN page ON 1 = 1
+ORDER BY page.date_sort_key DESC, page.match_id COLLATE BINARY ASC`;
+
+const SNAPSHOT_SQL = `
+WITH state AS (SELECT revision AS view_revision FROM match_read_state WHERE view_id = ?)
+SELECT state.view_revision, match.match_id, match.revision, match.record_json
+FROM state LEFT JOIN match_canonical_records AS match ON 1 = 1
+ORDER BY match.date_sort_key DESC, match.match_id COLLATE BINARY ASC`;
+
+type ReadRow = {
+  view_revision: number;
+  cursor_id?: string | null;
+  cursor_view_revision?: number | null;
+  match_id: string | null;
+  revision: string | null;
+  date_sort_key: number | null;
+  record_json: string | null;
+};
+
+function decodeRecord(row: Pick<ReadRow, 'record_json'>): CanonicalMatchReadRecord {
+  if (!row.record_json) throw new Error('Canonical match row has no serialized record');
+  const value: unknown = JSON.parse(row.record_json);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Canonical match record is malformed');
+  const record = value as CanonicalMatchReadRecord;
+  if (!record.matchId || !record.revision) throw new Error('Canonical match record is missing its ID or revision');
+  return record;
+}
+
+function viewRevision(value: number): string {
+  if (!Number.isSafeInteger(value) || value < 0) throw new Error('Canonical read view revision is invalid');
+  return `canonical-view-r${value}`;
+}
+
+/**
+ * D1 implementation of the existing match read port. Access remains exclusively in MatchReadApplication.
+ * Cursor state is opaque and persisted, so a process restart does not restart or offset-page the scan.
+ */
+export class D1MatchReadRepository implements MatchReadRepositoryPort {
+  private readonly database: D1Database;
+
+  constructor(database: D1Database) {
+    this.database = database;
+  }
+
+  async list(input: { view: string; limit: number; cursor: MatchListCursor | null }): Promise<RepositoryMatchListPage | { status: 'invalid-cursor' | 'stale-cursor' }> {
+    if (input.view !== VIEW) return { status: 'invalid-cursor' };
+    if (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 100) throw new TypeError('Match list page limit must be between 1 and 100');
+    const result = input.cursor === null
+      ? await this.database.prepare(LIST_SQL)
+        .bind(null, VIEW, null, input.limit + 1)
+        .all<ReadRow>()
+      : await this.database.prepare(CURSOR_LIST_SQL)
+        .bind(input.cursor, VIEW, input.limit + 1, input.limit + 1, input.limit + 1)
+      .all<ReadRow>();
+    const rows = result.results;
+    const context = rows[0];
+    if (!context) throw new Error('Canonical match read state is missing');
+    if (input.cursor !== null) {
+      if (!context.cursor_id) return { status: 'invalid-cursor' };
+      if (context.cursor_view_revision !== context.view_revision) return { status: 'stale-cursor' };
+    }
+    const records = rows.filter(row => row.match_id !== null).map(decodeRecord);
+    const hasMore = records.length > input.limit;
+    const items = records.slice(0, input.limit);
+    let nextCursor: MatchListCursor | null = null;
+    if (hasMore) {
+      const last = items.at(-1)!;
+      const token = globalThis.crypto.randomUUID();
+      const cursorResult = await this.database.prepare(`
+        INSERT INTO match_read_cursors(cursor_id, view_id, view_revision, last_date_sort_key, last_match_id)
+        SELECT ?, ?, ?, ?, ?
+        WHERE EXISTS (SELECT 1 FROM match_read_state WHERE view_id = ? AND revision = ?)
+          AND NOT EXISTS (
+            SELECT 1 FROM match_read_cursors
+            WHERE view_id = ? AND view_revision = ? AND last_date_sort_key IS ? AND last_match_id = ?
+          )`)
+        .bind(token, VIEW, context.view_revision, canonicalMatchRecencyKey(last), last.matchId,
+          VIEW, context.view_revision, VIEW, context.view_revision, canonicalMatchRecencyKey(last), last.matchId)
+        .run();
+      if (cursorResult.meta.changes === 1) {
+        nextCursor = token as MatchListCursor;
+      } else {
+        // The insert is conditional and atomic, so concurrent reads converge on one opaque token.
+        // Reuse only the exact boundary in the same canonical view revision; this is not an Access grant.
+        const existing = await this.database.prepare(`
+          SELECT cursor.cursor_id
+          FROM match_read_cursors AS cursor
+          JOIN match_read_state AS state ON state.view_id = cursor.view_id
+          WHERE cursor.view_id = ? AND cursor.view_revision = ? AND cursor.last_date_sort_key IS ?
+            AND cursor.last_match_id = ? AND state.revision = ?
+          LIMIT 1`)
+          .bind(VIEW, context.view_revision, canonicalMatchRecencyKey(last), last.matchId, context.view_revision)
+          .first<{ cursor_id: string }>();
+        if (!existing) return { status: 'stale-cursor' };
+        nextCursor = existing.cursor_id as MatchListCursor;
+      }
+    }
+    return { status: 'ok', items, nextCursor, viewRevision: viewRevision(context.view_revision) };
+  }
+
+  async getById(matchId: string): Promise<CanonicalMatchReadRecord | null> {
+    const row = await this.database.prepare('SELECT record_json FROM match_canonical_records WHERE match_id = ?').bind(matchId).first<Pick<ReadRow, 'record_json'>>();
+    return row ? decodeRecord(row) : null;
+  }
+
+  async referenceFor(matchId: string): Promise<OpaqueMatchReference> {
+    return await this.#reference('match', matchId) as OpaqueMatchReference;
+  }
+
+  async resolveReference(reference: OpaqueMatchReference): Promise<string | null> {
+    return this.#resolveReference('match', reference);
+  }
+
+  async profileReferenceFor(personId: string): Promise<OpaqueProfileReference> {
+    return await this.#reference('profile', personId) as OpaqueProfileReference;
+  }
+
+  async resolveProfileReference(reference: OpaqueProfileReference): Promise<string | null> {
+    return this.#resolveReference('profile', reference);
+  }
+
+  async recordsForPerson(personId: string): Promise<readonly CanonicalMatchReadRecord[]> {
+    const result = await this.database.prepare(`
+      SELECT match.record_json
+      FROM match_participations AS participation
+      JOIN match_canonical_records AS match ON match.match_id = participation.match_id
+      WHERE participation.person_id = ?
+      ORDER BY match.date_sort_key DESC, match.match_id COLLATE BINARY ASC`)
+      .bind(personId)
+      .all<Pick<ReadRow, 'record_json'>>();
+    return result.results.map(decodeRecord);
+  }
+
+  async readCanonicalSnapshot(): Promise<CanonicalMatchReadSnapshot> {
+    const result = await this.database.prepare(SNAPSHOT_SQL).bind(VIEW).all<ReadRow>();
+    const first = result.results[0];
+    if (!first) throw new Error('Canonical match read state is missing');
+    return {
+      viewRevision: viewRevision(first.view_revision),
+      items: result.results.filter(row => row.match_id !== null).map(decodeRecord),
+    };
+  }
+
+  /** Lightweight current read-view token for callers that do not need to materialize the snapshot. */
+  async readCanonicalViewRevision(): Promise<string> {
+    const row = await this.database.prepare('SELECT revision FROM match_read_state WHERE view_id = ?')
+      .bind(VIEW)
+      .first<{ revision: number }>();
+    if (!row) throw new Error('Canonical match read state is missing');
+    return viewRevision(row.revision);
+  }
+
+  async #reference(kind: 'match' | 'profile', entityId: string): Promise<string> {
+    const current = await this.database.prepare('SELECT reference FROM match_opaque_references WHERE reference_kind = ? AND entity_id = ?')
+      .bind(kind, entityId).first<{ reference: string }>();
+    if (current) return current.reference;
+    const candidate = globalThis.crypto.randomUUID();
+    await this.database.prepare(`INSERT INTO match_opaque_references(reference, reference_kind, entity_id)
+      VALUES(?, ?, ?) ON CONFLICT(reference_kind, entity_id) DO NOTHING`).bind(candidate, kind, entityId).run();
+    const saved = await this.database.prepare('SELECT reference FROM match_opaque_references WHERE reference_kind = ? AND entity_id = ?')
+      .bind(kind, entityId).first<{ reference: string }>();
+    if (!saved) throw new Error('Could not persist opaque match reference');
+    return saved.reference;
+  }
+
+  async #resolveReference(kind: 'match' | 'profile', reference: string): Promise<string | null> {
+    const row = await this.database.prepare('SELECT entity_id FROM match_opaque_references WHERE reference_kind = ? AND reference = ?')
+      .bind(kind, reference).first<{ entity_id: string }>();
+    return row?.entity_id ?? null;
+  }
+}
