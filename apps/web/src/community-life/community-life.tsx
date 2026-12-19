@@ -176,9 +176,9 @@ function displayUpcomingTime(event: CalendarEvent, locale: Locale): string | nul
   }).format(instant);
 }
 const editCopy = {
-  ru: { edit: "Изменить событие", save: "Сохранить изменения", cancel: "Отмена", saving: "Сохраняем…", saved: "Изменение сохранено", denied: "Нет права менять это событие. Защищённые данные и черновик очищены.", conflict: "Событие изменилось на сервере. Черновик сохранён; сравните версии перед продолжением.", current: "Текущая версия сервера", useCurrent: "Продолжить с текущей версией", retryCurrent: "Повторить получение версии", currentUnavailable: "Не удалось получить актуальную версию. Черновик сохранён, отправка заблокирована.", missing: "Событие больше недоступно. Черновик очищен.", error: "Не удалось изменить событие. Изменения не сохранены.", title: "Название", description: "Описание", time: "Дата и время · Europe/Kyiv" },
-  uk: { edit: "Змінити подію", save: "Зберегти зміни", cancel: "Скасувати", saving: "Збереження…", saved: "Зміни збережено", denied: "Немає права змінювати цю подію. Захищені дані й чернетку очищено.", conflict: "Подія змінилася на сервері. Чернетку збережено; порівняйте версії перед продовженням.", current: "Поточна версія сервера", useCurrent: "Продовжити з поточною версією", retryCurrent: "Повторити отримання версії", currentUnavailable: "Не вдалося отримати поточну версію. Чернетку збережено, надсилання заблоковано.", missing: "Подія більше недоступна. Чернетку очищено.", error: "Не вдалося змінити подію. Зміни не збережено.", title: "Назва", description: "Опис", time: "Дата і час · Europe/Kyiv" },
-  en: { edit: "Change event", save: "Save changes", cancel: "Cancel", saving: "Saving…", saved: "Change saved", denied: "You cannot change this event. Protected data and the draft were cleared.", conflict: "The server event changed. Your draft is kept; review both versions before continuing.", current: "Current server version", useCurrent: "Continue from current version", retryCurrent: "Retry loading current version", currentUnavailable: "Could not load the current version. Your draft is kept and submission is blocked.", missing: "The event is no longer available. The draft was cleared.", error: "Could not change the event. Nothing was saved.", title: "Title", description: "Description", time: "Date and time · Europe/Kyiv" },
+  ru: { edit: "Изменить событие", save: "Сохранить изменения", cancel: "Отмена", saving: "Сохраняем…", saved: "Изменение сохранено", denied: "Нет права менять это событие. Защищённые данные и черновик очищены.", conflict: "Событие изменилось на сервере. Черновик сохранён; сравните версии перед продолжением.", current: "Текущая версия сервера", useCurrent: "Продолжить с текущей версией", retryCurrent: "Повторить получение версии", currentUnavailable: "Не удалось получить актуальную версию. Черновик сохранён, отправка заблокирована.", missing: "Событие больше недоступно. Черновик очищен.", error: "Не удалось изменить событие. Изменения не сохранены.", invalidTime: "Такого времени не существует или оно повторяется при переходе на зимнее время. Выберите однозначное время; остальные поля сохранены.", title: "Название", description: "Описание", time: "Дата и время · Europe/Kyiv" },
+  uk: { edit: "Змінити подію", save: "Зберегти зміни", cancel: "Скасувати", saving: "Збереження…", saved: "Зміни збережено", denied: "Немає права змінювати цю подію. Захищені дані й чернетку очищено.", conflict: "Подія змінилася на сервері. Чернетку збережено; порівняйте версії перед продовженням.", current: "Поточна версія сервера", useCurrent: "Продовжити з поточною версією", retryCurrent: "Повторити отримання версії", currentUnavailable: "Не вдалося отримати поточну версію. Чернетку збережено, надсилання заблоковано.", missing: "Подія більше недоступна. Чернетку очищено.", error: "Не вдалося змінити подію. Зміни не збережено.", invalidTime: "Цього часу не існує або він повторюється під час переходу на зимовий час. Виберіть однозначний час; інші поля збережено.", title: "Назва", description: "Опис", time: "Дата і час · Europe/Kyiv" },
+  en: { edit: "Change event", save: "Save changes", cancel: "Cancel", saving: "Saving…", saved: "Change saved", denied: "You cannot change this event. Protected data and the draft were cleared.", conflict: "The server event changed. Your draft is kept; review both versions before continuing.", current: "Current server version", useCurrent: "Continue from current version", retryCurrent: "Retry loading current version", currentUnavailable: "Could not load the current version. Your draft is kept and submission is blocked.", missing: "The event is no longer available. The draft was cleared.", error: "Could not change the event. Nothing was saved.", invalidTime: "This local time does not exist or occurs twice during the daylight-saving change. Choose an unambiguous time; other fields are kept.", title: "Title", description: "Description", time: "Date and time · Europe/Kyiv" },
 } as const;
 
 function kyivInputValue(instant: string): string {
@@ -194,14 +194,21 @@ function kyivInputInstant(value: string): string | null {
   const [, year, month, day, hour, minute] = match;
   const requested = Date.UTC(Number(year), Number(month) - 1, Number(day), Number(hour), Number(minute));
   if (!Number.isFinite(requested)) return null;
-  let candidate = requested;
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    const parts = Object.fromEntries(kyivDateTime.formatToParts(new Date(candidate)).map(part => [part.type, part.value]));
-    if (`${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}` === value) return new Date(candidate).toISOString();
+  const enteredDate = new Date(`${year}-${month}-${day}T00:00:00.000Z`);
+  if (!Number.isFinite(enteredDate.getTime()) || enteredDate.toISOString().slice(0, 10) !== `${year}-${month}-${day}`
+    || Number(hour) > 23 || Number(minute) > 59) return null;
+  const candidates = new Set<number>();
+  const hourMs = 60 * 60 * 1000;
+  // Sample offsets on both sides of Kyiv's DST transition. During the autumn
+  // overlap there are two valid instants; during the spring gap there are none.
+  for (let sample = requested - 36 * hourMs; sample <= requested + 36 * hourMs; sample += 6 * hourMs) {
+    const parts = Object.fromEntries(kyivDateTime.formatToParts(new Date(sample)).map(part => [part.type, part.value]));
     const renderedAsUtc = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour), Number(parts.minute));
-    candidate = requested - (renderedAsUtc - candidate);
+    const candidate = requested - (renderedAsUtc - sample);
+    const roundTrip = Object.fromEntries(kyivDateTime.formatToParts(new Date(candidate)).map(part => [part.type, part.value]));
+    if (`${roundTrip.year}-${roundTrip.month}-${roundTrip.day}T${roundTrip.hour}:${roundTrip.minute}` === value) candidates.add(candidate);
   }
-  return null;
+  return candidates.size === 1 ? new Date(candidates.values().next().value!).toISOString() : null;
 }
 
 function localizedText(value: string): CalendarEvent["title"] { return { ru: value, uk: value, en: value }; }
@@ -237,7 +244,8 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
   const [editTitle, setEditTitle] = useState("");
   const [editDescription, setEditDescription] = useState("");
   const [editTime, setEditTime] = useState("");
-  const [editState, setEditState] = useState<"idle" | "sending" | "saved" | "denied" | "conflict" | "error">("idle");
+  const [editTimeBaseline, setEditTimeBaseline] = useState("");
+  const [editState, setEditState] = useState<"idle" | "sending" | "saved" | "denied" | "conflict" | "error" | "invalid_time">("idle");
   const [conflictEvent, setConflictEvent] = useState<CalendarCurrentEvent | null>(null);
   const [conflictLoading, setConflictLoading] = useState(false);
   const [writeRestricted, setWriteRestricted] = useState(false);
@@ -257,7 +265,7 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
     writeSequence.current++;
     editSequence.current++;
     setCreatedEvents([]); setUpdatedEvents({}); setEditingId(null); setEditExpected(null);
-    setEditTitle(""); setEditDescription(""); setEditTime(""); setConflictEvent(null); setConflictLoading(false);
+    setEditTitle(""); setEditDescription(""); setEditTime(""); setEditTimeBaseline(""); setConflictEvent(null); setConflictLoading(false);
     setTitle(""); setDescription(""); setTime(""); setSubmitState("denied"); setEditState("denied");
     setWriteRestricted(true); setWriteNotice("denied");
   }, [loadState]);
@@ -265,7 +273,7 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
     writeSequence.current++;
     editSequence.current++;
     setCreatedEvents([]); setUpdatedEvents({}); setEditingId(null); setEditExpected(null);
-    setEditTitle(""); setEditDescription(""); setEditTime(""); setConflictEvent(null); setConflictLoading(false);
+    setEditTitle(""); setEditDescription(""); setEditTime(""); setEditTimeBaseline(""); setConflictEvent(null); setConflictLoading(false);
     setTitle(""); setDescription(""); setTime(""); setSubmitState("denied"); setEditState("denied");
     setWriteRestricted(true); setWriteNotice(notice);
   }
@@ -315,17 +323,21 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
     setEditExpected(expected);
     setEditTitle(expected.title);
     setEditDescription(expected.description);
-    setEditTime(kyivInputValue(expected.time));
+    const localTime = kyivInputValue(expected.time);
+    setEditTime(localTime);
+    setEditTimeBaseline(localTime);
     setEditState("idle");
   }
   async function submitEdit(formEvent: React.FormEvent<HTMLFormElement>, eventId: string) {
     formEvent.preventDefault();
     if (publicPreview || writeRestricted || !editExpected || editState === "sending" || editState === "conflict") return;
-    const time = kyivInputInstant(editTime);
-    if (!time) { setEditState("error"); return; }
+    const timeChanged = editTime !== editTimeBaseline;
+    const time = timeChanged ? kyivInputInstant(editTime) : editExpected.time;
+    if (!time) { setEditState("invalid_time"); return; }
+    const submittedTime = timeChanged ? time.replace(/\.000Z$/, "Z") : time;
     const sequence = editSequence.current;
     setEditState("sending");
-    const result = await updateCalendarEvent({ eventId, expected: editExpected, title: editTitle.trim(), description: editDescription.trim(), time: new Date(time).toISOString().replace(/\.000Z$/, "Z") });
+    const result = await updateCalendarEvent({ eventId, expected: editExpected, title: editTitle.trim(), description: editDescription.trim(), time: submittedTime });
     if (sequence !== editSequence.current || loadStateRef.current === "restricted") return;
     if (result.status !== "updated" && result.status !== "replayed") {
       if (result.status === "denied" || result.status === "unauthenticated") {
@@ -344,13 +356,19 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
     setEditExpected({ revision: result.event.revision, title: result.event.title, description: result.event.description, time: result.event.time });
     setEditTitle(result.event.title);
     setEditDescription(result.event.description);
-    setEditTime(kyivInputValue(result.event.time));
+    const localTime = kyivInputValue(result.event.time);
+    setEditTime(localTime);
+    setEditTimeBaseline(localTime);
     setEditState("saved");
   }
   function continueFromCurrentVersion(eventId: string) {
     if (!conflictEvent || editingId !== eventId || editState !== "conflict") return;
     const current = conflictEvent;
+    const currentLocalTime = kyivInputValue(current.time.value);
+    const timeChanged = editTime !== editTimeBaseline;
     setEditExpected({ revision: current.revision, title: current.title[locale], description: current.description[locale], time: current.time.value });
+    setEditTimeBaseline(currentLocalTime);
+    if (!timeChanged) setEditTime(currentLocalTime);
     setConflictEvent(null);
     setEditState("idle");
   }
@@ -461,7 +479,7 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
               {editingId === event.id && editExpected && <form className="community-life__create-form" onSubmit={formEvent => void submitEdit(formEvent, event.id)}>
                 <label>{editLabels.title}<input required maxLength={160} value={editTitle} onChange={formEvent => setEditTitle(formEvent.target.value)} /></label>
                 <label>{editLabels.description}<textarea required maxLength={1000} value={editDescription} onChange={formEvent => setEditDescription(formEvent.target.value)} /></label>
-                <label>{editLabels.time}<input required type="datetime-local" value={editTime} onChange={formEvent => setEditTime(formEvent.target.value)} /></label>
+                <label>{editLabels.time}<input required type="datetime-local" value={editTime} onChange={formEvent => { setEditTime(formEvent.target.value); if (editState === "invalid_time") setEditState("idle"); }} /></label>
                 <button className="button primary" type="submit" disabled={editState === "sending" || editState === "conflict" || conflictLoading || writeRestricted}>{editState === "sending" ? editLabels.saving : editLabels.save}</button>
                 <button className="button quiet" type="button" disabled={editState === "sending"} onClick={() => { editSequence.current++; setEditingId(null); setEditExpected(null); setConflictEvent(null); setEditState("idle"); }}>{editLabels.cancel}</button>
                 {editState === "conflict" && <div className="community-life__conflict" role="alert">
@@ -475,7 +493,7 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
                     <button className="button quiet" type="button" onClick={() => void refreshConflict(event.id, editSequence.current)}>{editLabels.retryCurrent}</button>
                   </>}
                 </div>}
-                {editState !== "idle" && <p role={editState === "denied" || editState === "conflict" || editState === "error" ? "alert" : "status"}>{editState === "saved" ? editLabels.saved : editState === "denied" ? editLabels.denied : editState === "conflict" ? editLabels.conflict : editState === "error" ? editLabels.error : ""}</p>}
+                {editState !== "idle" && <p role={editState === "denied" || editState === "conflict" || editState === "error" || editState === "invalid_time" ? "alert" : "status"}>{editState === "saved" ? editLabels.saved : editState === "denied" ? editLabels.denied : editState === "conflict" ? editLabels.conflict : editState === "invalid_time" ? editLabels.invalidTime : editState === "error" ? editLabels.error : ""}</p>}
               </form>}
             </article>)}
         </div>
