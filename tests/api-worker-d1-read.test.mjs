@@ -584,6 +584,38 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
     }
     await route.fulfill({ response });
   }));
+  await browserPage.goto(`${uiServer.url}/#matches`, { waitUntil: 'domcontentloaded' });
+  await browserPage.getByLabel('Поиск по карте', { exact: true }).fill('NoSuchMapForHomeFilter');
+  await browserPage.getByText('Совпадений среди загруженных страниц пока нет.', { exact: true }).waitFor();
+  await browserPage.locator('.mobile-nav-toggle').click();
+  await browserPage.locator('#main-nav-list a[href="#home"]').click();
+  await browserPage.locator('.home-match-link').filter({ hasText: 'Synthetic Map' }).waitFor();
+  await browserPage.locator('.home-match-link').filter({ hasText: 'Synthetic Map' }).click();
+  await browserPage.getByRole('heading', { name: 'Архив матчей', exact: true }).waitFor();
+  const openedHomeMatch = browserPage.locator('article.match-card').filter({ hasText: 'Synthetic Map' });
+  await openedHomeMatch.waitFor();
+  assert.equal(await openedHomeMatch.count(), 1, 'the authorized card selected on Home is shown exactly once outside a filter that excludes it');
+  assert.equal(await openedHomeMatch.getByRole('button', { name: 'Свернуть сведения', exact: true }).getAttribute('aria-expanded'), 'true',
+    'the Home selection opens the matching authorized card details');
+  assert.equal(await browserPage.getByLabel('Поиск по карте', { exact: true }).inputValue(), 'NoSuchMapForHomeFilter',
+    'opening the selected Home card preserves the archive filter');
+  assert.match(await browserPage.locator('.match-count').innerText(), /^Совпадений среди загруженных матчей: 0 из \d+$/,
+    'the selected card is not counted as a result of the active filter');
+  await browserPage.getByText('Выбранный матч открыт из карточки на Главной и не входит в текущий фильтр.', { exact: true }).waitFor();
+  matchAllowed = false;
+  await browserPage.locator('.mobile-nav-toggle').click();
+  await browserPage.locator('#main-nav-list a[href="#roster"]').click();
+  const revokedArchiveResponse = browserPage.waitForResponse(response => new URL(response.url()).pathname === '/api/matches');
+  await browserPage.locator('.mobile-nav-toggle').click();
+  await browserPage.locator('#main-nav-list a[href="#matches"]').click();
+  assert.equal((await revokedArchiveResponse).status(), 403, 'the Worker refuses the archive read after the match grant is revoked');
+  assert.equal(await browserPage.locator('article.match-card').count(), 0, 'revocation clears the selected protected card');
+  assert.equal(await browserPage.getByText('Выбранный матч открыт из карточки на Главной и не входит в текущий фильтр.', { exact: true }).count(), 0,
+    'revocation clears the separate Home-selection disclosure');
+  matchAllowed = true;
+  await browserPage.getByLabel('Поиск по карте', { exact: true }).fill('');
+  await browserPage.getByRole('button', { name: 'Повторить', exact: true }).click();
+  await browserPage.locator('.match-result[data-result="unknown"]').first().waitFor();
   await browserPage.goto(`${uiServer.url}/#roster/junior`, { waitUntil: 'domcontentloaded' });
   await browserPage.getByRole('heading', { name: 'MAD Junior', exact: true }).waitFor();
   try { await browserPage.getByLabel('Участник MAD Junior').waitFor({ timeout: 5000 }); }
