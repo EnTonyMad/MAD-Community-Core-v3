@@ -7,13 +7,12 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const workerName = 'mad-30-preview';
 const expectedRepository = 'EnTonyMad/MAD-Community-Core-v3';
-const expectedBranch = 'feat/mad-03-3-connected-matches';
-const expectedPr = 39;
+const expectedBranch = 'feat/mad-unified-application-a';
+const expectedPr = 44;
 
-export function shouldBootstrapWorker(workerAbsent, bootstrapEnabled) {
+export function assertExistingWorker(workerAbsent) {
   if (typeof workerAbsent !== 'boolean') throw new Error('Preview Worker existence could not be established.');
-  if (workerAbsent && bootstrapEnabled !== true) throw new Error('Preview Worker is absent; explicit bootstrap is required.');
-  return workerAbsent;
+  if (workerAbsent) throw new Error('The existing mad-30-preview Worker is absent; bootstrap creation is disabled.');
 }
 
 export function assertPreviewBindings(version) {
@@ -23,17 +22,7 @@ export function assertPreviewBindings(version) {
   }
 }
 
-export function assertBootstrapBindings(version) {
-  const bindings = version?.resources?.bindings;
-  if (!Array.isArray(bindings) || bindings.length !== 0) {
-    throw new Error('The bootstrap placeholder has unexpected bindings; deployment stopped.');
-  }
-}
-
 export function classifyStableVersion(version) {
-  const bindings = version?.resources?.bindings;
-  if (!Array.isArray(bindings)) throw new Error('The existing stable Preview version bindings could not be inspected.');
-  if (bindings.length === 0) return 'bootstrap';
   assertPreviewBindings(version);
   return 'assets';
 }
@@ -44,21 +33,6 @@ function assertStablePreviewUrl(baseUrl) {
   if (url.protocol !== 'https:' || url.username || url.password || url.port || url.pathname !== '/' || url.search || url.hash
     || !new RegExp(`^${workerName}\\.[a-z0-9-]+\\.workers\\.dev$`, 'i').test(url.hostname)) {
     throw new Error('Bootstrap smoke requires the stable mad-30-preview HTTPS host.');
-  }
-}
-
-export function assertBootstrapSmoke(baseUrl, response) {
-  assertStablePreviewUrl(baseUrl);
-  const headers = response?.headers;
-  if (response?.status !== 503 || response.body !== 'MAD Preview bootstrap placeholder; not ready'
-    || headers?.get('x-mad-preview-state') !== 'bootstrap-placeholder'
-    || !/^text\/plain(?:;|$)/i.test(headers?.get('content-type') ?? '')
-    || headers?.get('x-content-type-options') !== 'nosniff'
-    || !/noindex,\s*nofollow,\s*noarchive/i.test(headers?.get('x-robots-tag') ?? '')
-    || !/private/i.test(headers?.get('cache-control') ?? '')
-    || !/no-store/i.test(headers?.get('cache-control') ?? '')
-    || headers?.has('location')) {
-    throw new Error('Stable bootstrap smoke did not return the expected bootstrap marker, headers, and body.');
   }
 }
 
@@ -144,12 +118,11 @@ export function parseWorkerPresence(status, body) {
   return false;
 }
 
-const samePreviewIdentity = (actual, expected) => actual?.bootstrap === expected?.bootstrap
-  && (expected.bootstrap === true ? actual?.buildSha === null && expected?.buildSha === null : actual?.buildSha === expected?.buildSha);
+const samePreviewIdentity = (actual, expected) => typeof actual?.buildSha === 'string' && actual.buildSha === expected?.buildSha;
 
 export async function waitForStableVersion({ expected, previous, probe, sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)), now = Date.now, timeoutMs = 40_000, intervalMs = 1_500 }) {
-  if (!expected || typeof expected.bootstrap !== 'boolean' || (expected.bootstrap ? expected.buildSha !== null : typeof expected.buildSha !== 'string')
-    || !previous || typeof previous.bootstrap !== 'boolean' || (previous.bootstrap ? previous.buildSha !== null : typeof previous.buildSha !== 'string')
+  if (!expected || typeof expected.buildSha !== 'string'
+    || !previous || typeof previous.buildSha !== 'string'
     || typeof probe !== 'function' || typeof sleep !== 'function' || typeof now !== 'function'
     || !Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 45_000
     || !Number.isFinite(intervalMs) || intervalMs <= 0) {
@@ -233,12 +206,12 @@ function readJsonOutput(output, label) {
 
 export function assertCurrentPullRequest({ expectedSha, checkedOutSha, repository, event, current }) {
   if (repository !== expectedRepository || checkedOutSha !== expectedSha
-    || event?.pull_request?.number !== expectedPr || event.pull_request.head.ref !== expectedBranch
+    || event?.pull_request?.number !== expectedPr || event.pull_request.draft !== true || event.pull_request.head.ref !== expectedBranch
     || event.pull_request.head.repo?.full_name !== repository || event.pull_request.base.ref !== 'main'
-    || event.pull_request.head.sha !== expectedSha || current?.state !== 'open'
-    || current.head?.ref !== expectedBranch || current.head?.sha !== expectedSha
+    || event.pull_request.head.sha !== expectedSha || current?.state !== 'open' || current?.draft !== true
+    || current.base?.ref !== 'main' || current.head?.ref !== expectedBranch || current.head?.sha !== expectedSha
     || current.head?.repo?.full_name !== repository) {
-    throw new Error('PR #39 is stale or changed; the exact approved same-repository SHA is required.');
+    throw new Error('PR #44 is stale, not the exact open same-repository draft head, or changed; deployment stopped.');
   }
 }
 
@@ -265,17 +238,8 @@ function latestStableVersion(env) {
   return selectStableVersion(deployments);
 }
 
-function smokeBootstrap(baseUrl) {
-  const response = request(`${baseUrl}/`, 503);
-  assertBootstrapSmoke(baseUrl, response);
-}
-
 function stablePreviewIdentity(baseUrl, timeoutMs) {
   const response = request(`${baseUrl}/`, null, [], timeoutMs);
-  if (response.status === 503) {
-    assertBootstrapSmoke(baseUrl, response);
-    return { bootstrap: true, buildSha: null };
-  }
   if (response.status !== 200) throw new Error(`Stable Preview returned HTTP ${response.status} at / during version propagation.`);
   if (!/public preview/i.test(response.body) || !response.body.includes('noindex,nofollow,noarchive')) {
     throw new Error('Stable Preview crawler metadata was invalid during version propagation.');
@@ -283,7 +247,7 @@ function stablePreviewIdentity(baseUrl, timeoutMs) {
   const buildSha = /Build SHA\s*<code>([0-9a-f]{40})<\/code>/i.exec(response.body)?.[1] ?? null;
   const hasBuildDate = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z/.test(response.body);
   if (!buildSha || !hasBuildDate) throw new Error('Stable Preview build identity was unavailable during version propagation.');
-  return { bootstrap: false, buildSha };
+  return { buildSha };
 }
 
 export function stableUrlFromVersionUrl(versionUrl) {
@@ -383,7 +347,7 @@ async function verifyPullRequest(expectedSha, githubToken, event) {
   const response = await fetch(`https://api.github.com/repos/${repo}/pulls/${expectedPr}`, {
     headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${githubToken}`, 'x-github-api-version': '2022-11-28' },
   });
-  if (!response.ok) throw new Error('Could not verify the current PR #39 head before deployment.');
+  if (!response.ok) throw new Error('Could not verify the current PR #44 head before deployment.');
   const current = await response.json();
   assertCurrentPullRequest({ expectedSha, checkedOutSha, repository: repo, event, current });
 }
@@ -394,7 +358,6 @@ async function main() {
   if (freeConfirmed !== 'true') throw new Error('Cloudflare Free resource is not confirmed; deployment skipped.');
   const cloudflareToken = requireValue(process.env.CLOUDFLARE_API_TOKEN, 'Deployment environment has no Cloudflare token.');
   const cloudflareAccount = requireValue(process.env.CLOUDFLARE_ACCOUNT_ID, 'Deployment environment has no Cloudflare account binding.');
-  const bootstrapEnabled = process.env.MAD_PREVIEW_BOOTSTRAP === 'true';
   const githubToken = requireValue(process.env.GITHUB_TOKEN, 'Read-only GitHub token is unavailable.');
   const eventPath = requireValue(process.env.GITHUB_EVENT_PATH, 'GitHub event file is unavailable.');
   const event = JSON.parse(readFileSync(eventPath, 'utf8'));
@@ -409,24 +372,12 @@ async function main() {
   const baseEnv = { ...process.env, NO_COLOR: '1', WRANGLER_SEND_METRICS: 'false' };
   const cloudflareEnv = { ...baseEnv, CLOUDFLARE_API_TOKEN: cloudflareToken, CLOUDFLARE_ACCOUNT_ID: cloudflareAccount };
   const workerAbsent = await workerIsAbsent(cloudflareAccount, cloudflareToken);
-  const bootstrap = shouldBootstrapWorker(workerAbsent, bootstrapEnabled);
-  let previous;
-  if (bootstrap) {
-    await verifyFreshHead();
-    if (!await workerIsAbsent(cloudflareAccount, cloudflareToken)) throw new Error('Preview Worker appeared during bootstrap; no existing Worker was overwritten.');
-    runWrangler(['deploy', '--config', 'wrangler.preview-bootstrap.toml', '--strict', '--message', 'Safe mad-30-preview bootstrap placeholder'], cloudflareEnv);
-    if (await workerIsAbsent(cloudflareAccount, cloudflareToken)) throw new Error('Wrangler did not create the isolated bootstrap placeholder.');
-    const placeholderVersionId = latestStableVersion(cloudflareEnv);
-    if (!placeholderVersionId) throw new Error('Bootstrap placeholder has no stable version; candidate upload stopped.');
-    assertBootstrapBindings(versionView(placeholderVersionId, cloudflareEnv));
-    previous = { versionId: placeholderVersionId, buildSha: null, bootstrap: true };
-  } else {
-    const previousVersionId = latestStableVersion(cloudflareEnv);
-    if (!previousVersionId) throw new Error('The existing Preview Worker has no healthy stable version; bootstrap is only for a missing Worker.');
-    const existingStableVersion = versionView(previousVersionId, cloudflareEnv);
-    const existingStableKind = classifyStableVersion(existingStableVersion);
-    previous = { versionId: previousVersionId, buildSha: null, bootstrap: existingStableKind === 'bootstrap' };
-  }
+  assertExistingWorker(workerAbsent);
+  const previousVersionId = latestStableVersion(cloudflareEnv);
+  if (!previousVersionId) throw new Error('The existing Preview Worker has no healthy stable version; deployment stopped.');
+  const existingStableVersion = versionView(previousVersionId, cloudflareEnv);
+  classifyStableVersion(existingStableVersion);
+  const previous = { versionId: previousVersionId, buildSha: null };
 
   const outputPath = path.join(os.tmpdir(), `mad-preview-version-${process.pid}-${Date.now()}.json`);
   let uploaded;
@@ -441,13 +392,10 @@ async function main() {
   if (!candidateVersions.some(version => version.id === uploaded.version_id)) throw new Error('Uploaded candidate is missing from Wrangler versions list.');
   assertPreviewBindings(versionView(uploaded.version_id, cloudflareEnv));
   const stableUrl = stableUrlFromVersionUrl(uploaded.preview_url);
-  if (previous.bootstrap) smokeBootstrap(stableUrl);
-  else {
-    const previousSmoke = smoke(stableUrl);
-    if (!previousSmoke.buildSha) throw new Error('The previous stable Preview does not identify its build SHA; promotion stopped.');
-    previous.buildSha = previousSmoke.buildSha;
-  }
-  const candidate = { versionId: uploaded.version_id, buildSha: expectedSha, bootstrap: false };
+  const previousSmoke = smoke(stableUrl);
+  if (!previousSmoke.buildSha) throw new Error('The previous stable Preview does not identify its build SHA; promotion stopped.');
+  previous.buildSha = previousSmoke.buildSha;
+  const candidate = { versionId: uploaded.version_id, buildSha: expectedSha };
   const probeStable = timeoutMs => stablePreviewIdentity(stableUrl, timeoutMs);
   await promoteAfterSmoke({
     candidate,
@@ -458,7 +406,7 @@ async function main() {
       runWrangler(['versions', 'deploy', `${versionId}@100%`, '--config', 'wrangler.preview.toml', '--name', workerName, '--yes', '--message', `Promote Package G Preview ${expectedSha}`], cloudflareEnv);
       await waitForStableVersion({ expected: candidate, previous, probe: probeStable });
     },
-    smokeStable: async identity => identity.bootstrap ? smokeBootstrap(stableUrl) : smoke(stableUrl, identity.buildSha),
+    smokeStable: async identity => smoke(stableUrl, identity.buildSha),
     rollback: async versionId => {
       runWrangler(['versions', 'deploy', `${versionId}@100%`, '--config', 'wrangler.preview.toml', '--name', workerName, '--yes', '--message', `Rollback mad-30-preview to previous version ${versionId}`], cloudflareEnv);
       await waitForStableVersion({ expected: previous, previous: candidate, probe: probeStable });
