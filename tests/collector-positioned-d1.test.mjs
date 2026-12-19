@@ -154,3 +154,7 @@ test('positioned Collector reads the D1 terminal prefix, resumes after restart, 
   await platform.dispose();
   platforms.delete(platform);
 });
+    for (const name of ['0016_community_admin_controls.sql', '0017_community_lobby_invitations.sql', '0019_community_remediation_guards.sql', '0020_community_ag05_security_remediation.sql']) {
+      const source = readFileSync(path.join(root, 'migrations', name), 'utf8');
+      for (const statement of unstable_splitSqlQuery(source)) await bootstrap.database.prepare(statement).run();
+    }

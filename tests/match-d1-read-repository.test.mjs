@@ -893,3 +893,9 @@ test('D1 statistics outbox publishes current classified contributions once and r
   await miniflare.dispose();
   miniflare = undefined;
 });
+    '0016_community_admin_controls.sql',
+    '0017_community_lobby_invitations.sql',
+    '0019_community_remediation_guards.sql',
+    '0020_community_ag05_security_remediation.sql',
+    '0016_community_admin_controls.sql', '0017_community_lobby_invitations.sql',
+    '0019_community_remediation_guards.sql', '0020_community_ag05_security_remediation.sql',
