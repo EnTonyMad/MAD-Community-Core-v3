@@ -5,12 +5,12 @@ import { InfoCell, InfoGrid } from '../info-cell';
 import './community-life.css';
 
 type Locale = 'ru' | 'uk' | 'en';
-type LoadState = 'loading' | 'ready' | 'empty' | 'restricted' | 'worker-unavailable' | 'error';
+type LoadState = 'loading' | 'ready' | 'empty' | 'restricted' | 'worker-unavailable' | 'preview-unavailable' | 'not-found' | 'transient-error' | 'error';
 
 const copy: Record<Locale, {
   eyebrow: string; title: string; authorityNote: string; noData: string;
   currentVersion: string; effectiveDate: string; sectionsCount: string; revisionsCount: string;
-  loading: string; retry: string; restricted: string; workerUnavailable: string; error: string;
+  loading: string; retry: string; restricted: string; workerUnavailable: string; previewUnavailable: string; notFound: string; transientError: string; error: string;
   emptyTitle: string; emptyBody: string;
   revisionsHeading: string; currentBadge: string; modeRead: string; modeCompare: string;
   tocHeading: string; searchLabel: string; searchPlaceholder: string; clear: string; noMatches: string;
@@ -33,6 +33,9 @@ const copy: Record<Locale, {
     retry: 'Проверить снова',
     restricted: 'Доступ к Хартии ограничен для текущей сессии.',
     workerUnavailable: 'Сервис Хартии недоступен в текущей конфигурации Worker (503).',
+    previewUnavailable: 'Раздел недоступен в этой версии Preview.',
+    notFound: 'Маршрут Хартии не найден в текущей конфигурации.',
+    transientError: 'Временная ошибка при загрузке Хартии. Проверьте снова.',
     error: 'Не удалось загрузить редакции Хартии.',
     emptyTitle: 'Утверждённая редакция Хартии ещё не загружена',
     emptyBody: 'В хранилище MAD Core пока нет загруженной официальной редакции Хартии MAD. Интерфейс не подменяет документ вымышленными положениями.',
@@ -73,6 +76,9 @@ const copy: Record<Locale, {
     retry: 'Перевірити знову',
     restricted: 'Доступ до Хартії обмежено для поточної сесії.',
     workerUnavailable: 'Сервіс Хартії недоступний у поточній конфігурації Worker (503).',
+    previewUnavailable: 'Розділ недоступний у цій версії Preview.',
+    notFound: 'Маршрут Хартії не знайдено в поточній конфігурації.',
+    transientError: 'Тимчасова помилка завантаження Хартії. Перевірте знову.',
     error: 'Не вдалося завантажити редакції Хартії.',
     emptyTitle: 'Затверджену редакцію Хартії ще не завантажено',
     emptyBody: 'У сховищі MAD Core поки немає завантаженої офіційної редакції Хартії MAD. Інтерфейс не підміняє документ вигаданими положеннями.',
@@ -113,6 +119,9 @@ const copy: Record<Locale, {
     retry: 'Check again',
     restricted: 'Charter access is restricted for the current session.',
     workerUnavailable: 'Charter service is unavailable in this Worker configuration (503).',
+    previewUnavailable: 'This section is unavailable in this Preview build.',
+    notFound: 'The Charter route was not found in this configuration.',
+    transientError: 'A temporary error prevented loading the Charter. Check again.',
     error: 'Could not load Charter revisions.',
     emptyTitle: 'No official Charter revision is loaded yet',
     emptyBody: 'MAD Core does not yet contain a verified official MAD Charter revision. The interface never fabricates Charter clauses.',
@@ -141,6 +150,12 @@ const copy: Record<Locale, {
     currentValue: 'After',
   },
 };
+
+function isGuestPreviewShell(): boolean {
+  const root = document.getElementById('root');
+  return root?.dataset.roster === 'unavailable'
+    && document.querySelector('.public-preview-banner') !== null;
+}
 
 function formatKyivDate(instant: string, locale: Locale): string {
   const date = new Date(instant);
@@ -180,11 +195,17 @@ export function CharterView({ locale }: { locale: Locale }) {
         if (response.status === 401 || response.status === 403) {
           setRevisions([]); setCurrentRevisionId(null); setSelectedRevisionId(null); setState('restricted'); return;
         }
+        if (response.status === 404) {
+          setRevisions([]); setCurrentRevisionId(null); setSelectedRevisionId(null);
+          setState(isGuestPreviewShell() ? 'preview-unavailable' : 'not-found'); return;
+        }
         if (response.status === 503) {
           setRevisions([]); setCurrentRevisionId(null); setSelectedRevisionId(null); setState('worker-unavailable'); return;
         }
         if (!response.ok) {
-          setRevisions([]); setCurrentRevisionId(null); setSelectedRevisionId(null); setState('error'); return;
+          setRevisions([]); setCurrentRevisionId(null); setSelectedRevisionId(null);
+          const transient = [408, 425, 429, 500, 502, 504].includes(response.status);
+          setState(transient ? 'transient-error' : 'error'); return;
         }
         const body: unknown = await response.json();
         if (disposed || controller.signal.aborted) return;
@@ -205,7 +226,7 @@ export function CharterView({ locale }: { locale: Locale }) {
         setState('ready');
       } catch {
         if (!disposed && !controller.signal.aborted) {
-          setRevisions([]); setCurrentRevisionId(null); setSelectedRevisionId(null); setState('error');
+          setRevisions([]); setCurrentRevisionId(null); setSelectedRevisionId(null); setState('transient-error');
         }
       }
     })();
@@ -260,14 +281,16 @@ export function CharterView({ locale }: { locale: Locale }) {
     </section>
 
     {state === 'loading' && <section className="matches-panel"><div className="home-panel-body"><p role="status" className="home-muted">{t.loading}</p></div></section>}
-    {state === 'restricted' && <section className="matches-panel"><div className="state-card" role="status"><p>{t.restricted}</p><button type="button" className="button primary" onClick={() => setAttempt(n => n + 1)}>{t.retry}</button></div></section>}
+    {state === 'restricted' && <section className="matches-panel"><div className="state-card" role="status"><p>{t.restricted}</p></div></section>}
+    {state === 'preview-unavailable' && <section className="matches-panel"><div className="state-card" role="status"><p>{t.previewUnavailable}</p></div></section>}
+    {state === 'not-found' && <section className="matches-panel"><div className="state-card" role="status"><p>{t.notFound}</p></div></section>}
     {state === 'worker-unavailable' && <section className="matches-panel"><div className="state-card" role="status"><p>{t.workerUnavailable}</p><button type="button" className="button primary" onClick={() => setAttempt(n => n + 1)}>{t.retry}</button></div></section>}
-    {state === 'error' && <section className="matches-panel"><div className="state-card" role="alert"><p>{t.error}</p><button type="button" className="button primary" onClick={() => setAttempt(n => n + 1)}>{t.retry}</button></div></section>}
+    {state === 'transient-error' && <section className="matches-panel"><div className="state-card" role="alert"><p>{t.transientError}</p><button type="button" className="button primary" onClick={() => setAttempt(n => n + 1)}>{t.retry}</button></div></section>}
+    {state === 'error' && <section className="matches-panel"><div className="state-card" role="alert"><p>{t.error}</p></div></section>}
     {state === 'empty' && <section className="matches-panel" aria-labelledby="charter-empty-heading">
       <div className="state-card">
         <h2 id="charter-empty-heading">{t.emptyTitle}</h2>
         <p>{t.emptyBody}</p>
-        <button type="button" className="button quiet" onClick={() => setAttempt(n => n + 1)}>{t.retry}</button>
       </div>
     </section>}
 

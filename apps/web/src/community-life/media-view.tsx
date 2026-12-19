@@ -10,13 +10,13 @@ import './community-life.css';
 
 type Locale = 'ru' | 'uk' | 'en';
 type CategoryFilter = 'all' | MediaCategoryDto;
-type LoadState = 'loading' | 'ready' | 'empty' | 'restricted' | 'worker-unavailable' | 'error';
+type LoadState = 'loading' | 'ready' | 'empty' | 'restricted' | 'worker-unavailable' | 'preview-unavailable' | 'not-found' | 'transient-error' | 'error';
 
 const copy: Record<Locale, {
   eyebrow: string; title: string; policyNote: string; noData: string;
   approvedCount: string; filterCount: string; pendingCount: string;
   filterGroup: string; all: string; photo: string; video: string; meme: string; highlight: string;
-  loading: string; retry: string; restricted: string; workerUnavailable: string; error: string;
+  loading: string; retry: string; restricted: string; workerUnavailable: string; previewUnavailable: string; notFound: string; transientError: string; error: string;
   emptyTitle: string; emptyBody: string; openSource: string; sourceKinds: Record<MediaItemDto['sourceKind'], string>;
   submitToggle: string; submitClose: string; submitHeading: string; submitCategory: string;
   submitTitle: string; submitDescription: string; submitUrl: string; submitUrlHint: string;
@@ -43,6 +43,9 @@ const copy: Record<Locale, {
     retry: 'Проверить снова',
     restricted: 'Доступ к медиаразделу ограничен для текущей сессии.',
     workerUnavailable: 'Сервис медиа недоступен в текущей конфигурации Worker (503).',
+    previewUnavailable: 'Раздел недоступен в этой версии Preview.',
+    notFound: 'Маршрут медиараздела не найден в текущей конфигурации.',
+    transientError: 'Временная ошибка при загрузке медиа. Проверьте снова.',
     error: 'Не удалось загрузить материалы.',
     emptyTitle: 'Опубликованных материалов пока нет',
     emptyBody: 'В выбранной категории пока нет одобренных публикаций сообщества.',
@@ -92,6 +95,9 @@ const copy: Record<Locale, {
     retry: 'Перевірити знову',
     restricted: 'Доступ до медіарозділу обмежено для поточної сесії.',
     workerUnavailable: 'Сервіс медіа недоступний у поточній конфігурації Worker (503).',
+    previewUnavailable: 'Розділ недоступний у цій версії Preview.',
+    notFound: 'Маршрут медіарозділу не знайдено в поточній конфігурації.',
+    transientError: 'Тимчасова помилка завантаження медіа. Перевірте знову.',
     error: 'Не вдалося завантажити матеріали.',
     emptyTitle: 'Опублікованих матеріалів поки немає',
     emptyBody: 'У вибраній категорії поки немає схвалених публікацій спільноти.',
@@ -141,6 +147,9 @@ const copy: Record<Locale, {
     retry: 'Check again',
     restricted: 'Media access is restricted for the current session.',
     workerUnavailable: 'Media service is unavailable in this Worker configuration (503).',
+    previewUnavailable: 'This section is unavailable in this Preview build.',
+    notFound: 'The media route was not found in this configuration.',
+    transientError: 'A temporary error prevented loading media. Check again.',
     error: 'Could not load media items.',
     emptyTitle: 'No published media yet',
     emptyBody: 'There are no approved community publications in this category yet.',
@@ -173,6 +182,12 @@ const copy: Record<Locale, {
     moderationError: 'Could not apply moderation action.',
   },
 };
+
+function isGuestPreviewShell(): boolean {
+  const root = document.getElementById('root');
+  return root?.dataset.roster === 'unavailable'
+    && document.querySelector('.public-preview-banner') !== null;
+}
 
 function formatKyivDate(instant: string, locale: Locale): string {
   const date = new Date(instant);
@@ -258,11 +273,15 @@ export function MediaView({ locale }: { locale: Locale }) {
         if (response.status === 401 || response.status === 403) {
           clearProtectedContext('restricted', false); return;
         }
+        if (response.status === 404) {
+          clearProtectedContext(isGuestPreviewShell() ? 'preview-unavailable' : 'not-found', false); return;
+        }
         if (response.status === 503) {
           clearProtectedContext('worker-unavailable', false); return;
         }
         if (!response.ok) {
-          clearProtectedContext('error', false); return;
+          const transient = [408, 425, 429, 500, 502, 504].includes(response.status);
+          clearProtectedContext(transient ? 'transient-error' : 'error', false); return;
         }
         const body: unknown = await response.json();
         if (disposed || controller.signal.aborted || readSequence !== readSequenceRef.current || accessEpoch !== accessEpochRef.current) return;
@@ -285,7 +304,7 @@ export function MediaView({ locale }: { locale: Locale }) {
         setState(body.status);
       } catch {
         if (!disposed && !controller.signal.aborted && readSequence === readSequenceRef.current && accessEpoch === accessEpochRef.current) {
-          clearProtectedContext('error', false);
+          clearProtectedContext('transient-error', false);
         }
       }
     })();
@@ -429,18 +448,22 @@ export function MediaView({ locale }: { locale: Locale }) {
     <section className="matches-panel" aria-labelledby="media-gallery-heading">
       <div className="panel-head">
         <h2 id="media-gallery-heading">{t.title}</h2>
-        <div className="community-life__actions" role="group" aria-label={t.filterGroup}>
-          {CATEGORIES.map(cat => <button key={cat} type="button"
-            className={`button compact ${category === cat ? 'is-selected' : 'quiet'}`}
-            aria-pressed={category === cat}
-            onClick={() => setCategory(cat)}>{categoryLabel(cat)}</button>)}
-        </div>
+        {!['preview-unavailable', 'not-found', 'restricted', 'error'].includes(state) &&
+          <div className="community-life__actions" role="group" aria-label={t.filterGroup}>
+            {CATEGORIES.map(cat => <button key={cat} type="button"
+              className={`button compact ${category === cat ? 'is-selected' : 'quiet'}`}
+              aria-pressed={category === cat}
+              onClick={() => setCategory(cat)}>{categoryLabel(cat)}</button>)}
+          </div>}
       </div>
       <div className="community-life__body">
         {state === 'loading' && <p role="status" className="community-life__empty">{t.loading}</p>}
-        {state === 'restricted' && <div className="state-card" role="status"><p>{t.restricted}</p><button type="button" className="button primary" onClick={() => setAttempt(n => n + 1)}>{t.retry}</button></div>}
+        {state === 'restricted' && <div className="state-card" role="status"><p>{t.restricted}</p></div>}
+        {state === 'preview-unavailable' && <div className="state-card" role="status"><p>{t.previewUnavailable}</p></div>}
+        {state === 'not-found' && <div className="state-card" role="status"><p>{t.notFound}</p></div>}
         {state === 'worker-unavailable' && <div className="state-card" role="status"><p>{t.workerUnavailable}</p><button type="button" className="button primary" onClick={() => setAttempt(n => n + 1)}>{t.retry}</button></div>}
-        {state === 'error' && <div className="state-card" role="alert"><p>{t.error}</p><button type="button" className="button primary" onClick={() => setAttempt(n => n + 1)}>{t.retry}</button></div>}
+        {state === 'transient-error' && <div className="state-card" role="alert"><p>{t.transientError}</p><button type="button" className="button primary" onClick={() => setAttempt(n => n + 1)}>{t.retry}</button></div>}
+        {state === 'error' && <div className="state-card" role="alert"><p>{t.error}</p></div>}
         {state === 'empty' && <div className="state-card"><h3>{t.emptyTitle}</h3><p>{t.emptyBody}</p></div>}
         {state === 'ready' && <div className="media-grid">
           {items.map(item => <article key={item.mediaId} className="media-card">
