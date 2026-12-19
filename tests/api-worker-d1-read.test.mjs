@@ -1201,7 +1201,26 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   const personalMemberIndex = profileRoster.items.findIndex(item => item.nickname === null && item.profileRef && item.role === 'Member');
   assert.ok(personalMemberIndex >= 0, 'the existing authorized roster includes the test member profile without exposing an internal identity');
   const openPersonalProfile = browserPage.locator(`[data-roster-profile-trigger="${personalMemberIndex}"]`);
+  const allPeriodProfileResponse = browserPage.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname.startsWith('/api/roster/profiles/') && url.searchParams.get('period') === 'all';
+  });
   await openPersonalProfile.click();
+  const allPeriodResponse = await allPeriodProfileResponse;
+  assert.equal(allPeriodResponse.status(), 200, 'the all-period profile uses the existing authorized Worker read');
+  const allPeriodProfile = await allPeriodResponse.json();
+  assert.ok(allPeriodProfile.statistics.wrapped, 'the authorized profile response includes the existing result-granted outcome projection');
+  assert.equal(allPeriodProfile.statistics.wrapped.unknownOutcomeMatches, 2,
+    'the Worker keeps the two unknown eligible outcomes separate from known W/D/L');
+  await browserPage.locator('.profile-outcome-summary').getByText('Исходы за выбранный период', { exact: true }).waitFor();
+  assert.match(await browserPage.locator('.profile-outcome-summary').innerText(), /Неизвестный исход\s+2/,
+    'the all-period profile visibly reports unknown outcomes from the authorized projection');
+  assert.match(await browserPage.locator('.profile-outcome-summary').innerText(), /Охват доступной истории\s+Неизвестен/,
+    'the all-period summary does not imply complete history coverage');
+  assert.equal(await browserPage.locator('.profile-outcome-summary').getByText(/WIN%/).count(), 1,
+    'WIN% is shown from the server projection, not calculated from the visible history rows');
+  assert.equal(await browserPage.locator('.profile-outcome-summary').getByText(/personal-prior-month|personal-prior-year/, { exact: false }).count(), 0,
+    'the outcome summary does not expose canonical match identifiers');
   await browserPage.locator('#roster-period').selectOption('previous-month');
   const priorMonthProfileResponse = await browserPage.waitForResponse(response => {
     const url = new URL(response.url());
@@ -1220,6 +1239,16 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
     'unknown outcomes remain separate from the known W/D/L denominator');
   assert.equal(await browserPage.locator('.profile-wrapped').getByText('personal-outside-prior-month', { exact: false }).count(), 0,
     'the UI never exposes canonical match identifiers');
+  const customProfileResponse = browserPage.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname.startsWith('/api/roster/profiles/') && url.searchParams.get('period') === 'custom'
+      && url.searchParams.get('from') === '2026-11-01' && url.searchParams.get('to') === '2026-12-01';
+  });
+  await browserPage.locator('#roster-period').selectOption('custom');
+  assert.equal((await customProfileResponse).status(), 200, 'the custom profile period is read through the existing authorized Worker contract');
+  await browserPage.locator('.profile-outcome-summary').getByText('Исходы за выбранный период', { exact: true }).waitFor();
+  assert.match(await browserPage.locator('.profile-outcome-summary').innerText(), /Неизвестный исход\s+1/,
+    'the custom-period profile exposes the separate unknown-outcome count');
   await browserPage.locator('#roster-period').selectOption('previous-year');
   const priorYearProfileResponse = await browserPage.waitForResponse(response => {
     const url = new URL(response.url());
@@ -1240,6 +1269,7 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   assert.equal((await deniedPersonalProfileResponse).status(), 404, 'the Worker masks a profile denial as not found when the current match grant is revoked');
   await browserPage.getByRole('status').getByText('Профиль недоступен', { exact: true }).waitFor();
   assert.equal(await browserPage.locator('.profile-wrapped').count(), 0, 'a revoked profile read clears the protected Wrapped projection');
+  assert.equal(await browserPage.locator('.profile-outcome-summary').count(), 0, 'a revoked profile read also clears the all/custom outcome summary');
   matchAllowed = true;
 
   await browserPage.locator('.mobile-nav-toggle').click();

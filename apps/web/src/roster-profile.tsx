@@ -84,13 +84,14 @@ export function MatchProfileDisplay({ profile, locale, period, periodRange, labe
     { label: labels.accuracy, value: fraction(stats.accuracy, 100, 1), unknown: stats.accuracy.status === "unknown" },
   ] : [];
   const wrappedText = {
-    ru: { title: "Личный MAD Wrapped", eligible: "Пригодные матчи", known: "Матчи с известным исходом", unknown: "Неизвестный исход", wdl: "Победы / ничьи / поражения", coverage: "Охват доступной истории", coverageUnknown: "Неизвестен", noKnownOutcomes: "Нет известных исходов для расчёта WIN%", scope: "Счётчики относятся только к разрешённым матчам профиля; полнота истории неизвестна." },
-    uk: { title: "Особистий MAD Wrapped", eligible: "Придатні матчі", known: "Матчі з відомим результатом", unknown: "Невідомий результат", wdl: "Перемоги / нічиї / поразки", coverage: "Охоплення доступної історії", coverageUnknown: "Невідоме", noKnownOutcomes: "Немає відомих результатів для розрахунку WIN%", scope: "Лічильники стосуються лише дозволених матчів профілю; повнота історії невідома." },
-    en: { title: "Personal MAD Wrapped", eligible: "Eligible matches", known: "Matches with known outcome", unknown: "Unknown outcome", wdl: "Wins / draws / losses", coverage: "Available history coverage", coverageUnknown: "Unknown", noKnownOutcomes: "No known outcomes to calculate WIN%", scope: "Counts cover only authorized profile matches; completeness of the history is unknown." },
+    ru: { title: "Личный MAD Wrapped", summaryTitle: "Исходы за выбранный период", eligible: "Пригодные матчи", known: "Матчи с известным исходом", unknown: "Неизвестный исход", wdl: "Победы / ничьи / поражения", coverage: "Охват доступной истории", coverageUnknown: "Неизвестен", noKnownOutcomes: "Нет известных исходов для расчёта WIN%", scope: "Счётчики относятся только к разрешённым матчам профиля; полнота истории неизвестна." },
+    uk: { title: "Особистий MAD Wrapped", summaryTitle: "Результати за вибраний період", eligible: "Придатні матчі", known: "Матчі з відомим результатом", unknown: "Невідомий результат", wdl: "Перемоги / нічиї / поразки", coverage: "Охоплення доступної історії", coverageUnknown: "Невідоме", noKnownOutcomes: "Немає відомих результатів для розрахунку WIN%", scope: "Лічильники стосуються лише дозволених матчів профілю; повнота історії невідома." },
+    en: { title: "Personal MAD Wrapped", summaryTitle: "Outcomes for selected period", eligible: "Eligible matches", known: "Matches with known outcome", unknown: "Unknown outcome", wdl: "Wins / draws / losses", coverage: "Available history coverage", coverageUnknown: "Unknown", noKnownOutcomes: "No known outcomes to calculate WIN%", scope: "Counts cover only authorized profile matches; completeness of the history is unknown." },
   }[locale];
   const wrapped = stats?.wrapped;
   const isWrappedPeriod = period === "current-month" || period === "current-year" || period === "previous-month" || period === "previous-year";
   const showWrapped = isWrappedPeriod && wrapped !== undefined;
+  const showOutcomeSummary = !isWrappedPeriod && (period === "all" || period === "custom") && wrapped !== undefined;
   const wrappedPeriodLabel = period === "current-month" ? (locale === "en" ? "Current month · Europe/Kyiv" : locale === "uk" ? "Поточний місяць · Europe/Kyiv" : "Текущий месяц · Europe/Kyiv")
     : period === "current-year" ? (locale === "en" ? "Current year · Europe/Kyiv" : locale === "uk" ? "Поточний рік · Europe/Kyiv" : "Текущий год · Europe/Kyiv")
       : period === "previous-month" ? (locale === "en" ? "Previous month · Europe/Kyiv" : locale === "uk" ? "Попередній місяць · Europe/Kyiv" : "Предыдущий месяц · Europe/Kyiv")
@@ -111,6 +112,18 @@ export function MatchProfileDisplay({ profile, locale, period, periodRange, labe
         <InfoCell label={labels.winRate} value={winValue} unknown={winValue === "—"} numeric unknownLabel={wrappedText.noKnownOutcomes} />
         <InfoCell label={wrappedText.coverage} value={wrapped.coverage === "unknown" ? wrappedText.coverageUnknown : "—"} unknown={wrapped.coverage !== "unknown"} unknownLabel={wrappedText.scope} />
       </InfoGrid><p className="archive-summary__note">{wrappedText.scope}</p></> : <p className="analytics-state" role="status">— · {labels.noData}</p>}
+    </section>}
+    {showOutcomeSummary && wrapped && <section className="matches-panel profile-outcome-summary" aria-label={wrappedText.summaryTitle}>
+      <div className="panel-head"><h3>{wrappedText.summaryTitle}</h3></div>
+      <InfoGrid columns={2}>
+        <InfoCell label={wrappedText.eligible} value={formatCount(wrapped.eligibleMatches)} numeric unknownLabel={labels.noData} />
+        <InfoCell label={wrappedText.known} value={formatCount(wrapped.knownOutcomeMatches)} numeric unknownLabel={labels.noData} />
+        <InfoCell label={wrappedText.unknown} value={formatCount(wrapped.unknownOutcomeMatches)} numeric unknownLabel={labels.noData} />
+        <InfoCell label={wrappedText.wdl} value={`${formatCount(wrapped.confirmedOutcomes.wins)} / ${formatCount(wrapped.confirmedOutcomes.draws)} / ${formatCount(wrapped.confirmedOutcomes.losses)}`} numeric unknownLabel={labels.noData} />
+        <InfoCell label={labels.winRate} value={winValue} unknown={winValue === "—"} numeric unknownLabel={wrappedText.noKnownOutcomes} />
+        <InfoCell label={wrappedText.coverage} value={wrapped.coverage === "unknown" ? wrappedText.coverageUnknown : "—"} unknown={wrapped.coverage !== "unknown"} unknownLabel={wrappedText.scope} />
+      </InfoGrid>
+      <p className="archive-summary__note">{wrappedText.scope}</p>
     </section>}
     <h3>{labels.history}</h3>
     {profile.history?.length ? <ul>{profile.history.map((row, index) => <li key={index}>{row.date ? formatMatchDate(row.date, locale) : "—"} · {row.result === "win" ? labels.win : row.result === "draw" ? labels.draw : row.result === "loss" ? labels.loss : row.result === "unknown" ? labels.unknownOutcome : "—"} · {row.map?.status === "confirmed" ? row.map.name : "—"}</li>)}</ul> : <p>— · {labels.noData}</p>}
