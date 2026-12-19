@@ -264,7 +264,27 @@ export function stableUrlFromVersionUrl(versionUrl) {
   return url.origin;
 }
 
-function request(url, expectedStatus = 200, extraHeaders = [], timeoutMs = 20_000) {
+function classifyHttpErrorBody(body) {
+  if (/(?:error\s*code\s*:?\s*1101|error\s+1101\b)/i.test(body)) return 'cloudflare-worker-exception-1101';
+  if (/(?:error\s*code\s*:?\s*1102|error\s+1102\b)/i.test(body)) return 'cloudflare-worker-limit-1102';
+  if (/worker threw exception/i.test(body)) return 'cloudflare-worker-exception';
+  if (/internal server error/i.test(body)) return 'generic-internal-server-error';
+  return 'unclassified-http-error';
+}
+
+export function previewSmokeFailureMessage({ url, expectedStatus, status, headers, body, stage }) {
+  const parsed = new URL(url);
+  const safeHeader = name => {
+    const value = headers?.get(name);
+    return value && /^[A-Za-z0-9._:/ -]{1,120}$/.test(value) ? value : 'unavailable';
+  };
+  return `${stage} HTTP smoke expected ${expectedStatus} and received ${status} for ${parsed.hostname}${parsed.pathname}; `
+    + `content-type=${safeHeader('content-type')}; server=${safeHeader('server')}; `
+    + `cf-ray=${safeHeader('cf-ray')}; cf-cache-status=${safeHeader('cf-cache-status')}; `
+    + `response-class=${classifyHttpErrorBody(body)}`;
+}
+
+function request(url, expectedStatus = 200, extraHeaders = [], timeoutMs = 20_000, stage = 'Preview') {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'mad-preview-smoke-'));
   const bodyPath = path.join(directory, 'body');
   const headersPath = path.join(directory, 'headers');
@@ -283,7 +303,9 @@ function request(url, expectedStatus = 200, extraHeaders = [], timeoutMs = 20_00
       if (colon > 0) result.push([line.slice(0, colon).trim(), line.slice(colon + 1).trim()]);
       return result;
     }, []));
-    if (expectedStatus !== null && code !== expectedStatus) throw new Error(`HTTP smoke expected ${expectedStatus} and received ${code} for ${new URL(url).pathname}.`);
+    if (expectedStatus !== null && code !== expectedStatus) {
+      throw new Error(previewSmokeFailureMessage({ url, expectedStatus, status: code, headers, body, stage }));
+    }
     return { body, headers, status: code };
   } catch (error) {
     if (error instanceof Error && error.message.startsWith('HTTP smoke')) throw error;
@@ -313,22 +335,23 @@ function runChromium(baseUrl) {
   }
 }
 
-function smoke(baseUrl, expectedSha = null, { candidateStableUrl } = {}) {
-  const rootResponse = request(`${baseUrl}/`);
+function smoke(baseUrl, expectedSha = null, { candidateStableUrl, stage = 'Preview' } = {}) {
+  const get = route => request(`${baseUrl}${route}`, 200, [], 20_000, stage);
+  const rootResponse = get('/');
   if (!/public preview/i.test(rootResponse.body) || !rootResponse.body.includes('noindex,nofollow,noarchive')) throw new Error('Preview HTML label or robots meta is missing.');
   const buildSha = /Build SHA\s*<code>([0-9a-f]{40})<\/code>/i.exec(rootResponse.body)?.[1] ?? null;
   const hasBuildDate = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z/.test(rootResponse.body);
   if (expectedSha && (buildSha !== expectedSha || !hasBuildDate)) throw new Error('Preview HTML does not show the exact build SHA and UTC build date.');
   assertPreviewRobotsHeader(baseUrl, rootResponse.headers, { candidateStableUrl });
 
-  const robots = request(`${baseUrl}/robots.txt`);
+  const robots = get('/robots.txt');
   if (!robots.body.includes('Disallow: /')) throw new Error('robots.txt does not disallow crawling.');
 
   for (const route of ['/api/preview/status', '/api/matches?limit=2', '/api/community-life/home']) {
-    const response = request(`${baseUrl}${route}`);
+    const response = get(route);
     if (!/no-store/i.test(response.headers.get('cache-control') ?? '')) throw new Error(`No-store is missing from ${route}.`);
   }
-  const matches = JSON.parse(request(`${baseUrl}/api/matches?limit=2`).body);
+  const matches = JSON.parse(get('/api/matches?limit=2').body);
   if (!Array.isArray(matches.items) || matches.items.length !== 2
     || matches.items.some(item => !String(item.cardRef).startsWith('preview-match-') || 'participants' in item)
     || matches.items.some(item => !item.teams?.sides?.every(team => team.name.startsWith('Synthetic ')))) {
@@ -393,7 +416,7 @@ async function main() {
   if (!candidateVersions.some(version => version.id === uploaded.version_id)) throw new Error('Uploaded candidate is missing from Wrangler versions list.');
   assertPreviewBindings(versionView(uploaded.version_id, cloudflareEnv));
   const stableUrl = stableUrlFromVersionUrl(uploaded.preview_url);
-  const previousSmoke = smoke(stableUrl);
+  const previousSmoke = smoke(stableUrl, null, { stage: 'previous stable' });
   if (!previousSmoke.buildSha) throw new Error('The previous stable Preview does not identify its build SHA; promotion stopped.');
   previous.buildSha = previousSmoke.buildSha;
   const candidate = { versionId: uploaded.version_id, buildSha: expectedSha };
@@ -401,13 +424,13 @@ async function main() {
   await promoteAfterSmoke({
     candidate,
     previous,
-    smokeCandidate: async () => smoke(uploaded.preview_url, candidate.buildSha, { candidateStableUrl: stableUrl }),
+    smokeCandidate: async () => smoke(uploaded.preview_url, candidate.buildSha, { candidateStableUrl: stableUrl, stage: 'uploaded candidate' }),
     verifyFreshHead,
     promote: async versionId => {
       runWrangler(['versions', 'deploy', `${versionId}@100%`, '--config', 'wrangler.preview.toml', '--name', workerName, '--yes', '--message', `Promote Package G Preview ${expectedSha}`], cloudflareEnv);
       await waitForStableVersion({ expected: candidate, previous, probe: probeStable });
     },
-    smokeStable: async identity => smoke(stableUrl, identity.buildSha),
+    smokeStable: async identity => smoke(stableUrl, identity.buildSha, { stage: 'promoted stable' }),
     rollback: async versionId => {
       runWrangler(['versions', 'deploy', `${versionId}@100%`, '--config', 'wrangler.preview.toml', '--name', workerName, '--yes', '--message', `Rollback mad-30-preview to previous version ${versionId}`], cloudflareEnv);
       await waitForStableVersion({ expected: previous, previous: candidate, probe: probeStable });

@@ -10,6 +10,7 @@ import {
   assertCurrentPullRequest,
   assertPreviewBindings,
   assertPreviewRobotsHeader,
+  previewSmokeFailureMessage,
   parseVersionUploadOutput,
   parseVersionView,
   parseVersionsList,
@@ -308,4 +309,20 @@ test('exact PR validation accepts only the current open same-repository Draft #4
   assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event, current: { ...current, head: { ...current.head, ref: 'other-branch' } } }), /PR #44/);
   assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event: { pull_request: { ...event.pull_request, head: { ...event.pull_request.head, sha: 'c'.repeat(40) } } }, current }), /PR #44/);
   assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: 'b'.repeat(40), repository: 'EnTonyMad/MAD-Community-Core-v3', event, current }), /PR #44/);
+});
+
+test('Preview HTTP smoke diagnostics identify the phase and classify errors without printing response bodies', () => {
+  const secretMarker = 'private-response-content-that-must-not-be-logged';
+  const message = previewSmokeFailureMessage({
+    url: 'https://mad-30-preview.mad-3-0-preview.workers.dev/',
+    expectedStatus: 200,
+    status: 500,
+    headers: new Headers({ 'content-type': 'text/html', server: 'cloudflare', 'cf-ray': 'abc123-LHR', 'cf-cache-status': 'DYNAMIC' }),
+    body: `Error 1101: Worker threw exception ${secretMarker}`,
+    stage: 'previous stable',
+  });
+  assert.match(message, /^previous stable HTTP smoke expected 200 and received 500/);
+  assert.match(message, /cf-ray=abc123-LHR/);
+  assert.match(message, /response-class=cloudflare-worker-exception-1101/);
+  assert.equal(message.includes(secretMarker), false);
 });
