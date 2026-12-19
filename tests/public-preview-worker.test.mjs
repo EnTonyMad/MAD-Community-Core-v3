@@ -18,6 +18,7 @@ import {
   classifyStableVersion,
   promoteAfterSmoke,
   selectStableVersion,
+  StablePreviewIdentityError,
   stableUrlFromVersionUrl,
   waitForStableVersion,
 } from '../tools/deploy-mad-preview.mjs';
@@ -143,87 +144,153 @@ test('post-promotion failure rolls back and smokes the recorded prior build SHA'
     smokeStable: async identity => { calls.push(`stable-smoke:${identity.buildSha}`); if (identity === candidate) throw new Error('Preview X-Robots-Tag must include noindex, nofollow, and noarchive; diagnostic-secret-must-not-escape'); },
     rollback: async version => calls.push(`rollback:${version}`),
   }), error => {
-    assert.match(error.message, /post-promotion stable smoke \(stable crawler response header\).*previous version was restored/);
+    assert.match(error.message, /post-promotion stable verification \(stable crawler response header\).*previous version was restored/);
     assert.doesNotMatch(error.message, /diagnostic-secret-must-not-escape/);
     return true;
   });
   assert.deepEqual(calls, ['candidate-smoke:new-build-sha', 'verify-head', 'promote:candidate', 'stable-smoke:new-build-sha', 'rollback:stable', 'stable-smoke:old-build-sha']);
 });
 
-test('stable version wait accepts only the expected candidate after a verified prior SHA', async () => {
+test('stable version wait requires three consecutive exact SHA/date responses and resets on the verified predecessor', async () => {
   let time = 0;
-  const prior = { buildSha: 'prior-build-sha' };
-  const candidate = { buildSha: 'candidate-build-sha' };
-  const readings = [prior, prior, candidate];
+  const prior = { buildSha: 'a'.repeat(40), buildDate: '2026-12-18T10:00:00Z' };
+  const candidate = { buildSha: 'b'.repeat(40), buildDate: '2026-12-19T10:00:00Z' };
+  const readings = [prior, candidate, prior, candidate, candidate, candidate];
   const timeouts = [];
   const result = await waitForStableVersion({
     expected: candidate,
     previous: prior,
-    timeoutMs: 5_000,
+    timeoutMs: 10_000,
     now: () => time,
     probe: async timeoutMs => { timeouts.push(timeoutMs); return readings.shift(); },
     sleep: async milliseconds => { time += milliseconds; },
   });
   assert.deepEqual(result, candidate);
-  assert.equal(time, 3_000);
-  assert.deepEqual(timeouts, [5_000, 3_500, 2_000]);
+  assert.equal(time, 7_500);
+  assert.deepEqual(timeouts, [5_000, 5_000, 5_000, 5_000, 4_000, 2_500]);
 });
 
-test('stable version wait exits immediately for the expected version and fails closed on unrelated state', async () => {
-  const expected = { buildSha: 'expected-sha' };
-  const previous = { buildSha: 'previous-sha' };
+test('stable version wait fails closed on unknown SHA or a candidate SHA with an unexpected date', async () => {
+  const expected = { buildSha: 'a'.repeat(40), buildDate: '2026-12-19T10:00:00Z' };
+  const previous = { buildSha: 'b'.repeat(40), buildDate: '2026-12-18T10:00:00Z' };
   let sleeps = 0;
-  await waitForStableVersion({ expected, previous, probe: async () => expected, sleep: async () => { sleeps++; } });
-  assert.equal(sleeps, 0);
+  let reads = 0;
+  await waitForStableVersion({ expected, previous, probe: async () => { reads++; return expected; }, sleep: async () => { sleeps++; }, intervalMs: 10 });
+  assert.equal(reads, 3);
+  assert.equal(sleeps, 2);
   await assert.rejects(waitForStableVersion({
     expected,
     previous,
-    probe: async () => ({ buildSha: 'unrelated-sha' }),
+    probe: async () => ({ buildSha: 'c'.repeat(40), buildDate: expected.buildDate }),
     sleep: async () => { sleeps++; },
-  }), /other than the expected version or its verified predecessor/);
-  assert.equal(sleeps, 0);
+  }), /neither the expected build nor its verified predecessor/);
+  await assert.rejects(waitForStableVersion({
+    expected,
+    previous,
+    probe: async () => ({ buildSha: expected.buildSha, buildDate: previous.buildDate }),
+    sleep: async () => { sleeps++; },
+  }), /neither the expected build nor its verified predecessor/);
 });
 
 test('stable version wait has a hard timeout while the verified previous SHA remains active', async () => {
   let time = 0;
-  const previous = { buildSha: 'previous-sha' };
+  const previous = { buildSha: 'b'.repeat(40), buildDate: '2026-12-18T10:00:00Z' };
   const timeoutValues = [];
   await assert.rejects(waitForStableVersion({
-    expected: { buildSha: 'candidate-sha' },
+    expected: { buildSha: 'a'.repeat(40), buildDate: '2026-12-19T10:00:00Z' },
     previous,
     timeoutMs: 2_500,
     now: () => time,
     probe: async timeoutMs => { timeoutValues.push(timeoutMs); return previous; },
     sleep: async milliseconds => { time += milliseconds; },
-  }), /did not converge to the expected version within its bounded wait/);
+  }), /bounded wait expired/);
   assert.equal(time, 2_500);
   assert.deepEqual(timeoutValues, [2_500, 1_000]);
 
   let lateTime = 0;
   await assert.rejects(waitForStableVersion({
-    expected: { buildSha: 'late-candidate-sha' },
+    expected: { buildSha: 'c'.repeat(40), buildDate: '2026-12-19T11:00:00Z' },
     previous,
     timeoutMs: 2_500,
     now: () => lateTime,
-    probe: async () => { lateTime = 2_501; return { buildSha: 'late-candidate-sha' }; },
+    probe: async () => { lateTime = 2_501; return { buildSha: 'c'.repeat(40), buildDate: '2026-12-19T11:00:00Z' }; },
     sleep: async milliseconds => { lateTime += milliseconds; },
-  }), /did not converge to the expected version within its bounded wait/);
+  }), /bounded wait expired/);
 });
 
 test('rollback version wait tolerates only the confirmed candidate until the prior SHA returns', async () => {
   let time = 0;
-  const prior = { buildSha: 'prior-sha' };
-  const candidate = { buildSha: 'candidate-sha' };
-  const readings = [candidate, candidate, prior];
+  const prior = { buildSha: 'a'.repeat(40), buildDate: '2026-12-18T10:00:00Z' };
+  const candidate = { buildSha: 'b'.repeat(40), buildDate: '2026-12-19T10:00:00Z' };
+  const readings = [candidate, candidate, prior, prior, prior];
   await waitForStableVersion({
     expected: prior,
     previous: candidate,
-    timeoutMs: 5_000,
+    timeoutMs: 10_000,
     now: () => time,
     probe: async () => readings.shift(),
     sleep: async milliseconds => { time += milliseconds; },
   });
-  assert.equal(time, 3_000);
+  assert.equal(time, 6_000);
+});
+
+test('promotion retries only a predecessor race within one shared deadline, then verifies ordinary smoke', async () => {
+  let time = 0;
+  const previous = { versionId: 'stable-v1', buildSha: 'a'.repeat(40), buildDate: '2026-12-18T10:00:00Z' };
+  const candidate = { versionId: 'candidate-v2', buildSha: 'b'.repeat(40), buildDate: '2026-12-19T10:00:00Z' };
+  const readings = [candidate, candidate, previous, candidate, candidate, candidate, candidate, previous, candidate, candidate, candidate];
+  const events = [];
+  const waitForStable = async input => waitForStableVersion({
+    ...input, timeoutMs: 40_000, now: () => time, intervalMs: 1_000,
+    probe: async () => readings.shift(), sleep: async ms => { time += ms; },
+  });
+  let stableSmokes = 0;
+  await promoteAfterSmoke({
+    candidate, previous,
+    smokeCandidate: async () => events.push('candidate-smoke'),
+    verifyFreshHead: async () => events.push('fresh-head'),
+    promote: async () => events.push('promote'),
+    waitForStable,
+    now: () => time,
+    stableWaitMs: 20_000,
+    smokeStable: async identity => {
+      stableSmokes += 1;
+      events.push(`stable-smoke-${identity.buildSha}`);
+      if (stableSmokes === 1) throw new StablePreviewIdentityError({ stage: 'promoted stable', expected: candidate, actual: previous, status: 200 });
+      assert.deepEqual(identity, candidate);
+    },
+    rollback: async () => events.push('rollback'),
+  });
+  assert.deepEqual(events, ['candidate-smoke', 'fresh-head', 'promote', `stable-smoke-${candidate.buildSha}`, `stable-smoke-${candidate.buildSha}`]);
+  assert.equal(time, 9_000);
+  assert.equal(readings.length, 0);
+});
+
+test('shared propagation timeout rolls back and verifies the recorded prior identity', async () => {
+  let time = 0;
+  const previous = { versionId: 'stable-v1', buildSha: 'a'.repeat(40), buildDate: '2026-12-18T10:00:00Z' };
+  const candidate = { versionId: 'candidate-v2', buildSha: 'b'.repeat(40), buildDate: '2026-12-19T10:00:00Z' };
+  const events = [];
+  await assert.rejects(promoteAfterSmoke({
+    candidate, previous,
+    smokeCandidate: async () => events.push('candidate-smoke'),
+    verifyFreshHead: async () => events.push('fresh-head'),
+    promote: async () => events.push('promote'),
+    waitForStable: async input => waitForStableVersion({
+      ...input, timeoutMs: 2_500, intervalMs: 1_500, now: () => time,
+      probe: async () => previous,
+      sleep: async ms => { time += ms; },
+    }),
+    now: () => time,
+    stableWaitMs: 2_500,
+    smokeStable: async identity => events.push(`stable-smoke-${identity.buildSha}`),
+    rollback: async () => events.push('rollback'),
+  }), error => {
+    assert.match(error.message, /bounded wait expired/);
+    assert.match(error.message, /recorded previous version was restored and its smoke passed/);
+    return true;
+  });
+  assert.deepEqual(events, ['candidate-smoke', 'fresh-head', 'promote', 'rollback', `stable-smoke-${previous.buildSha}`]);
 });
 
 test('a stale PR head after candidate smoke blocks promotion', async () => {

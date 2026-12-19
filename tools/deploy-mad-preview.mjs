@@ -119,29 +119,76 @@ export function parseWorkerPresence(status, body) {
   return false;
 }
 
-const samePreviewIdentity = (actual, expected) => typeof actual?.buildSha === 'string' && actual.buildSha === expected?.buildSha;
+const buildDatePattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+const validPreviewIdentity = value => typeof value?.buildSha === 'string' && /^[0-9a-f]{40}$/i.test(value.buildSha)
+  && typeof value?.buildDate === 'string' && buildDatePattern.test(value.buildDate);
+const samePreviewIdentity = (actual, expected) => validPreviewIdentity(actual) && validPreviewIdentity(expected)
+  && actual.buildSha === expected.buildSha && actual.buildDate === expected.buildDate;
+const safeIdentity = identity => ({
+  sha: typeof identity?.buildSha === 'string' && /^[0-9a-f]{40}$/i.test(identity.buildSha) ? identity.buildSha : 'unavailable',
+  date: typeof identity?.buildDate === 'string' && buildDatePattern.test(identity.buildDate) ? identity.buildDate : 'unavailable',
+});
+const safeHeader = (headers, name) => {
+  const value = headers?.get?.(name);
+  return value && /^[A-Za-z0-9._:/ -]{1,120}$/.test(value) ? value : 'unavailable';
+};
 
-export async function waitForStableVersion({ expected, previous, probe, sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)), now = Date.now, timeoutMs = 40_000, intervalMs = 1_500 }) {
-  if (!expected || typeof expected.buildSha !== 'string'
-    || !previous || typeof previous.buildSha !== 'string'
+export class StablePreviewIdentityError extends Error {
+  constructor({ stage, expected, actual, status, headers, reason = 'build identity mismatch' }) {
+    const expectedLabel = safeIdentity(expected);
+    const actualLabel = safeIdentity(actual);
+    const safeDiagnostic = `${stage}: ${reason}; expected sha=${expectedLabel.sha} date=${expectedLabel.date}; received status=${Number.isInteger(status) ? status : 'unavailable'} sha=${actualLabel.sha} date=${actualLabel.date}; cf-ray=${safeHeader(headers, 'cf-ray')}; cf-cache-status=${safeHeader(headers, 'cf-cache-status')}`;
+    super(`Preview HTML does not show the exact build SHA and UTC build date; ${safeDiagnostic}`);
+    this.name = 'StablePreviewIdentityError';
+    this.safeDiagnostic = safeDiagnostic;
+    this.expectedIdentity = validPreviewIdentity(expected) ? { ...expected } : null;
+    this.actualIdentity = validPreviewIdentity(actual) ? { ...actual } : null;
+  }
+}
+
+function parsePreviewBuildIdentity(body) {
+  const match = /Build SHA\s*<code>([0-9a-f]{40})<\/code>\s*·\s*<time>([^<]*)<\/time>\s*UTC/i.exec(body);
+  if (!match || !buildDatePattern.test(match[2])) return null;
+  return { buildSha: match[1], buildDate: match[2] };
+}
+
+function safePreviewError(error) {
+  if (error instanceof StablePreviewIdentityError) return error.safeDiagnostic;
+  if (error?.safeDiagnostic && typeof error.safeDiagnostic === 'string') return error.safeDiagnostic;
+  return stableSmokeFailureClass(error);
+}
+
+export async function waitForStableVersion({ expected, previous, probe, sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)), now = Date.now, timeoutMs = 40_000, intervalMs = 1_500, consecutiveResponses = 3, deadlineAt }) {
+  if (!validPreviewIdentity(expected)
+    || !validPreviewIdentity(previous)
     || typeof probe !== 'function' || typeof sleep !== 'function' || typeof now !== 'function'
     || !Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 45_000
-    || !Number.isFinite(intervalMs) || intervalMs <= 0) {
+    || !Number.isFinite(intervalMs) || intervalMs <= 0
+    || !Number.isInteger(consecutiveResponses) || consecutiveResponses < 2 || consecutiveResponses > 5
+    || (deadlineAt !== undefined && (!Number.isFinite(deadlineAt) || deadlineAt <= now() || deadlineAt - now() > 45_000))) {
     throw new Error('Stable Preview propagation check has invalid expected identities or bounds.');
   }
 
-  const deadline = now() + timeoutMs;
+  const deadline = deadlineAt ?? now() + timeoutMs;
+  let consecutiveExpected = 0;
+  let lastIdentity = null;
   while (true) {
     const remainingMs = deadline - now();
-    if (remainingMs <= 0) throw new Error('Stable Preview did not converge to the expected version within its bounded wait.');
+    if (remainingMs <= 0) throw new StablePreviewIdentityError({ stage: 'stable propagation', expected, actual: lastIdentity ?? previous, reason: 'bounded wait expired before consecutive confirmation' });
     const current = await probe(Math.min(5_000, remainingMs));
-    if (now() >= deadline) throw new Error('Stable Preview did not converge to the expected version within its bounded wait.');
-    if (samePreviewIdentity(current, expected)) return current;
-    if (!samePreviewIdentity(current, previous)) {
-      throw new Error('Stable Preview returned a response other than the expected version or its verified predecessor.');
+    lastIdentity = current;
+    if (now() >= deadline) throw new StablePreviewIdentityError({ stage: 'stable propagation', expected, actual: current, reason: 'bounded wait expired before consecutive confirmation' });
+    if (samePreviewIdentity(current, expected)) {
+      consecutiveExpected += 1;
+      if (consecutiveExpected >= consecutiveResponses) return { buildSha: current.buildSha, buildDate: current.buildDate };
+    } else if (samePreviewIdentity(current, previous)) {
+      // A known predecessor interrupts the sequence; the next candidate response starts over.
+      consecutiveExpected = 0;
+    } else {
+      throw new StablePreviewIdentityError({ stage: 'stable propagation', expected, actual: current, reason: 'response was neither the expected build nor its verified predecessor' });
     }
     const untilDeadline = deadline - now();
-    if (untilDeadline <= 0) throw new Error('Stable Preview did not converge to the expected version within its bounded wait.');
+    if (untilDeadline <= 0) throw new StablePreviewIdentityError({ stage: 'stable propagation', expected, actual: current, reason: 'bounded wait expired before consecutive confirmation' });
     await sleep(Math.min(intervalMs, untilDeadline));
   }
 }
@@ -162,24 +209,39 @@ function stableSmokeFailureClass(error) {
   return 'unclassified smoke assertion';
 }
 
-export async function promoteAfterSmoke({ candidate, previous, smokeCandidate, verifyFreshHead, promote, smokeStable, rollback }) {
+export async function promoteAfterSmoke({ candidate, previous, smokeCandidate, verifyFreshHead, promote, smokeStable, rollback, waitForStable, now = Date.now, stableWaitMs = 40_000 }) {
   await smokeCandidate(candidate);
   await verifyFreshHead();
+  if (typeof now !== 'function' || !Number.isFinite(stableWaitMs) || stableWaitMs <= 0 || stableWaitMs > 40_000) {
+    throw new Error('Stable Preview propagation check has invalid shared wait bounds.');
+  }
+  let stableDeadlineAt;
+  const awaitCandidateStability = () => waitForStable?.({ expected: candidate, previous, deadlineAt: stableDeadlineAt });
   let failedStage = 'Cloudflare promotion or stable-version propagation';
   try {
     await promote(candidate.versionId);
+    stableDeadlineAt = now() + stableWaitMs;
     try {
-      await smokeStable(candidate);
+      await awaitCandidateStability();
+      try {
+        await smokeStable(candidate);
+      } catch (error) {
+        // A full stable smoke may race one last response from the exact predecessor.
+        // Only that known identity gets one bounded reconvergence and one smoke retry.
+        if (!(waitForStable && error instanceof StablePreviewIdentityError && samePreviewIdentity(error.actualIdentity, previous))) throw error;
+        await awaitCandidateStability();
+        await smokeStable(candidate);
+      }
     } catch (error) {
-      failedStage = `post-promotion stable smoke (${stableSmokeFailureClass(error)})`;
+      failedStage = `post-promotion stable verification (${safePreviewError(error)})`;
       throw error;
     }
-  } catch {
+  } catch (promotionError) {
     try {
       await rollback(previous.versionId);
       await smokeStable(previous);
-    } catch {
-      throw new Error(`Candidate ${failedStage} failed; rollback to the recorded previous version could not be verified.`);
+    } catch (rollbackError) {
+      throw new Error(`Candidate ${failedStage} failed; rollback to the recorded previous version could not be verified (${safePreviewError(rollbackError)}).`);
     }
     throw new Error(`Candidate ${failedStage} failed; the recorded previous version was restored and its smoke passed.`);
   }
@@ -239,16 +301,19 @@ function latestStableVersion(env) {
   return selectStableVersion(deployments);
 }
 
-function stablePreviewIdentity(baseUrl, timeoutMs) {
-  const response = request(`${baseUrl}/`, null, [], timeoutMs);
-  if (response.status !== 200) throw new Error(`Stable Preview returned HTTP ${response.status} at / during version propagation.`);
-  if (!/public preview/i.test(response.body) || !response.body.includes('noindex,nofollow,noarchive')) {
-    throw new Error('Stable Preview crawler metadata was invalid during version propagation.');
+function stablePreviewIdentity(baseUrl, timeoutMs, expected, previous) {
+  const response = request(`${baseUrl}/`, null, [], timeoutMs, 'stable propagation');
+  const actual = parsePreviewBuildIdentity(response.body);
+  if (response.status !== 200) {
+    throw new StablePreviewIdentityError({ stage: 'stable propagation', expected, actual, status: response.status, headers: response.headers, reason: 'canonical / returned an unexpected HTTP status' });
   }
-  const buildSha = /Build SHA\s*<code>([0-9a-f]{40})<\/code>/i.exec(response.body)?.[1] ?? null;
-  const hasBuildDate = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z/.test(response.body);
-  if (!buildSha || !hasBuildDate) throw new Error('Stable Preview build identity was unavailable during version propagation.');
-  return { buildSha };
+  if (!/public preview/i.test(response.body) || !response.body.includes('noindex,nofollow,noarchive') || !actual) {
+    throw new StablePreviewIdentityError({ stage: 'stable propagation', expected, actual, status: response.status, headers: response.headers, reason: 'canonical / failed guest-preview identity or isolation checks' });
+  }
+  if (!samePreviewIdentity(actual, expected) && !samePreviewIdentity(actual, previous)) {
+    throw new StablePreviewIdentityError({ stage: 'stable propagation', expected, actual, status: response.status, headers: response.headers, reason: 'canonical / returned an unknown SHA/date' });
+  }
+  return actual;
 }
 
 export function stableUrlFromVersionUrl(versionUrl) {
@@ -274,14 +339,16 @@ function classifyHttpErrorBody(body) {
 
 export function previewSmokeFailureMessage({ url, expectedStatus, status, headers, body, stage }) {
   const parsed = new URL(url);
-  const safeHeader = name => {
-    const value = headers?.get(name);
-    return value && /^[A-Za-z0-9._:/ -]{1,120}$/.test(value) ? value : 'unavailable';
-  };
   return `${stage} HTTP smoke expected ${expectedStatus} and received ${status} for ${parsed.hostname}${parsed.pathname}; `
-    + `content-type=${safeHeader('content-type')}; server=${safeHeader('server')}; `
-    + `cf-ray=${safeHeader('cf-ray')}; cf-cache-status=${safeHeader('cf-cache-status')}; `
+    + `cf-ray=${safeHeader(headers, 'cf-ray')}; cf-cache-status=${safeHeader(headers, 'cf-cache-status')}; `
     + `response-class=${classifyHttpErrorBody(body)}`;
+}
+
+class PreviewSmokeError extends Error {
+  constructor(safeDiagnostic) {
+    super(safeDiagnostic);
+    this.safeDiagnostic = safeDiagnostic;
+  }
 }
 
 function request(url, expectedStatus = 200, extraHeaders = [], timeoutMs = 20_000, stage = 'Preview') {
@@ -304,7 +371,7 @@ function request(url, expectedStatus = 200, extraHeaders = [], timeoutMs = 20_00
       return result;
     }, []));
     if (expectedStatus !== null && code !== expectedStatus) {
-      throw new Error(previewSmokeFailureMessage({ url, expectedStatus, status: code, headers, body, stage }));
+      throw new PreviewSmokeError(previewSmokeFailureMessage({ url, expectedStatus, status: code, headers, body, stage }));
     }
     return { body, headers, status: code };
   } catch (error) {
@@ -315,7 +382,7 @@ function request(url, expectedStatus = 200, extraHeaders = [], timeoutMs = 20_00
   }
 }
 
-function runChromium(baseUrl) {
+function runChromium(baseUrl, expectedIdentity = null, stage = 'Preview Chromium') {
   const candidates = ['google-chrome', 'chromium', 'chromium-browser'];
   const binary = candidates.find(candidate => spawnSync('sh', ['-c', `command -v ${candidate}`], { encoding: 'utf8' }).status === 0);
   if (!binary) throw new Error('A headless Chromium executable is required for Preview smoke.');
@@ -330,18 +397,37 @@ function runChromium(baseUrl) {
     if (result.error || result.status !== 0 || !dom.includes('ПУБЛИЧНЫЙ PREVIEW') || !dom.includes('Архив матчей') || !dom.includes('Synthetic MAD')) {
       throw new Error('Headless Chromium did not render the public Preview and synthetic match list.');
     }
+    if (expectedIdentity) {
+      const actual = parsePreviewBuildIdentity(dom);
+      if (!samePreviewIdentity(actual, expectedIdentity)) {
+        throw new StablePreviewIdentityError({ stage, expected: expectedIdentity, actual, status: result.status === 0 ? 200 : null, reason: 'ordinary / rendered an identity other than the exact expected SHA/date' });
+      }
+    }
   } finally {
     rmSync(profile, { recursive: true, force: true });
   }
 }
 
-function smoke(baseUrl, expectedSha = null, { candidateStableUrl, stage = 'Preview' } = {}) {
+function smoke(baseUrl, expectedIdentity = null, { candidateStableUrl, stage = 'Preview' } = {}) {
   const get = route => request(`${baseUrl}${route}`, 200, [], 20_000, stage);
-  const rootResponse = get('/');
-  if (!/public preview/i.test(rootResponse.body) || !rootResponse.body.includes('noindex,nofollow,noarchive')) throw new Error('Preview HTML label or robots meta is missing.');
-  const buildSha = /Build SHA\s*<code>([0-9a-f]{40})<\/code>/i.exec(rootResponse.body)?.[1] ?? null;
-  const hasBuildDate = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z/.test(rootResponse.body);
-  if (expectedSha && (buildSha !== expectedSha || !hasBuildDate)) throw new Error('Preview HTML does not show the exact build SHA and UTC build date.');
+  let rootResponse;
+  try {
+    rootResponse = get('/');
+  } catch (error) {
+    if (error?.safeDiagnostic) {
+      const expectedLabel = safeIdentity(expectedIdentity);
+      throw new PreviewSmokeError(`${stage} ordinary / expected sha=${expectedLabel.sha} date=${expectedLabel.date}; ${error.safeDiagnostic}`);
+    }
+    throw error;
+  }
+  if (!/public preview/i.test(rootResponse.body) || !rootResponse.body.includes('noindex,nofollow,noarchive')) {
+    throw new StablePreviewIdentityError({ stage, expected: expectedIdentity, actual: parsePreviewBuildIdentity(rootResponse.body), status: rootResponse.status, headers: rootResponse.headers, reason: 'ordinary / guest or crawler isolation marker was invalid' });
+  }
+  const buildIdentity = parsePreviewBuildIdentity(rootResponse.body);
+  if (!buildIdentity) throw new StablePreviewIdentityError({ stage, expected: expectedIdentity, actual: null, status: rootResponse.status, headers: rootResponse.headers, reason: 'ordinary / did not expose a valid SHA and UTC build date' });
+  if (expectedIdentity && !samePreviewIdentity(buildIdentity, expectedIdentity)) {
+    throw new StablePreviewIdentityError({ stage, expected: expectedIdentity, actual: buildIdentity, status: rootResponse.status, headers: rootResponse.headers });
+  }
   assertPreviewRobotsHeader(baseUrl, rootResponse.headers, { candidateStableUrl });
 
   const robots = get('/robots.txt');
@@ -361,8 +447,8 @@ function smoke(baseUrl, expectedSha = null, { candidateStableUrl, stage = 'Previ
   if (card.projectionContext !== matches.projectionContext || 'participants' in card) throw new Error('Match card projection is inconsistent or includes participant fields.');
   request(`${baseUrl}/api/roster`, 404, ['X-Mad-Role: Admin']);
   request(`${baseUrl}/api/matches/profiles/preview-profile-disabled?period=all`, 404, ['X-Mad-Role: Admin']);
-  runChromium(baseUrl);
-  return { buildSha };
+  runChromium(baseUrl, buildIdentity, `${stage} Chromium`);
+  return buildIdentity;
 }
 
 async function verifyPullRequest(expectedSha, githubToken, event) {
@@ -417,23 +503,27 @@ async function main() {
   assertPreviewBindings(versionView(uploaded.version_id, cloudflareEnv));
   const stableUrl = stableUrlFromVersionUrl(uploaded.preview_url);
   const previousSmoke = smoke(stableUrl, null, { stage: 'previous stable' });
-  if (!previousSmoke.buildSha) throw new Error('The previous stable Preview does not identify its build SHA; promotion stopped.');
-  previous.buildSha = previousSmoke.buildSha;
-  const candidate = { versionId: uploaded.version_id, buildSha: expectedSha };
-  const probeStable = timeoutMs => stablePreviewIdentity(stableUrl, timeoutMs);
+  if (!validPreviewIdentity(previousSmoke)) throw new Error('The previous stable Preview does not identify its exact build SHA/date; promotion stopped.');
+  Object.assign(previous, previousSmoke);
+  const candidateBuildDate = requireValue(process.env.MAD_PREVIEW_BUILD_DATE, 'Expected PR build date is missing.');
+  if (!buildDatePattern.test(candidateBuildDate)) throw new Error('Expected PR build date is invalid.');
+  const candidate = { versionId: uploaded.version_id, buildSha: expectedSha, buildDate: candidateBuildDate };
+  const probeStable = (timeoutMs, expected, verifiedPrevious) => stablePreviewIdentity(stableUrl, timeoutMs, expected, verifiedPrevious);
   await promoteAfterSmoke({
     candidate,
     previous,
-    smokeCandidate: async () => smoke(uploaded.preview_url, candidate.buildSha, { candidateStableUrl: stableUrl, stage: 'uploaded candidate' }),
+    smokeCandidate: async () => smoke(uploaded.preview_url, candidate, { candidateStableUrl: stableUrl, stage: 'uploaded candidate' }),
     verifyFreshHead,
     promote: async versionId => {
       runWrangler(['versions', 'deploy', `${versionId}@100%`, '--config', 'wrangler.preview.toml', '--name', workerName, '--yes', '--message', `Promote Package G Preview ${expectedSha}`], cloudflareEnv);
-      await waitForStableVersion({ expected: candidate, previous, probe: probeStable });
     },
-    smokeStable: async identity => smoke(stableUrl, identity.buildSha, { stage: 'promoted stable' }),
+    waitForStable: async ({ expected, previous: verifiedPrevious, deadlineAt }) => waitForStableVersion({
+      expected, previous: verifiedPrevious, deadlineAt, probe: (timeoutMs) => probeStable(timeoutMs, expected, verifiedPrevious),
+    }),
+    smokeStable: async identity => smoke(stableUrl, identity, { stage: 'promoted stable' }),
     rollback: async versionId => {
       runWrangler(['versions', 'deploy', `${versionId}@100%`, '--config', 'wrangler.preview.toml', '--name', workerName, '--yes', '--message', `Rollback mad-30-preview to previous version ${versionId}`], cloudflareEnv);
-      await waitForStableVersion({ expected: previous, previous: candidate, probe: probeStable });
+      await waitForStableVersion({ expected: previous, previous: candidate, probe: timeoutMs => probeStable(timeoutMs, previous, candidate) });
     },
   });
   console.log(`Public Preview stable URL ${stableUrl} passed candidate and stable curl/Chromium smoke on ${expectedSha}.`);
