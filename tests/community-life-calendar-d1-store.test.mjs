@@ -318,8 +318,18 @@ test('D1 calendar command and existing home read ports share authorized events a
     assert.equal(rebased.status(), 200);
     assert.equal(rebased.request().postDataJSON().time, concurrentTime,
       'explicit 409 continuation keeps the latest server timestamp when the user did not edit time');
+    const rebasedBody = await rebased.json();
+    const laterCanonical = await send(organizer.sessionId, `/api/community-life/calendar/events/${repeatedEvent.id}`, 'PATCH', {
+      expected: { revision: rebasedBody.event.revision, title: rebasedBody.event.title, description: rebasedBody.event.description, time: rebasedBody.event.time },
+      title: 'Later canonical event version', description: 'Confirmed by the next protected projection', time: rebasedBody.event.time,
+    }, 'calendar-later-canonical-version');
+    assert.equal(laterCanonical.status, 200, 'the isolated D1 Worker accepts a subsequent authorized revision');
+    assert.equal((await laterCanonical.json()).event.revision, 'synthetic-r6');
+    await page.getByRole('heading', { name: 'Later canonical event version', exact: true }).waitFor();
+    assert.equal(await page.getByRole('heading', { name: 'Draft kept through conflict', exact: true }).count(), 0,
+      'the next confirmed projection replaces the successful local edit without reloading');
     await page.reload();
-    await page.getByRole('heading', { name: 'Draft kept through conflict', exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'Later canonical event version', exact: true }).waitFor();
     assert.equal(await page.getByText(concurrentTime, { exact: true }).count(), 1);
 
     // Revocation between editing and submit still stops the write and clears
@@ -343,8 +353,8 @@ test('D1 calendar command and existing home read ports share authorized events a
     SELECT event_json FROM community_calendar_creations WHERE json_extract(event_json, '$.id') = ?
   `).bind(repeatedEvent.id).all();
   assert.deepEqual(repeatedVersions.results.map(row => JSON.parse(row.event_json).time), [
-    repeatedHour.time, repeatedHour.time, '2026-10-25T02:15:00Z', concurrentTime, concurrentTime,
-  ], 'text edit and post-conflict save preserve the precise D1 moments; rejected times and revoked write add no version');
+    repeatedHour.time, repeatedHour.time, '2026-10-25T02:15:00Z', concurrentTime, concurrentTime, concurrentTime,
+  ], 'text edit, conflict rebase, and next canonical version preserve the precise D1 moments; rejected times and revoked write add no version');
 
   state.currentAccess = false;
   state.accessRevision = 'synthetic-access-r4';

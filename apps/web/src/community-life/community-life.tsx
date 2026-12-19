@@ -260,10 +260,16 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
   const [description, setDescription] = useState("");
   const [time, setTime] = useState("");
   const events = [...sourceEvents.map(event => updatedEvents[event.id] ?? event), ...createdEvents];
+  const sourceProjectionKey = JSON.stringify(sourceEvents.map(event => [event.id, event.date, event.revision ?? null, event.title, event.description, event.time]));
+  const sourceProjectionKeyRef = useRef(sourceProjectionKey);
+  const updatedEventsRef = useRef(updatedEvents);
+  updatedEventsRef.current = updatedEvents;
+  const projectionReadSequence = useRef(0);
   useEffect(() => {
     if (loadState !== "restricted") return;
     writeSequence.current++;
     editSequence.current++;
+    projectionReadSequence.current++;
     setCreatedEvents([]); setUpdatedEvents({}); setEditingId(null); setEditExpected(null);
     setEditTitle(""); setEditDescription(""); setEditTime(""); setEditTimeBaseline(""); setConflictEvent(null); setConflictLoading(false);
     setTitle(""); setDescription(""); setTime(""); setSubmitState("denied"); setEditState("denied");
@@ -272,11 +278,81 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
   function clearProtectedWriteState(notice: "denied" | "missing") {
     writeSequence.current++;
     editSequence.current++;
+    projectionReadSequence.current++;
     setCreatedEvents([]); setUpdatedEvents({}); setEditingId(null); setEditExpected(null);
     setEditTitle(""); setEditDescription(""); setEditTime(""); setEditTimeBaseline(""); setConflictEvent(null); setConflictLoading(false);
     setTitle(""); setDescription(""); setTime(""); setSubmitState("denied"); setEditState("denied");
     setWriteRestricted(true); setWriteNotice(notice);
   }
+  useEffect(() => {
+    if (sourceProjectionKeyRef.current === sourceProjectionKey) return;
+    sourceProjectionKeyRef.current = sourceProjectionKey;
+
+    // A changed, server-confirmed feed may be newer than the local write
+    // response. Re-read it through the same protected projection before
+    // replacing that response; revisions are opaque and are never ordered.
+    const changed = sourceEvents.filter(event => {
+      const local = updatedEventsRef.current[event.id];
+      return local !== undefined && local.revision !== event.revision;
+    });
+    const acknowledged = sourceEvents.filter(event => {
+      const local = updatedEventsRef.current[event.id];
+      return local !== undefined && local.revision === event.revision;
+    }).map(event => event.id);
+    if (acknowledged.length) {
+      setUpdatedEvents(current => {
+        const next = { ...current };
+        for (const id of acknowledged) delete next[id];
+        return next;
+      });
+    }
+    if (!changed.length) return;
+
+    const sequence = ++projectionReadSequence.current;
+    let active = true;
+    void (async () => {
+      for (const event of changed) {
+        if (!active || sequence !== projectionReadSequence.current) return;
+        const local = updatedEventsRef.current[event.id];
+        if (!local || local.revision === event.revision) continue;
+        const result = await readCalendarProjection(event.id);
+        if (!active || sequence !== projectionReadSequence.current) return;
+        if (loadStateRef.current === "restricted" || result.status === "restricted") {
+          clearProtectedWriteState("denied");
+          onAccessDenied?.();
+          return;
+        }
+        if (result.status === "missing") {
+          if (editingId === event.id) clearProtectedWriteState("missing");
+          else setUpdatedEvents(current => {
+            const next = { ...current };
+            delete next[event.id];
+            return next;
+          });
+          continue;
+        }
+        if (result.status !== "ready") continue;
+        if (result.event.revision === event.revision) {
+          setUpdatedEvents(current => {
+            const next = { ...current };
+            delete next[event.id];
+            return next;
+          });
+        } else {
+          const canonical: CalendarEvent = {
+            id: event.id,
+            date: result.event.date,
+            revision: result.event.revision,
+            title: result.event.title,
+            description: result.event.description,
+            time: result.event.time,
+          };
+          setUpdatedEvents(current => ({ ...current, [event.id]: canonical }));
+        }
+      }
+    })();
+    return () => { active = false; };
+  }, [sourceProjectionKey]);
   async function refreshConflict(eventId: string, sequence: number) {
     setConflictLoading(true);
     const result = await readCalendarProjection(eventId);
@@ -336,6 +412,7 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
     if (!time) { setEditState("invalid_time"); return; }
     const submittedTime = timeChanged ? time.replace(/\.000Z$/, "Z") : time;
     const sequence = editSequence.current;
+    projectionReadSequence.current++;
     setEditState("sending");
     const result = await updateCalendarEvent({ eventId, expected: editExpected, title: editTitle.trim(), description: editDescription.trim(), time: submittedTime });
     if (sequence !== editSequence.current || loadStateRef.current === "restricted") return;
