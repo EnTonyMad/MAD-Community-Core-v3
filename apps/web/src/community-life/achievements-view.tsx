@@ -67,6 +67,14 @@ const copy = {
     cancel: 'Отмена',
     savedOk: 'Подтверждённое достижение сохранено и записано в аудит.',
     updatedOk: 'Запись достижения обновлена.',
+    editAction: 'Исправить показатель или основание',
+    editHeading: 'Исправление подтверждённой записи',
+    reasonInput: 'Причина изменения (необязательно)',
+    conflictTitle: 'Запись изменилась после открытия формы',
+    conflictBody: 'Актуальная разрешённая версия показана ниже. Ваши изменения сохранены. Проверьте поля и подтвердите отдельным действием.',
+    latestVersion: 'Актуальная версия',
+    confirmUpdate: 'Подтвердить исправление по актуальной версии',
+    editSave: 'Сохранить исправление',
     validationErr: 'Проверьте обязательное основание, дату и заполнение RU/UA/EN.',
     genericErr: 'Не удалось выполнить операцию.',
     noFiltered: 'В выбранной категории записей пока нет.',
@@ -124,6 +132,14 @@ const copy = {
     cancel: 'Скасувати',
     savedOk: 'Підтверджене досягнення збережено та записано в аудит.',
     updatedOk: 'Запис досягнення оновлено.',
+    editAction: 'Виправити показник або підставу',
+    editHeading: 'Виправлення підтвердженого запису',
+    reasonInput: 'Причина зміни (необов’язково)',
+    conflictTitle: 'Запис змінився після відкриття форми',
+    conflictBody: 'Актуальну дозволену версію показано нижче. Ваші зміни збережено. Перевірте поля та підтвердьте окремою дією.',
+    latestVersion: 'Актуальна версія',
+    confirmUpdate: 'Підтвердити виправлення за актуальною версією',
+    editSave: 'Зберегти виправлення',
     validationErr: 'Перевірте обов’язкову підставу, дату та заповнення RU/UA/EN.',
     genericErr: 'Не вдалося виконати операцію.',
     noFiltered: 'У вибраній категорії записів поки немає.',
@@ -181,6 +197,14 @@ const copy = {
     cancel: 'Cancel',
     savedOk: 'Verified achievement saved and recorded in the audit log.',
     updatedOk: 'Achievement record updated.',
+    editAction: 'Correct metric or basis',
+    editHeading: 'Correct verified achievement',
+    reasonInput: 'Reason for change (optional)',
+    conflictTitle: 'The record changed after you opened this form',
+    conflictBody: 'The latest permitted version is shown below. Your changes are preserved. Review the fields and confirm in a separate action.',
+    latestVersion: 'Latest version',
+    confirmUpdate: 'Confirm correction against the latest version',
+    editSave: 'Save correction',
     validationErr: 'Check required basis, date format, and RU/UA/EN fields.',
     genericErr: 'Could not complete the operation.',
     noFiltered: 'No entries in this category yet.',
@@ -199,6 +223,18 @@ type LoadState =
   | { status: 'unavailable' }
   | { status: 'error' };
 
+type AchievementEdit = {
+  itemId: string;
+  expectedRevision: number;
+  metricValue: string;
+  evidenceNote: string;
+  reason: string;
+  metricDirty: boolean;
+  evidenceDirty: boolean;
+  conflictPending: boolean;
+  latest: CommunityAchievementDto | null;
+};
+
 function createIdempotencyKey(): string {
   const bytes = new Uint8Array(8);
   crypto.getRandomValues(bytes);
@@ -213,6 +249,7 @@ export function AchievementsView({ locale }: { locale: Locale }) {
   const [showCreate, setShowCreate] = useState(false);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'error'; message: string } | null>(null);
+  const [editing, setEditing] = useState<AchievementEdit | null>(null);
 
   const [category, setCategory] = useState<AchievementCategoryDto>('record');
   const [titleRu, setTitleRu] = useState('');
@@ -242,7 +279,12 @@ export function AchievementsView({ locale }: { locale: Locale }) {
           signal: controller.signal,
         });
         if (controller.signal.aborted || seq !== seqRef.current) return;
-        if (res.status === 401 || res.status === 403) { setState({ status: 'restricted' }); return; }
+        if (res.status === 401 || res.status === 403) {
+          setState({ status: 'restricted' }); setEditing(null); setShowCreate(false); setFeedback(null);
+          setTitleRu(''); setTitleUk(''); setTitleEn(''); setDescRu(''); setDescUk(''); setDescEn('');
+          setHolderMemberRef(''); setMetricValue(''); setEvidenceNote(''); setAchievedDate('');
+          return;
+        }
         if (res.status === 503) { setState({ status: 'unavailable' }); return; }
         if (!res.ok) { setState({ status: 'error' }); return; }
         const body: unknown = await res.json().catch(() => null);
@@ -269,6 +311,28 @@ export function AchievementsView({ locale }: { locale: Locale }) {
     if (categoryFilter === 'all') return items;
     return items.filter(i => i.category === categoryFilter);
   }, [items, categoryFilter]);
+
+  const recoverAfterDeniedWrite = async () => {
+    const seq = ++seqRef.current;
+    setState({ status: 'loading' });
+    setEditing(null); setShowCreate(false); setFeedback(null);
+    setTitleRu(''); setTitleUk(''); setTitleEn(''); setDescRu(''); setDescUk(''); setDescEn('');
+    setHolderMemberRef(''); setMetricValue(''); setEvidenceNote(''); setAchievedDate('');
+    try {
+      const res = await fetch(ACHIEVEMENTS_PATH, {
+        method: 'GET', credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' },
+      });
+      if (seq !== seqRef.current) return;
+      if (res.status === 401 || res.status === 403) { setState({ status: 'restricted' }); return; }
+      const body: unknown = res.ok ? await res.json().catch(() => null) : null;
+      if (seq !== seqRef.current) return;
+      if (isCommunityAchievementsListResponse(body)) {
+        setState({ status: body.status, items: body.items, canManage: body.permissions.canManage, holders: body.holders ?? [] });
+      } else setState({ status: 'error' });
+    } catch {
+      if (seq === seqRef.current) setState({ status: 'error' });
+    }
+  };
 
   const handleCreate = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -298,7 +362,7 @@ export function AchievementsView({ locale }: { locale: Locale }) {
       if (res.status === 400) {
         setFeedback({ kind: 'error', message: t.validationErr });
       } else if (res.status === 401 || res.status === 403) {
-        setState({ status: 'restricted' });
+        await recoverAfterDeniedWrite();
       } else if (!res.ok) {
         setFeedback({ kind: 'error', message: t.genericErr });
       } else {
@@ -331,12 +395,102 @@ export function AchievementsView({ locale }: { locale: Locale }) {
           status: item.status === 'verified' ? 'archived' : 'verified',
         }),
       });
+      if (res.status === 401 || res.status === 403) {
+        await recoverAfterDeniedWrite();
+        return;
+      }
       if (!res.ok) {
         setFeedback({ kind: 'error', message: t.genericErr });
       } else {
         setFeedback({ kind: 'ok', message: t.updatedOk });
         setAttempt(n => n + 1);
       }
+    } catch {
+      setFeedback({ kind: 'error', message: t.genericErr });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openEdit = (item: CommunityAchievementDto) => {
+    if (!canManage || busy) return;
+    setShowCreate(false);
+    setFeedback(null);
+    setEditing({
+      itemId: item.id,
+      expectedRevision: item.revision,
+      metricValue: item.metricValue ?? '',
+      evidenceNote: item.evidenceNote,
+      reason: '',
+      metricDirty: false,
+      evidenceDirty: false,
+      conflictPending: false,
+      latest: null,
+    });
+  };
+
+  const handleUpdate = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const draft = editing;
+    if (busy || !canManage || !draft || !draft.evidenceNote.trim()) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await fetch(`${ACHIEVEMENTS_PATH}/${encodeURIComponent(draft.itemId)}`, {
+        method: 'PATCH',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          expectedRevision: draft.expectedRevision,
+          metricValue: draft.metricValue.trim() || null,
+          evidenceNote: draft.evidenceNote.trim(),
+          ...(draft.reason.trim() ? { reason: draft.reason.trim() } : {}),
+        }),
+      });
+      if (res.status === 401 || res.status === 403) {
+        await recoverAfterDeniedWrite();
+        return;
+      }
+      if (res.status === 409) {
+        const latestRes = await fetch(ACHIEVEMENTS_PATH, {
+          method: 'GET', credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' },
+        });
+        if (latestRes.status === 401 || latestRes.status === 403) {
+          await recoverAfterDeniedWrite();
+          return;
+        }
+        const latestBody: unknown = latestRes.ok ? await latestRes.json().catch(() => null) : null;
+        if (!isCommunityAchievementsListResponse(latestBody) || !latestBody.permissions.canManage) {
+          setEditing({ ...draft, conflictPending: true, latest: null });
+          setFeedback({ kind: 'error', message: t.genericErr });
+          return;
+        }
+        const latest = latestBody.items.find(item => item.id === draft.itemId);
+        if (!latest) {
+          setEditing(null);
+          setState({ status: latestBody.status, items: latestBody.items, canManage: latestBody.permissions.canManage, holders: latestBody.holders ?? [] });
+          setFeedback({ kind: 'error', message: t.genericErr });
+          return;
+        }
+        setState({ status: latestBody.status, items: latestBody.items, canManage: latestBody.permissions.canManage, holders: latestBody.holders ?? [] });
+        setEditing({
+          ...draft,
+          expectedRevision: latest.revision,
+          metricValue: draft.metricDirty ? draft.metricValue : (latest.metricValue ?? ''),
+          evidenceNote: draft.evidenceDirty ? draft.evidenceNote : latest.evidenceNote,
+          conflictPending: false,
+          latest,
+        });
+        setFeedback({ kind: 'error', message: t.conflictBody });
+        return;
+      }
+      if (!res.ok) {
+        setFeedback({ kind: 'error', message: t.genericErr });
+        return;
+      }
+      setEditing(null);
+      setFeedback({ kind: 'ok', message: t.updatedOk });
+      setAttempt(n => n + 1);
     } catch {
       setFeedback({ kind: 'error', message: t.genericErr });
     } finally {
@@ -488,11 +642,36 @@ export function AchievementsView({ locale }: { locale: Locale }) {
                             <h3>{item.title[locale]}</h3>
                           </div>
                           {canManage && (
-                            <button type="button" className="button quiet" disabled={busy} onClick={() => void handleToggleArchive(item)}>
-                              {item.status === 'verified' ? t.archiveAction : t.restoreAction}
-                            </button>
+                            <div className="cl-head-actions">
+                              <button type="button" className="button quiet" disabled={busy} onClick={() => openEdit(item)}>{t.editAction}</button>
+                              <button type="button" className="button quiet" disabled={busy} onClick={() => void handleToggleArchive(item)}>
+                                {item.status === 'verified' ? t.archiveAction : t.restoreAction}
+                              </button>
+                            </div>
                           )}
                         </div>
+                        {editing?.itemId === item.id && (
+                          <form className="cl-form-card" onSubmit={handleUpdate}>
+                            <h4>{t.editHeading} · #{editing.expectedRevision}</h4>
+                            {editing.latest && (
+                              <div className="cl-feedback is-error" role="status">
+                                <strong>{t.conflictTitle}</strong><p>{t.conflictBody}</p>
+                                <p>{t.latestVersion} · #{editing.latest.revision}: {t.metricLabel}: {editing.latest.metricValue ?? `— · ${t.noData}`} · {t.evidenceLabel}: {editing.latest.evidenceNote}</p>
+                              </div>
+                            )}
+                            <div className="cl-form-row">
+                              <label className="cl-field"><span>{t.metricInput}</span><input type="text" maxLength={80} value={editing.metricValue} disabled={busy} onChange={e => setEditing({ ...editing, metricValue: e.target.value, metricDirty: true })} /></label>
+                              <label className="cl-field cl-field-grow"><span>{t.evidenceInput}</span><input type="text" required maxLength={240} value={editing.evidenceNote} disabled={busy} onChange={e => setEditing({ ...editing, evidenceNote: e.target.value, evidenceDirty: true })} /></label>
+                              <label className="cl-field cl-field-grow"><span>{t.reasonInput}</span><input type="text" maxLength={300} value={editing.reason} disabled={busy} onChange={e => setEditing({ ...editing, reason: e.target.value })} /></label>
+                            </div>
+                            <div className="cl-form-actions">
+                              <button type="submit" className="button primary" disabled={busy || !canManage || editing.conflictPending}>
+                                {busy ? t.saving : editing.latest ? t.confirmUpdate : t.editSave}
+                              </button>
+                              <button type="button" className="button quiet" disabled={busy} onClick={() => setEditing(null)}>{t.cancel}</button>
+                            </div>
+                          </form>
+                        )}
                         <p className="cl-item-body">{item.description[locale]}</p>
                         <dl className="cl-inline-facts">
                           <div><dt>{t.holderLabel}</dt><dd>{item.holderNickname ?? t.communityWide}</dd></div>

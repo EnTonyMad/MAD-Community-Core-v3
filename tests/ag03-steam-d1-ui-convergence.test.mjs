@@ -5,6 +5,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
 import test from 'node:test';
+import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { chromium } from 'playwright';
 import { resolveChromiumExecutablePath } from './support/chromium-executable.mjs';
@@ -164,6 +165,21 @@ test('AG-03 isolated E2E: Steam OpenID -> D1 Session -> Access -> F01 Home & AG-
   const sessionCount = sqlite.prepare('SELECT COUNT(*) AS count FROM access_sessions').get().count;
   assert.equal(sessionCount, 1, 'D1 access_sessions must contain the issued session');
 
+  // A second isolated browser session for the same authorized manager is used
+  // only to create a real revision conflict in the shared test D1 record.
+  const issuedSession = sqlite.prepare('SELECT * FROM access_sessions LIMIT 1').get();
+  const secondToken = 'B'.repeat(43);
+  sqlite.prepare(`INSERT INTO access_sessions (
+    session_id, token_digest, person_ref, provider, provider_subject, authentication_method,
+    identity_revision, community_revision, access_revision, created_at, expires_at, revoked_at
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`).run(
+    'isolated-second-session', createHash('sha256').update(secondToken).digest('hex'),
+    issuedSession.person_ref, issuedSession.provider, issuedSession.provider_subject,
+    issuedSession.authentication_method, issuedSession.identity_revision, issuedSession.community_revision,
+    issuedSession.access_revision, issuedSession.created_at, issuedSession.expires_at,
+  );
+  const secondSessionCookie = `${COOKIE_NAME}=${secondToken}`;
+
   // Seed one Chronicle entry through the authenticated Worker API so F01 Home shows live D1 data
   const seedChronicle = await worker.fetch(new Request(`${PUBLIC_ORIGIN}/api/community-life/chronicle`, {
     method: 'POST',
@@ -252,11 +268,17 @@ test('AG-03 isolated E2E: Steam OpenID -> D1 Session -> Access -> F01 Home & AG-
   browser = await chromium.launch({ headless: true, ...(chromiumPath ? { executablePath: chromiumPath } : {}) });
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const browserErrors = [];
+  let expectedAchievementConflict = false;
   page.on('pageerror', err => browserErrors.push(`pageerror: ${err.message}`));
-  page.on('console', msg => { if (msg.type() === 'error') browserErrors.push(`console.error: ${msg.text()}`); });
+  page.on('console', msg => {
+    if (msg.type() === 'error' && !(expectedAchievementConflict && msg.text().includes('409 (Conflict)'))) {
+      browserErrors.push(`console.error: ${msg.text()}`);
+    }
+  });
 
+  let uiSessionCookieHeader = sessionCookieHeader;
   await page.route('**/api/**', route => route.fetch({
-    headers: { ...route.request().headers(), cookie: sessionCookieHeader },
+    headers: { ...route.request().headers(), cookie: uiSessionCookieHeader },
   }).then(response => route.fulfill({ response })));
 
   // Step 3: Verify F01 Home renders live D1 Chronicle entry + real AG-01/AG-02 cards + Admin Panel F13 tab
@@ -281,6 +303,60 @@ test('AG-03 isolated E2E: Steam OpenID -> D1 Session -> Access -> F01 Home & AG-
     await page.goto(`${uiUrl}/${hash}`, { waitUntil: 'domcontentloaded' });
     await page.locator(selector).first().waitFor({ state: 'visible', timeout: 8000 });
   }
+
+  // F06 achievement correction through the actual Worker-backed UI and D1.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${uiUrl}/#achievements`, { waitUntil: 'domcontentloaded' });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true,
+    'achievement correction controls fit the mobile viewport');
+  await page.getByRole('button', { name: 'Зафиксировать достижение' }).click();
+  await page.getByLabel('Название (RU)').fill('Изолированный рекорд');
+  await page.getByLabel('Название (UA)').fill('Ізольований рекорд');
+  await page.getByLabel('Название (EN)').fill('Isolated record');
+  await page.getByLabel('Описание (RU)').fill('Проверочная запись');
+  await page.getByLabel('Описание (UA)').fill('Перевірний запис');
+  await page.getByLabel('Описание (EN)').fill('Verification record');
+  await page.getByLabel('Подтверждённый показатель (необязательно)').fill('40 kills');
+  await page.getByLabel('Подтверждённое основание (обязательно)').fill('Основание из тестовой фикстуры');
+  await page.getByRole('button', { name: 'Сохранить запись' }).click();
+  await page.getByText('Изолированный рекорд', { exact: true }).waitFor({ state: 'visible', timeout: 5000 });
+  await page.getByRole('button', { name: 'UK', exact: true }).click();
+  await page.getByRole('button', { name: 'Виправити показник або підставу' }).waitFor({ state: 'visible' });
+  await page.getByRole('button', { name: 'EN', exact: true }).click();
+  await page.getByRole('button', { name: 'Correct metric or basis' }).waitFor({ state: 'visible' });
+  await page.getByRole('button', { name: 'RU', exact: true }).click();
+  await page.getByRole('button', { name: 'Исправить показатель или основание' }).click();
+  await page.getByLabel('Подтверждённый показатель (необязательно)').fill('44 kills');
+  await page.getByLabel('Подтверждённое основание (обязательно)').fill('Черновик основания после конфликта');
+  await page.getByLabel('Причина изменения (необязательно)').fill('Уточнение результата');
+
+  const listBeforeConflict = await worker.fetch(new Request(`${PUBLIC_ORIGIN}/api/community-life/achievements`, {
+    headers: { cookie: secondSessionCookie },
+  }), { DB: db });
+  assert.equal(listBeforeConflict.status, 200);
+  const conflictItem = (await listBeforeConflict.json()).items.find(item => item.title.ru === 'Изолированный рекорд');
+  assert.ok(conflictItem);
+  const concurrentUpdate = await worker.fetch(new Request(`${PUBLIC_ORIGIN}/api/community-life/achievements/${encodeURIComponent(conflictItem.id)}`, {
+    method: 'PATCH',
+    headers: { cookie: secondSessionCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ expectedRevision: conflictItem.revision, metricValue: '43 kills', evidenceNote: 'Конкурирующая версия', reason: 'Вторая сессия' }),
+  }), { DB: db });
+  assert.equal(concurrentUpdate.status, 200, 'second active D1 session commits a competing revision');
+  expectedAchievementConflict = true;
+  await page.getByRole('button', { name: 'Сохранить исправление' }).click();
+  await page.getByText('Запись изменилась после открытия формы', { exact: true }).waitFor({ state: 'visible', timeout: 5000 });
+  expectedAchievementConflict = false;
+  assert.equal(await page.getByLabel('Подтверждённый показатель (необязательно)').inputValue(), '44 kills', 'the user draft is preserved after 409');
+  assert.equal(await page.getByLabel('Подтверждённое основание (обязательно)').inputValue(), 'Черновик основания после конфликта');
+  await page.getByText('Конкурирующая версия', { exact: true }).waitFor({ state: 'visible' });
+  await page.getByRole('button', { name: 'Подтвердить исправление по актуальной версии' }).click();
+  await page.getByText('Запись достижения обновлена.', { exact: true }).waitFor({ state: 'visible', timeout: 5000 });
+  assert.equal(sqlite.prepare(`SELECT COUNT(*) AS count FROM community_achievements WHERE achievement_id = ?`).get(conflictItem.id).count, 1,
+    'correction updates the existing achievement without creating a duplicate');
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.getByText('Черновик основания после конфликта', { exact: true }).waitFor({ state: 'visible', timeout: 5000 });
+  assert.equal(await page.getByText('44 kills', { exact: true }).count(), 1, 'the confirmed correction persists after reload');
+
   await page.goto(`${uiUrl}/#assembly/charter`, { waitUntil: 'domcontentloaded' });
   await page.getByRole('heading', { name: 'Хартия MAD', exact: true }).waitFor();
   const compareMode = page.getByRole('button', { name: 'Сравнить редакции', exact: true });
@@ -310,18 +386,48 @@ test('AG-03 isolated E2E: Steam OpenID -> D1 Session -> Access -> F01 Home & AG-
     'the mobile Charter comparison has no horizontal page overflow');
   assert.deepEqual(browserErrors, [], `Unexpected browser errors: ${browserErrors.join('; ')}`);
 
+  // Losing current authorization clears the open draft and protected projection;
+  // no second write is issued after the denial.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${uiUrl}/#achievements`, { waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: 'Исправить показатель или основание' }).click();
+  await page.getByLabel('Подтверждённый показатель (необязательно)').fill('99 kills');
+  sqlite.prepare(`UPDATE community_roster_members SET revision = 'iso-rev-2', role_value = 'Member' WHERE person_ref = ?`).run(PERSON_REF);
+  await page.getByRole('button', { name: 'Сохранить исправление' }).click();
+  await page.getByText('Доступ ограничен', { exact: true }).waitFor({ state: 'visible', timeout: 5000 });
+  await page.getByRole('button', { name: 'Исправить показатель или основание' }).waitFor({ state: 'detached', timeout: 5000 });
+  assert.equal(await page.locator('input').evaluateAll(inputs => inputs.some(input => input.value === '99 kills')), false, 'access loss clears the protected edit draft');
+  assert.equal(sqlite.prepare(`SELECT metric_value FROM community_achievements WHERE achievement_id = ?`).get(conflictItem.id).metric_value, '44 kills', 'no write occurs after authorization is withdrawn');
+  // Restore the isolated fixture's original membership snapshot so the later
+  // independent logout assertion continues to exercise the session endpoint.
+  sqlite.prepare(`UPDATE community_roster_members SET revision = 'iso-rev-1', role_value = 'President' WHERE person_ref = ?`).run(PERSON_REF);
+  const logoutToken = 'C'.repeat(43);
+  sqlite.prepare(`INSERT INTO access_sessions (
+    session_id, token_digest, person_ref, provider, provider_subject, authentication_method,
+    identity_revision, community_revision, access_revision, created_at, expires_at, revoked_at
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`).run(
+    'isolated-logout-session', createHash('sha256').update(logoutToken).digest('hex'),
+    issuedSession.person_ref, issuedSession.provider, issuedSession.provider_subject,
+    issuedSession.authentication_method, issuedSession.identity_revision, issuedSession.community_revision,
+    issuedSession.access_revision, issuedSession.created_at, issuedSession.expires_at,
+  );
+  const logoutCookieHeader = `${COOKIE_NAME}=${logoutToken}`;
+  uiSessionCookieHeader = logoutCookieHeader;
+  await page.goto(`${uiUrl}/#assembly/charter`, { waitUntil: 'domcontentloaded' });
+  await page.getByRole('heading', { name: 'Хартия MAD', exact: true }).waitFor();
+
   // Step 4: Logout revokes D1 session immediately and drops API access to 403
   const logoutRes = await worker.fetch(new Request(`${PUBLIC_ORIGIN}/auth/steam/logout`, {
     method: 'POST',
-    headers: { cookie: sessionCookieHeader, origin: PUBLIC_ORIGIN },
+    headers: { cookie: logoutCookieHeader, origin: PUBLIC_ORIGIN },
   }), { DB: db });
   assert.equal(logoutRes.status, 204);
   const afterLogout = await worker.fetch(new Request(`${PUBLIC_ORIGIN}/api/community-life/chronicle`, {
-    headers: { cookie: sessionCookieHeader },
+    headers: { cookie: logoutCookieHeader },
   }), { DB: db });
   assert.equal(afterLogout.status, 403, 'revoked session must immediately fail closed');
   const revokedCharterRead = await worker.fetch(new Request(`${PUBLIC_ORIGIN}/api/community-life/charter`, {
-    headers: { cookie: sessionCookieHeader },
+    headers: { cookie: logoutCookieHeader },
   }), { DB: db });
   assert.ok([401, 403].includes(revokedCharterRead.status), 'the same revoked D1 session is denied by the Charter Worker route');
   await page.reload({ waitUntil: 'domcontentloaded' });
