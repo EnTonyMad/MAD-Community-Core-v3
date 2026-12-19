@@ -105,16 +105,27 @@ function errorResponse(error: MatchReadErrorDto['error'], status: number, extraH
   return json({ error } satisfies MatchReadErrorDto, status, extraHeaders);
 }
 
-function parseListQuery(url: URL): { limit: number; cursor: MatchListCursor | null } | { error: 'invalid-query' | 'invalid-cursor' } {
-  const allowed = new Set(['limit', 'cursor']);
+function parseListQuery(url: URL): { limit: number; cursor: MatchListCursor | null; map?: string; outcome?: string } | { error: 'invalid-query' | 'invalid-cursor' } {
+  const allowed = new Set(['limit', 'cursor', 'map', 'outcome']);
   for (const key of url.searchParams.keys()) if (!allowed.has(key)) return { error: 'invalid-query' };
   const limits = url.searchParams.getAll('limit');
   const cursors = url.searchParams.getAll('cursor');
+  const maps = url.searchParams.getAll('map');
+  const outcomes = url.searchParams.getAll('outcome');
   if (limits.length !== 1 || !/^[1-9][0-9]*$/.test(limits[0]!)) return { error: 'invalid-query' };
   const limit = Number(limits[0]);
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) return { error: 'invalid-query' };
   if (cursors.length > 1 || (cursors.length === 1 && (cursors[0]!.length === 0 || cursors[0]!.length > 512))) return { error: 'invalid-cursor' };
-  return { limit, cursor: cursors.length === 1 ? cursors[0]! as MatchListCursor : null };
+  if (maps.length > 1 || outcomes.length > 1) return { error: 'invalid-query' };
+  const map = maps[0]?.trim();
+  const outcome = outcomes[0];
+  if ((map && map.length > 80) || (outcome !== undefined && !['all', 'win', 'draw', 'loss', 'unknown'].includes(outcome))) return { error: 'invalid-query' };
+  return {
+    limit,
+    cursor: cursors.length === 1 ? cursors[0]! as MatchListCursor : null,
+    ...(map ? { map } : {}),
+    ...(outcome && outcome !== 'all' ? { outcome } : {}),
+  };
 }
 
 type PeriodQuery = { period: MatchProfilePeriod; from?: string; to?: string };

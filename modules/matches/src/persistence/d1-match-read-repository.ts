@@ -1,8 +1,10 @@
 import {
   canonicalMatchRecencyKey,
+  matchListFilterKey,
   type CanonicalMatchReadRecord,
   type CanonicalMatchReadSnapshot,
   type MatchListCursor,
+  type MatchListFilters,
   type MatchReadRepositoryPort,
   type OpaqueMatchReference,
   type OpaqueProfileReference,
@@ -15,6 +17,7 @@ WITH context AS (
   SELECT state.revision AS view_revision,
     cursor.cursor_id,
     cursor.view_revision AS cursor_view_revision,
+    cursor.filter_key AS cursor_filter_key,
     cursor.last_date_sort_key,
     cursor.last_match_id
   FROM match_read_state AS state
@@ -22,10 +25,10 @@ WITH context AS (
     ON cursor.cursor_id = ? AND cursor.view_id = state.view_id
   WHERE state.view_id = ?
 )
-SELECT context.view_revision, context.cursor_id, context.cursor_view_revision,
+SELECT context.view_revision, context.cursor_id, context.cursor_view_revision, context.cursor_filter_key,
   match.match_id, match.revision, match.date_sort_key, match.record_json
 FROM context
-LEFT JOIN match_canonical_records AS match ON (
+LEFT JOIN match_canonical_records AS match ON ((
   ? IS NULL OR (
     context.cursor_id IS NOT NULL AND context.cursor_view_revision = context.view_revision AND (
       (context.last_date_sort_key IS NOT NULL AND (
@@ -34,7 +37,8 @@ LEFT JOIN match_canonical_records AS match ON (
       ))
       OR (context.last_date_sort_key IS NULL AND match.date_sort_key IS NULL AND match.match_id COLLATE BINARY > context.last_match_id COLLATE BINARY)
     )
-  )
+  ))
+  /* list_filters */
 )
 ORDER BY match.date_sort_key DESC, match.match_id COLLATE BINARY ASC
 LIMIT ?`;
@@ -48,6 +52,7 @@ WITH context AS (
   SELECT state.revision AS view_revision,
     cursor.cursor_id,
     cursor.view_revision AS cursor_view_revision,
+    cursor.filter_key AS cursor_filter_key,
     cursor.last_date_sort_key,
     cursor.last_match_id
   FROM match_read_state AS state
@@ -67,6 +72,7 @@ WITH context AS (
       OR (match.date_sort_key = context.last_date_sort_key
         AND match.match_id COLLATE BINARY > context.last_match_id COLLATE BINARY)
     )
+    /* dated_filters */
   ORDER BY match.date_sort_key DESC, match.match_id COLLATE BINARY ASC
   LIMIT ?
 ), undated AS (
@@ -78,6 +84,7 @@ WITH context AS (
     AND match.date_sort_key IS NULL
     AND (context.last_date_sort_key IS NOT NULL
       OR match.match_id COLLATE BINARY > context.last_match_id COLLATE BINARY)
+    /* undated_filters */
   ORDER BY match.match_id COLLATE BINARY ASC
   LIMIT ?
 ), candidates AS (
@@ -89,7 +96,7 @@ WITH context AS (
   ORDER BY date_sort_key DESC, match_id COLLATE BINARY ASC
   LIMIT ?
 )
-SELECT context.view_revision, context.cursor_id, context.cursor_view_revision,
+SELECT context.view_revision, context.cursor_id, context.cursor_view_revision, context.cursor_filter_key,
   context.last_date_sort_key, context.last_match_id,
   page.match_id, page.revision, page.date_sort_key, page.record_json
 FROM context
@@ -106,6 +113,7 @@ type ReadRow = {
   view_revision: number;
   cursor_id?: string | null;
   cursor_view_revision?: number | null;
+  cursor_filter_key?: string | null;
   match_id: string | null;
   revision: string | null;
   date_sort_key: number | null;
@@ -126,6 +134,25 @@ function viewRevision(value: number): string {
   return `canonical-view-r${value}`;
 }
 
+function filterConditions(filters: MatchListFilters, includeCursorKey: boolean): { sql: string; values: unknown[] } {
+  const conditions: string[] = [];
+  const values: unknown[] = [];
+  if (includeCursorKey) {
+    conditions.push('context.cursor_filter_key = ?');
+    values.push(matchListFilterKey(filters));
+  }
+  if (filters.map !== undefined) {
+    conditions.push(`json_extract(match.record_json, '$.map.status') = 'confirmed'
+      AND instr(lower(json_extract(match.record_json, '$.map.value')), ?) > 0`);
+    values.push(filters.map);
+  }
+  if (filters.outcome !== undefined) {
+    conditions.push(`json_extract(match.record_json, '$.outcome') = ?`);
+    values.push(filters.outcome);
+  }
+  return { sql: conditions.map(condition => `AND (${condition})`).join('\n'), values };
+}
+
 /**
  * D1 implementation of the existing match read port. Access remains exclusively in MatchReadApplication.
  * Cursor state is opaque and persisted, so a process restart does not restart or offset-page the scan.
@@ -137,15 +164,23 @@ export class D1MatchReadRepository implements MatchReadRepositoryPort {
     this.database = database;
   }
 
-  async list(input: { view: string; limit: number; cursor: MatchListCursor | null }): Promise<RepositoryMatchListPage | { status: 'invalid-cursor' | 'stale-cursor' }> {
+  async list(input: { view: string; limit: number; cursor: MatchListCursor | null; filters: MatchListFilters }): Promise<RepositoryMatchListPage | { status: 'invalid-cursor' | 'stale-cursor' }> {
     if (input.view !== VIEW) return { status: 'invalid-cursor' };
     if (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 100) throw new TypeError('Match list page limit must be between 1 and 100');
+    const filters = input.filters ?? {};
+    const firstPageFilters = filterConditions(filters, false);
+    const cursorPageFilters = filterConditions(filters, true);
     const result = input.cursor === null
-      ? await this.database.prepare(LIST_SQL)
-        .bind(null, VIEW, null, input.limit + 1)
+      ? await this.database.prepare(LIST_SQL.replace('/* list_filters */', firstPageFilters.sql))
+        .bind(null, VIEW, null, ...firstPageFilters.values, input.limit + 1)
         .all<ReadRow>()
-      : await this.database.prepare(CURSOR_LIST_SQL)
-        .bind(input.cursor, VIEW, input.limit + 1, input.limit + 1, input.limit + 1)
+      : await this.database.prepare(CURSOR_LIST_SQL
+        .replace('/* dated_filters */', cursorPageFilters.sql)
+        .replace('/* undated_filters */', cursorPageFilters.sql))
+        .bind(input.cursor, VIEW,
+          ...cursorPageFilters.values, input.limit + 1,
+          ...cursorPageFilters.values, input.limit + 1,
+          input.limit + 1)
       .all<ReadRow>();
     const rows = result.results;
     const context = rows[0];
@@ -153,6 +188,7 @@ export class D1MatchReadRepository implements MatchReadRepositoryPort {
     if (input.cursor !== null) {
       if (!context.cursor_id) return { status: 'invalid-cursor' };
       if (context.cursor_view_revision !== context.view_revision) return { status: 'stale-cursor' };
+      if (context.cursor_filter_key !== matchListFilterKey(filters)) return { status: 'stale-cursor' };
     }
     const records = rows.filter(row => row.match_id !== null).map(decodeRecord);
     const hasMore = records.length > input.limit;
@@ -162,15 +198,15 @@ export class D1MatchReadRepository implements MatchReadRepositoryPort {
       const last = items.at(-1)!;
       const token = globalThis.crypto.randomUUID();
       const cursorResult = await this.database.prepare(`
-        INSERT INTO match_read_cursors(cursor_id, view_id, view_revision, last_date_sort_key, last_match_id)
-        SELECT ?, ?, ?, ?, ?
+        INSERT INTO match_read_cursors(cursor_id, view_id, view_revision, filter_key, last_date_sort_key, last_match_id)
+        SELECT ?, ?, ?, ?, ?, ?
         WHERE EXISTS (SELECT 1 FROM match_read_state WHERE view_id = ? AND revision = ?)
           AND NOT EXISTS (
             SELECT 1 FROM match_read_cursors
-            WHERE view_id = ? AND view_revision = ? AND last_date_sort_key IS ? AND last_match_id = ?
+            WHERE view_id = ? AND view_revision = ? AND filter_key = ? AND last_date_sort_key IS ? AND last_match_id = ?
           )`)
-        .bind(token, VIEW, context.view_revision, canonicalMatchRecencyKey(last), last.matchId,
-          VIEW, context.view_revision, VIEW, context.view_revision, canonicalMatchRecencyKey(last), last.matchId)
+        .bind(token, VIEW, context.view_revision, matchListFilterKey(filters), canonicalMatchRecencyKey(last), last.matchId,
+          VIEW, context.view_revision, VIEW, context.view_revision, matchListFilterKey(filters), canonicalMatchRecencyKey(last), last.matchId)
         .run();
       if (cursorResult.meta.changes === 1) {
         nextCursor = token as MatchListCursor;
@@ -181,10 +217,10 @@ export class D1MatchReadRepository implements MatchReadRepositoryPort {
           SELECT cursor.cursor_id
           FROM match_read_cursors AS cursor
           JOIN match_read_state AS state ON state.view_id = cursor.view_id
-          WHERE cursor.view_id = ? AND cursor.view_revision = ? AND cursor.last_date_sort_key IS ?
+          WHERE cursor.view_id = ? AND cursor.view_revision = ? AND cursor.filter_key = ? AND cursor.last_date_sort_key IS ?
             AND cursor.last_match_id = ? AND state.revision = ?
           LIMIT 1`)
-          .bind(VIEW, context.view_revision, canonicalMatchRecencyKey(last), last.matchId, context.view_revision)
+          .bind(VIEW, context.view_revision, matchListFilterKey(filters), canonicalMatchRecencyKey(last), last.matchId, context.view_revision)
           .first<{ cursor_id: string }>();
         if (!existing) return { status: 'stale-cursor' };
         nextCursor = existing.cursor_id as MatchListCursor;

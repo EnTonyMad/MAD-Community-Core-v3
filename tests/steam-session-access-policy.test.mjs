@@ -56,6 +56,7 @@ async function databaseWithMember(role = 'Member', revision = 'community-policy-
     '0018_community_achievements.sql',
     '0019_community_remediation_guards.sql',
     '0020_community_ag05_security_remediation.sql',
+    '0021_match_read_cursor_filter_scope.sql',
   ]) db.exec(await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
   db.prepare(`INSERT INTO community_external_account_links (
     account_link_id, provider, subject, person_ref, status, evidence_ref, confirmed_by, valid_from, valid_until

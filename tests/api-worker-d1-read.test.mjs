@@ -136,6 +136,7 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   let database = await miniflare.getD1Database('DB');
   const foundationMigration = await readFile(new URL('../migrations/0001_foundation_event_receipts.sql', import.meta.url), 'utf8');
   const matchesMigration = await readFile(new URL('../migrations/0002_matches_d1_core.sql', import.meta.url), 'utf8');
+  const cursorFilterScopeMigration = await readFile(new URL('../migrations/0021_match_read_cursor_filter_scope.sql', import.meta.url), 'utf8');
   const identityMigration = await readFile(new URL('../migrations/0004_identity_sessions.sql', import.meta.url), 'utf8');
   const communityMigration = await readFile(new URL('../migrations/0005_community_identity_reads.sql', import.meta.url), 'utf8');
   const calendarMigration = await readFile(new URL('../migrations/0007_community_calendar_creations.sql', import.meta.url), 'utf8');
@@ -166,6 +167,7 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   await applyMigration(database, achievementsMigration);
   await applyMigration(database, remediationMigration);
   await applyMigration(database, ag05Migration);
+  await applyMigration(database, cursorFilterScopeMigration);
   await database.prepare(`INSERT INTO community_external_account_links (
     account_link_id, provider, subject, person_ref, status, evidence_ref, confirmed_by, valid_from, valid_until
   ) VALUES (?, 'steam', ?, ?, 'confirmed', ?, ?, ?, NULL)`)

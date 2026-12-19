@@ -10,6 +10,7 @@ import { aggregateMatchStatistics, assessMatch } from '../modules/matches/src/do
 import { D1HistoricalImportTransactionBoundary } from '../modules/matches/src/persistence/d1-historical-import-transaction.ts';
 import { D1MatchReadRepository } from '../modules/matches/src/persistence/d1-match-read-repository.ts';
 import { D1StatisticsRebuildOutboxConsumer } from '../modules/matches/src/persistence/d1-match-statistics-contributions.ts';
+import { createMatchReadHttpAdapter } from '../apps/api/src/matches-read-adapter.ts';
 import { importInput } from './support/persistence/historical-import-fixtures.mjs';
 
 const fixture = (matchId, matchDate, personId = 'person-d1-synthetic') => ({
@@ -47,6 +48,64 @@ async function applyMigration(database, source) {
   for (const statement of statements) await database.prepare(statement).run();
 }
 
+test('Worker list filters canonical D1 rows before paging and isolates cursors by filter', async t => {
+  const path = await mkdtemp(join(tmpdir(), 'mad-d1-filter-contract-'));
+  t.after(() => rm(path, { recursive: true, force: true }));
+  let miniflare;
+  t.after(async () => { await miniflare?.dispose(); });
+  const databaseFiles = ['0001_foundation_event_receipts.sql', '0002_matches_d1_core.sql', '0003_matches_read_view_revision.sql', '0009_match_read_cursor_boundary.sql', '0021_match_read_cursor_filter_scope.sql'];
+  const opened = await openD1(path);
+  miniflare = opened.miniflare;
+  const database = opened.database;
+  for (const file of databaseFiles) await applyMigration(database, await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+  const rows = [
+    ['filter-a', 'Synthetic Mirage', 'win', '2026-04-04T00:00:00Z'],
+    ['filter-b', 'Dust II', 'loss', '2026-04-03T00:00:00Z'],
+    ['filter-c', 'Synthetic Inferno', 'unknown', '2026-04-02T00:00:00Z'],
+    ['filter-d', 'Synthetic Nuke', 'draw', '2026-04-01T00:00:00Z'],
+    ['filter-e', 'Synthetic Ancient', 'unknown', '2026-03-31T00:00:00Z'],
+  ].map(([id, mapName, outcome, instant]) => ({
+    ...fixture(`match-${id}`, { status: 'confirmed', precision: 'date-time', instant }),
+    map: { status: 'confirmed', value: mapName, evidenceRef: 'fixture-map' }, outcome,
+  }));
+  await database.batch(rows.flatMap(record => [
+    database.prepare('INSERT INTO match_canonical_revisions(match_id, revision, expected_revision, record_json, evidence_ref) VALUES(?, ?, NULL, ?, ?)')
+      .bind(record.matchId, record.revision, JSON.stringify(record), 'fixture-revision'),
+    database.prepare('INSERT INTO match_canonical_records(match_id, revision, date_sort_key, record_json) VALUES(?, ?, ?, ?)')
+      .bind(record.matchId, record.revision, canonicalMatchRecencyKey(record), JSON.stringify(record)),
+    ...record.participants.map(participant => database.prepare('INSERT INTO match_participations(match_id, person_id) VALUES(?, ?)').bind(record.matchId, participant.personId)),
+  ]));
+  const repository = new D1MatchReadRepository(database);
+  const reads = new MatchReadApplication({
+    async authorizeList() { return { allowed: true, accessRevision: 'd1-access-r1', fields: ['map', 'result'] }; },
+    async authorizeCard() { return { allowed: true, accessRevision: 'd1-access-r1', fields: ['map', 'result'] }; },
+    async authorizeProfile() { return { allowed: false, accessRevision: 'd1-access-r1' }; },
+  }, repository);
+  const router = createMatchReadHttpAdapter(reads, async () => ({ principalId: 'fixture-member', sessionId: 'fixture-session' }));
+  const filtered = [];
+  let response = await router.request('https://worker.invalid/matches?limit=1&map=synthetic&outcome=unknown');
+  while (true) {
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    filtered.push(...body.items);
+    if (!body.nextCursor) break;
+    response = await router.request(`https://worker.invalid/matches?limit=1&map=synthetic&outcome=unknown&cursor=${encodeURIComponent(body.nextCursor)}`);
+  }
+  assert.deepEqual(filtered.map(row => row.map.name), ['Synthetic Inferno', 'Synthetic Ancient'], 'the first qualifying row behind nonmatching rows is returned, then the rest without duplication');
+  assert.ok(filtered.every(row => row.result === 'unknown'));
+  assert.equal(new Set(filtered.map(row => row.cardRef)).size, 2);
+  const first = await router.request('https://worker.invalid/matches?limit=1&map=synthetic');
+  const firstBody = await first.json();
+  assert.ok(firstBody.nextCursor);
+  const crossFilter = await router.request(`https://worker.invalid/matches?limit=1&map=synthetic&outcome=loss&cursor=${encodeURIComponent(firstBody.nextCursor)}`);
+  assert.equal(crossFilter.status, 409, 'a continuation cursor cannot be replayed against another filter');
+  const denied = createMatchReadHttpAdapter(new MatchReadApplication({
+    async authorizeList() { return { allowed: true, accessRevision: 'd1-access-r1', fields: ['result'] }; },
+  }, repository), async () => ({ principalId: 'fixture-member', sessionId: 'fixture-session' }));
+  const hiddenFilter = await denied.request('https://worker.invalid/matches?limit=1&map=does-not-exist');
+  assert.equal(hiddenFilter.status, 403, 'filtering on a hidden field is denied independently of data matches');
+});
+
 test('D1 indexed canonical pages and profile reads share the comparator across a local process restart', async t => {
   const path = await mkdtemp(join(tmpdir(), 'mad-d1-read-contract-'));
   t.after(() => rm(path, { recursive: true, force: true }));
@@ -56,6 +115,7 @@ test('D1 indexed canonical pages and profile reads share the comparator across a
   const matches = await readFile(new URL('../migrations/0002_matches_d1_core.sql', import.meta.url), 'utf8');
   const readRevision = await readFile(new URL('../migrations/0003_matches_read_view_revision.sql', import.meta.url), 'utf8');
   const cursorBoundaryIndex = await readFile(new URL('../migrations/0009_match_read_cursor_boundary.sql', import.meta.url), 'utf8');
+  const cursorFilterScope = await readFile(new URL('../migrations/0021_match_read_cursor_filter_scope.sql', import.meta.url), 'utf8');
   const records = [
     fixture('match-d1-z-exact', { status: 'confirmed', precision: 'date-time', instant: '2026-03-29T00:30:00Z', evidenceRef: 'evidence-exact' }),
     fixture('match-d1-tie-A', { status: 'confirmed', precision: 'date-time', instant: '2026-03-29T00:30:00Z', evidenceRef: 'evidence-exact-tie-A' }),
@@ -74,6 +134,7 @@ test('D1 indexed canonical pages and profile reads share the comparator across a
   await applyMigration(database, matches);
   await applyMigration(database, readRevision);
   await applyMigration(database, cursorBoundaryIndex);
+  await applyMigration(database, cursorFilterScope);
   const boundaryArgs = ['canonical-match-list-v1', 1, 100, 'match-d1-boundary', 1];
   const boundaryPlan = await database.prepare(`EXPLAIN QUERY PLAN
     SELECT cursor.cursor_id FROM match_read_cursors AS cursor
@@ -222,7 +283,7 @@ test('D1 list reuses one authorized profile reference per unique confirmed membe
   const opened = await openD1(path);
   miniflare = opened.miniflare;
   const { database } = opened;
-  for (const name of ['0001_foundation_event_receipts.sql', '0002_matches_d1_core.sql', '0003_matches_read_view_revision.sql']) {
+  for (const name of ['0001_foundation_event_receipts.sql', '0002_matches_d1_core.sql', '0003_matches_read_view_revision.sql', '0009_match_read_cursor_boundary.sql', '0021_match_read_cursor_filter_scope.sql']) {
     await applyMigration(database, await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
   }
   const sharedPersonId = 'person-d1-repeated-synthetic';
@@ -400,6 +461,12 @@ test('D1 atomically stores terminal import receipts and source positions, replay
     '0002_matches_d1_core.sql',
     '0003_matches_read_view_revision.sql',
     '0004_identity_sessions.sql',
+    '0009_match_read_cursor_boundary.sql',
+    '0016_community_admin_controls.sql',
+    '0017_community_lobby_invitations.sql',
+    '0019_community_remediation_guards.sql',
+    '0020_community_ag05_security_remediation.sql',
+    '0021_match_read_cursor_filter_scope.sql',
   ];
   let opened = await openD1(path);
   miniflare = opened.miniflare;
@@ -787,6 +854,8 @@ test('D1 statistics outbox publishes current classified contributions once and r
     '0003_matches_read_view_revision.sql', '0004_identity_sessions.sql',
     '0005_community_identity_reads.sql', '0007_community_calendar_creations.sql',
     '0008_matches_statistics_contributions.sql',
+    '0016_community_admin_controls.sql', '0017_community_lobby_invitations.sql',
+    '0019_community_remediation_guards.sql', '0020_community_ag05_security_remediation.sql',
   ];
   let opened = await openD1(path);
   miniflare = opened.miniflare;
@@ -893,9 +962,3 @@ test('D1 statistics outbox publishes current classified contributions once and r
   await miniflare.dispose();
   miniflare = undefined;
 });
-    '0016_community_admin_controls.sql',
-    '0017_community_lobby_invitations.sql',
-    '0019_community_remediation_guards.sql',
-    '0020_community_ag05_security_remediation.sql',
-    '0016_community_admin_controls.sql', '0017_community_lobby_invitations.sql',
-    '0019_community_remediation_guards.sql', '0020_community_ag05_security_remediation.sql',

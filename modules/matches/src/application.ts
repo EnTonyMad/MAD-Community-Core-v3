@@ -94,6 +94,10 @@ export interface MatchReadAccessPort {
 
 export type MatchListCursor = string & { readonly __matchListCursor: unique symbol };
 export type MatchListView = 'canonical-match-list-v1';
+export type MatchListFilters = { map?: string; outcome?: Exclude<MatchOutcome, 'conflicted'> };
+export function matchListFilterKey(filters: MatchListFilters = {}): string {
+  return JSON.stringify([filters.map ?? null, filters.outcome ?? null]);
+}
 export type OpaqueMatchReference = string & { readonly __opaqueMatchReference: unique symbol };
 
 export type RepositoryMatchListPage = {
@@ -112,7 +116,7 @@ export type CanonicalMatchReadSnapshot = {
 
 export interface MatchReadRepositoryPort {
   /** Stable order with opaque match ID tie-break; cursor wire form stays private to the adapter. */
-  list(input: { view: MatchListView; limit: number; cursor: MatchListCursor | null }): Promise<
+  list(input: { view: MatchListView; limit: number; cursor: MatchListCursor | null; filters: MatchListFilters }): Promise<
     RepositoryMatchListPage | { status: 'invalid-cursor' | 'stale-cursor' }
   >;
   getById(matchId: string): Promise<CanonicalMatchReadRecord | null>;
@@ -673,14 +677,23 @@ export class MatchReadApplication {
     }
   }
 
-  async list(context: MatchReadContext, input: { limit: number; cursor?: MatchListCursor | null }): Promise<MatchListResult> {
+  async list(context: MatchReadContext, input: { limit: number; cursor?: MatchListCursor | null; map?: string; outcome?: string }): Promise<MatchListResult> {
     const initial = await this.authorize(() => this.access.authorizeList(context));
     if (!initial) return { status: 'restricted' };
     if (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 100) return { status: 'invalid-query' };
+    if ((input.map !== undefined && (typeof input.map !== 'string' || input.map.trim().length > 80))
+      || (input.outcome !== undefined && !['win', 'draw', 'loss', 'unknown'].includes(input.outcome))) return { status: 'invalid-query' };
+    const map = input.map?.trim().toLowerCase();
+    const filters: MatchListFilters = {
+      ...(map ? { map } : {}),
+      ...(input.outcome === undefined ? {} : { outcome: input.outcome as Exclude<MatchOutcome, 'conflicted'> }),
+    };
+    if ((filters.map !== undefined && !initial.fields.includes('map'))
+      || (filters.outcome !== undefined && !initial.fields.includes('result'))) return { status: 'restricted' };
 
     let page: RepositoryMatchListPage | { status: 'invalid-cursor' | 'stale-cursor' };
     try {
-      page = await this.matches.list({ view: 'canonical-match-list-v1', limit: input.limit, cursor: input.cursor ?? null });
+      page = await this.matches.list({ view: 'canonical-match-list-v1', limit: input.limit, cursor: input.cursor ?? null, filters });
     } catch {
       return { status: 'internal-error' };
     }

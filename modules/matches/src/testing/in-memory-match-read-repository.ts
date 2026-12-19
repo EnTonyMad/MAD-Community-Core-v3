@@ -1,7 +1,7 @@
 /** Synthetic-only adapter for examples and repository-port contract tests. Not durable storage. */
-import { compareCanonicalMatchRecency, type CanonicalMatchReadRecord, type MatchListCursor, type MatchReadRepositoryPort, type OpaqueMatchReference, type OpaqueProfileReference, type RepositoryMatchListPage } from '../application.ts';
+import { compareCanonicalMatchRecency, matchListFilterKey, type CanonicalMatchReadRecord, type MatchListCursor, type MatchListFilters, type MatchReadRepositoryPort, type OpaqueMatchReference, type OpaqueProfileReference, type RepositoryMatchListPage } from '../application.ts';
 
-type CursorPosition = { view: string; revision: string; nextIndex: number };
+type CursorPosition = { view: string; revision: string; filterKey: string; nextIndex: number };
 
 export class InMemoryMatchReadRepository implements MatchReadRepositoryPort {
   readonly calls = { list: 0, getById: 0 };
@@ -25,14 +25,21 @@ export class InMemoryMatchReadRepository implements MatchReadRepositoryPort {
     this.viewRevision = viewRevision;
   }
 
-  async list(input: { view: string; limit: number; cursor: MatchListCursor | null }): Promise<RepositoryMatchListPage | { status: 'invalid-cursor' | 'stale-cursor' }> {
+  async list(input: { view: string; limit: number; cursor: MatchListCursor | null; filters: MatchListFilters }): Promise<RepositoryMatchListPage | { status: 'invalid-cursor' | 'stale-cursor' }> {
     this.calls.list += 1;
-    const ordered = [...this.records].sort(compareCanonicalMatchRecency);
+    const filters = input.filters ?? {};
+    const ordered = [...this.records].filter(record => {
+      if (filters.map !== undefined
+        && !(record.map?.status === 'confirmed' && record.map.value.toLowerCase().includes(filters.map))) return false;
+      return filters.outcome === undefined || record.outcome === filters.outcome;
+    }).sort(compareCanonicalMatchRecency);
+    const filterKey = matchListFilterKey(filters);
     let start = 0;
     if (input.cursor !== null) {
       const position = this.cursors.get(input.cursor);
       if (!position || position.view !== input.view) return { status: 'invalid-cursor' };
       if (position.revision !== this.viewRevision) return { status: 'stale-cursor' };
+      if (position.filterKey !== filterKey) return { status: 'stale-cursor' };
       start = position.nextIndex;
     }
     const items = ordered.slice(start, start + input.limit);
@@ -40,7 +47,7 @@ export class InMemoryMatchReadRepository implements MatchReadRepositoryPort {
     let nextCursor: MatchListCursor | null = null;
     if (hasMore) {
       const token = `repo-cursor-${this.nextCursorId++}`;
-      this.cursors.set(token, { view: input.view, revision: this.viewRevision, nextIndex: start + input.limit });
+      this.cursors.set(token, { view: input.view, revision: this.viewRevision, filterKey, nextIndex: start + input.limit });
       nextCursor = token as MatchListCursor;
     }
     return { status: 'ok', items, nextCursor, viewRevision: this.viewRevision };

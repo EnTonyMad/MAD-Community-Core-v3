@@ -33,6 +33,9 @@ test('localhost HTTP validates method, query multiplicity, limits, and rejects c
       '/api/matches?limit=101',
       '/api/matches?limit=1.5',
       '/api/matches?limit=1&limit=2',
+      '/api/matches?limit=1&map=Mirage&map=Inferno',
+      '/api/matches?limit=1&outcome=conflicted',
+      `/api/matches?limit=1&map=${'x'.repeat(81)}`,
       '/api/matches?limit=1&role=admin',
     ]) {
       const response = await requestHttp(baseUrl, path, { headers: { 'x-role': 'President', 'x-principal-id': 'test-member' } });
@@ -64,6 +67,54 @@ test('localhost HTTP validates method, query multiplicity, limits, and rejects c
     assert.deepEqual(unsupportedMethod.body, { error: 'method_not_allowed' });
     assertMatchesOpenApiResponse('/api/matches', 'GET', unsupportedMethod.status, unsupportedMethod.body);
     assertNoStore(unsupportedMethod);
+  } finally { await fixture.close(); }
+});
+
+test('match list filters the canonical set before paging and binds continuation to the filter', async () => {
+  const fixture = createSyntheticMatchesHttpHarness({ scenario: 'archive' });
+  const baseUrl = await fixture.start();
+  try {
+    let path = '/api/matches?limit=1&map=synthetic%20map&outcome=all';
+    const seen = [];
+    let continuation = null;
+    do {
+      const url = new URL(path, baseUrl);
+      if (continuation) url.searchParams.set('cursor', continuation);
+      const response = await requestHttp(baseUrl, url.pathname + url.search);
+      assert.equal(response.status, 200);
+      assertMatchesOpenApiResponse('/api/matches', 'GET', response.status, response.body);
+      seen.push(...response.body.items);
+      continuation = response.body.nextCursor;
+      if (seen.length === 1) {
+        const changedFilter = await requestHttp(baseUrl, `/api/matches?limit=1&map=synthetic%20map&outcome=loss&cursor=${encodeURIComponent(continuation)}`);
+        assert.equal(changedFilter.status, 409, 'a cursor from another filter is stale independent of matching records');
+        assert.deepEqual(changedFilter.body, { error: 'stale_cursor' });
+      }
+    } while (continuation);
+    assert.equal(seen.length, 4, 'the first page contains only confirmed map-name matches from the entire canonical list');
+    assert.equal(new Set(seen.map(item => item.cardRef)).size, 4, 'continuation has no duplicate matches');
+    assert.ok(seen.every(item => item.map.status === 'confirmed' && item.map.name.toLowerCase().includes('synthetic map')));
+    assert.ok(seen.some(item => item.result === 'unknown'), 'unknown outcome remains a distinct match value');
+    for (const secret of ['canonical-match-private', 'person-private', 'source-private', 'evidence-private']) {
+      assert.equal(JSON.stringify(seen).includes(secret), false, `filtered list leaked ${secret}`);
+    }
+
+    const beyondFirstPage = await requestHttp(baseUrl, '/api/matches?limit=1&map=synthetic%20map%20d&outcome=unknown');
+    assert.equal(beyondFirstPage.status, 200);
+    assert.equal(beyondFirstPage.body.items.length, 1);
+    assert.equal(beyondFirstPage.body.items[0].map.name, 'Synthetic Map D');
+    assert.equal(beyondFirstPage.body.items[0].result, 'unknown');
+
+    fixture.setGrant({ fields: ['result', 'completeness'] });
+    const hiddenMapFilter = await requestHttp(baseUrl, '/api/matches?limit=1&map=does-not-exist');
+    assert.equal(hiddenMapFilter.status, 403, 'map filter is denied before matching data can affect the response');
+    assert.deepEqual(hiddenMapFilter.body, { error: 'restricted' });
+    fixture.setGrant({ fields: ['completeness', 'map'] });
+    const hiddenOutcomeFilter = await requestHttp(baseUrl, '/api/matches?limit=1&outcome=unknown');
+    assert.equal(hiddenOutcomeFilter.status, 403, 'outcome filter is denied when the result field is not granted');
+    assert.deepEqual(hiddenOutcomeFilter.body, { error: 'restricted' });
+    const noFilterOutcomeAll = await requestHttp(baseUrl, '/api/matches?limit=1&outcome=all');
+    assert.equal(noFilterOutcomeAll.status, 200, 'outcome=all does not depend on result-field access');
   } finally { await fixture.close(); }
 });
 

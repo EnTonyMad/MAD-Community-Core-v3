@@ -70,17 +70,36 @@ paths:
       description: >-
         Only fields granted by current server-side Access policy are present. Omitted fields are
         not granted or not projectable; explicit unknown values use their status discriminator.
-        A continuation cursor is opaque and bound to the current stable list view. A changed view
-        returns stale_cursor; the client must restart from the first page. Responses are never cached.
+        Optional map and outcome filters are applied to canonical records before page boundaries.
+        A map filter is a case-insensitive substring and matches confirmed map names only; an
+        outcome filter requires result-field access, and unknown matches only an explicit unknown
+        outcome. A requested filter without its field grant is restricted independent of match
+        existence. A continuation cursor is opaque and bound to the stable list view and normalized
+        filters. Changing either returns stale_cursor; the client must restart from the first page.
+        Responses are never cached.
       parameters:
         - name: limit
           in: query
           required: true
-          description: Page size. No other list filters are currently defined.
+          description: Page size.
           schema:
             type: integer
             minimum: 1
             maximum: 100
+        - name: map
+          in: query
+          required: false
+          description: Case-insensitive substring of a confirmed map name; requires map-field access. Blank values are ignored.
+          schema:
+            type: string
+            maxLength: 80
+        - name: outcome
+          in: query
+          required: false
+          description: Filter by canonical result. all means no filter; unknown matches only the explicit unknown outcome. Other values require result-field access.
+          schema:
+            type: string
+            enum: [all, win, draw, loss, unknown]
         - name: cursor
           in: query
           required: false
