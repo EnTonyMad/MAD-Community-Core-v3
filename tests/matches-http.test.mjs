@@ -173,6 +173,41 @@ test('archive summary rechecks access after reading the canonical snapshot and f
   } finally { await fixture.close(); }
 });
 
+test('Worker archive summary returns chemistry empty only for an authorized empty canonical snapshot', async () => {
+  const fixture = createSyntheticMatchesHttpHarness({
+    scenario: 'archive',
+    matchRepository: new InMemoryMatchReadRepository([], 'empty-canonical-view'),
+  });
+  const baseUrl = await fixture.start();
+  try {
+    const allowed = await requestHttp(baseUrl, '/api/matches/summary');
+    assert.equal(allowed.status, 200);
+    assertMatchesOpenApiResponse('/api/matches/summary', 'GET', allowed.status, allowed.body);
+    assert.deepEqual(allowed.body.chemistry, []);
+    assertNoStore(allowed);
+
+    fixture.setGrant({ fields: ['result', 'completeness', 'playerStatistics'] });
+    const noNameGrant = await requestHttp(baseUrl, '/api/matches/summary');
+    assert.equal(noNameGrant.status, 200);
+    assert.equal(Object.hasOwn(noNameGrant.body, 'chemistry'), false);
+    assertNoStore(noNameGrant);
+
+    fixture.setGrant({ fields: ['result', 'completeness', 'playerStatistics', 'currentMadNickname'] });
+    fixture.setPrincipal('guest');
+    const guest = await requestHttp(baseUrl, '/api/matches/summary');
+    assert.equal(guest.status, 403);
+    assert.deepEqual(guest.body, { error: 'restricted' });
+    assertNoStore(guest);
+
+    fixture.setPrincipal('member');
+    fixture.revokeAfterRead('summary');
+    const revoked = await requestHttp(baseUrl, '/api/matches/summary');
+    assert.equal(revoked.status, 403);
+    assert.deepEqual(revoked.body, { error: 'restricted' });
+    assertNoStore(revoked);
+  } finally { await fixture.close(); }
+});
+
 test('archive summary measurement stays linear and reports private read volume only to local test diagnostics', async t => {
   const count = 128;
   const records = Array.from({ length: count }, (_, index) => ({

@@ -283,6 +283,42 @@ test('archive summary requires a stable repository snapshot and never substitute
   assert.deepEqual(await inconsistent.archiveSummary(allowedContext), { status: 'restricted' });
 });
 
+test('F21 returns an empty chemistry list only for an authorized empty snapshot and preserves card-level name withholding', async () => {
+  const baseFields = ['result', 'completeness', 'playerStatistics'];
+  const fieldsWithNames = [...baseFields, 'currentMadNickname'];
+  const allowList = fields => ({
+    async authorizeList() { return { allowed: true, accessRevision: 'access-chemistry', fields }; },
+    async authorizeCard() { return { allowed: true, accessRevision: 'access-chemistry', fields }; },
+  });
+
+  const emptyRepository = new InMemoryMatchReadRepository([]);
+  const empty = await new MatchReadApplication(allowList(fieldsWithNames), emptyRepository).archiveSummary(allowedContext);
+  assert.equal(empty.status, 'ok');
+  if (empty.status !== 'ok') return;
+  assert.deepEqual(empty.value.chemistry, [], 'the allowed, empty canonical snapshot is a proven empty result');
+
+  const emptyWithoutNameGrant = await new MatchReadApplication(allowList(baseFields), emptyRepository).archiveSummary(allowedContext);
+  assert.equal(emptyWithoutNameGrant.status, 'ok');
+  if (emptyWithoutNameGrant.status !== 'ok') return;
+  assert.equal(Object.hasOwn(emptyWithoutNameGrant.value, 'chemistry'), false, 'names are not inferred from a missing field grant');
+
+  const row = record('chemistry-card-name-withheld', 'current-r1', 'win');
+  row.participants = row.participants.map((participant, index) => ({
+    ...participant,
+    currentMadNickname: { status: 'confirmed', value: index === 0 ? 'Private One' : 'Private Two', evidenceRef: 'private-name-proof' },
+  }));
+  const cardWithheld = {
+    async authorizeList() { return { allowed: true, accessRevision: 'access-chemistry', fields: fieldsWithNames }; },
+    async authorizeCard() { return { allowed: true, accessRevision: 'access-chemistry', fields: baseFields }; },
+  };
+  const withheld = await new MatchReadApplication(cardWithheld, new InMemoryMatchReadRepository([row])).archiveSummary(allowedContext);
+  assert.equal(withheld.status, 'ok');
+  if (withheld.status !== 'ok') return;
+  assert.equal(Object.hasOwn(withheld.value, 'chemistry'), false, 'a list grant cannot override the row-level name denial');
+  assert.equal(JSON.stringify(withheld).includes('Private One'), false);
+  assert.equal(JSON.stringify(withheld).includes('Private Two'), false);
+});
+
 test('archive periods reuse Kyiv boundaries and require full date-precision containment', async () => {
   const dateTime = instant => ({ status: 'confirmed', precision: 'date-time', instant, evidenceRef: 'private-date-proof' });
   const rows = [

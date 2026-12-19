@@ -534,7 +534,10 @@ export class MatchReadApplication {
       const maximumKillCandidates: { personId: string; kills: number; nickname: string }[] = [];
       const pairMatches = new Map<string, { names: readonly [string, string]; outcomes: { win: number; draw: number; loss: number; unknown: number }; matches: Set<string> }>();
       let maximumKillFieldsAvailable = true;
-      let chemistryNamesAvailable = false;
+      // An empty canonical snapshot is a proven empty chemistry slice when the list
+      // grant permits current names. For non-empty snapshots, keep availability
+      // tied to the per-card grants below; a list grant cannot override a card ACL.
+      let chemistryNamesAvailable = records.length === 0 && listDecision.fields.includes('currentMadNickname');
       for (const [index, record] of records.entries()) {
         const fields = finalCardAccess[index]?.fields;
         if (!fields || !required.every(field => fields.includes(field)) || record.statisticalScope !== 'eligible') continue;
