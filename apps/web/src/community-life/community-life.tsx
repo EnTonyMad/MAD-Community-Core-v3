@@ -142,6 +142,39 @@ export function ChronicleWidget({ locale = "ru", entries: sourceEntries = chroni
 type CalendarProps = { locale: Locale; events: CalendarEvent[]; loadState: FeedStatus; onCreate?: (input: { title: string; description: string; time: string }) => Promise<void>; onAccessDenied?: () => void };
 const localDay = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Kyiv", year: "numeric", month: "2-digit", day: "2-digit" });
 const kyivDateTime = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Kyiv", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const upcomingTimeLocale: Record<Locale, string> = { ru: "ru-RU", uk: "uk-UA", en: "en-GB" };
+function confirmedCalendarInstant(event: CalendarEvent): number | null {
+  if (event.time?.status !== "confirmed" || !/(?:Z|[+-]\d{2}:\d{2})$/.test(event.time.value)) return null;
+  const instant = Date.parse(event.time.value);
+  return Number.isFinite(instant) && localDay.format(new Date(instant)) === event.date ? instant : null;
+}
+function upcomingCalendarEvents(events: readonly CalendarEvent[], now: number): CalendarEvent[] {
+  const today = localDay.format(new Date(now));
+  const candidates: { event: CalendarEvent; instant: number | null }[] = [];
+  for (const event of events) {
+    if (event.date < today) continue;
+    if (event.time?.status === "confirmed") {
+      const instant = confirmedCalendarInstant(event);
+      if (instant !== null && (event.date > today || instant > now)) candidates.push({ event, instant });
+    } else {
+      candidates.push({ event, instant: null });
+    }
+  }
+  return candidates.sort((left, right) => {
+    const byDay = left.event.date.localeCompare(right.event.date);
+    if (byDay) return byDay;
+    if (left.instant !== null && right.instant !== null && left.instant !== right.instant) return left.instant - right.instant;
+    if (left.instant !== null && right.instant === null) return -1;
+    if (left.instant === null && right.instant !== null) return 1;
+    return left.event.id.localeCompare(right.event.id);
+  }).slice(0, 3).map(item => item.event);
+}
+function displayUpcomingTime(event: CalendarEvent, locale: Locale): string | null {
+  const instant = confirmedCalendarInstant(event);
+  return instant === null ? null : new Intl.DateTimeFormat(upcomingTimeLocale[locale], {
+    timeZone: "Europe/Kyiv", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).format(instant);
+}
 const editCopy = {
   ru: { edit: "Изменить событие", save: "Сохранить изменения", cancel: "Отмена", saving: "Сохраняем…", saved: "Изменение сохранено", denied: "Нет права менять это событие. Защищённые данные и черновик очищены.", conflict: "Событие изменилось на сервере. Черновик сохранён; сравните версии перед продолжением.", current: "Текущая версия сервера", useCurrent: "Продолжить с текущей версией", retryCurrent: "Повторить получение версии", currentUnavailable: "Не удалось получить актуальную версию. Черновик сохранён, отправка заблокирована.", missing: "Событие больше недоступно. Черновик очищен.", error: "Не удалось изменить событие. Изменения не сохранены.", title: "Название", description: "Описание", time: "Дата и время · Europe/Kyiv" },
   uk: { edit: "Змінити подію", save: "Зберегти зміни", cancel: "Скасувати", saving: "Збереження…", saved: "Зміни збережено", denied: "Немає права змінювати цю подію. Захищені дані й чернетку очищено.", conflict: "Подія змінилася на сервері. Чернетку збережено; порівняйте версії перед продовженням.", current: "Поточна версія сервера", useCurrent: "Продовжити з поточною версією", retryCurrent: "Повторити отримання версії", currentUnavailable: "Не вдалося отримати поточну версію. Чернетку збережено, надсилання заблоковано.", missing: "Подія більше недоступна. Чернетку очищено.", error: "Не вдалося змінити подію. Зміни не збережено.", title: "Назва", description: "Опис", time: "Дата і час · Europe/Kyiv" },
@@ -175,8 +208,7 @@ function localizedText(value: string): CalendarEvent["title"] { return { ru: val
 
 function UpcomingEvents({ locale, events, loadState }: CalendarProps) {
   const t = copy[locale];
-  const today = localDay.format(new Date());
-  const upcoming = events.filter(event => event.date >= today).slice(0, 3);
+  const upcoming = upcomingCalendarEvents(events, Date.now());
   return <Widget title={t.upcoming} action={<a className="home-text-link" href="#calendar">{t.calendarLink}</a>}>
     {loadState !== "ready" || !upcoming.length
       ? <p className="community-life__empty" role={loadState === "error" ? "alert" : "status"}>{feedMessage(loadState, t) ?? t.noUpcoming}</p>
@@ -185,7 +217,7 @@ function UpcomingEvents({ locale, events, loadState }: CalendarProps) {
           <a className="calendar-compact__link" href={`?date=${encodeURIComponent(event.date)}#calendar`}>
             <time dateTime={event.date}>{dateLabel(event.date, locale)}</time>
             <h3>{event.title[locale]}</h3>
-            <span>{event.time?.status === "confirmed" ? event.time.value : t.unknownTime}</span>
+            <span>{displayUpcomingTime(event, locale) ?? t.unknownTime}</span>
           </a>
         </li>)}
       </ul>}

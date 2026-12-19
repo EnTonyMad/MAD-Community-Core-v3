@@ -12,9 +12,49 @@ try {
     viewport: { width: 1440, height: 900 }, timezoneId: 'Europe/Kyiv',
   });
   page.setDefaultTimeout(8000);
-  // Put the synthetic January event in the upcoming range while December is current.
-  await page.clock.install({ time: new Date('2026-12-20T12:00:00Z') });
+  // 00:30 on Dec 20 in Kyiv while UTC is still Dec 19. The response remains
+  // an isolated Worker fixture; add authorized test rows to exercise ordering.
+  await page.clock.install({ time: new Date('2026-12-19T22:30:00Z') });
+  const timedEvents = [
+    ['past-kyiv-day', '2026-12-19', '2026-12-19T23:55:00+02:00'],
+    ['past-today', '2026-12-20', '2026-12-20T00:10:00+02:00'],
+    ['second-future', '2026-12-20', '2026-12-20T02:00:00+02:00'],
+    ['date-only', '2026-12-20', null],
+    ['first-future', '2026-12-20', '2026-12-20T01:00:00+02:00'],
+    ['next-day', '2026-12-21', '2026-12-21T09:00:00+02:00'],
+  ].map(([key, date, time]) => ({
+    key: `synthetic-${key}`, date,
+    title: { ru: key, uk: `uk ${key}`, en: `en ${key}` },
+    description: { ru: 'fixture', uk: 'fixture', en: 'fixture' },
+    time: time ? { status: 'confirmed', value: time } : { status: 'unknown' },
+  }));
+  const homeRoute = '**/api/community-life/home';
+  await page.route(homeRoute, async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.calendar = { status: 'ready', items: timedEvents };
+    await route.fulfill({ response, json: body });
+  });
   await page.goto(`${demo.url}/#home`);
+
+  const compactLinks = () => page.locator('.calendar-compact__link');
+  await compactLinks().nth(2).waitFor();
+  assert.equal(await compactLinks().count(), 3, 'the home widget stays capped at three authorized events');
+  assert.deepEqual(await compactLinks().locator('h3').allTextContents(), ['first-future', 'second-future', 'date-only']);
+  assert.deepEqual(await compactLinks().locator('span').allTextContents(), ['01:00', '02:00', 'Время неизвестно']);
+  await page.getByRole('button', { name: 'UK', exact: true }).press('Enter');
+  assert.deepEqual(await compactLinks().locator('h3').allTextContents(), ['uk first-future', 'uk second-future', 'uk date-only']);
+  await page.getByRole('button', { name: 'EN', exact: true }).press('Enter');
+  assert.deepEqual(await compactLinks().locator('h3').allTextContents(), ['en first-future', 'en second-future', 'en date-only']);
+  assert.deepEqual(await compactLinks().locator('span').allTextContents(), ['01:00', '02:00', 'Time unknown']);
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, 'home has no horizontal overflow at mobile width');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByRole('button', { name: 'RU', exact: true }).press('Enter');
+
+  await page.unroute(homeRoute);
+  await page.clock.setFixedTime(new Date('2026-12-20T12:00:00Z'));
+  await page.reload();
 
   const eventLink = () => page.locator('.calendar-compact__link')
     .filter({ hasText: 'Синтетическая встреча состава' });
@@ -106,6 +146,9 @@ try {
 
   console.log(JSON.stringify({
     browser: 'Chromium', synthetic: true, eventDay: '2027-01-08',
+    upcomingOrder: ['first-future', 'second-future', 'date-only'],
+    pastTimedEventsExcluded: true, kyivUtcDateBoundary: true, cappedAtThree: true,
+    localizedTitlesAndTimes: ['ru', 'uk', 'en'], mobileWidth: 390,
     monthChanged: 'Dec 2026 -> Jan 2027', backRestoredHome: true,
     keyboardCrossedYearBoundary: true, emptyDayPreservedAcrossModes: true,
     keyboardCrossedFebruaryBoundary: true, keyboardLocales: ['ru', 'uk', 'en'],
