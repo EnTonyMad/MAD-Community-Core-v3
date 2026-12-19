@@ -23,6 +23,7 @@ const PERSON_REF = 'server-resolved-person';
 const JUNIOR_PERSON_REF = 'canonical-junior-person';
 const TECHNICAL_STEAM_SUBJECT = '76561198000000002';
 const TECHNICAL_PERSON_REF = 'technical-only-principal';
+const GRANT_TARGET_B_REF = 'technical-grant-target-b';
 
 function matchRecord() {
   return {
@@ -100,6 +101,7 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   const calendarPatches = [];
   const chroniclePatches = [];
   const mediaModerationRequests = [];
+  const adminGrantRequests = [];
   let delayNextMediaModerationResponse = false;
   let mediaModerationResponseStartedResolve;
   let releaseMediaModerationResponseResolve;
@@ -187,6 +189,16 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   await database.prepare(`INSERT INTO community_roster_members (
     person_ref, revision, identity_status, membership_status, role_status, role_value
   ) VALUES (?, 'community-tech-r1', 'confirmed', 'active', 'confirmed', 'Warden')`).bind(TECHNICAL_PERSON_REF).run();
+  await database.prepare(`INSERT INTO community_roster_members (
+    person_ref, revision, identity_status, membership_status, role_status, role_value
+  ) VALUES (?, 'community-grant-target-b-r1', 'confirmed', 'active', 'confirmed', 'Warden')`).bind(GRANT_TARGET_B_REF).run();
+  await database.prepare(`INSERT INTO community_nickname_periods (
+    nickname_period_id, person_ref, nickname, status, source_kind, start_status, effective_from,
+    effective_from_evidence_ref, end_status, effective_until, end_evidence_ref, evidence_ref,
+    identity_link_evidence_ref, confirmed_by, confirmed_at
+  ) VALUES ('np-worker-grant-b', ?, 'GrantTargetB', 'confirmed', 'roster-entry', 'confirmed',
+    '2020-01-01T00:00:00.000Z', 'ev-worker-grant-start', 'open', NULL, NULL, 'ev-worker-grant',
+    'evidence:synthetic-grant-link', 'person:synthetic-admin', '2020-01-01T00:00:00.000Z')`).bind(GRANT_TARGET_B_REF).run();
 
   const record = matchRecord();
   const juniorRecord = {
@@ -553,6 +565,7 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
     if (url.pathname.startsWith('/api/community-life/calendar/events/') && request.method() === 'PATCH') calendarPatches.push(request);
     if (url.pathname.startsWith('/api/community-life/chronicle/') && request.method() === 'PATCH') chroniclePatches.push(request);
     if (url.pathname.startsWith('/api/community-life/media/') && url.pathname.endsWith('/moderation') && request.method() === 'POST') mediaModerationRequests.push(url.pathname);
+    if (url.pathname === '/api/admin/technical-grants/site-administrator' && request.method() === 'POST') adminGrantRequests.push(request);
   });
   await browserPage.route('**/api/**', route => route.fetch({
     headers: { ...route.request().headers(), cookie: browserCookie },
@@ -771,6 +784,103 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   const adminOverviewResponse = browserPage.waitForResponse(response => new URL(response.url()).pathname === '/api/admin/overview');
   await browserPage.reload();
   assert.equal((await adminOverviewResponse).status(), 200, 'the existing Worker provides the current authorized administrator projection');
+  await browserPage.getByRole('button', { name: 'Открыть панель управления администратора', exact: true }).click();
+  await browserPage.getByRole('tab', { name: 'Техдоступ', exact: true }).click();
+  const grantOverviewResponse = await worker.fetch(new Request('https://worker.invalid/api/admin/overview', { headers: { cookie: adminUiCookie } }), bindings);
+  assert.equal(grantOverviewResponse.status, 200);
+  const grantOverviewBody = await grantOverviewResponse.json();
+  assert.equal(grantOverviewBody.permissions.canGrantSiteAdmin, true, `the trusted test principal has AUTH-05: ${JSON.stringify(grantOverviewBody.permissions)}`);
+  const grantCandidates = grantOverviewBody.technicalGrants.filter(member => !member.hasSiteAdministrator);
+  const memberA = grantCandidates.find(member => member.organizationalRole === 'Member');
+  const memberB = grantCandidates.find(member => member.organizationalRole === 'Warden' && member.nickname === 'GrantTargetB');
+  assert.ok(memberA && memberB, `the isolated D1 has two distinct eligible targets: ${JSON.stringify(grantCandidates.map(({nickname, organizationalRole}) => ({nickname, organizationalRole})))}`);
+  const grantForm = browserPage.locator('form.cl-form-card');
+  await grantForm.waitFor();
+  const grantTargetSelect = grantForm.locator('select').first();
+  const grantConfirmBox = grantForm.locator('input[type="checkbox"]').first();
+  await browserPage.getByText('Подтверждаю назначение технического полномочия Site Administrator (AUTH-06)', { exact: true }).waitFor();
+  const grantButton = browserPage.getByRole('button', { name: 'Назначить Site Administrator', exact: true });
+  await grantTargetSelect.selectOption(memberA.memberRef);
+  await grantConfirmBox.check();
+  await browserPage.getByText('Подтверждение будет применено к: — · Member', { exact: true }).waitFor();
+  await grantTargetSelect.selectOption(memberB.memberRef);
+  assert.equal(await grantConfirmBox.isChecked(), false, 'changing target clears the confirmation for the previous member');
+  assert.equal(await browserPage.getByText('Подтверждение будет применено к: GrantTargetB · Warden', { exact: true }).count(), 1,
+    'the UI states the exact target to which a new confirmation will apply');
+  assert.equal(await grantButton.isDisabled(), true, 'a new target cannot be submitted until explicitly confirmed');
+  assert.equal(adminGrantRequests.length, 0, 'switching A to B after confirmation sends no grant POST');
+
+  const verifyGrantLocale = async (language, closeLabel, triggerLabel, tabLabel, confirmation, appliesTo) => {
+    await browserPage.getByRole('button', { name: closeLabel, exact: true }).click();
+    await browserPage.getByRole('button', { name: language, exact: true }).click();
+    await browserPage.getByRole('button', { name: triggerLabel, exact: true }).click();
+    await browserPage.getByRole('tab', { name: tabLabel, exact: true }).click();
+    await browserPage.getByText(confirmation, { exact: true }).waitFor();
+    await browserPage.getByText(appliesTo, { exact: true }).waitFor();
+  };
+  await verifyGrantLocale('UK', 'Закрыть', 'Відкрити панель керування адміністратора', 'Техдоступ',
+    'Підтверджую призначення технічного повноваження Site Administrator (AUTH-06)',
+    'Підтвердження буде застосовано до: GrantTargetB · Warden');
+  await verifyGrantLocale('EN', 'Закрити', 'Open administrator control panel', 'Technical Access',
+    'I confirm granting the Site Administrator technical privilege (AUTH-06)',
+    'This confirmation applies to: GrantTargetB · Warden');
+  await verifyGrantLocale('RU', 'Close', 'Открыть панель управления администратора', 'Техдоступ',
+    'Подтверждаю назначение технического полномочия Site Administrator (AUTH-06)',
+    'Подтверждение будет применено к: GrantTargetB · Warden');
+  await grantConfirmBox.check();
+  const grantResponse = browserPage.waitForResponse(response => new URL(response.url()).pathname === '/api/admin/technical-grants/site-administrator'
+    && response.request().method() === 'POST');
+  await grantButton.click();
+  const granted = await grantResponse;
+  assert.equal(granted.status(), 200, 'a fresh target-bound confirmation grants only the selected member through the Worker');
+  assert.equal(granted.request().postDataJSON().memberRef, memberB.memberRef);
+  assert.equal(granted.request().postDataJSON().confirmCritical, true);
+  assert.equal(adminGrantRequests.length, 1, 'the UI sends exactly one grant mutation');
+  await browserPage.getByText('Полномочие Site Administrator назначено и записано в журнал аудита.', { exact: true }).waitFor();
+  const grantAudit = await database.prepare(`
+    SELECT action, target_key, actor_ref, next_state FROM community_admin_audit WHERE category = 'technical_grant'
+  `).all();
+  assert.deepEqual(grantAudit.results, [{ action: 'grant_site_administrator', target_key: 'GrantTargetB',
+    actor_ref: TECHNICAL_PERSON_REF, next_state: 'site_administrator:active' }], 'the only grant audit entry identifies the confirmed target');
+
+  await browserPage.reload();
+  await browserPage.getByRole('button', { name: 'Открыть панель управления администратора', exact: true }).click();
+  await browserPage.getByRole('tab', { name: 'Техдоступ', exact: true }).click();
+  const grantedCard = browserPage.locator('.cl-item-card').filter({ hasText: 'GrantTargetB' });
+  await grantedCard.getByText(/Действующий Site Administrator/).waitFor();
+  assert.equal(await browserPage.locator('form.cl-form-card select').locator(`option[value="${memberB.memberRef}"]`).count(), 0,
+    'the fresh overview after reload no longer offers the already granted target');
+  await browserPage.getByRole('tab', { name: 'Журнал аудита', exact: true }).click();
+  await browserPage.getByText(/GrantTargetB: none → site_administrator:active/).waitFor();
+  await browserPage.getByRole('tab', { name: 'Техдоступ', exact: true }).click();
+
+  // A stale grantor permission must clear the open dialog and confirmation on
+  // the Worker-authorized 403, without producing another grant or audit row.
+  const revokedGrantForm = browserPage.locator('form.cl-form-card');
+  const revokedGrantSelect = revokedGrantForm.locator('select').first();
+  assert.equal(await revokedGrantSelect.inputValue(), memberA.memberRef);
+  await revokedGrantForm.locator('input[type="checkbox"]').first().check();
+  await database.prepare(`UPDATE community_roster_members SET role_value = 'Member', revision = 'community-tech-grant-revoked' WHERE person_ref = ?`)
+    .bind(TECHNICAL_PERSON_REF).run();
+  const deniedGrantResponse = browserPage.waitForResponse(response => new URL(response.url()).pathname === '/api/admin/technical-grants/site-administrator'
+    && response.request().method() === 'POST');
+  await grantButton.click();
+  assert.equal((await deniedGrantResponse).status(), 403, 'the Worker rechecks and denies the grant after the grantor role is revoked');
+  await browserPage.getByRole('dialog').waitFor({ state: 'detached' });
+  assert.equal(await browserPage.getByRole('heading', { name: 'Панель администратора MAD', exact: true }).count(), 0,
+    '403 clears the protected admin projection and confirmation');
+  assert.equal(adminGrantRequests.length, 2, 'there is one authorized POST and one explicitly attempted denied POST, with no retries');
+  const grantsAfterDenied = await database.prepare(`
+    SELECT COUNT(*) AS grants FROM community_technical_grants WHERE grant_key = 'site_administrator' AND status = 'active'
+  `).first();
+  assert.equal(grantsAfterDenied.grants, 1, 'the denied request creates no additional technical grant');
+  assert.equal((await database.prepare(`SELECT COUNT(*) AS entries FROM community_admin_audit WHERE category = 'technical_grant'`).first()).entries, 1,
+    'the denied request creates no audit entry');
+  await database.prepare(`UPDATE community_roster_members SET role_value = 'President', revision = 'community-tech-r5' WHERE person_ref = ?`)
+    .bind(TECHNICAL_PERSON_REF).run();
+  const restoredAdminOverview = browserPage.waitForResponse(response => new URL(response.url()).pathname === '/api/admin/overview');
+  await browserPage.reload();
+  assert.equal((await restoredAdminOverview).status(), 200);
   await browserPage.getByRole('button', { name: 'Открыть панель управления администратора', exact: true }).click();
   const adminControl = browserPage.locator('.cl-item-card').filter({ hasText: 'Режим исполнения внешнего отзыва доступа' });
   await adminControl.waitFor();

@@ -58,6 +58,7 @@ const copy = {
     grantTargetLabel: 'Активный участник MAD',
     grantNoteLabel: 'Основание назначения (необязательно)',
     grantConfirmLabel: 'Подтверждаю назначение технического полномочия Site Administrator (AUTH-06)',
+    grantConfirmTargetLabel: 'Подтверждение будет применено к',
     grantButton: 'Назначить Site Administrator',
     noEligibleGrants: 'Нет доступных участников для назначения.',
     auditTitle: 'Неизменяемый технический журнал (AUTH-07)',
@@ -124,6 +125,7 @@ const copy = {
     grantTargetLabel: 'Активний учасник MAD',
     grantNoteLabel: 'Підстава призначення (необов’язково)',
     grantConfirmLabel: 'Підтверджую призначення технічного повноваження Site Administrator (AUTH-06)',
+    grantConfirmTargetLabel: 'Підтвердження буде застосовано до',
     grantButton: 'Призначити Site Administrator',
     noEligibleGrants: 'Немає доступних учасників для призначення.',
     auditTitle: 'Незмінний технічний журнал (AUTH-07)',
@@ -190,6 +192,7 @@ const copy = {
     grantTargetLabel: 'Active MAD member',
     grantNoteLabel: 'Basis / note (optional)',
     grantConfirmLabel: 'I confirm granting the Site Administrator technical privilege (AUTH-06)',
+    grantConfirmTargetLabel: 'This confirmation applies to',
     grantButton: 'Grant Site Administrator',
     noEligibleGrants: 'No eligible members available to grant.',
     auditTitle: 'Immutable Technical Audit Log (AUTH-07)',
@@ -243,7 +246,7 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
   const [criticalChecks, setCriticalChecks] = useState<Record<string, boolean>>({});
   const [selectedMemberRef, setSelectedMemberRef] = useState('');
   const [grantNote, setGrantNote] = useState('');
-  const [grantConfirm, setGrantConfirm] = useState(false);
+  const [grantConfirmFor, setGrantConfirmFor] = useState('');
   const [auditState, setAuditState] = useState<'idle' | 'loading' | 'ready' | 'empty' | 'error'>('idle');
   const [auditItems, setAuditItems] = useState<readonly AdminAuditEntryDto[]>([]);
   const [auditFilter, setAuditFilter] = useState<'all' | AdminAuditSourceDto>('all');
@@ -266,7 +269,7 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
     setCriticalChecks({});
     setSelectedMemberRef('');
     setGrantNote('');
-    setGrantConfirm(false);
+    setGrantConfirmFor('');
     setAuditItems([]);
     setAuditState('idle');
     setReadinessData(null);
@@ -292,6 +295,7 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
         if (!res.ok) {
           if (res.status === 401 || res.status === 403) clearProtectedAdminState();
           else {
+            setGrantConfirmFor('');
             setOverview(null);
             setOverviewLoading(false);
           }
@@ -301,16 +305,23 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
         if (controller.signal.aborted || epoch !== accessEpoch.current) return;
         if (isCommunityAdminOverviewResponse(body)) {
           setOverview(body);
+          setGrantConfirmFor('');
           const nextModes: Record<string, AutomationControlModeDto> = {};
           for (const ctrl of body.controls) nextModes[ctrl.key] = ctrl.mode;
           setDraftModes(nextModes);
-          const firstCandidate = body.technicalGrants.find(m => !m.hasSiteAdministrator);
-          setSelectedMemberRef(current => current || firstCandidate?.memberRef || '');
+          const eligible = body.technicalGrants.filter(m => !m.hasSiteAdministrator);
+          const firstCandidate = eligible[0];
+          setSelectedMemberRef(current => eligible.some(member => member.memberRef === current)
+            ? current : firstCandidate?.memberRef || '');
         } else {
+          setGrantConfirmFor('');
           setOverview(null);
         }
       } catch {
-        if (!controller.signal.aborted && epoch === accessEpoch.current) setOverview(null);
+        if (!controller.signal.aborted && epoch === accessEpoch.current) {
+          setGrantConfirmFor('');
+          setOverview(null);
+        }
       } finally {
         if (!controller.signal.aborted && epoch === accessEpoch.current) setOverviewLoading(false);
         if (overviewController.current === controller) overviewController.current = null;
@@ -478,7 +489,9 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
 
   const handleGrantSiteAdmin = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (busy || !overview.permissions.canGrantSiteAdmin || !selectedMemberRef) return;
+    const targetMemberRef = selectedMemberRef;
+    const epoch = accessEpoch.current;
+    if (busy || !overview.permissions.canGrantSiteAdmin || !targetMemberRef || grantConfirmFor !== targetMemberRef) return;
     setBusy(true);
     setFeedback(null);
     try {
@@ -491,31 +504,39 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
           'Idempotency-Key': createIdempotencyKey('grant-site-admin'),
         },
         body: JSON.stringify({
-          memberRef: selectedMemberRef,
-          confirmCritical: grantConfirm,
+          memberRef: targetMemberRef,
+          confirmCritical: true,
           note: grantNote.trim() || undefined,
         }),
       });
       const body = await res.json().catch(() => ({} as Record<string, unknown>)) as Record<string, unknown>;
+      if (epoch !== accessEpoch.current) return;
       if (res.status === 400 && body.error === 'critical_confirmation_required') {
         setFeedback({ kind: 'error', message: t.criticalErr });
+      } else if (res.status === 401 || res.status === 403) {
+        clearProtectedAdminState();
       } else if (!res.ok) {
+        setGrantConfirmFor('');
         setFeedback({ kind: 'error', message: t.genericErr });
       } else {
         setGrantNote('');
-        setGrantConfirm(false);
+        setGrantConfirmFor('');
         setSelectedMemberRef('');
         setFeedback({ kind: 'ok', message: t.grantedOk });
         setAttempt(n => n + 1);
       }
     } catch {
-      setFeedback({ kind: 'error', message: t.genericErr });
+      if (epoch === accessEpoch.current) {
+        setGrantConfirmFor('');
+        setFeedback({ kind: 'error', message: t.genericErr });
+      }
     } finally {
-      setBusy(false);
+      if (epoch === accessEpoch.current) setBusy(false);
     }
   };
 
   const eligibleMembers = overview.technicalGrants.filter(m => !m.hasSiteAdministrator);
+  const selectedGrantMember = eligibleMembers.find(member => member.memberRef === selectedMemberRef);
   const filteredAudit = auditFilter === 'all' ? auditItems : auditItems.filter(a => a.source === auditFilter);
 
   return (
@@ -669,7 +690,7 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
                       <div className="cl-form-row">
                         <label className="cl-field">
                           <span>{t.grantTargetLabel}</span>
-                          <select value={selectedMemberRef} onChange={e => setSelectedMemberRef(e.target.value)} required>
+                          <select value={selectedMemberRef} onChange={e => { setSelectedMemberRef(e.target.value); setGrantConfirmFor(''); }} required disabled={busy}>
                             {eligibleMembers.map(m => (
                               <option key={m.memberRef} value={m.memberRef}>{m.nickname} ({m.organizationalRole})</option>
                             ))}
@@ -677,15 +698,20 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
                         </label>
                         <label className="cl-field cl-field-grow">
                           <span>{t.grantNoteLabel}</span>
-                          <input type="text" maxLength={240} value={grantNote} onChange={e => setGrantNote(e.target.value)} />
+                          <input type="text" maxLength={240} value={grantNote} onChange={e => setGrantNote(e.target.value)} disabled={busy} />
                         </label>
                       </div>
                       <label className="cl-checkbox">
-                        <input type="checkbox" checked={grantConfirm} onChange={e => setGrantConfirm(e.target.checked)} />
+                        <input type="checkbox" checked={Boolean(selectedMemberRef) && grantConfirmFor === selectedMemberRef}
+                          onChange={e => setGrantConfirmFor(e.target.checked ? selectedMemberRef : '')} disabled={busy} />
                         <span>{t.grantConfirmLabel}</span>
                       </label>
+                      {selectedGrantMember && <p className="cl-note" role="note">
+                        {t.grantConfirmTargetLabel}: <strong>{selectedGrantMember.nickname}</strong>
+                        {' · '}{selectedGrantMember.organizationalRole}
+                      </p>}
                       <div className="cl-form-actions">
-                        <button type="submit" className="button primary" disabled={busy || !selectedMemberRef}>
+                        <button type="submit" className="button primary" disabled={busy || !selectedMemberRef || grantConfirmFor !== selectedMemberRef}>
                           {t.grantButton}
                         </button>
                       </div>
