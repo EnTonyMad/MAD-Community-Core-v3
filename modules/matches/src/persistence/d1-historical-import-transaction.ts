@@ -229,10 +229,16 @@ export class D1HistoricalImportTransactionBoundary implements HistoricalImportTr
         if (associations.length !== 1 || !sourceAssociation || sourceAssociation.sourceRecordVersion !== input.identity.sourceRecordVersion || sourceAssociation.payloadDigest !== input.identity.payloadDigest) {
           throw new Error('canonical read record must contain the exact imported source association');
         }
-        const confirmedPeople = record.participants
+        const canonicalConfirmedPeople = record.participants
           .filter(item => item.identityStatus === 'confirmed' && item.personId !== null)
           .map(item => item.personId!);
-        if (new Set(confirmedPeople).size !== confirmedPeople.length) throw new Error('canonical read record contains duplicate confirmed participation identities');
+        if (new Set(canonicalConfirmedPeople).size !== canonicalConfirmedPeople.length) throw new Error('canonical read record contains duplicate confirmed participation identities');
+        const confirmedPeople = [...new Set([
+          ...canonicalConfirmedPeople,
+          ...input.observed.participants
+            .filter(item => item.identity === 'confirmed' && item.personId !== null)
+            .map(item => item.personId!),
+        ])];
 
         const key = savedReceiptKey(input.identity);
         const association = await this.database.prepare(`
@@ -270,10 +276,33 @@ export class D1HistoricalImportTransactionBoundary implements HistoricalImportTr
         };
         const json = JSON.stringify(persistedRecord);
         const dateSortKey = canonicalMatchRecencyKey(record);
-        const statements: D1PreparedStatement[] = [
+        const statements: D1PreparedStatement[] = [];
+        if (confirmedPeople.length) {
+          // community_processing_restrictions is the canonical Core policy table. Keep this
+          // exact-subject check in the same D1 batch as the canonical write, receipt, outbox,
+          // and source position. The deliberately invalid disposition violates the table CHECK
+          // only when an active all_non_essential restriction matches; D1 then rolls back the
+          // entire batch. That leaves no receipt or position to make a later replay look done.
+          const placeholders = confirmedPeople.map(() => '?').join(', ');
+          statements.push(this.database.prepare(`
+            INSERT INTO match_import_receipts(
+              receipt_key, source_key, receipt_id, source_id, source_record_id, source_record_version,
+              reliable_version, payload_digest, processing_key, disposition, result_json, source_position
+            )
+            SELECT '__processing_restriction_guard__', '__processing_restriction_guard__',
+              '__processing_restriction_guard__', '__processing_restriction_guard__',
+              '__processing_restriction_guard__', NULL, 0, '__processing_restriction_guard__',
+              '__processing_restriction_guard__', 'processing-restricted', '{}', NULL
+            WHERE EXISTS (
+              SELECT 1 FROM community_processing_restrictions
+              WHERE status = 'active' AND scope = 'all_non_essential'
+                AND subject_ref IN (${placeholders})
+            )`).bind(...confirmedPeople));
+        }
+        statements.push(
           this.database.prepare(`INSERT INTO match_canonical_revisions(match_id, revision, expected_revision, record_json, evidence_ref)
             VALUES(?, ?, ?, ?, ?)`).bind(matchId, input.canonicalRevision, input.association.expectedRevision, json, input.association.evidenceRef),
-        ];
+        );
         if (actualRevision === null) {
           statements.push(this.database.prepare(`INSERT INTO match_canonical_records(match_id, revision, date_sort_key, record_json) VALUES(?, ?, ?, ?)`)
             .bind(matchId, input.canonicalRevision, dateSortKey, json));
