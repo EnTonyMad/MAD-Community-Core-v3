@@ -91,6 +91,7 @@ async function startWorkerUiServer(worker, getBindings) {
 }
 
 test('Cloudflare Worker composes D1 match and Lobby flows with current session Access', { timeout: 120000 }, async t => {
+  const testNow = Date.now();
   const resourcePersistencePath = await mkdtemp(join(tmpdir(), 'mad-api-worker-d1-'));
   let miniflare;
   let uiServer;
@@ -1023,7 +1024,7 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
 
   const kyivTodayParts = new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Europe/Kyiv', year: 'numeric', month: '2-digit', day: '2-digit',
-  }).formatToParts(Date.now());
+  }).formatToParts(testNow);
   const todayPart = (type) => kyivTodayParts.find(part => part.type === type).value;
   const anniversaryDate = `${Number(todayPart('year')) - 1}-${todayPart('month')}-${todayPart('day')}`;
   const olderAnniversaryDate = `${Number(todayPart('year')) - 2}-${todayPart('month')}-${todayPart('day')}`;
@@ -1377,22 +1378,37 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
     'a denied fresh read clears the previously shown Home selection and protected Chronicle entries');
 
   await browserPage.goto(`${uiServer.url}/#home`, { waitUntil: 'domcontentloaded' });
-  const noWeeklyStatistics = { ...inWeekRecord, statistics: 'unknown' };
+  const currentWeeklyResponse = browserPage.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/matches/summary' && url.searchParams.get('period') === 'custom';
+  });
+  await browserPage.reload();
+  const currentWeeklyUrl = new URL((await currentWeeklyResponse).url());
+  const currentWeekStart = currentWeeklyUrl.searchParams.get('from');
+  assert.ok(currentWeekStart, 'the Home card supplies its actual requested week start');
+  const priorWeekDay = new Date(`${currentWeekStart}T00:00:00Z`);
+  priorWeekDay.setUTCDate(priorWeekDay.getUTCDate() - 1);
+  const currentWeekRecord = { ...weeklyMatch(inWeekRecord.matchId, inWeekRecord.revision, currentWeekStart, 30), statistics: 'unknown' };
+  const currentOutsideWeekRecord = weeklyMatch(outsideWeekRecord.matchId, outsideWeekRecord.revision, priorWeekDay.toISOString().slice(0, 10), 99);
   await database.batch([
-    database.prepare('UPDATE match_canonical_records SET record_json = ? WHERE match_id = ?')
-      .bind(JSON.stringify(noWeeklyStatistics), inWeekRecord.matchId),
-    database.prepare('UPDATE match_canonical_revisions SET record_json = ? WHERE match_id = ? AND revision = ?')
-      .bind(JSON.stringify(noWeeklyStatistics), inWeekRecord.matchId, inWeekRecord.revision),
+    ...[currentWeekRecord, currentOutsideWeekRecord].flatMap(canonical => [
+      database.prepare('UPDATE match_canonical_records SET date_sort_key = ?, record_json = ? WHERE match_id = ?')
+        .bind(canonicalMatchRecencyKey(canonical), JSON.stringify(canonical), canonical.matchId),
+      database.prepare('UPDATE match_canonical_revisions SET record_json = ? WHERE match_id = ? AND revision = ?')
+        .bind(JSON.stringify(canonical), canonical.matchId, canonical.revision),
+    ]),
   ]);
   await browserPage.reload();
   await browserPage.locator('section[aria-label="Рекорд недели"]').getByText('Подтверждённого максимума в доступных данных за эту неделю нет.', { exact: false }).waitFor();
   assert.equal(await browserPage.locator('section[aria-label="Рекорд недели"]').getByText('WeeklyHolder', { exact: false }).count(), 0,
     'a week without confirmed statistics is distinct from a confirmed record');
   await database.batch([
-    database.prepare('UPDATE match_canonical_records SET record_json = ? WHERE match_id = ?')
-      .bind(JSON.stringify(inWeekRecord), inWeekRecord.matchId),
-    database.prepare('UPDATE match_canonical_revisions SET record_json = ? WHERE match_id = ? AND revision = ?')
-      .bind(JSON.stringify(inWeekRecord), inWeekRecord.matchId, inWeekRecord.revision),
+    ...[inWeekRecord, outsideWeekRecord].flatMap(canonical => [
+      database.prepare('UPDATE match_canonical_records SET date_sort_key = ?, record_json = ? WHERE match_id = ?')
+        .bind(canonicalMatchRecencyKey(canonical), JSON.stringify(canonical), canonical.matchId),
+      database.prepare('UPDATE match_canonical_revisions SET record_json = ? WHERE match_id = ? AND revision = ?')
+        .bind(JSON.stringify(canonical), canonical.matchId, canonical.revision),
+    ]),
   ]);
   const revokedChronicleSession = await composition.binding.sessions.issueSession({
     personRef: PERSON_REF, provider: 'steam', subject: STEAM_SUBJECT,
