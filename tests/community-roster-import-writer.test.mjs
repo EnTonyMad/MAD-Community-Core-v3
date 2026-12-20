@@ -228,6 +228,7 @@ test('owner update converter preserves unknown dates, requires explicit canonica
       { id: 'legacy-a', canonical_nick: 'Fixture A', role: 'Member', steam_id: '76561199999999901', join_date: '2018-01-01' },
       { id: 'legacy-b', canonical_nick: 'Fixture B', role: 'Warden', steam_id: null, join_date: '2019-02-02' },
       { id: 'legacy-deleted', canonical_nick: 'Fixture D', role: 'Member', steam_id: null, join_date: '2017-03-03' },
+      { id: 'owner-only', canonical_nick: 'Fixture owner-only', role: 'Member', steam_id: null, join_date: 'not-a-confirmed-date' },
     ],
     inactive_members: [
       { id: 'legacy-c', canonical_nick: 'Fixture C', role: 'Member', steam_id: '76561199999999903', join_date: '2016-04-04' },
@@ -241,21 +242,55 @@ test('owner update converter preserves unknown dates, requires explicit canonica
     { member_id: 'legacy-deleted', nickname: 'Fixture D', steam_id64: null },
   ] } };
   const mapping = ['legacy-a', 'legacy-b', 'legacy-c'].map((id, index) => ({
-    ownerRecordId: id, sourceRecordId: id, personRef: `person:fixture-owner-${id}`,
+    ownerRecordId: id, sourceRecordId: id, sourceKind: 'pinned-source', personRef: `person:fixture-owner-${id}`,
     evidenceRef: `synthetic-map-evidence-${id}`, confirmedBy: 'synthetic-owner-approval',
     receiptRef: `receipt-owner-${id}`, nicknamePeriodRef: `nickname-owner-${id}`,
     membershipPeriodRef: `membership-owner-${id}`,
     ...(index !== 1 ? { steamAccountLinkRef: `steam-owner-${id}` } : {}),
   }));
+  mapping.push({ ownerRecordId: 'owner-only', sourceRecordId: 'owner-only', sourceKind: 'owner-update',
+    personRef: 'person:fixture-owner-only', evidenceRef: 'synthetic-owner-person-mapping',
+    confirmedBy: 'synthetic-owner-approval', receiptRef: 'receipt-owner-only',
+    nicknamePeriodRef: 'nickname-owner-only', membershipPeriodRef: 'membership-owner-only' });
   const converted = await convertRosterOwnerUpdate(owner, source, {
     repository: 'EnTonyMad/MAD-Community-Core', commit: 'b'.repeat(40), path: 'snapshots/pinned/snapshot.json',
   }, mapping, stamp);
-  assert.equal(converted.ownerRows, 4);
+  assert.equal(converted.ownerRows, 5);
   assert.equal(converted.sourceMatched, 4);
-  assert.equal(converted.missingCanonicalMapping, 1);
-  assert.equal(converted.input.candidates[0].periods[0].start.status, 'unknown', 'source join dates do not become invented membership boundaries');
+  assert.equal(converted.missingSourceMatch, 1, 'owner-only entry is distinguishable from a pinned-source match');
+  assert.equal(converted.missingCanonicalMapping, 1, 'only the suppressed owner row lacks a mapping');
+  assert.equal(converted.input.candidates[0].periods[0].start.status, 'confirmed', 'explicit valid owner join date is preserved');
+  assert.equal(converted.input.candidates[0].periods[0].start.precision, 'day');
+  assert.equal(converted.input.candidates[3].periods[0].start.status, 'unknown', 'invalid/unknown owner date is not inferred');
+  assert.equal(converted.input.candidates[3].mapping.personRef, 'person:fixture-owner-only', 'confirmed owner-only mapping needs no fabricated pinned row');
+  assert.match(converted.input.candidates[0].sourceRecordRef, /^synthetic-owner-doc@a{40}:private\/owner\.json#\//, 'candidate provenance points to the actual owner document');
   assert.equal(converted.input.candidates[1].periods[0].end.status, 'open', 'current active membership is separately represented');
-  assert.equal(converted.input.candidates[3].periods[0].end.status, 'unknown', 'former membership is not made current');
+  assert.equal(converted.input.candidates[4].periods[0].end.status, 'unknown', 'former membership is not made current');
   const dryRun = await new D1RosterImportWriter({ prepare() { throw new Error('must stay no-I/O'); } }).run(converted.input);
-  assert.deepEqual(dryRun, { mode: 'dry-run', result: 'planned', eligible: 3, held: 0, suppressed: 1, written: 0 });
+  assert.deepEqual(dryRun, { mode: 'dry-run', result: 'planned', eligible: 4, held: 0, suppressed: 1, written: 0 });
+});
+
+test('owner converter distinguishes contradictory ID/Steam evidence from an absent source match', async () => {
+  const owner = {
+    decision_date: '2026-12-19',
+    source: { repository: 'synthetic-owner-doc', commit: 'a'.repeat(40), path: 'private/owner.json', as_of: '2026-12-19' },
+    active_members: [{ id: 'legacy-a', canonical_nick: 'Same nickname', role: 'Member', steam_id: '76561199999999903' }],
+    inactive_members: [], deletion_instruction: {},
+  };
+  const source = { format: 'synthetic-pinned-source-v1', tables: { mad_roster: [
+    { member_id: 'legacy-a', nickname: 'Same nickname', steam_id64: '76561199999999901' },
+    { member_id: 'legacy-c', nickname: 'Same nickname', steam_id64: '76561199999999903' },
+  ] } };
+  const converted = await convertRosterOwnerUpdate(owner, source, {
+    repository: 'EnTonyMad/MAD-Community-Core', commit: 'b'.repeat(40), path: 'snapshots/pinned/snapshot.json',
+  }, [{ ownerRecordId: 'legacy-a', sourceRecordId: 'legacy-a', sourceKind: 'pinned-source',
+    personRef: 'person:fixture-conflict', evidenceRef: 'synthetic-map-evidence', confirmedBy: 'synthetic-owner-approval',
+    receiptRef: 'receipt-conflict', nicknamePeriodRef: 'nickname-conflict', membershipPeriodRef: 'membership-conflict',
+    steamAccountLinkRef: 'steam-conflict' }], stamp);
+  assert.equal(converted.input.candidates[0].identityStatus, 'conflicted', 'ID/Steam contradiction is not treated as no-match or merged by nickname');
+  assert.equal(converted.input.candidates[0].mapping, undefined);
+  assert.equal(converted.missingSourceMatch, 0, 'contradiction has its own held classification');
+  const dryRun = await new D1RosterImportWriter({ prepare() { throw new Error('must stay no-I/O'); } }).run(converted.input);
+  assert.equal(dryRun.held, 1);
+  assert.equal(dryRun.eligible, 0);
 });

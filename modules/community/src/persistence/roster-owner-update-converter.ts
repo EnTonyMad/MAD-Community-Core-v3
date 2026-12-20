@@ -10,6 +10,7 @@ type OwnerMember = Readonly<{
   role: string;
   steam_id?: string | null;
   membership_status?: string;
+  join_date?: string | null;
 }>;
 
 type OwnerUpdate = Readonly<{
@@ -37,6 +38,7 @@ export type PinnedRosterSourceReference = Readonly<{ repository: string; commit:
 export type RosterOwnerCanonicalMapping = Readonly<{
   ownerRecordId: string;
   sourceRecordId: string;
+  sourceKind: 'pinned-source' | 'owner-update';
   personRef: string;
   evidenceRef: string;
   confirmedBy: string;
@@ -78,14 +80,28 @@ function ownerDocumentRef(owner: OwnerUpdate): string {
   return `${owner.source.repository}@${owner.source.commit}:${owner.source.path}`;
 }
 
-function sourceMatches(owner: OwnerMember, sourceRows: readonly PinnedRosterRecord[]): readonly PinnedRosterRecord[] {
+type SourceMatch = Readonly<{ kind: 'matched'; row: PinnedRosterRecord } | { kind: 'missing' } | { kind: 'conflict' }>;
+
+function sourceMatch(owner: OwnerMember, sourceRows: readonly PinnedRosterRecord[]): SourceMatch {
   const byId = sourceRows.filter(row => row.member_id === owner.id);
   const bySteam = requiredString(owner.steam_id)
     ? sourceRows.filter(row => row.steam_id64 === owner.steam_id)
     : [];
-  if (byId.length === 1 && bySteam.length === 1 && byId[0]!.member_id !== bySteam[0]!.member_id) return [];
-  if (byId.length > 1 || bySteam.length > 1) return [];
-  return bySteam.length === 1 ? bySteam : byId;
+  if (byId.length > 1 || bySteam.length > 1) return { kind: 'conflict' };
+  if (byId.length === 1 && bySteam.length === 1 && byId[0]!.member_id !== bySteam[0]!.member_id) return { kind: 'conflict' };
+  if (byId.length === 1 && requiredString(owner.steam_id) && byId[0]!.steam_id64 !== owner.steam_id) return { kind: 'conflict' };
+  if (bySteam.length === 1 && bySteam[0]!.member_id !== owner.id) return { kind: 'conflict' };
+  const row = bySteam[0] ?? byId[0];
+  return row ? { kind: 'matched', row } : { kind: 'missing' };
+}
+
+function confirmedJoinDate(value: string | null | undefined, evidenceRef: string): RosterImportCandidate['periods'][number]['start'] {
+  if (!requiredString(value)) return Object.freeze({ status: 'unknown', evidenceRef });
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) {
+    return Object.freeze({ status: 'unknown', evidenceRef });
+  }
+  return Object.freeze({ status: 'confirmed', value, precision: 'day', evidenceRef });
 }
 
 function suppressionRows(owner: OwnerUpdate, sourceRef: string, recordedAt: string): readonly RosterImportSuppression[] {
@@ -132,6 +148,7 @@ export async function convertRosterOwnerUpdate(
   const mappingByOwner = new Map<string, RosterOwnerCanonicalMapping>();
   for (const mapping of mappings) {
     if (!requiredString(mapping.ownerRecordId) || !requiredString(mapping.sourceRecordId)
+      || (mapping.sourceKind !== 'pinned-source' && mapping.sourceKind !== 'owner-update')
       || !requiredString(mapping.personRef) || !requiredString(mapping.evidenceRef)
       || !requiredString(mapping.confirmedBy) || !requiredString(mapping.receiptRef)
       || !requiredString(mapping.nicknamePeriodRef) || !requiredString(mapping.membershipPeriodRef)
@@ -142,19 +159,23 @@ export async function convertRosterOwnerUpdate(
   let missingSourceMatch = 0;
   let missingCanonicalMapping = 0;
   const candidates: RosterImportCandidate[] = all.map(({ member, currentMembership }) => {
-    const matches = sourceMatches(member, source.tables.mad_roster);
-    const sourceRow = matches.length === 1 ? matches[0] : undefined;
-    if (sourceRow) sourceMatched++; else missingSourceMatch++;
+    const match = sourceMatch(member, source.tables.mad_roster);
+    const sourceRow = match.kind === 'matched' ? match.row : undefined;
+    if (sourceRow) sourceMatched++; else if (match.kind === 'missing') missingSourceMatch++;
     const mapping = mappingByOwner.get(member.id);
     const hasRequiredIdentityLink = !requiredString(member.steam_id) || requiredString(mapping?.steamAccountLinkRef);
-    if (!mapping || !sourceRow || mapping.sourceRecordId !== sourceRow.member_id || !hasRequiredIdentityLink) missingCanonicalMapping++;
+    const ownerOnlyMapping = match.kind === 'missing' && !requiredString(member.steam_id)
+      && mapping?.sourceKind === 'owner-update' && mapping.sourceRecordId === member.id;
+    const pinnedMapping = match.kind === 'matched' && mapping?.sourceKind === 'pinned-source'
+      && mapping.sourceRecordId === sourceRow?.member_id;
+    if (!mapping || (!ownerOnlyMapping && !pinnedMapping) || !hasRequiredIdentityLink) missingCanonicalMapping++;
     const evidenceRef = `${ownerDocumentRef(owner)}#/${currentMembership === 'active' ? 'active_members' : 'inactive_members'}/${member.id}`;
-    const personMapping = mapping && sourceRow && mapping.sourceRecordId === sourceRow.member_id && hasRequiredIdentityLink ? mapping : undefined;
+    const personMapping = match.kind !== 'conflict' && mapping && (ownerOnlyMapping || pinnedMapping) && hasRequiredIdentityLink ? mapping : undefined;
     const periodRef = personMapping?.membershipPeriodRef ?? `held-period:${member.id}`;
     return Object.freeze({
-      sourceRecordRef: `${owner.source.path}#/${currentMembership === 'active' ? 'active_members' : 'inactive_members'}/${member.id}`,
+      sourceRecordRef: `${evidenceRef}`,
       sourceRecordId: sourceRow?.member_id ?? member.id,
-      identityStatus: personMapping ? 'confirmed' as const : 'unknown' as const,
+      identityStatus: match.kind === 'conflict' ? 'conflicted' as const : personMapping ? 'confirmed' as const : 'unknown' as const,
       identityEvidenceRef: personMapping?.evidenceRef ?? evidenceRef,
       currentMembership,
       membershipEvidenceRef: evidenceRef,
@@ -165,7 +186,7 @@ export async function convertRosterOwnerUpdate(
       nicknameConfirmedAt: recordedAt,
       periods: [Object.freeze({
         periodRef,
-        start: Object.freeze({ status: 'unknown' as const, evidenceRef }),
+        start: confirmedJoinDate(member.join_date, evidenceRef),
         end: Object.freeze(currentMembership === 'active'
           ? { status: 'open' as const, evidenceRef }
           : { status: 'unknown' as const, evidenceRef }),
