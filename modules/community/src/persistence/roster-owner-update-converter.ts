@@ -33,7 +33,7 @@ type PinnedRosterSource = Readonly<{
   tables: Readonly<{ mad_roster: readonly PinnedRosterRecord[] }>;
 }>;
 
-export type PinnedRosterSourceReference = Readonly<{ repository: string; commit: string; path: string }>;
+export type PinnedRosterSourceReference = Readonly<{ repository: string; commit: string; path: string; sha256: string }>;
 export type RosterOwnerDocumentReference = Readonly<{ fileRef: string; sha256: string }>;
 
 export type RosterOwnerCanonicalMapping = Readonly<{
@@ -52,6 +52,8 @@ export type RosterOwnerCanonicalMapping = Readonly<{
 export type RosterOwnerConversion = Readonly<{
   input: RosterImportInput;
   ownerDocumentRef: string;
+  ownerDocumentDigest: string;
+  sourceSnapshotDigest: string;
   ownerRows: number;
   sourceMatched: number;
   missingSourceMatch: number;
@@ -72,6 +74,7 @@ async function digest(value: string): Promise<string> {
 
 function pinnedSourceRef(sourceReference: PinnedRosterSourceReference, source: PinnedRosterSource): string {
   if (!requiredString(sourceReference.repository) || !/^[a-f0-9]{40}$/.test(sourceReference.commit)
+    || !digestPattern.test(sourceReference.sha256)
     || !requiredString(sourceReference.path) || !requiredString(source.format)) {
     throw new TypeError('Roster conversion requires pinned owner and source provenance');
   }
@@ -185,6 +188,9 @@ export async function convertRosterOwnerUpdate(
       sourceRecordId: sourceRow?.member_id ?? member.id,
       suppressionSourceIds: Object.freeze([...new Set([member.id, ...(sourceRow ? [sourceRow.member_id] : [])])]),
       suppressionSteamSubjects: Object.freeze(requiredString(member.steam_id) ? [member.steam_id] : []),
+      ownerRecordId: member.id,
+      sourceKind: sourceRow ? 'pinned-source' as const : 'owner-update' as const,
+      ...(requiredString(member.steam_id) ? { steamSourceEvidence: Object.freeze({ subject: member.steam_id, evidenceRef }) } : {}),
       identityStatus: match.kind === 'conflict' ? 'conflicted' as const : personMapping ? 'confirmed' as const : 'unknown' as const,
       identityEvidenceRef: personMapping?.evidenceRef ?? evidenceRef,
       currentMembership,
@@ -237,6 +243,7 @@ export async function convertRosterOwnerUpdate(
       sourceRecordId: sourceRow.member_id,
       suppressionSourceIds: Object.freeze([sourceRow.member_id]),
       suppressionSteamSubjects: Object.freeze(requiredString(sourceRow.steam_id64) ? [sourceRow.steam_id64] : []),
+      sourceKind: 'pinned-source',
       identityStatus: 'unknown',
       identityEvidenceRef: `${actualOwnerDocumentRef}#/deletion_instruction`,
       currentMembership: 'unknown',
@@ -261,5 +268,6 @@ export async function convertRosterOwnerUpdate(
     suppressions,
   });
   return Object.freeze({ input, ownerRows: candidates.length, sourceMatched, missingSourceMatch,
-    missingCanonicalMapping, ownerDocumentRef: actualOwnerDocumentRef });
+    missingCanonicalMapping, ownerDocumentRef: actualOwnerDocumentRef,
+    ownerDocumentDigest: ownerDocument.sha256, sourceSnapshotDigest: sourceReference.sha256 });
 }

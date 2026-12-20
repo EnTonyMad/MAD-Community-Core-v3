@@ -10,6 +10,9 @@ export type RosterImportCandidate = Readonly<{
   sourceRecordId: string;
   suppressionSourceIds?: readonly string[];
   suppressionSteamSubjects?: readonly string[];
+  ownerRecordId?: string;
+  sourceKind?: 'pinned-source' | 'owner-update' | 'unresolved';
+  steamSourceEvidence?: Readonly<{ subject: string; evidenceRef: string }>;
   identityStatus: 'confirmed' | 'unknown' | 'conflicted';
   identityEvidenceRef: string;
   currentMembership: 'active' | 'former' | 'unknown';
@@ -70,6 +73,12 @@ export type RosterImportAuthorizationPort = Readonly<{
     target: RosterImportTarget;
     sourceRef: string;
     candidateCount: number;
+    bootstrapContext?: Readonly<{
+      planDigest: string;
+      ownerDocumentDigest: string;
+      sourceSnapshotDigest: string;
+      targetObservationDigest: string;
+    }>;
   }>): Promise<Readonly<{
     allowed: true;
     scope: 'current-roster-write';
@@ -78,6 +87,13 @@ export type RosterImportAuthorizationPort = Readonly<{
     databaseId: string;
     accessRevision: string;
     expiresAt: string;
+    actorRef?: string;
+    bootstrapContext?: Readonly<{
+      planDigest: string;
+      ownerDocumentDigest: string;
+      sourceSnapshotDigest: string;
+      targetObservationDigest: string;
+    }>;
   }> | Readonly<{ allowed: false }>>;
 }>;
 
@@ -263,7 +279,10 @@ export class D1RosterImportWriter {
     this.authorize = authorize;
   }
 
-  async run(input: RosterImportInput, options: Readonly<{ mode?: 'dry-run' }> | Readonly<{ mode: 'write'; target: RosterImportTarget }> = {}): Promise<RosterImportSummary> {
+  async run(input: RosterImportInput, options: Readonly<{ mode?: 'dry-run' }>
+    | Readonly<{ mode: 'write'; target: RosterImportTarget; bootstrapContext?: Readonly<{
+      planDigest: string; ownerDocumentDigest: string; sourceSnapshotDigest: string; targetObservationDigest: string;
+    }> }> = {}): Promise<RosterImportSummary> {
     if (!input.sourceRef.trim() || !input.sourceSnapshotRef.trim() || !isIsoInstant(input.recordedAt)
       || input.suppressions.some(item => !item.suppressionRef.trim() || !sha256Pattern.test(item.subjectDigest)
         || !item.sourceRef.trim() || !item.evidenceRef.trim() || !item.recordedBy.trim() || !isIsoInstant(item.recordedAt))) {
@@ -280,11 +299,18 @@ export class D1RosterImportWriter {
       return summary('write', 'unauthorized', 0, input.candidates.length, 0, 0);
     }
     try {
-      const authorization = await this.authorize.authorize({ target, sourceRef: input.sourceRef, candidateCount: input.candidates.length });
+      const authorization = await this.authorize.authorize({ target, sourceRef: input.sourceRef,
+        candidateCount: input.candidates.length, ...(options.bootstrapContext ? { bootstrapContext: options.bootstrapContext } : {}) });
       if (!authorization.allowed || authorization.scope !== 'current-roster-write'
         || authorization.sourceRef !== input.sourceRef || authorization.databaseName !== target.databaseName
         || authorization.databaseId !== target.databaseId || !authorization.accessRevision
-        || !isIsoInstant(authorization.expiresAt) || Date.parse(authorization.expiresAt) <= Date.now()) {
+        || !isIsoInstant(authorization.expiresAt) || Date.parse(authorization.expiresAt) <= Date.now()
+        || (options.bootstrapContext && (!authorization.actorRef?.trim()
+          || !authorization.bootstrapContext
+          || authorization.bootstrapContext.planDigest !== options.bootstrapContext.planDigest
+          || authorization.bootstrapContext.ownerDocumentDigest !== options.bootstrapContext.ownerDocumentDigest
+          || authorization.bootstrapContext.sourceSnapshotDigest !== options.bootstrapContext.sourceSnapshotDigest
+          || authorization.bootstrapContext.targetObservationDigest !== options.bootstrapContext.targetObservationDigest))) {
         return summary('write', 'unauthorized', 0, input.candidates.length, 0, 0);
       }
       const suppressionRead = await this.db.prepare(`

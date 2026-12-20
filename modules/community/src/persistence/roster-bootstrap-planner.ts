@@ -25,11 +25,15 @@ export type RosterBootstrapPlanEntry = Readonly<{
  * privately and pass it back as previousPlan to retain allocated opaque references.
  */
 export type RosterBootstrapPlan = Readonly<{
-  version: 1;
+  version: 2;
   planId: string;
   sourceRef: string;
   sourceSnapshotRef: string;
+  sourceSnapshotDigest: string;
   ownerDocumentRef: string;
+  ownerDocumentDigest: string;
+  inputDigest: string;
+  planDigest: string;
   state: 'proposed-unconfirmed';
   requiredChecks: readonly ['fresh-target-identity-observation', 'current-roster-write-scoped-grant'];
   entries: readonly RosterBootstrapPlanEntry[];
@@ -37,9 +41,19 @@ export type RosterBootstrapPlan = Readonly<{
 
 export type RosterBootstrapPlannerOptions = Readonly<{
   existingIdentities?: readonly RosterBootstrapTargetIdentity[];
-  previousPlan?: RosterBootstrapPlan;
+  previousPlan?: unknown;
   newOpaqueId?: () => string;
 }>;
+
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  if (value && typeof value === 'object') return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${canonical((value as Record<string, unknown>)[key])}`).join(',')}}`;
+  return JSON.stringify(value);
+}
+
+function validOpaqueRef(prefix: string, value: unknown): value is string {
+  return typeof value === 'string' && new RegExp(`^${prefix}:[a-f0-9]{32}$`).test(value);
+}
 
 async function digest(value: string): Promise<string> {
   const bytes = new TextEncoder().encode(value);
@@ -51,11 +65,14 @@ function uuid(): string {
   return crypto.randomUUID().replaceAll('-', '');
 }
 
-function validPreviousPlan(plan: RosterBootstrapPlan | undefined, input: RosterImportInput, ownerDocumentRef: string): plan is RosterBootstrapPlan {
-  return plan?.version === 1 && plan.state === 'proposed-unconfirmed'
-    && plan.sourceRef === input.sourceRef && plan.sourceSnapshotRef === input.sourceSnapshotRef
-    && plan.ownerDocumentRef === ownerDocumentRef && typeof plan.planId === 'string'
-    && Array.isArray(plan.entries);
+function validPreviousPlan(plan: unknown, input: RosterImportInput, ownerDocumentRef: string, sourceSnapshotDigest: string): plan is RosterBootstrapPlan {
+  if (!plan || typeof plan !== 'object') return false;
+  const prior = plan as Record<string, unknown>;
+  return (prior.version === 1 || prior.version === 2) && prior.state === 'proposed-unconfirmed'
+    && prior.sourceRef === input.sourceRef && prior.sourceSnapshotRef === input.sourceSnapshotRef
+    && (!prior.sourceSnapshotDigest || prior.sourceSnapshotDigest === sourceSnapshotDigest)
+    && typeof prior.ownerDocumentRef === 'string' && typeof prior.planId === 'string'
+    && Array.isArray(prior.entries);
 }
 
 function isSuppressed(input: RosterImportInput, legacyDigests: readonly string[], steamDigests: readonly string[]): boolean {
@@ -67,26 +84,31 @@ function isSuppressed(input: RosterImportInput, legacyDigests: readonly string[]
 export async function planRosterBootstrap(
   input: RosterImportInput,
   ownerDocumentRef: string,
+  sourceSnapshotDigest: string,
   options: RosterBootstrapPlannerOptions = {},
 ): Promise<RosterBootstrapPlan> {
-  if (!input.sourceRef.trim() || !input.sourceSnapshotRef.trim() || !ownerDocumentRef.trim()) {
+  if (!input.sourceRef.trim() || !input.sourceSnapshotRef.trim() || !ownerDocumentRef.trim()
+    || !/^[a-f0-9]{64}$/.test(sourceSnapshotDigest)) {
     throw new TypeError('Roster bootstrap requires source and actual owner-document provenance');
   }
-  const previous = validPreviousPlan(options.previousPlan, input, ownerDocumentRef) ? options.previousPlan : undefined;
+  const ownerDocumentDigest = ownerDocumentRef.match(/#sha256=([a-f0-9]{64})$/)?.[1];
+  if (!ownerDocumentDigest) throw new TypeError('Roster bootstrap requires a digested owner document reference');
+  const previous = validPreviousPlan(options.previousPlan, input, ownerDocumentRef, sourceSnapshotDigest) ? options.previousPlan : undefined;
   const priorBySource = new Map(previous?.entries.map(entry => [entry.sourceRecordRef, entry]) ?? []);
+  const priorBySourceId = new Map(previous?.entries.map(entry => [entry.sourceRecordId, entry]) ?? []);
   const existing = options.existingIdentities ?? [];
   const makeId = options.newOpaqueId ?? uuid;
   const sourceDigests = await Promise.all(input.candidates.map(candidate => Promise.all(
     [...new Set([candidate.sourceRecordId, ...(candidate.suppressionSourceIds ?? [])])].map(digest))));
   const steamDigests = await Promise.all(input.candidates.map(candidate => Promise.all(
-    [...new Set([...(candidate.suppressionSteamSubjects ?? []), ...(candidate.steam ? [candidate.steam.subject] : [])])].map(digest))));
+    [...new Set([...(candidate.suppressionSteamSubjects ?? []), ...(candidate.steamSourceEvidence ? [candidate.steamSourceEvidence.subject] : []), ...(candidate.steam ? [candidate.steam.subject] : [])])].map(digest))));
   const sourceCounts = new Map<string, number>();
   const steamCounts = new Map<string, number>();
   const allocatedReferences = new Map<string, string>();
   for (let index = 0; index < input.candidates.length; index++) {
     const candidate = input.candidates[index]!;
     sourceCounts.set(candidate.sourceRecordId, (sourceCounts.get(candidate.sourceRecordId) ?? 0) + 1);
-    const subjects = [...new Set([...(candidate.suppressionSteamSubjects ?? []), ...(candidate.steam ? [candidate.steam.subject] : [])])];
+    const subjects = [...new Set([...(candidate.steamSourceEvidence ? [candidate.steamSourceEvidence.subject] : []), ...(candidate.steam ? [candidate.steam.subject] : [])])];
     for (const subject of subjects) steamCounts.set(subject, (steamCounts.get(subject) ?? 0) + 1);
   }
   const entries: RosterBootstrapPlanEntry[] = [];
@@ -109,34 +131,55 @@ export async function planRosterBootstrap(
         action: 'hold', state: 'held', reason: 'duplicate-source' }));
       continue;
     }
-    if (candidate.steam && (steamCounts.get(candidate.steam.subject) ?? 0) > 1) {
+    const steamSubject = candidate.steamSourceEvidence?.subject ?? candidate.steam?.subject;
+    if (steamSubject && (steamCounts.get(steamSubject) ?? 0) > 1) {
       entries.push(Object.freeze({ sourceRecordRef: candidate.sourceRecordRef, sourceRecordId: candidate.sourceRecordId,
         action: 'hold', state: 'held', reason: 'duplicate-steam' }));
       continue;
     }
     const sourceMatches = existing.filter(identity => identity.sourceRecordId === candidate.sourceRecordId);
-    const steamMatches = candidate.steam ? existing.filter(identity => identity.steamSubject === candidate.steam!.subject) : [];
+    const steamMatches = steamSubject ? existing.filter(identity => identity.steamSubject === steamSubject) : [];
     const targetPersonRefs = new Set([...sourceMatches, ...steamMatches].map(identity => identity.personRef));
     if (targetPersonRefs.size > 1) {
       entries.push(Object.freeze({ sourceRecordRef: candidate.sourceRecordRef, sourceRecordId: candidate.sourceRecordId,
         action: 'hold', state: 'held', reason: 'target-conflict' }));
       continue;
     }
-    const prior = priorBySource.get(candidate.sourceRecordRef);
+    const prior = priorBySource.get(candidate.sourceRecordRef) ?? priorBySourceId.get(candidate.sourceRecordId);
     if (prior && prior.sourceRecordId !== candidate.sourceRecordId) {
       entries.push(Object.freeze({ sourceRecordRef: candidate.sourceRecordRef, sourceRecordId: candidate.sourceRecordId,
         action: 'hold', state: 'held', reason: 'target-conflict' }));
       continue;
     }
     const existingPersonRef = [...targetPersonRefs][0];
-    const proposedPersonRef = existingPersonRef ?? candidate.mapping?.personRef ?? `person:${makeId()}`;
+    if (existingPersonRef && !validOpaqueRef('person', existingPersonRef)) {
+      entries.push(Object.freeze({ sourceRecordRef: candidate.sourceRecordRef, sourceRecordId: candidate.sourceRecordId,
+        action: 'hold', state: 'held', reason: 'existing-person-ref-collision' }));
+      continue;
+    }
+    const proposedPersonRef = existingPersonRef ?? (validOpaqueRef('person', candidate.mapping?.personRef) ? candidate.mapping!.personRef : `person:${makeId()}`);
     const allocatedPersonRef = prior?.personRef ?? proposedPersonRef;
+    if (prior?.personRef && !validOpaqueRef('person', prior.personRef)) {
+      entries.push(Object.freeze({ sourceRecordRef: candidate.sourceRecordRef, sourceRecordId: candidate.sourceRecordId,
+        action: 'hold', state: 'held', reason: 'existing-person-ref-collision' }));
+      continue;
+    }
     const priorIdCollision = existing.some(identity => identity.personRef === allocatedPersonRef
       && identity.personRef !== existingPersonRef);
-    const candidateReferences = [allocatedPersonRef, prior?.receiptRef ?? candidate.mapping?.receiptRef ?? null,
-      prior?.nicknamePeriodRef ?? candidate.mapping?.nicknamePeriodRef ?? null,
-      prior?.membershipPeriodRef ?? candidate.periods[0]?.periodRef ?? null,
-      candidate.steam ? prior?.steamAccountLinkRef ?? candidate.steam.accountLinkRef : null].filter((ref): ref is string => ref !== null);
+    const receiptRef = validOpaqueRef('receipt', prior?.receiptRef) ? prior.receiptRef
+      : validOpaqueRef('receipt', candidate.mapping?.receiptRef) ? candidate.mapping.receiptRef : `receipt:${makeId()}`;
+    const nicknamePeriodRef = validOpaqueRef('nickname-period', prior?.nicknamePeriodRef) ? prior.nicknamePeriodRef
+      : validOpaqueRef('nickname-period', candidate.mapping?.nicknamePeriodRef) ? candidate.mapping.nicknamePeriodRef : `nickname-period:${makeId()}`;
+    const priorMembershipRef = validOpaqueRef('membership-period', prior?.membershipPeriodRef) ? prior.membershipPeriodRef : undefined;
+    const existingMembershipRef = candidate.mapping && validOpaqueRef('membership-period', candidate.periods[0]?.periodRef)
+      ? candidate.periods[0].periodRef : undefined;
+    const membershipPeriodRef = priorMembershipRef ?? existingMembershipRef ?? `membership-period:${makeId()}`;
+    const steamAccountLinkRef = steamSubject
+      ? validOpaqueRef('steam-link', prior?.steamAccountLinkRef) ? prior.steamAccountLinkRef
+      : validOpaqueRef('steam-link', candidate.steam?.accountLinkRef) ? candidate.steam.accountLinkRef : `steam-link:${makeId()}`
+      : undefined;
+    const candidateReferences = [allocatedPersonRef, receiptRef, nicknamePeriodRef, membershipPeriodRef, steamAccountLinkRef]
+      .filter((ref): ref is string => ref !== undefined);
     const alreadyUsed = candidateReferences.some(reference => {
       const owner = allocatedReferences.get(reference);
       return owner !== undefined && owner !== candidate.sourceRecordRef;
@@ -147,10 +190,6 @@ export async function planRosterBootstrap(
       continue;
     }
     for (const reference of candidateReferences) allocatedReferences.set(reference, candidate.sourceRecordRef);
-    const receiptRef = prior?.receiptRef ?? candidate.mapping?.receiptRef ?? `receipt:${makeId()}`;
-    const nicknamePeriodRef = prior?.nicknamePeriodRef ?? candidate.mapping?.nicknamePeriodRef ?? `nickname-period:${makeId()}`;
-    const membershipPeriodRef = prior?.membershipPeriodRef ?? candidate.periods[0]?.periodRef ?? `membership-period:${makeId()}`;
-    const steamAccountLinkRef = candidate.steam ? prior?.steamAccountLinkRef ?? candidate.steam.accountLinkRef ?? `steam-link:${makeId()}` : undefined;
     entries.push(Object.freeze({
       sourceRecordRef: candidate.sourceRecordRef,
       sourceRecordId: candidate.sourceRecordId,
@@ -163,14 +202,19 @@ export async function planRosterBootstrap(
       ...(steamAccountLinkRef ? { steamAccountLinkRef } : {}),
     }));
   }
-  return Object.freeze({
-    version: 1,
+  const base = {
+    version: 2,
     planId: previous?.planId ?? `roster-plan:${makeId()}`,
     sourceRef: input.sourceRef,
     sourceSnapshotRef: input.sourceSnapshotRef,
+    sourceSnapshotDigest,
     ownerDocumentRef,
+    ownerDocumentDigest,
+    inputDigest: await digest(canonical(input)),
     state: 'proposed-unconfirmed',
     requiredChecks: Object.freeze(['fresh-target-identity-observation', 'current-roster-write-scoped-grant'] as const),
     entries: Object.freeze(entries),
-  });
+  } as const;
+  const planDigest = await digest(canonical(base));
+  return Object.freeze({ ...base, planDigest });
 }

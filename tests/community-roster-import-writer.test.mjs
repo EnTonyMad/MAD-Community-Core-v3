@@ -7,6 +7,7 @@ import { createUnifiedApplicationRouter } from '../apps/api/src/application-rout
 import { D1RosterImportWriter } from '../modules/community/src/persistence/d1-roster-import-writer.ts';
 import { convertRosterOwnerUpdate } from '../modules/community/src/persistence/roster-owner-update-converter.ts';
 import { planRosterBootstrap } from '../modules/community/src/persistence/roster-bootstrap-planner.ts';
+import { executeRosterBootstrapPlan } from '../modules/community/src/persistence/roster-bootstrap-executor.ts';
 import { D1SteamRosterDirectory, createD1SteamCommunityReaders } from '../modules/community/src/persistence/d1-steam-readers.ts';
 import { RosterReadApplication } from '../modules/community/src/roster-application.ts';
 
@@ -73,11 +74,11 @@ function candidate({ key, role = 'Member', membership = 'active', steam = null, 
     }],
     ...(steam ? { steam: {
       subject: steam, evidenceRef: `evidence-${key}-steam`, confirmedBy: 'synthetic-owner-approval',
-      confirmedAt: stamp, accountLinkRef: `account-link-${key}`,
+      confirmedAt: stamp, accountLinkRef: `steam-link:${hash(`s-${key}`).slice(0, 32)}`,
     } } : {}),
     ...(mapping ? { mapping: {
-      sourceRecordId, personRef: `person:fixture-${key}`, evidenceRef: `evidence-${key}-mapping`,
-      receiptRef: `receipt-${key}`, nicknamePeriodRef: `nickname-period-${key}`, confirmedBy: 'synthetic-owner-approval',
+      sourceRecordId, personRef: `person:${hash(key).slice(0, 32)}`, evidenceRef: `evidence-${key}-mapping`,
+      receiptRef: `receipt:${hash(`r-${key}`).slice(0, 32)}`, nicknamePeriodRef: `nickname-period:${hash(`n-${key}`).slice(0, 32)}`, confirmedBy: 'synthetic-owner-approval',
     } } : {}),
   };
 }
@@ -143,8 +144,8 @@ test('offline roster writer migrates, suppresses before mapping, appends periods
     assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM community_membership_periods').get().count, 3);
     assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM community_roster_import_receipts').get().count, 3);
     assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM community_roster_import_suppressions').get().count, 1);
-    assert.equal(sqlite.prepare(`SELECT start_status || '/' || end_status AS state FROM community_membership_periods WHERE person_ref = 'person:fixture-active-no-steam'`).get().state, 'unknown/open');
-    assert.equal(sqlite.prepare(`SELECT start_status || '/' || end_status AS state FROM community_membership_periods WHERE person_ref = 'person:fixture-former'`).get().state, 'unknown/unknown');
+    assert.equal(sqlite.prepare(`SELECT start_status || '/' || end_status AS state FROM community_membership_periods WHERE person_ref = ?`).get(input.candidates[1].mapping.personRef).state, 'unknown/open');
+    assert.equal(sqlite.prepare(`SELECT start_status || '/' || end_status AS state FROM community_membership_periods WHERE person_ref = ?`).get(input.candidates[2].mapping.personRef).state, 'unknown/unknown');
     assert.equal(sqlite.prepare(`SELECT COUNT(*) AS count FROM community_roster_import_receipts WHERE source_record_ref = ?`).get(input.candidates[3].sourceRecordRef).count, 0,
       'a suppressed source is excluded before requiring or applying a canonical mapping');
 
@@ -158,7 +159,7 @@ test('offline roster writer migrates, suppresses before mapping, appends periods
     changed.candidates[0].role = 'Warden';
     const conflict = await writer.run(changed, { mode: 'write', target });
     assert.equal(conflict.result, 'conflict', 'same receipt with a changed payload is rejected');
-    assert.equal(sqlite.prepare(`SELECT role_value FROM community_roster_members WHERE person_ref = 'person:fixture-active-steam'`).get().role_value, 'Member');
+    assert.equal(sqlite.prepare('SELECT role_value FROM community_roster_members WHERE person_ref = ?').get(input.candidates[0].mapping.personRef).role_value, 'Member');
 
     const rollbackInput = structuredClone(input);
     rollbackInput.candidates = [
@@ -203,9 +204,9 @@ test('offline roster writer migrates, suppresses before mapping, appends periods
     assert.ok(roster.items.some(item => item.nickname === 'Fixture active-steam'));
     assert.doesNotMatch(JSON.stringify(roster), /person:fixture|legacy-fixture|765611999999999/);
     const membership = createD1SteamCommunityReaders(db).memberships;
-    assert.deepEqual(await membership.currentMembership('person:fixture-former'), { status: 'inactive' });
+    assert.deepEqual(await membership.currentMembership(input.candidates[2].mapping.personRef), { status: 'inactive' });
 
-    assert.throws(() => sqlite.prepare(`UPDATE community_membership_periods SET end_status = 'closed' WHERE person_ref = 'person:fixture-former'`).run(), /append-only/);
+    assert.throws(() => sqlite.prepare('UPDATE community_membership_periods SET end_status = ? WHERE person_ref = ?').run('closed', input.candidates[2].mapping.personRef), /append-only/);
 
     const preexisting = candidate({ key: 'preexisting-canonical' });
     const preexistingInput = { sourceRef: 'fixture-source', sourceSnapshotRef: 'fixture-snapshot-revision', recordedAt: stamp,
@@ -254,7 +255,7 @@ test('owner update converter preserves unknown dates, requires explicit canonica
     confirmedBy: 'synthetic-owner-approval', receiptRef: 'receipt-owner-only',
     nicknamePeriodRef: 'nickname-owner-only', membershipPeriodRef: 'membership-owner-only' });
   const converted = await convertRosterOwnerUpdate(owner, source, {
-    repository: 'EnTonyMad/MAD-Community-Core', commit: 'b'.repeat(40), path: 'snapshots/pinned/snapshot.json',
+    repository: 'EnTonyMad/MAD-Community-Core', commit: 'b'.repeat(40), path: 'snapshots/pinned/snapshot.json', sha256: 'd'.repeat(64),
   }, mapping, stamp, { fileRef: 'library-file:fixture-owner', sha256: 'c'.repeat(64) });
   assert.equal(converted.ownerRows, 5);
   assert.equal(converted.sourceMatched, 4);
@@ -284,7 +285,7 @@ test('owner converter distinguishes contradictory ID/Steam evidence from an abse
     { member_id: 'legacy-c', nickname: 'Same nickname', steam_id64: '76561199999999903' },
   ] } };
   const converted = await convertRosterOwnerUpdate(owner, source, {
-    repository: 'EnTonyMad/MAD-Community-Core', commit: 'b'.repeat(40), path: 'snapshots/pinned/snapshot.json',
+    repository: 'EnTonyMad/MAD-Community-Core', commit: 'b'.repeat(40), path: 'snapshots/pinned/snapshot.json', sha256: 'd'.repeat(64),
   }, [{ ownerRecordId: 'legacy-a', sourceRecordId: 'legacy-a', sourceKind: 'pinned-source',
     personRef: 'person:fixture-conflict', evidenceRef: 'synthetic-map-evidence', confirmedBy: 'synthetic-owner-approval',
     receiptRef: 'receipt-conflict', nicknamePeriodRef: 'nickname-conflict', membershipPeriodRef: 'membership-conflict',
@@ -297,12 +298,18 @@ test('owner converter distinguishes contradictory ID/Steam evidence from an abse
   assert.equal(dryRun.eligible, 0);
   const steamOnly = await convertRosterOwnerUpdate({ ...owner,
     active_members: [{ id: 'owner-record-different', canonical_nick: 'Same nickname', role: 'Member', steam_id: '76561199999999903' }],
-  }, source, { repository: 'EnTonyMad/MAD-Community-Core', commit: 'b'.repeat(40), path: 'snapshots/pinned/snapshot.json' },
+  }, source, { repository: 'EnTonyMad/MAD-Community-Core', commit: 'b'.repeat(40), path: 'snapshots/pinned/snapshot.json', sha256: 'd'.repeat(64) },
   [], stamp, { fileRef: 'library-file:fixture-owner', sha256: 'c'.repeat(64) });
   assert.equal(steamOnly.input.candidates[0].identityStatus, 'unknown', 'unique Steam match is only a source-link proposal without explicit person mapping');
   assert.equal(steamOnly.input.candidates[0].sourceRecordId, 'legacy-c');
   assert.equal(steamOnly.input.candidates[0].mapping, undefined);
   assert.equal(steamOnly.missingSourceMatch, 0, 'a unique Steam source link is distinct from an absent source match');
+  const proposal = await planRosterBootstrap(steamOnly.input, steamOnly.ownerDocumentRef, steamOnly.sourceSnapshotDigest, {
+    newOpaqueId: () => 'e'.repeat(32),
+  });
+  assert.equal(proposal.entries[0].action, 'first-allocation');
+  assert.match(proposal.entries[0].steamAccountLinkRef, /^steam-link:[a-f0-9]{32}$/,
+    'unconfirmed owner Steam evidence receives a proposed opaque link ref without becoming a confirmed steam mapping');
 });
 
 test('private bootstrap plan reuses opaque IDs, suppresses first, and holds conflicts without confirmation', async () => {
@@ -313,10 +320,10 @@ test('private bootstrap plan reuses opaque IDs, suppresses first, and holds conf
   input.candidates.push(candidate({ key: 'source-collision', mapping: false }));
   input.candidates.push(candidate({ key: 'source-collision', mapping: false }));
   let generated = 0;
-  const initial = await planRosterBootstrap(input, 'library-file:fixture-owner#sha256=cccc', {
-    newOpaqueId: () => `opaque-${++generated}`,
+  const initial = await planRosterBootstrap(input, 'library-file:fixture-owner#sha256=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc', 'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd', {
+    newOpaqueId: () => `${String(++generated).padStart(32, '0')}`,
   });
-  const replay = await planRosterBootstrap(input, 'library-file:fixture-owner#sha256=cccc', {
+  const replay = await planRosterBootstrap(input, 'library-file:fixture-owner#sha256=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc', 'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd', {
     previousPlan: initial,
     newOpaqueId: () => { throw new Error('reuse must not allocate new IDs'); },
   });
@@ -334,18 +341,18 @@ test('private bootstrap plan reuses opaque IDs, suppresses first, and holds conf
   assert.equal(initial.entries.find(entry => entry.sourceRecordId === 'legacy-fixture-active-no-steam').steamAccountLinkRef, undefined,
     'owner-only/no-Steam identity receives no Steam link reference');
 
-  const existing = await planRosterBootstrap(inputFixture(), 'library-file:fixture-owner#sha256=cccc', {
-    newOpaqueId: (() => { let id = 0; return () => `existing-${++id}`; })(),
-    existingIdentities: [{ sourceRecordId: 'legacy-fixture-active-steam', personRef: 'person:existing-confirmed',
+  const existing = await planRosterBootstrap(inputFixture(), 'library-file:fixture-owner#sha256=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc', 'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd', {
+    newOpaqueId: (() => { let id = 0; return () => `${String(++id).padStart(32, '0')}`; })(),
+    existingIdentities: [{ sourceRecordId: 'legacy-fixture-active-steam', personRef: `person:${'f'.repeat(32)}`,
       steamSubject: '76561199999999901' }],
   });
   const linked = existing.entries.find(entry => entry.sourceRecordId === 'legacy-fixture-active-steam');
   assert.equal(linked.action, 'link-existing');
-  assert.equal(linked.personRef, 'person:existing-confirmed');
+  assert.equal(linked.personRef, `person:${'f'.repeat(32)}`);
   assert.equal(linked.state, 'proposed-unconfirmed', 'existing identity evidence is still only a proposal without scoped approval');
 
-  const conflict = await planRosterBootstrap(inputFixture(), 'library-file:fixture-owner#sha256=cccc', {
-    newOpaqueId: () => 'same-id',
+  const conflict = await planRosterBootstrap(inputFixture(), 'library-file:fixture-owner#sha256=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc', 'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd', {
+    newOpaqueId: () => 'a'.repeat(32),
     existingIdentities: [
       { sourceRecordId: 'legacy-fixture-active-steam', personRef: 'person:existing-a' },
       { sourceRecordId: 'other-source', personRef: 'person:existing-b', steamSubject: '76561199999999901' },
@@ -353,12 +360,75 @@ test('private bootstrap plan reuses opaque IDs, suppresses first, and holds conf
   });
   assert.equal(conflict.entries.find(entry => entry.sourceRecordId === 'legacy-fixture-active-steam').reason, 'target-conflict');
 
-  const occupied = await planRosterBootstrap(inputFixture(), 'library-file:fixture-owner#sha256=cccc', {
-    newOpaqueId: () => 'unused',
-    existingIdentities: [{ sourceRecordId: 'different-record', personRef: 'person:fixture-active-steam' }],
+  const prior = await planRosterBootstrap(inputFixture(), 'library-file:fixture-owner#sha256=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc', 'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd', {
+    newOpaqueId: (() => { let id = 0; return () => `${String(++id).padStart(32, '0')}`; })(),
+  });
+  const reservedPersonRef = prior.entries.find(entry => entry.sourceRecordId === 'legacy-fixture-active-steam').personRef;
+  const occupied = await planRosterBootstrap(inputFixture(), 'library-file:fixture-owner#sha256=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc', 'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd', {
+    previousPlan: prior,
+    existingIdentities: [{ sourceRecordId: 'different-record', personRef: reservedPersonRef }],
   });
   assert.equal(occupied.entries.find(entry => entry.sourceRecordId === 'legacy-fixture-active-steam').reason,
     'existing-person-ref-collision', 'an allocated personRef already owned by another target identity is held');
+});
+
+test('bootstrap execution requires matching fresh target evidence and a scoped grant, then replays idempotently', async () => {
+  const sqlite = new DatabaseSync(':memory:');
+  try {
+    for (const name of ['0005_community_identity_reads.sql', '0011_community_nickname_periods.sql', '0022_community_membership_periods_and_roster_import.sql']) {
+      sqlite.exec(await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
+    }
+    const db = d1Adapter(sqlite);
+    const source = inputFixture();
+    const ownerDocumentRef = `library-file:synthetic-owner#sha256=${'c'.repeat(64)}`;
+    const sourceSnapshotDigest = 'd'.repeat(64);
+    let id = 0;
+    const plan = await planRosterBootstrap(source, ownerDocumentRef, sourceSnapshotDigest, {
+      newOpaqueId: () => `${String(++id).padStart(32, '0')}`,
+    });
+    const target = { bindingName: 'DB', databaseName: 'mad-30-data-isolated', databaseId: 'synthetic-d1', isolated: true };
+    const now = stamp;
+    let observation = { observedAt: now, accessRevision: 'access-rev-1', complete: true, identities: [] };
+    const targetObservation = { async observe(observedTarget) { assert.deepEqual(observedTarget, target); return observation; } };
+    let calls = 0;
+    const authorization = { async authorize(request) {
+      calls++;
+      return { allowed: true, scope: 'current-roster-write', sourceRef: request.sourceRef,
+        databaseName: request.target.databaseName, databaseId: request.target.databaseId,
+        accessRevision: observation.accessRevision, expiresAt: '2030-01-01T00:00:00.000Z', actorRef: 'synthetic-approver',
+        bootstrapContext: request.bootstrapContext };
+    } };
+    const args = { db, source, plan, ownerDocumentRef, sourceSnapshotDigest, target, targetObservation, authorization, now };
+    assert.equal((await executeRosterBootstrapPlan({ ...args, authorization: { async authorize() { return { allowed: false }; } } })).result, 'denied');
+    observation = { ...observation, observedAt: '2026-12-20T09:00:00.000Z' };
+    assert.equal((await executeRosterBootstrapPlan(args)).result, 'stale');
+    observation = { ...observation, observedAt: now, identities: [] };
+    assert.equal((await executeRosterBootstrapPlan({ ...args, sourceSnapshotDigest: 'e'.repeat(64) })).result, 'stale');
+    assert.equal((await executeRosterBootstrapPlan({ ...args, plan: { ...plan, planDigest: '0'.repeat(64) } })).result, 'stale');
+    observation = { ...observation, identities: [{ sourceRecordId: 'legacy-fixture-active-steam', personRef: `person:${'f'.repeat(32)}`, steamSubject: '76561199999999901' }] };
+    assert.equal((await executeRosterBootstrapPlan(args)).result, 'conflict', 'a newly observed foreign source/Steam target blocks the stale allocation');
+    observation = { ...observation, identities: [] };
+    assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM community_roster_members').get().count, 0);
+    const first = await executeRosterBootstrapPlan(args);
+    assert.deepEqual(first, { result: 'written', written: 3 });
+    const activeSteam = plan.entries.find(entry => entry.sourceRecordId === 'legacy-fixture-active-steam');
+    assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM community_external_account_links WHERE person_ref = ? AND account_link_id = ?')
+      .get(activeSteam.personRef, activeSteam.steamAccountLinkRef).count, 1, 'the planned Steam link uses the same canonical personRef');
+    assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM community_membership_periods WHERE person_ref = ?')
+      .get(activeSteam.personRef).count, 1, 'membership history uses that same canonical personRef');
+    assert.equal((await createD1SteamCommunityReaders(db).memberships.currentMembership(activeSteam.personRef)).status, 'active',
+      'the existing D1 API reader sees the executed canonical membership');
+    const replayObservation = { ...observation, identities: source.candidates.filter(candidate => candidate.sourceRecordId !== 'legacy-fixture-suppressed')
+      .map(candidate => { const entry = plan.entries.find(item => item.sourceRecordRef === candidate.sourceRecordRef); return {
+        sourceRecordId: candidate.sourceRecordId, personRef: entry.personRef,
+        ...(candidate.steam ? { steamSubject: candidate.steam.subject } : {}),
+      }; }) };
+    observation = replayObservation;
+    const replay = await executeRosterBootstrapPlan(args);
+    assert.deepEqual(replay, { result: 'written', written: 0 });
+    assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM community_roster_members').get().count, 3);
+    assert.equal(calls, 2, 'each transition performs a fresh grant check');
+  } finally { sqlite.close(); }
 });
 
 test('suppression aliases block owner-source IDs even when the canonical pinned source ID differs', async () => {
@@ -370,7 +440,7 @@ test('suppression aliases block owner-source IDs even when the canonical pinned 
       recordedBy: 'fixture-approver', recordedAt: stamp }] };
   const dryRun = await new D1RosterImportWriter({ prepare() { throw new Error('must stay no-I/O'); } }).run(input);
   assert.deepEqual(dryRun, { mode: 'dry-run', result: 'planned', eligible: 0, held: 0, suppressed: 1, written: 0 });
-  const planned = await planRosterBootstrap(input, 'library-file:fixture-owner#sha256=cccc', { newOpaqueId: () => 'never-needed' });
+  const planned = await planRosterBootstrap(input, 'library-file:fixture-owner#sha256=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc', 'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd', { newOpaqueId: () => 'c'.repeat(32) });
   assert.equal(planned.entries[0].action, 'suppressed');
   assert.equal(planned.entries[0].personRef, undefined);
   const steamOnly = candidate({ key: 'owner-steam-alias', mapping: false });
@@ -381,6 +451,6 @@ test('suppression aliases block owner-source IDs even when the canonical pinned 
       recordedBy: 'fixture-approver', recordedAt: stamp }] };
   assert.equal((await new D1RosterImportWriter({ prepare() { throw new Error('must stay no-I/O'); } }).run(steamInput)).suppressed, 1,
     'Steam suppression is applied before an unconfirmed account link exists');
-  assert.equal((await planRosterBootstrap(steamInput, 'library-file:fixture-owner#sha256=cccc', { newOpaqueId: () => 'unused' })).entries[0].action,
+  assert.equal((await planRosterBootstrap(steamInput, 'library-file:fixture-owner#sha256=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc', 'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd', { newOpaqueId: () => 'b'.repeat(32) })).entries[0].action,
     'suppressed');
 });

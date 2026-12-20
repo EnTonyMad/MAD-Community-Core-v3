@@ -37,15 +37,17 @@ const ownerPath = requirePrivatePath(args.owner, 'owner', repositoryRoot);
 const sourcePath = requirePrivatePath(args.source, 'source', repositoryRoot);
 const ownerBytes = await readFile(ownerPath);
 const owner = JSON.parse(ownerBytes.toString('utf8'));
-const source = JSON.parse(await readFile(sourcePath, 'utf8'));
+const sourceBytes = await readFile(sourcePath);
+const source = JSON.parse(sourceBytes.toString('utf8'));
 const priorPlan = priorPath ? JSON.parse(await readFile(priorPath, 'utf8')) : undefined;
 const converted = await convertRosterOwnerUpdate(owner, source, {
   repository: args['source-repository'], commit: args['source-commit'], path: args['source-path'],
+  sha256: createHash('sha256').update(sourceBytes).digest('hex'),
 }, [], args['recorded-at'], {
   fileRef: args['owner-document-ref'],
   sha256: createHash('sha256').update(ownerBytes).digest('hex'),
 });
-const plan = await planRosterBootstrap(converted.input, converted.ownerDocumentRef, { previousPlan: priorPlan });
+const plan = await planRosterBootstrap(converted.input, converted.ownerDocumentRef, converted.sourceSnapshotDigest, { previousPlan: priorPlan });
 await mkdir(dirname(outputPath), { recursive: true, mode: 0o700 });
 const temporaryPath = `${outputPath}.tmp-${process.pid}`;
 await writeFile(temporaryPath, `${JSON.stringify(plan, null, 2)}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
