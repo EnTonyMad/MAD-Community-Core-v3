@@ -234,6 +234,7 @@ try {
     const comparison = page.getByRole('region', { name: 'Сравнение игроков' });
     await cell(comparison, 'Убийства · CurrentNickA', 42).waitFor();
     await cell(comparison, 'Матчи · CurrentNickA', 4).waitFor();
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'analytics-results-heading', 'an explicit comparison focuses its results');
     wrappedMetricOverride = 'one-zero';
     wrappedMetricProfileIndex = 0;
     const oneWrappedResponses = Promise.all([0, 1].map(() => page.waitForResponse(response => new URL(response.url()).pathname.startsWith('/api/roster/profiles/') && response.status() === 200)));
@@ -253,7 +254,6 @@ try {
     assert.equal(await cell(comparison, 'Неизвестный исход · CurrentNickA', '—').count(), 0, 'the row is omitted when both profiles lack the unknown outcome field');
     assert.equal(await cell(comparison, 'Неизвестный исход · CurrentNickB', 0).count(), 0);
     wrappedMetricOverride = null;
-    assert.equal(await page.evaluate(() => document.activeElement?.id), 'analytics-results-heading', 'an explicit comparison also focuses its results');
 
     const selectedA = await page.locator('#analytics-player-a').inputValue();
     const selectedB = await page.locator('#analytics-player-b').inputValue();
