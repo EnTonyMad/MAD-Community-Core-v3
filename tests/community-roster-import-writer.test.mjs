@@ -405,6 +405,13 @@ test('bootstrap execution requires matching fresh target evidence and a scoped g
     assert.deepEqual(await executeRosterBootstrapPlan(args), { result: 'dry-run', eligible: 3, held: 0, suppressed: 1, written: 0 });
     assert.equal(calls, 0, 'the default operator mode is no-write and does not ask for a write grant');
     assert.equal((await executeRosterBootstrapPlan({ ...args, mode: 'write', authorization: { async authorize() { return { allowed: false }; } } })).result, 'denied');
+    const expiredGrant = await executeRosterBootstrapPlan({ ...args, mode: 'write', authorization: { async authorize(request) {
+      return { allowed: true, scope: 'current-roster-write', sourceRef: request.sourceRef,
+        databaseName: target.databaseName, databaseId: target.databaseId, accessRevision: observation.accessRevision,
+        expiresAt: '2000-01-01T00:00:00.000Z', actorRef: 'synthetic-approver', bootstrapContext: request.bootstrapContext };
+    } } });
+    assert.equal(expiredGrant.result, 'denied', 'an expired grant is rejected at the write boundary');
+    assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM community_roster_members').get().count, 0);
     observation = { ...observation, observedAt: '2026-12-20T09:00:00.000Z' };
     assert.equal((await executeRosterBootstrapPlan(args)).result, 'stale');
     observation = { ...observation, observedAt: now, identities: [] };
@@ -433,6 +440,14 @@ test('bootstrap execution requires matching fresh target evidence and a scoped g
     assert.deepEqual(replay, { result: 'written', eligible: 3, held: 0, suppressed: 1, written: 0 });
     assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM community_roster_members').get().count, 3);
     assert.equal(calls, 2, 'each transition performs a fresh grant check');
+    const { now: _fixedNow, ...runtimeArgs } = args;
+    const movingObserver = { async observe() {
+      await new Promise(resolve => setTimeout(resolve, 15));
+      return { observedAt: new Date().toISOString(), accessRevision: 'runtime-revision', complete: true,
+        recoveryGateEvidenceRef: 'runtime-recovery', identities: [] };
+    } };
+    const movingTime = await executeRosterBootstrapPlan({ ...runtimeArgs, targetObservation: movingObserver });
+    assert.equal(movingTime.result, 'dry-run', 'a fresh observation timestamp obtained after async reads is not compared to a pre-read clock');
   } finally { sqlite.close(); }
 });
 
@@ -472,6 +487,9 @@ test('private D1 observer distinguishes verified empty, complete identities, and
     await assert.rejects(() => observer.observe({ ...target, databaseName: 'production' }), /Target observation unavailable/);
     const incomplete = new D1RosterBootstrapTargetObserver({ prepare: db.prepare, async batch() { return []; } }, gate, () => stamp);
     await assert.rejects(() => incomplete.observe(target), /Target observation incomplete/);
+    const failedBatch = new D1RosterBootstrapTargetObserver({ prepare: db.prepare,
+      async batch() { return Array.from({ length: 7 }, () => ({ success: false, results: [] })); } }, gate, () => stamp);
+    await assert.rejects(() => failedBatch.observe(target), /Target observation incomplete/);
   } finally { sqlite.close(); }
 });
 

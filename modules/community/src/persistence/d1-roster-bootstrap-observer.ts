@@ -18,7 +18,8 @@ export type RosterBootstrapTargetReadGate = Readonly<{
 type D1Rows = Readonly<{ results: readonly unknown[] }>;
 
 function rows(value: unknown): readonly Record<string, unknown>[] {
-  if (!value || typeof value !== 'object' || !Array.isArray((value as D1Rows).results)) throw new Error('Target observation incomplete');
+  if (!value || typeof value !== 'object' || (value as { success?: unknown }).success === false
+    || !Array.isArray((value as D1Rows).results)) throw new Error('Target observation incomplete');
   const results = (value as D1Rows).results;
   if (!results.every(row => row && typeof row === 'object' && !Array.isArray(row))) throw new Error('Target observation incomplete');
   return results as readonly Record<string, unknown>[];

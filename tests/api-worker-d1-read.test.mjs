@@ -1850,6 +1850,7 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   assert.equal(unconfirmedLink.status, 403, 'an unknown or disputed current Steam link cannot continue an old session');
   assert.match(unconfirmedLink.headers.get('cache-control') ?? '', /no-store/);
   const revokedLobby = browserPage.locator('section[aria-label="MAD Lobby"]');
+  await browserPage.evaluate(() => window.dispatchEvent(new Event('focus')));
   await revokedLobby.getByText('Доступ ограничен.', { exact: true }).waitFor({ timeout: 8000 });
   assert.equal(await revokedLobby.getByRole('button', { name: 'Отозвать намерение' }).count(), 0,
     'a current-session denial clears the protected intent and removes its action');

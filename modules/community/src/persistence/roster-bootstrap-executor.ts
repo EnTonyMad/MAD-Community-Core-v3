@@ -47,11 +47,12 @@ export async function executeRosterBootstrapPlan(input: Readonly<{
   mode?: 'dry-run' | 'write';
   now?: string;
 }>): Promise<Readonly<{ result: 'dry-run' | 'denied' | 'stale' | 'conflict' | 'written'; eligible: number; held: number; suppressed: number; written: number }>> {
-  const now = input.now ?? new Date().toISOString();
+  const currentTime = () => input.now ?? new Date().toISOString();
   const { plan, source, target } = input;
   let observation: RosterBootstrapTargetObservation;
   try { observation = await input.targetObservation.observe(target); }
   catch { return { result: 'stale', eligible: 0, held: 0, suppressed: 0, written: 0 }; }
+  const now = currentTime();
   if (!validInstant(now) || !validInstant(observation.observedAt) || !observation.accessRevision
     || observation.complete !== true || !observation.recoveryGateEvidenceRef.trim() || !target.isolated
     || target.databaseName !== 'mad-30-data-isolated'
@@ -127,6 +128,12 @@ export async function executeRosterBootstrapPlan(input: Readonly<{
     || grant.bootstrapContext.sourceSnapshotDigest !== plan.sourceSnapshotDigest
     || grant.bootstrapContext.targetObservationDigest !== targetObservationDigest
     || !validInstant(grant.expiresAt) || Date.parse(grant.expiresAt) <= Date.parse(now)) return { result: 'denied', eligible: 0, held, suppressed, written: 0 };
+  const writeNow = currentTime();
+  if (!validInstant(writeNow) || Date.parse(observation.observedAt) > Date.parse(writeNow)
+    || Date.parse(writeNow) - Date.parse(observation.observedAt) > 5 * 60_000
+    || Date.parse(grant.expiresAt) <= Date.parse(writeNow)) {
+    return { result: 'stale', eligible: 0, held, suppressed, written: 0 };
+  }
   const confirmedCandidates = writeCandidates.map(candidate => Object.freeze({
     ...candidate,
     ...(candidate.mapping ? { mapping: Object.freeze({ ...candidate.mapping, confirmedBy: grant.actorRef! }) } : {}),
