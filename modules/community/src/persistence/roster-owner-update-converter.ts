@@ -34,6 +34,7 @@ type PinnedRosterSource = Readonly<{
 }>;
 
 export type PinnedRosterSourceReference = Readonly<{ repository: string; commit: string; path: string }>;
+export type RosterOwnerDocumentReference = Readonly<{ fileRef: string; sha256: string }>;
 
 export type RosterOwnerCanonicalMapping = Readonly<{
   ownerRecordId: string;
@@ -50,6 +51,7 @@ export type RosterOwnerCanonicalMapping = Readonly<{
 
 export type RosterOwnerConversion = Readonly<{
   input: RosterImportInput;
+  ownerDocumentRef: string;
   ownerRows: number;
   sourceMatched: number;
   missingSourceMatch: number;
@@ -76,8 +78,11 @@ function pinnedSourceRef(sourceReference: PinnedRosterSourceReference, source: P
   return `${sourceReference.repository}@${sourceReference.commit}:${sourceReference.path}`;
 }
 
-function ownerDocumentRef(owner: OwnerUpdate): string {
-  return `${owner.source.repository}@${owner.source.commit}:${owner.source.path}`;
+function ownerDocumentRef(reference: RosterOwnerDocumentReference): string {
+  if (!requiredString(reference.fileRef) || !digestPattern.test(reference.sha256)) {
+    throw new TypeError('Roster conversion requires the actual owner-document file reference and digest');
+  }
+  return `${reference.fileRef}#sha256=${reference.sha256}`;
 }
 
 type SourceMatch = Readonly<{ kind: 'matched'; row: PinnedRosterRecord } | { kind: 'missing' } | { kind: 'conflict' }>;
@@ -90,7 +95,8 @@ function sourceMatch(owner: OwnerMember, sourceRows: readonly PinnedRosterRecord
   if (byId.length > 1 || bySteam.length > 1) return { kind: 'conflict' };
   if (byId.length === 1 && bySteam.length === 1 && byId[0]!.member_id !== bySteam[0]!.member_id) return { kind: 'conflict' };
   if (byId.length === 1 && requiredString(owner.steam_id) && byId[0]!.steam_id64 !== owner.steam_id) return { kind: 'conflict' };
-  if (bySteam.length === 1 && bySteam[0]!.member_id !== owner.id) return { kind: 'conflict' };
+  // A unique Steam match without an owner-ID match is only a proposed source link;
+  // it is never enough to admit a canonical person mapping by itself.
   const row = bySteam[0] ?? byId[0];
   return row ? { kind: 'matched', row } : { kind: 'missing' };
 }
@@ -104,7 +110,7 @@ function confirmedJoinDate(value: string | null | undefined, evidenceRef: string
   return Object.freeze({ status: 'confirmed', value, precision: 'day', evidenceRef });
 }
 
-function suppressionRows(owner: OwnerUpdate, sourceRef: string, recordedAt: string): readonly RosterImportSuppression[] {
+function suppressionRows(owner: OwnerUpdate, sourceRef: string, recordedAt: string, actualOwnerDocumentRef: string): readonly RosterImportSuppression[] {
   const result: RosterImportSuppression[] = [];
   const add = (digestKind: RosterImportSuppression['digestKind'], subjectDigest: unknown) => {
     if (!digestPattern.test(String(subjectDigest ?? ''))) return;
@@ -114,7 +120,7 @@ function suppressionRows(owner: OwnerUpdate, sourceRef: string, recordedAt: stri
       digestKind,
       subjectDigest: digest,
       sourceRef,
-      evidenceRef: `${ownerDocumentRef(owner)}#/deletion_instruction`,
+      evidenceRef: `${actualOwnerDocumentRef}#/deletion_instruction`,
       recordedBy: `owner-update:${owner.source.commit}`,
       recordedAt,
     }));
@@ -136,11 +142,13 @@ export async function convertRosterOwnerUpdate(
   sourceReference: PinnedRosterSourceReference,
   mappings: readonly RosterOwnerCanonicalMapping[],
   recordedAt: string,
+  ownerDocument: RosterOwnerDocumentReference,
 ): Promise<RosterOwnerConversion> {
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(recordedAt)
     || !Array.isArray(owner.active_members) || !Array.isArray(owner.inactive_members)
     || !Array.isArray(source.tables.mad_roster)) throw new TypeError('Roster owner update or pinned source is malformed');
   const sourceRef = pinnedSourceRef(sourceReference, source);
+  const actualOwnerDocumentRef = ownerDocumentRef(ownerDocument);
   const all = [
     ...owner.active_members.map(member => ({ member, currentMembership: 'active' as const })),
     ...owner.inactive_members.map(member => ({ member, currentMembership: 'former' as const })),
@@ -169,12 +177,14 @@ export async function convertRosterOwnerUpdate(
     const pinnedMapping = match.kind === 'matched' && mapping?.sourceKind === 'pinned-source'
       && mapping.sourceRecordId === sourceRow?.member_id;
     if (!mapping || (!ownerOnlyMapping && !pinnedMapping) || !hasRequiredIdentityLink) missingCanonicalMapping++;
-    const evidenceRef = `${ownerDocumentRef(owner)}#/${currentMembership === 'active' ? 'active_members' : 'inactive_members'}/${member.id}`;
+    const evidenceRef = `${actualOwnerDocumentRef}#/${currentMembership === 'active' ? 'active_members' : 'inactive_members'}/${member.id}`;
     const personMapping = match.kind !== 'conflict' && mapping && (ownerOnlyMapping || pinnedMapping) && hasRequiredIdentityLink ? mapping : undefined;
     const periodRef = personMapping?.membershipPeriodRef ?? `held-period:${member.id}`;
     return Object.freeze({
       sourceRecordRef: `${evidenceRef}`,
       sourceRecordId: sourceRow?.member_id ?? member.id,
+      suppressionSourceIds: Object.freeze([...new Set([member.id, ...(sourceRow ? [sourceRow.member_id] : [])])]),
+      suppressionSteamSubjects: Object.freeze(requiredString(member.steam_id) ? [member.steam_id] : []),
       identityStatus: match.kind === 'conflict' ? 'conflicted' as const : personMapping ? 'confirmed' as const : 'unknown' as const,
       identityEvidenceRef: personMapping?.evidenceRef ?? evidenceRef,
       currentMembership,
@@ -211,7 +221,7 @@ export async function convertRosterOwnerUpdate(
       }) } : {}),
     });
   });
-  const suppressions = suppressionRows(owner, sourceRef, recordedAt);
+  const suppressions = suppressionRows(owner, sourceRef, recordedAt, actualOwnerDocumentRef);
   const suppressedSourceCandidates: RosterImportCandidate[] = [];
   const representedSourceIds = new Set(candidates.flatMap(candidate =>
     source.tables.mad_roster.filter(row => row.member_id === candidate.sourceRecordId).map(row => row.member_id)));
@@ -225,17 +235,19 @@ export async function convertRosterOwnerUpdate(
     suppressedSourceCandidates.push(Object.freeze({
       sourceRecordRef: `${sourceReference.path}#suppressed-source-${suppressedSourceCandidates.length + 1}`,
       sourceRecordId: sourceRow.member_id,
+      suppressionSourceIds: Object.freeze([sourceRow.member_id]),
+      suppressionSteamSubjects: Object.freeze(requiredString(sourceRow.steam_id64) ? [sourceRow.steam_id64] : []),
       identityStatus: 'unknown',
-      identityEvidenceRef: `${sourceReference.path}#suppression`,
+      identityEvidenceRef: `${actualOwnerDocumentRef}#/deletion_instruction`,
       currentMembership: 'unknown',
-      membershipEvidenceRef: `${sourceReference.path}#suppression`,
-      role: '', roleEvidenceRef: `${sourceReference.path}#suppression`,
-      nickname: '', nicknameEvidenceRef: `${sourceReference.path}#suppression`,
+      membershipEvidenceRef: `${actualOwnerDocumentRef}#/deletion_instruction`,
+      role: '', roleEvidenceRef: `${actualOwnerDocumentRef}#/deletion_instruction`,
+      nickname: '', nicknameEvidenceRef: `${actualOwnerDocumentRef}#/deletion_instruction`,
       nicknameConfirmedAt: recordedAt,
       periods: Object.freeze([]),
       ...(requiredString(sourceRow.steam_id64) ? { steam: Object.freeze({
         subject: sourceRow.steam_id64,
-        evidenceRef: `${sourceReference.path}#suppression`,
+        evidenceRef: `${actualOwnerDocumentRef}#/deletion_instruction`,
         confirmedBy: 'suppression-match', confirmedAt: recordedAt,
         accountLinkRef: 'suppression-match',
       }) } : {}),
@@ -249,5 +261,5 @@ export async function convertRosterOwnerUpdate(
     suppressions,
   });
   return Object.freeze({ input, ownerRows: candidates.length, sourceMatched, missingSourceMatch,
-    missingCanonicalMapping, });
+    missingCanonicalMapping, ownerDocumentRef: actualOwnerDocumentRef });
 }

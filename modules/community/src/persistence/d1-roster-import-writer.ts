@@ -8,6 +8,8 @@ export type RosterImportEnd = RosterImportBound | Readonly<{ status: 'open'; evi
 export type RosterImportCandidate = Readonly<{
   sourceRecordRef: string;
   sourceRecordId: string;
+  suppressionSourceIds?: readonly string[];
+  suppressionSteamSubjects?: readonly string[];
   identityStatus: 'confirmed' | 'unknown' | 'conflicted';
   identityEvidenceRef: string;
   currentMembership: 'active' | 'former' | 'unknown';
@@ -146,6 +148,10 @@ function validDay(value: string): boolean {
 
 function validateCandidate(candidate: RosterImportCandidate): boolean {
   if (!candidate.sourceRecordRef.trim() || !candidate.sourceRecordId.trim()
+    || (candidate.suppressionSourceIds !== undefined && (!Array.isArray(candidate.suppressionSourceIds)
+      || !candidate.suppressionSourceIds.every(value => typeof value === 'string' && value.trim().length > 0)))
+    || (candidate.suppressionSteamSubjects !== undefined && (!Array.isArray(candidate.suppressionSteamSubjects)
+      || !candidate.suppressionSteamSubjects.every(value => typeof value === 'string' && value.trim().length > 0)))
     || candidate.identityStatus !== 'confirmed' || !candidate.identityEvidenceRef.trim()
     || !candidate.membershipEvidenceRef.trim() || !candidate.roleEvidenceRef.trim()
     || !candidate.role || !roleValues.has(candidate.role) || !candidate.nickname.trim()
@@ -204,8 +210,10 @@ async function planImport(
   // Compute all suppression matches before reading source mappings or constructing canonical rows.
   const suppressionMatches = new Set<RosterImportCandidate>();
   for (const candidate of input.candidates) {
-    if (suppressionSet.has(`legacy-source-id:${await digest(candidate.sourceRecordId)}`)
-      || (candidate.steam && suppressionSet.has(`steam-id64:${await digest(candidate.steam.subject)}`))) {
+    const legacyDigests = await Promise.all([candidate.sourceRecordId, ...(candidate.suppressionSourceIds ?? [])].map(digest));
+    const steamDigests = await Promise.all([...(candidate.suppressionSteamSubjects ?? []), ...(candidate.steam ? [candidate.steam.subject] : [])].map(digest));
+    if (legacyDigests.some(value => suppressionSet.has(`legacy-source-id:${value}`))
+      || steamDigests.some(value => suppressionSet.has(`steam-id64:${value}`))) {
       suppressionMatches.add(candidate);
     }
   }
@@ -299,20 +307,26 @@ export class D1RosterImportWriter {
       const receiptStatementIndexes: number[] = [];
       for (const { candidate, payloadDigest } of plan.rows) {
         const mapping = candidate.mapping!;
+        const legacyDigests = [...new Set(await Promise.all([candidate.sourceRecordId,
+          ...(candidate.suppressionSourceIds ?? [])].map(digest)))];
+        const steamDigests = [...new Set(await Promise.all([...(candidate.suppressionSteamSubjects ?? []),
+          ...(candidate.steam ? [candidate.steam.subject] : [])].map(digest)))];
+        const suppressionConditions = [
+          ...legacyDigests.map(() => "(s.digest_kind = 'legacy-source-id' AND s.subject_digest = ?)"),
+          ...steamDigests.map(() => "(s.digest_kind = 'steam-id64' AND s.subject_digest = ?)"),
+        ];
+        const suppressionBindings = [...legacyDigests, ...steamDigests];
         const suppressionGuard = `NOT EXISTS (
           SELECT 1 FROM community_roster_import_suppressions s
-           WHERE (s.digest_kind = 'legacy-source-id' AND s.subject_digest = ?)
-              OR (s.digest_kind = 'steam-id64' AND s.subject_digest = ?)
+           WHERE ${suppressionConditions.join(' OR ')}
         )`;
-        const legacyDigest = await digest(candidate.sourceRecordId);
-        const steamDigest = candidate.steam ? await digest(candidate.steam.subject) : '';
         const where = `WHERE ${suppressionGuard}`;
         statements.push(this.db.prepare(`
           INSERT INTO community_roster_members (
             person_ref, revision, identity_status, membership_status, role_status, role_value
           ) SELECT ?, ?, 'confirmed', ?, 'confirmed', ? ${where}
           ON CONFLICT(person_ref) DO NOTHING
-        `).bind(mapping.personRef, `roster-import:${payloadDigest}`, candidate.currentMembership, candidate.role, legacyDigest, steamDigest));
+        `).bind(mapping.personRef, `roster-import:${payloadDigest}`, candidate.currentMembership, candidate.role, ...suppressionBindings));
 
         statements.push(this.db.prepare(`
           INSERT INTO community_nickname_periods (
@@ -324,7 +338,7 @@ export class D1RosterImportWriter {
           ON CONFLICT(nickname_period_id) DO NOTHING
         `).bind(mapping.nicknamePeriodRef, mapping.personRef, candidate.nickname, candidate.nicknameConfirmedAt,
           candidate.nicknameEvidenceRef, candidate.nicknameEvidenceRef, mapping.evidenceRef,
-          mapping.confirmedBy, candidate.nicknameConfirmedAt, legacyDigest, steamDigest));
+          mapping.confirmedBy, candidate.nicknameConfirmedAt, ...suppressionBindings));
 
         if (candidate.steam) statements.push(this.db.prepare(`
           INSERT INTO community_external_account_links (
@@ -340,7 +354,7 @@ export class D1RosterImportWriter {
           ON CONFLICT(account_link_id) DO NOTHING
         `).bind(candidate.steam.accountLinkRef, candidate.steam.subject, mapping.personRef,
           candidate.steam.evidenceRef, candidate.steam.confirmedBy, candidate.steam.confirmedAt,
-          legacyDigest, steamDigest, candidate.steam.subject, mapping.personRef, candidate.steam.confirmedAt));
+          ...suppressionBindings, candidate.steam.subject, mapping.personRef, candidate.steam.confirmedAt));
 
         for (const period of candidate.periods) {
           const periodDigest = await digest(canonical(period));
@@ -355,7 +369,7 @@ export class D1RosterImportWriter {
             period.start.status === 'confirmed' ? 'confirmed' : 'unknown', boundValue(period.start), boundPrecision(period.start), period.start.evidenceRef,
             period.end.status === 'open' ? 'open' : period.end.status === 'confirmed' ? 'closed' : 'unknown',
             boundValue(period.end), boundPrecision(period.end), period.end.evidenceRef,
-            input.sourceRef, period.evidenceRef, period.confirmedBy, period.confirmedAt, periodDigest, legacyDigest, steamDigest));
+            input.sourceRef, period.evidenceRef, period.confirmedBy, period.confirmedAt, periodDigest, ...suppressionBindings));
         }
 
         receiptStatementIndexes.push(statements.length);
@@ -368,7 +382,7 @@ export class D1RosterImportWriter {
         `).bind(mapping.receiptRef, input.sourceRef, candidate.sourceRecordRef, mapping.personRef,
           mapping.evidenceRef, candidate.identityEvidenceRef, candidate.membershipEvidenceRef,
           candidate.roleEvidenceRef, candidate.nicknameEvidenceRef, payloadDigest,
-          input.recordedAt, legacyDigest, steamDigest));
+          input.recordedAt, ...suppressionBindings));
       }
 
       if (statements.length === 0) return summary('write', plan.rows.length ? 'written' : 'held', 0, plan.held, plan.suppressed, 0);

@@ -6,6 +6,7 @@ import test from 'node:test';
 import { createUnifiedApplicationRouter } from '../apps/api/src/application-router.ts';
 import { D1RosterImportWriter } from '../modules/community/src/persistence/d1-roster-import-writer.ts';
 import { convertRosterOwnerUpdate } from '../modules/community/src/persistence/roster-owner-update-converter.ts';
+import { planRosterBootstrap } from '../modules/community/src/persistence/roster-bootstrap-planner.ts';
 import { D1SteamRosterDirectory, createD1SteamCommunityReaders } from '../modules/community/src/persistence/d1-steam-readers.ts';
 import { RosterReadApplication } from '../modules/community/src/roster-application.ts';
 
@@ -254,7 +255,7 @@ test('owner update converter preserves unknown dates, requires explicit canonica
     nicknamePeriodRef: 'nickname-owner-only', membershipPeriodRef: 'membership-owner-only' });
   const converted = await convertRosterOwnerUpdate(owner, source, {
     repository: 'EnTonyMad/MAD-Community-Core', commit: 'b'.repeat(40), path: 'snapshots/pinned/snapshot.json',
-  }, mapping, stamp);
+  }, mapping, stamp, { fileRef: 'library-file:fixture-owner', sha256: 'c'.repeat(64) });
   assert.equal(converted.ownerRows, 5);
   assert.equal(converted.sourceMatched, 4);
   assert.equal(converted.missingSourceMatch, 1, 'owner-only entry is distinguishable from a pinned-source match');
@@ -263,7 +264,8 @@ test('owner update converter preserves unknown dates, requires explicit canonica
   assert.equal(converted.input.candidates[0].periods[0].start.precision, 'day');
   assert.equal(converted.input.candidates[3].periods[0].start.status, 'unknown', 'invalid/unknown owner date is not inferred');
   assert.equal(converted.input.candidates[3].mapping.personRef, 'person:fixture-owner-only', 'confirmed owner-only mapping needs no fabricated pinned row');
-  assert.match(converted.input.candidates[0].sourceRecordRef, /^synthetic-owner-doc@a{40}:private\/owner\.json#\//, 'candidate provenance points to the actual owner document');
+  assert.match(converted.input.candidates[0].sourceRecordRef, /^library-file:fixture-owner#sha256=c{64}#\//, 'candidate provenance points to the actual owner document, not the stale source pointer');
+  assert.match(converted.input.sourceSnapshotRef, /snapshots\/pinned\/snapshot\.json$/, 'pinned snapshot provenance remains separate');
   assert.equal(converted.input.candidates[1].periods[0].end.status, 'open', 'current active membership is separately represented');
   assert.equal(converted.input.candidates[4].periods[0].end.status, 'unknown', 'former membership is not made current');
   const dryRun = await new D1RosterImportWriter({ prepare() { throw new Error('must stay no-I/O'); } }).run(converted.input);
@@ -286,11 +288,99 @@ test('owner converter distinguishes contradictory ID/Steam evidence from an abse
   }, [{ ownerRecordId: 'legacy-a', sourceRecordId: 'legacy-a', sourceKind: 'pinned-source',
     personRef: 'person:fixture-conflict', evidenceRef: 'synthetic-map-evidence', confirmedBy: 'synthetic-owner-approval',
     receiptRef: 'receipt-conflict', nicknamePeriodRef: 'nickname-conflict', membershipPeriodRef: 'membership-conflict',
-    steamAccountLinkRef: 'steam-conflict' }], stamp);
+    steamAccountLinkRef: 'steam-conflict' }], stamp, { fileRef: 'library-file:fixture-owner', sha256: 'c'.repeat(64) });
   assert.equal(converted.input.candidates[0].identityStatus, 'conflicted', 'ID/Steam contradiction is not treated as no-match or merged by nickname');
   assert.equal(converted.input.candidates[0].mapping, undefined);
   assert.equal(converted.missingSourceMatch, 0, 'contradiction has its own held classification');
   const dryRun = await new D1RosterImportWriter({ prepare() { throw new Error('must stay no-I/O'); } }).run(converted.input);
   assert.equal(dryRun.held, 1);
   assert.equal(dryRun.eligible, 0);
+  const steamOnly = await convertRosterOwnerUpdate({ ...owner,
+    active_members: [{ id: 'owner-record-different', canonical_nick: 'Same nickname', role: 'Member', steam_id: '76561199999999903' }],
+  }, source, { repository: 'EnTonyMad/MAD-Community-Core', commit: 'b'.repeat(40), path: 'snapshots/pinned/snapshot.json' },
+  [], stamp, { fileRef: 'library-file:fixture-owner', sha256: 'c'.repeat(64) });
+  assert.equal(steamOnly.input.candidates[0].identityStatus, 'unknown', 'unique Steam match is only a source-link proposal without explicit person mapping');
+  assert.equal(steamOnly.input.candidates[0].sourceRecordId, 'legacy-c');
+  assert.equal(steamOnly.input.candidates[0].mapping, undefined);
+  assert.equal(steamOnly.missingSourceMatch, 0, 'a unique Steam source link is distinct from an absent source match');
+});
+
+test('private bootstrap plan reuses opaque IDs, suppresses first, and holds conflicts without confirmation', async () => {
+  const input = inputFixture();
+  const conflicted = candidate({ key: 'conflicted', steam: '76561199999999950', mapping: false });
+  conflicted.identityStatus = 'conflicted';
+  input.candidates.push(conflicted);
+  input.candidates.push(candidate({ key: 'source-collision', mapping: false }));
+  input.candidates.push(candidate({ key: 'source-collision', mapping: false }));
+  let generated = 0;
+  const initial = await planRosterBootstrap(input, 'library-file:fixture-owner#sha256=cccc', {
+    newOpaqueId: () => `opaque-${++generated}`,
+  });
+  const replay = await planRosterBootstrap(input, 'library-file:fixture-owner#sha256=cccc', {
+    previousPlan: initial,
+    newOpaqueId: () => { throw new Error('reuse must not allocate new IDs'); },
+  });
+  assert.deepEqual(replay.entries, initial.entries, 'reusing the private plan retains every allocated reference');
+  assert.equal(initial.state, 'proposed-unconfirmed');
+  assert.deepEqual(initial.requiredChecks, ['fresh-target-identity-observation', 'current-roster-write-scoped-grant']);
+  assert.equal(initial.entries.find(entry => entry.sourceRecordId === 'legacy-fixture-suppressed').action, 'suppressed');
+  const suppressed = initial.entries.find(entry => entry.action === 'suppressed');
+  assert.equal(suppressed.personRef, undefined, 'suppressed source receives no identity allocation');
+  assert.equal(initial.entries.find(entry => entry.sourceRecordId === 'legacy-fixture-conflicted').reason, 'identity-conflict');
+  assert.equal(initial.entries.filter(entry => entry.sourceRecordId === 'legacy-fixture-source-collision')
+    .every(entry => entry.reason === 'duplicate-source'), true);
+  assert.equal(initial.entries.filter(entry => entry.state === 'proposed-unconfirmed')
+    .every(entry => entry.personRef && entry.receiptRef && entry.membershipPeriodRef && entry.nicknamePeriodRef), true);
+  assert.equal(initial.entries.find(entry => entry.sourceRecordId === 'legacy-fixture-active-no-steam').steamAccountLinkRef, undefined,
+    'owner-only/no-Steam identity receives no Steam link reference');
+
+  const existing = await planRosterBootstrap(inputFixture(), 'library-file:fixture-owner#sha256=cccc', {
+    newOpaqueId: (() => { let id = 0; return () => `existing-${++id}`; })(),
+    existingIdentities: [{ sourceRecordId: 'legacy-fixture-active-steam', personRef: 'person:existing-confirmed',
+      steamSubject: '76561199999999901' }],
+  });
+  const linked = existing.entries.find(entry => entry.sourceRecordId === 'legacy-fixture-active-steam');
+  assert.equal(linked.action, 'link-existing');
+  assert.equal(linked.personRef, 'person:existing-confirmed');
+  assert.equal(linked.state, 'proposed-unconfirmed', 'existing identity evidence is still only a proposal without scoped approval');
+
+  const conflict = await planRosterBootstrap(inputFixture(), 'library-file:fixture-owner#sha256=cccc', {
+    newOpaqueId: () => 'same-id',
+    existingIdentities: [
+      { sourceRecordId: 'legacy-fixture-active-steam', personRef: 'person:existing-a' },
+      { sourceRecordId: 'other-source', personRef: 'person:existing-b', steamSubject: '76561199999999901' },
+    ],
+  });
+  assert.equal(conflict.entries.find(entry => entry.sourceRecordId === 'legacy-fixture-active-steam').reason, 'target-conflict');
+
+  const occupied = await planRosterBootstrap(inputFixture(), 'library-file:fixture-owner#sha256=cccc', {
+    newOpaqueId: () => 'unused',
+    existingIdentities: [{ sourceRecordId: 'different-record', personRef: 'person:fixture-active-steam' }],
+  });
+  assert.equal(occupied.entries.find(entry => entry.sourceRecordId === 'legacy-fixture-active-steam').reason,
+    'existing-person-ref-collision', 'an allocated personRef already owned by another target identity is held');
+});
+
+test('suppression aliases block owner-source IDs even when the canonical pinned source ID differs', async () => {
+  const item = candidate({ key: 'owner-alias' });
+  item.suppressionSourceIds = ['owner-record-alias'];
+  const input = { sourceRef: 'fixture-source', sourceSnapshotRef: 'fixture-snapshot', recordedAt: stamp,
+    candidates: [item], suppressions: [{ suppressionRef: 'suppression-owner-alias', digestKind: 'legacy-source-id',
+      subjectDigest: hash('owner-record-alias'), sourceRef: 'fixture-source', evidenceRef: 'fixture-owner-evidence',
+      recordedBy: 'fixture-approver', recordedAt: stamp }] };
+  const dryRun = await new D1RosterImportWriter({ prepare() { throw new Error('must stay no-I/O'); } }).run(input);
+  assert.deepEqual(dryRun, { mode: 'dry-run', result: 'planned', eligible: 0, held: 0, suppressed: 1, written: 0 });
+  const planned = await planRosterBootstrap(input, 'library-file:fixture-owner#sha256=cccc', { newOpaqueId: () => 'never-needed' });
+  assert.equal(planned.entries[0].action, 'suppressed');
+  assert.equal(planned.entries[0].personRef, undefined);
+  const steamOnly = candidate({ key: 'owner-steam-alias', mapping: false });
+  steamOnly.suppressionSteamSubjects = ['76561199999999977'];
+  const steamInput = { sourceRef: 'fixture-source', sourceSnapshotRef: 'fixture-snapshot', recordedAt: stamp,
+    candidates: [steamOnly], suppressions: [{ suppressionRef: 'suppression-owner-steam', digestKind: 'steam-id64',
+      subjectDigest: hash('76561199999999977'), sourceRef: 'fixture-source', evidenceRef: 'fixture-owner-evidence',
+      recordedBy: 'fixture-approver', recordedAt: stamp }] };
+  assert.equal((await new D1RosterImportWriter({ prepare() { throw new Error('must stay no-I/O'); } }).run(steamInput)).suppressed, 1,
+    'Steam suppression is applied before an unconfirmed account link exists');
+  assert.equal((await planRosterBootstrap(steamInput, 'library-file:fixture-owner#sha256=cccc', { newOpaqueId: () => 'unused' })).entries[0].action,
+    'suppressed');
 });
