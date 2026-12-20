@@ -31,7 +31,9 @@ test('snapshot adapter verifies digest, manifest, trusted read scope, complete c
   const context = {
     pinnedSource: { repository: 'synthetic/fixtures', commit: 'b'.repeat(40), path: 'snapshot.json', sha256: digest },
     scopeApproval: { status: 'confirmed', scope: 'historical-snapshot-read-dry-run', writeAllowed: false, evidenceRef: 'synthetic-scope-only' },
-    registry: { status: 'complete', coverage: 'complete', accepted: new Map(), proposed: new Map(), ambiguous: new Set() },
+    registry: { status: 'complete', coverage: 'complete', accepted: new Map(), proposed: new Map(), ambiguous: new Set(),
+      held: new Set([JSON.stringify(['fixture', 'one']), JSON.stringify(['fixture', 'two'])]) },
+    suppressedSourceRecords: new Set(),
     recoveryCheckpoint: { status: 'verified', snapshotSha256: digest, evidenceRef: 'synthetic-checkpoint-only' },
   };
   assert.equal(verifySnapshotPlanInput(bytes, context).status, 'verified');
@@ -42,6 +44,7 @@ test('snapshot adapter verifies digest, manifest, trusted read scope, complete c
     recoveryCheckpoint: { status: 'verified', snapshotSha256: truncatedDigest, evidenceRef: 'synthetic-checkpoint-only' } }).reason, 'snapshot-manifest-count-mismatch');
   assert.equal(verifySnapshotPlanInput(bytes, { ...context, scopeApproval: undefined }).reason, 'read-dry-run-scope-not-confirmed');
   assert.equal(verifySnapshotPlanInput(bytes, { ...context, registry: { ...context.registry, status: 'incomplete' } }).reason, 'registry-crosswalk-incomplete');
+  assert.equal(verifySnapshotPlanInput(bytes, { ...context, registry: { ...context.registry, held: new Set() } }).reason, 'registry-crosswalk-incomplete');
   assert.equal(verifySnapshotPlanInput(bytes, { ...context, recoveryCheckpoint: undefined }).reason, 'recovery-checkpoint-unverified');
 });
 
