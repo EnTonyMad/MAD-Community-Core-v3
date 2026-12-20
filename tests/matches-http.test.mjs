@@ -36,6 +36,9 @@ test('localhost HTTP validates method, query multiplicity, limits, and rejects c
       '/api/matches?limit=1&map=Mirage&map=Inferno',
       '/api/matches?limit=1&outcome=conflicted',
       `/api/matches?limit=1&map=${'x'.repeat(81)}`,
+      '/api/matches?limit=1&from=2026-01-01',
+      '/api/matches?limit=1&from=2026-02-30&to=2026-03-01',
+      '/api/matches?limit=1&from=2026-03-02&to=2026-03-01',
       '/api/matches?limit=1&role=admin',
     ]) {
       const response = await requestHttp(baseUrl, path, { headers: { 'x-role': 'President', 'x-principal-id': 'test-member' } });
@@ -115,6 +118,18 @@ test('match list filters the canonical set before paging and binds continuation 
     assert.deepEqual(hiddenOutcomeFilter.body, { error: 'restricted' });
     const noFilterOutcomeAll = await requestHttp(baseUrl, '/api/matches?limit=1&outcome=all');
     assert.equal(noFilterOutcomeAll.status, 200, 'outcome=all does not depend on result-field access');
+
+    fixture.setGrant({ fields: ['result', 'map'] });
+    const hiddenDateFilter = await requestHttp(baseUrl, '/api/matches?limit=1&from=2026-12-01&to=2026-12-02');
+    assert.equal(hiddenDateFilter.status, 403, 'date filtering requires matchDate-field access independent of match existence');
+    assert.deepEqual(hiddenDateFilter.body, { error: 'restricted' });
+
+    fixture.setGrant({ fields: ['result', 'map', 'matchDate'] });
+    const ranged = await requestHttp(baseUrl, '/api/matches?limit=1&from=2026-12-01&to=2026-12-02&map=synthetic%20map&outcome=win');
+    assert.equal(ranged.status, 200);
+    assert.equal(ranged.body.items.length, 1);
+    assert.equal(ranged.body.items[0].cardRef.includes('canonical-match-private'), false);
+    assert.deepEqual(ranged.body.items[0].matchDate, { status: 'confirmed', precision: 'date-time', instant: '2026-12-01T18:30:00.000Z' });
   } finally { await fixture.close(); }
 });
 

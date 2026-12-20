@@ -1,5 +1,5 @@
 /** Synthetic-only adapter for examples and repository-port contract tests. Not durable storage. */
-import { compareCanonicalMatchRecency, matchListFilterKey, type CanonicalMatchReadRecord, type MatchListCursor, type MatchListFilters, type MatchReadRepositoryPort, type OpaqueMatchReference, type OpaqueProfileReference, type RepositoryMatchListPage } from '../application.ts';
+import { canonicalMatchDateFitsRange, compareCanonicalMatchRecency, matchListFilterKey, type CanonicalMatchReadRecord, type MatchListCursor, type MatchListFilters, type MatchReadRepositoryPort, type OpaqueMatchReference, type OpaqueProfileReference, type RepositoryMatchListPage } from '../application.ts';
 
 type CursorPosition = { view: string; revision: string; filterKey: string; nextIndex: number };
 
@@ -31,7 +31,8 @@ export class InMemoryMatchReadRepository implements MatchReadRepositoryPort {
     const ordered = [...this.records].filter(record => {
       if (filters.map !== undefined
         && !(record.map?.status === 'confirmed' && record.map.value.toLowerCase().includes(filters.map))) return false;
-      return filters.outcome === undefined || record.outcome === filters.outcome;
+      if (filters.outcome !== undefined && record.outcome !== filters.outcome) return false;
+      return filters.from === undefined || canonicalMatchDateFitsRange(record, filters.from, filters.to!);
     }).sort(compareCanonicalMatchRecency);
     const filterKey = matchListFilterKey(filters);
     let start = 0;

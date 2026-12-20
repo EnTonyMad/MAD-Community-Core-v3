@@ -600,8 +600,27 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
     });
   });
   await browserPage.goto(`${uiServer.url}/#matches`, { waitUntil: 'domcontentloaded' });
+  const periodSelect = browserPage.locator('.archive-filters select').first();
+  await periodSelect.selectOption('custom');
+  const d1RangeRead = browserPage.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/matches' && url.searchParams.get('from') === '2026-12-01' && url.searchParams.get('to') === '2026-12-02';
+  });
+  await browserPage.locator('#archive-period-from').fill('2026-12-01');
+  await browserPage.locator('#archive-period-to').fill('2026-12-02');
+  const d1RangeResponse = await d1RangeRead;
+  assert.equal(d1RangeResponse.status(), 200, 'the browser sends the custom Kyiv date range to the composed Worker');
+  await browserPage.waitForFunction(() => document.querySelectorAll('article.match-card').length === 1);
+  assert.match(await browserPage.locator('article.match-card').first().innerText(), /Synthetic Map/,
+    'the D1-backed browser archive shows only the authorized match in the selected day');
+  const allRangeRead = browserPage.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/matches' && !url.searchParams.has('from') && !url.searchParams.has('to');
+  });
+  await periodSelect.selectOption('all');
+  await allRangeRead;
   await browserPage.getByLabel('Поиск по карте', { exact: true }).fill('NoSuchMapForHomeFilter');
-  await browserPage.getByText('В доступном архиве нет совпадений по карте и исходу.', { exact: true }).waitFor();
+  await browserPage.getByText('В доступном архиве нет совпадений по выбранным фильтрам.', { exact: true }).waitFor();
   await browserPage.locator('.mobile-nav-toggle').click();
   await browserPage.locator('#main-nav-list a[href="#home"]').click();
   await browserPage.locator('.home-match-link').filter({ hasText: 'Synthetic Map' }).waitFor();

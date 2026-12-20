@@ -94,9 +94,13 @@ export interface MatchReadAccessPort {
 
 export type MatchListCursor = string & { readonly __matchListCursor: unique symbol };
 export type MatchListView = 'canonical-match-list-v1';
-export type MatchListFilters = { map?: string; outcome?: Exclude<MatchOutcome, 'conflicted'> };
+export type MatchListFilters = { map?: string; outcome?: Exclude<MatchOutcome, 'conflicted'>; from?: string; to?: string };
 export function matchListFilterKey(filters: MatchListFilters = {}): string {
-  return JSON.stringify([filters.map ?? null, filters.outcome ?? null]);
+  // Keep the existing unbounded cursor scope byte-for-byte compatible. A dated
+  // range gets its own scope without invalidating pre-existing map/outcome cursors.
+  return filters.from === undefined && filters.to === undefined
+    ? JSON.stringify([filters.map ?? null, filters.outcome ?? null])
+    : JSON.stringify([filters.map ?? null, filters.outcome ?? null, filters.from ?? null, filters.to ?? null]);
 }
 export type OpaqueMatchReference = string & { readonly __opaqueMatchReference: unique symbol };
 
@@ -341,6 +345,12 @@ function dateWithinRange(value: MatchDateFact | undefined, bounds: { from: strin
   const from = Date.parse(bounds.from);
   const to = Date.parse(bounds.to);
   return window.point ? window.from >= from && window.from < to : window.from >= from && window.to <= to;
+}
+
+/** Apply the approved half-open Kyiv date-range containment rule to a canonical record. */
+export function canonicalMatchDateFitsRange(record: CanonicalMatchReadRecord, from: string, to: string): boolean {
+  const bounds = kyivCalendarRangeBounds(from, to);
+  return bounds !== null && dateWithinRange(matchDateForOrdering(record), bounds);
 }
 
 function dateMayOverlapRange(value: MatchDateFact | undefined, bounds: { from: string; to: string }): boolean {
@@ -677,19 +687,23 @@ export class MatchReadApplication {
     }
   }
 
-  async list(context: MatchReadContext, input: { limit: number; cursor?: MatchListCursor | null; map?: string; outcome?: string }): Promise<MatchListResult> {
+  async list(context: MatchReadContext, input: { limit: number; cursor?: MatchListCursor | null; map?: string; outcome?: string; from?: string; to?: string }): Promise<MatchListResult> {
     const initial = await this.authorize(() => this.access.authorizeList(context));
     if (!initial) return { status: 'restricted' };
     if (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 100) return { status: 'invalid-query' };
     if ((input.map !== undefined && (typeof input.map !== 'string' || input.map.trim().length > 80))
-      || (input.outcome !== undefined && !['win', 'draw', 'loss', 'unknown'].includes(input.outcome))) return { status: 'invalid-query' };
+      || (input.outcome !== undefined && !['win', 'draw', 'loss', 'unknown'].includes(input.outcome))
+      || ((input.from === undefined) !== (input.to === undefined))
+      || (input.from !== undefined && input.to !== undefined && kyivCalendarRangeBounds(input.from, input.to) === null)) return { status: 'invalid-query' };
     const map = input.map?.trim().toLowerCase();
     const filters: MatchListFilters = {
       ...(map ? { map } : {}),
       ...(input.outcome === undefined ? {} : { outcome: input.outcome as Exclude<MatchOutcome, 'conflicted'> }),
+      ...(input.from === undefined ? {} : { from: input.from, to: input.to! }),
     };
     if ((filters.map !== undefined && !initial.fields.includes('map'))
-      || (filters.outcome !== undefined && !initial.fields.includes('result'))) return { status: 'restricted' };
+      || (filters.outcome !== undefined && !initial.fields.includes('result'))
+      || (filters.from !== undefined && !initial.fields.includes('matchDate'))) return { status: 'restricted' };
 
     let page: RepositoryMatchListPage | { status: 'invalid-cursor' | 'stale-cursor' };
     try {

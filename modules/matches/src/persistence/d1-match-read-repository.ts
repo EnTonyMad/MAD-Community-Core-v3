@@ -10,6 +10,7 @@ import {
   type OpaqueProfileReference,
   type RepositoryMatchListPage,
 } from '../application.ts';
+import { kyivCalendarRangeBounds } from '../domain.ts';
 
 const VIEW = 'canonical-match-list-v1';
 const LIST_SQL = `
@@ -149,6 +150,21 @@ function filterConditions(filters: MatchListFilters, includeCursorKey: boolean):
   if (filters.outcome !== undefined) {
     conditions.push(`json_extract(match.record_json, '$.outcome') = ?`);
     values.push(filters.outcome);
+  }
+  if (filters.from !== undefined || filters.to !== undefined) {
+    if (filters.from === undefined || filters.to === undefined) throw new TypeError('Match list date filters require both bounds');
+    const bounds = kyivCalendarRangeBounds(filters.from, filters.to);
+    if (!bounds) throw new TypeError('Match list date filters must be a valid increasing Kyiv date range');
+    const dateStatus = `COALESCE(json_extract(match.record_json, '$.matchDate.status'), json_extract(match.record_json, '$.playedAt.status'))`;
+    const datePrecision = `COALESCE(json_extract(match.record_json, '$.matchDate.precision'), CASE WHEN json_extract(match.record_json, '$.playedAt.status') = 'confirmed' THEN 'date-time' END)`;
+    const dateTime = `(${datePrecision} = 'date-time' AND match.date_sort_key >= ? AND match.date_sort_key < ?)`;
+    const day = `((${datePrecision} = 'day') AND json_extract(match.record_json, '$.matchDate.day') >= ? AND date(json_extract(match.record_json, '$.matchDate.day'), '+1 day') <= ?)`;
+    const monthStart = `date(json_extract(match.record_json, '$.matchDate.month') || '-01')`;
+    const month = `((${datePrecision} = 'month') AND ${monthStart} >= ? AND date(${monthStart}, '+1 month') <= ?)`;
+    const yearStart = `date(printf('%04d-01-01', json_extract(match.record_json, '$.matchDate.year')))`;
+    const year = `((${datePrecision} = 'year') AND ${yearStart} >= ? AND date(${yearStart}, '+1 year') <= ?)`;
+    conditions.push(`(${dateStatus} = 'confirmed' AND (${dateTime} OR ${day} OR ${month} OR ${year}))`);
+    values.push(Date.parse(bounds.from), Date.parse(bounds.to), filters.from, filters.to, filters.from, filters.to, filters.from, filters.to);
   }
   return { sql: conditions.map(condition => `AND (${condition})`).join('\n'), values };
 }

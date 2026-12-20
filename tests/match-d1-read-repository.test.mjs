@@ -68,6 +68,14 @@ test('Worker list filters canonical D1 rows before paging and isolates cursors b
     ...fixture(`match-${id}`, { status: 'confirmed', precision: 'date-time', instant }),
     map: { status: 'confirmed', value: mapName, evidenceRef: 'fixture-map' }, outcome,
   }));
+  rows.push({
+    ...fixture('match-filter-day', { status: 'confirmed', precision: 'day', day: '2026-04-02', evidenceRef: 'fixture-day' }),
+    map: { status: 'confirmed', value: 'Synthetic Day', evidenceRef: 'fixture-map' }, outcome: 'unknown',
+  });
+  rows.push({
+    ...fixture('match-filter-month', { status: 'confirmed', precision: 'month', month: '2026-04', evidenceRef: 'fixture-month' }),
+    map: { status: 'confirmed', value: 'Synthetic Month', evidenceRef: 'fixture-map' }, outcome: 'unknown',
+  });
   await database.batch(rows.flatMap(record => [
     database.prepare('INSERT INTO match_canonical_revisions(match_id, revision, expected_revision, record_json, evidence_ref) VALUES(?, ?, NULL, ?, ?)')
       .bind(record.matchId, record.revision, JSON.stringify(record), 'fixture-revision'),
@@ -77,21 +85,23 @@ test('Worker list filters canonical D1 rows before paging and isolates cursors b
   ]));
   const repository = new D1MatchReadRepository(database);
   const reads = new MatchReadApplication({
-    async authorizeList() { return { allowed: true, accessRevision: 'd1-access-r1', fields: ['map', 'result'] }; },
-    async authorizeCard() { return { allowed: true, accessRevision: 'd1-access-r1', fields: ['map', 'result'] }; },
+    async authorizeList() { return { allowed: true, accessRevision: 'd1-access-r1', fields: ['map', 'result', 'matchDate'] }; },
+    async authorizeCard() { return { allowed: true, accessRevision: 'd1-access-r1', fields: ['map', 'result', 'matchDate'] }; },
     async authorizeProfile() { return { allowed: false, accessRevision: 'd1-access-r1' }; },
   }, repository);
   const router = createMatchReadHttpAdapter(reads, async () => ({ principalId: 'fixture-member', sessionId: 'fixture-session' }));
   const filtered = [];
-  let response = await router.request('https://worker.invalid/matches?limit=1&map=synthetic&outcome=unknown');
+  const ranged = 'from=2026-04-02&to=2026-04-03&map=synthetic&outcome=unknown';
+  let response = await router.request(`https://worker.invalid/matches?limit=1&${ranged}`);
   while (true) {
     assert.equal(response.status, 200);
     const body = await response.json();
     filtered.push(...body.items);
     if (!body.nextCursor) break;
-    response = await router.request(`https://worker.invalid/matches?limit=1&map=synthetic&outcome=unknown&cursor=${encodeURIComponent(body.nextCursor)}`);
+    response = await router.request(`https://worker.invalid/matches?limit=1&${ranged}&cursor=${encodeURIComponent(body.nextCursor)}`);
   }
-  assert.deepEqual(filtered.map(row => row.map.name), ['Synthetic Inferno', 'Synthetic Ancient'], 'the first qualifying row behind nonmatching rows is returned, then the rest without duplication');
+  assert.deepEqual(filtered.map(row => row.map.name), ['Synthetic Inferno', 'Synthetic Day'], 'combined filters find a qualifying later row, keep a wholly contained coarse day, and continue without duplicates');
+  assert.equal(filtered.some(row => row.map.name === 'Synthetic Month'), false, 'a coarse month overlapping but not wholly contained in the range is not a match');
   assert.ok(filtered.every(row => row.result === 'unknown'));
   assert.equal(new Set(filtered.map(row => row.cardRef)).size, 2);
   const first = await router.request('https://worker.invalid/matches?limit=1&map=synthetic');
@@ -99,11 +109,18 @@ test('Worker list filters canonical D1 rows before paging and isolates cursors b
   assert.ok(firstBody.nextCursor);
   const crossFilter = await router.request(`https://worker.invalid/matches?limit=1&map=synthetic&outcome=loss&cursor=${encodeURIComponent(firstBody.nextCursor)}`);
   assert.equal(crossFilter.status, 409, 'a continuation cursor cannot be replayed against another filter');
+  const crossRange = await router.request(`https://worker.invalid/matches?limit=1&map=synthetic&cursor=${encodeURIComponent(firstBody.nextCursor)}&from=2026-04-02&to=2026-04-03`);
+  assert.equal(crossRange.status, 409, 'a continuation cursor cannot be replayed against another date range');
   const denied = createMatchReadHttpAdapter(new MatchReadApplication({
     async authorizeList() { return { allowed: true, accessRevision: 'd1-access-r1', fields: ['result'] }; },
   }, repository), async () => ({ principalId: 'fixture-member', sessionId: 'fixture-session' }));
   const hiddenFilter = await denied.request('https://worker.invalid/matches?limit=1&map=does-not-exist');
   assert.equal(hiddenFilter.status, 403, 'filtering on a hidden field is denied independently of data matches');
+  const hiddenDate = createMatchReadHttpAdapter(new MatchReadApplication({
+    async authorizeList() { return { allowed: true, accessRevision: 'd1-access-r1', fields: ['result', 'map'] }; },
+  }, repository), async () => ({ principalId: 'fixture-member', sessionId: 'fixture-session' }));
+  const hiddenDateFilter = await hiddenDate.request('https://worker.invalid/matches?limit=1&from=2026-04-02&to=2026-04-03');
+  assert.equal(hiddenDateFilter.status, 403, 'date range filtering is denied when matchDate is hidden');
 });
 
 test('D1 indexed canonical pages and profile reads share the comparator across a local process restart', async t => {

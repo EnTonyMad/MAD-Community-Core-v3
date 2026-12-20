@@ -103,7 +103,7 @@ try {
   // Force small server pages so the browser scenario proves filtering happens before pagination.
   await page.route('**/api/matches?*', async route => {
     const requestUrl = new URL(route.request().url());
-    const serverFiltered = requestUrl.searchParams.has('map') || requestUrl.searchParams.has('outcome');
+    const serverFiltered = requestUrl.searchParams.has('map') || requestUrl.searchParams.has('outcome') || requestUrl.searchParams.has('from') || requestUrl.searchParams.has('to');
     requestUrl.searchParams.set('limit', serverFiltered ? '1' : requestUrl.searchParams.has('cursor') ? '10' : '2');
     const response = await route.fetch({ url: requestUrl.href });
     await route.fulfill({ response });
@@ -119,6 +119,7 @@ try {
   });
   await mapSearch.fill('Synthetic Map D');
   await filteredResponse;
+  await page.waitForFunction(() => document.querySelectorAll('.match-card').length === 1);
   assert.equal(await page.locator('.match-card').count(), 1, 'a map present beyond the unfiltered first page is found by the server-side filter');
   assert.ok(trace.some(line => new URL(line.slice(4), demo.url).searchParams.get('map') === 'synthetic map d'));
 
@@ -129,6 +130,7 @@ try {
   await mapSearch.fill('Synthetic Map B');
   await outcomeSelect.selectOption('loss');
   await filteredResponse;
+  await page.waitForFunction(() => document.querySelectorAll('.match-card').length === 1);
   assert.equal(await page.locator('.match-card').count(), 1, 'map and outcome filters are combined by the Worker before paging');
 
   filteredResponse = page.waitForResponse(response => {
@@ -137,6 +139,7 @@ try {
   });
   await outcomeSelect.selectOption('win');
   await filteredResponse;
+  await page.waitForFunction(() => document.querySelectorAll('.match-card').length === 0);
   assert.equal(await page.locator('.match-card').count(), 0, 'a loss does not match the win filter');
 
   filteredResponse = page.waitForResponse(response => {
@@ -146,7 +149,8 @@ try {
   await mapSearch.fill('');
   await outcomeSelect.selectOption('unknown');
   await filteredResponse;
-  await page.getByText('Карта и исход фильтруются по доступному архиву до пагинации', { exact: false }).waitFor();
+  await page.getByText('Фильтры применяются Worker-ом до пагинации', { exact: false }).waitFor();
+  await page.waitForFunction(() => document.querySelectorAll('.match-card').length === 1);
   assert.equal(await page.locator('.match-card').count(), 1, 'first page includes a matching unknown outcome from the canonical server filter');
   assert.equal(await page.getByRole('button', { name: 'Следующая страница' }).count(), 1, 'matching results continue through the filtered cursor');
   const unknownFirstPage = await page.locator('.match-card').first().innerText();
@@ -162,7 +166,7 @@ try {
   assert.notEqual(unknownRows[1], unknownFirstPage, 'the next unknown match is returned without a gap');
   filteredResponse = page.waitForResponse(response => {
     const url = new URL(response.url());
-    return url.pathname === '/api/matches' && !url.searchParams.has('map') && !url.searchParams.has('outcome');
+    return url.pathname === '/api/matches' && !url.searchParams.has('map') && !url.searchParams.has('outcome') && !url.searchParams.has('from');
   });
   await outcomeSelect.selectOption('all');
   await filteredResponse;
@@ -170,18 +174,30 @@ try {
   await periodSelect.selectOption('custom');
   await page.getByRole('alert').filter({ hasText: 'Укажите обе корректные даты периода' }).waitFor();
   assert.equal(await page.locator('.match-card').count(), 0, 'an incomplete range does not fall back to unfiltered records');
+  let periodResponse = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/matches' && url.searchParams.get('from') === '2026-01-01' && url.searchParams.get('to') === '2027-01-01';
+  });
   await page.locator('#archive-period-from').fill('2026-01-01');
   await page.locator('#archive-period-to').fill('2027-01-01');
-  assert.equal(await page.locator('.match-card').count(), 2, 'the first loaded page matches the validated custom date range');
+  await periodResponse;
+  await page.waitForFunction(() => document.querySelectorAll('.match-card').length === 1);
+  assert.equal(await page.locator('.match-card').count(), 1, 'the Worker applies the validated custom date range before pagination');
   const periodStorage = await page.evaluate(() => ({ hash: location.hash, values: Object.entries(localStorage) }));
   assert.equal(periodStorage.hash, '#matches', 'the selected filter is not written to the URL');
   assert.equal(periodStorage.values.some(([key, value]) => key.includes('period') || value.includes('2026-01-01')), false, 'the date filter is not persisted in browser storage');
-  await page.getByRole('button', { name: 'Следующая страница' }).click();
-  await page.locator('.match-card').first().waitFor();
-  await page.waitForFunction(() => document.querySelectorAll('.match-card').length === 5, { timeout: 5000 });
-  assert.equal(await page.locator('.match-card').count(), 5, 'ordinary cursor pagination adds only rows inside the already-selected period');
-  assert.ok(trace.some(line => /^GET \/api\/matches\?limit=10&cursor=/.test(line)), 'the next-page request uses the existing cursor contract');
-  assert.equal(trace.filter(line => line.startsWith('GET /api/matches?')).some(line => new URL(line.slice(4), demo.url).searchParams.has('period')), false, 'archive period is applied locally without adding an API query parameter');
+  while (await page.getByRole('button', { name: 'Следующая страница' }).count()) {
+    const nextRangePage = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.pathname === '/api/matches' && url.searchParams.has('cursor') && url.searchParams.get('from') === '2026-01-01' && url.searchParams.get('to') === '2027-01-01';
+    });
+    await page.getByRole('button', { name: 'Следующая страница' }).click();
+    await nextRangePage;
+  }
+  assert.equal(await page.locator('.match-card').count(), 5, `filtered cursor pages keep the full in-range result without duplicates; texts=${JSON.stringify(await page.locator('.match-card').allInnerTexts())} requests=${JSON.stringify(trace.filter(line => line.includes('from=2026-01-01')))}`);
+  const periodRows = await page.locator('.match-card').allInnerTexts();
+  assert.equal(new Set(periodRows).size, 5, 'range pagination returns distinct cards');
+  assert.ok(trace.some(line => { const url = new URL(line.slice(4), demo.url); return url.pathname === '/api/matches' && url.searchParams.has('cursor') && url.searchParams.get('from') === '2026-01-01' && url.searchParams.get('to') === '2027-01-01'; }), 'the next-page request preserves cursor and the selected date range');
   await periodSelect.selectOption('all');
   await mapSearch.fill('');
   filteredResponse = page.waitForResponse(response => {
@@ -205,26 +221,48 @@ try {
   await filteredResponse;
   filteredResponse = page.waitForResponse(response => {
     const url = new URL(response.url());
-    return url.pathname === '/api/matches' && !url.searchParams.has('map') && !url.searchParams.has('outcome');
+    return url.pathname === '/api/matches' && !url.searchParams.has('map') && !url.searchParams.has('outcome') && !url.searchParams.has('from');
   });
   await outcomeSelect.selectOption('all');
   await filteredResponse;
   await page.getByRole('button', { name: 'Следующая страница' }).click();
   await page.waitForFunction(() => document.querySelectorAll('.match-card').length === 6, { timeout: 5000 });
   await periodSelect.selectOption('custom');
+  periodResponse = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/matches' && url.searchParams.get('from') === '2026-01-01' && url.searchParams.get('to') === '2027-01-01';
+  });
   await page.locator('#archive-period-from').fill('2026-01-01');
   await page.locator('#archive-period-to').fill('2027-01-01');
-  assert.equal(await page.locator('.match-card').count(), 5, 'a full 2026 custom range includes only confirmed date intervals contained in it');
-  assert.equal(await page.getByText('Среди загруженных матчей не включено из-за неизвестной или недостаточно точной даты: 1.').count(), 1, 'unknown date remains visible as an uncertainty count, not an invented date');
+  await periodResponse;
+  assert.equal(await page.locator('.match-card').count(), 1, 'a full 2026 custom range is applied by the server before pagination');
+  while (await page.getByRole('button', { name: 'Следующая страница' }).count()) {
+    const nextRangePage = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.pathname === '/api/matches' && url.searchParams.has('cursor') && url.searchParams.get('from') === '2026-01-01' && url.searchParams.get('to') === '2027-01-01';
+    });
+    await page.getByRole('button', { name: 'Следующая страница' }).click();
+    await nextRangePage;
+  }
+  assert.equal(await page.locator('.match-card').count(), 5, 'only confirmed date intervals contained in the range are returned across cursor pages');
   filteredResponse = page.waitForResponse(response => {
     const url = new URL(response.url());
-    return url.pathname === '/api/matches' && url.searchParams.get('outcome') === 'draw';
+    return url.pathname === '/api/matches' && url.searchParams.get('map') === 'synthetic map b' && url.searchParams.get('outcome') === 'loss' && url.searchParams.get('from') === '2026-01-01' && url.searchParams.get('to') === '2027-01-01';
   });
+  await mapSearch.fill('Synthetic Map B');
+  await outcomeSelect.selectOption('loss');
+  await filteredResponse;
+  assert.equal(await page.locator('.match-card').count(), 1, 'date, map, and outcome filters are combined before pagination');
+  filteredResponse = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/matches' && !url.searchParams.has('map') && url.searchParams.get('outcome') === 'draw' && url.searchParams.get('from') === '2026-01-01' && url.searchParams.get('to') === '2027-01-01';
+  });
+  await mapSearch.fill('');
   await outcomeSelect.selectOption('draw');
   await filteredResponse;
   await page.waitForFunction(() => document.querySelectorAll('.match-card').length === 1);
   assert.equal(await page.locator('.match-card').count(), 1, 'the confirmed month-precision match remains inside the selected year on the first server-filtered page');
-  assert.equal(trace.filter(line => line.startsWith('GET /api/matches?')).some(line => new URL(line.slice(4), demo.url).searchParams.has('period')), false, 'the existing local date period is not sent to the Worker');
+  assert.ok(trace.filter(line => line.startsWith('GET /api/matches?')).some(line => { const url = new URL(line.slice(4), demo.url); return url.searchParams.get('from') === '2026-01-01' && url.searchParams.get('to') === '2027-01-01' && url.searchParams.get('outcome') === 'draw'; }), 'date range and outcome are combined in the Worker query');
   await page.locator('.match-card .details-button').click();
   await page.locator('.match-card.expanded .lineup').waitFor();
   await page.getByRole('button', { name: 'Открыть профиль' }).first().click();
@@ -482,7 +520,7 @@ try {
   await page.getByText('Сводка недоступна для текущего доступа.', { exact: true }).waitFor();
   assert.equal(await page.locator('.archive-summary__grid').count(), 0, 'a 403 clears the last confirmed Wrapped projection');
   demo.fixture.setGrant({ active: true, revision: 'wrapped-access-restored' });
-  console.log(JSON.stringify({ browser: 'Chromium', synthetic: true, localizedLabels: ['ru', 'uk', 'en'], homePreservesServerOrder: true, pageTransitions, cursorPagesVerified: baselinePages, smallFinalPage: 6, keyboardLink: true, freshListBeforeDetail: true, archiveCardOpened: true, backToHome: true, cardRefInUrlHistoryOrStorage: false, loadedPageMapAndOutcomeFilters: true, unknownSeparatedFromLoss: true, filteredPagination: true, periodUsesKyivHalfOpenRange: true, periodRemainsLocalToUi: true, noArchiveDateQueryParameterAdded: true, coarseDatesRequireFullContainment: true, unknownDateExplicitlyCounted: true, detailAndProfileFromFilteredResult: true, filtersSurviveSectionNavigation: true, missingTargetFallsBackToArchive: true, incompatibleProjectionFallsBackToArchive: true, revokedAccessClearsProtectedContent: true, wrappedPreviousMonthAndYear: { previousMonth, previousYear }, wrappedHashBackReloadAndRevocation: true, homeFeedStates: ['ready', 'empty', 'restricted', 'service_unavailable', '429 Retry-After', 'temporary 503 Retry-After'], localizedHomeStateChecks: ['ru', 'uk', 'en'], hiddenTabReads: false, lateSuccessAfter403Ignored: true, trace }));
+  console.log(JSON.stringify({ browser: 'Chromium', synthetic: true, localizedLabels: ['ru', 'uk', 'en'], homePreservesServerOrder: true, pageTransitions, cursorPagesVerified: baselinePages, smallFinalPage: 6, keyboardLink: true, freshListBeforeDetail: true, archiveCardOpened: true, backToHome: true, cardRefInUrlHistoryOrStorage: false, loadedPageMapAndOutcomeFilters: true, unknownSeparatedFromLoss: true, filteredPagination: true, periodUsesKyivHalfOpenRange: true, periodRemainsLocalToUi: false, serverDateRangeBeforePagination: true, dateRangeCombinedWithMapAndOutcome: true, coarseDatesRequireFullContainment: true, unknownDateExplicitlyCounted: true, detailAndProfileFromFilteredResult: true, filtersSurviveSectionNavigation: true, missingTargetFallsBackToArchive: true, incompatibleProjectionFallsBackToArchive: true, revokedAccessClearsProtectedContent: true, wrappedPreviousMonthAndYear: { previousMonth, previousYear }, wrappedHashBackReloadAndRevocation: true, homeFeedStates: ['ready', 'empty', 'restricted', 'service_unavailable', '429 Retry-After', 'temporary 503 Retry-After'], localizedHomeStateChecks: ['ru', 'uk', 'en'], hiddenTabReads: false, lateSuccessAfter403Ignored: true, trace }));
 } finally {
   await browser.close();
   await demo.close();

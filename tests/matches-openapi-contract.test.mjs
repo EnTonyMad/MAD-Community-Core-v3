@@ -18,11 +18,13 @@ test('match read contract documents its unversioned wire path and versioned sche
   assert.match(info.description, /wire paths are unversioned/i);
   assert.match(info.description, /trusted server-side principal/i);
   const listParameters = paths['/api/matches'].get.parameters;
-  assert.deepEqual(listParameters.map(parameter => parameter.name), ['limit', 'map', 'outcome', 'cursor']);
+  assert.deepEqual(listParameters.map(parameter => parameter.name), ['limit', 'map', 'outcome', 'from', 'to', 'cursor']);
   assert.deepEqual([listParameters[0].required, listParameters[0].schema.minimum, listParameters[0].schema.maximum], [true, 1, 100]);
   assert.equal(listParameters[1].schema.maxLength, 80);
   assert.deepEqual(listParameters[2].schema.enum, ['all', 'win', 'draw', 'loss', 'unknown']);
-  assert.equal(listParameters[3].schema.maxLength, 512);
+  assert.equal(listParameters[3].schema.format, 'date');
+  assert.equal(listParameters[4].schema.format, 'date');
+  assert.equal(listParameters[5].schema.maxLength, 512);
   assert.deepEqual(Object.keys(paths['/api/matches'].get.responses).sort(), ['200', '400', '403', '405', '409', '500']);
   assert.deepEqual(Object.keys(paths['/api/matches/{matchRef}'].get.responses).sort(), ['200', '404', '405', '500']);
   assert.deepEqual(Object.keys(paths['/api/matches/profiles/{profileRef}'].get.responses).sort(), ['200', '400', '404', '405', '500']);

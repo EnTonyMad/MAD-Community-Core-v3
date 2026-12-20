@@ -74,8 +74,12 @@ paths:
         A map filter is a case-insensitive substring and matches confirmed map names only; an
         outcome filter requires result-field access, and unknown matches only an explicit unknown
         outcome. A requested filter without its field grant is restricted independent of match
-        existence. A continuation cursor is opaque and bound to the stable list view and normalized
-        filters. Changing either returns stale_cursor; the client must restart from the first page.
+        existence. Optional from and to form a half-open Europe/Kyiv date range [from,to); both
+        are required together, and date-field access is required. A date is retained only when its
+        confirmed precision interval is wholly inside the range; unknown or coarse overlapping
+        dates do not become matches. A continuation cursor is opaque and bound to the stable list
+        view and normalized filters. Changing any filter returns stale_cursor; the client must
+        restart from the first page.
         Responses are never cached.
       parameters:
         - name: limit
@@ -100,6 +104,20 @@ paths:
           schema:
             type: string
             enum: [all, win, draw, loss, unknown]
+        - name: from
+          in: query
+          required: false
+          description: Inclusive Europe/Kyiv calendar date; required with to.
+          schema:
+            type: string
+            format: date
+        - name: to
+          in: query
+          required: false
+          description: Exclusive Europe/Kyiv calendar date; required with from.
+          schema:
+            type: string
+            format: date
         - name: cursor
           in: query
           required: false
