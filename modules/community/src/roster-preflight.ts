@@ -100,7 +100,8 @@ export function preflightRosterCandidates(input: readonly RosterPreflightCandida
       holds: Object.freeze(holds),
     });
   });
-  return Object.freeze({ mode: 'offline-no-write', writes: Object.freeze([]), rows: Object.freeze(rows) });
+  const writes: readonly [] = [];
+  return Object.freeze({ mode: 'offline-no-write', writes, rows: Object.freeze(rows) });
 }
 
 function countBy<T>(items: readonly T[], key: (item: T) => string): Map<string, number> {
