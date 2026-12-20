@@ -271,13 +271,18 @@ test('AG-03 isolated E2E: Steam OpenID -> D1 Session -> Access -> F01 Home & AG-
   const browserErrors = [];
   let expectedAchievementConflict = false;
   let expectedIndeterminateReply = false;
+  let expectedIndeterminateProposal = false;
   let expectedRevokedAssemblyRead = false;
+  let expectedAssemblyRefreshDenied = false;
+  let denyNextAssemblyRefresh = false;
   page.on('pageerror', err => browserErrors.push(`pageerror: ${err.message}`));
   page.on('console', msg => {
     if (msg.type() === 'error'
       && !(expectedAchievementConflict && msg.text().includes('409 (Conflict)'))
       && !(expectedIndeterminateReply && /failed|ERR_FAILED/i.test(msg.text()))
-      && !(expectedRevokedAssemblyRead && msg.text().includes('401 (Unauthorized)'))) {
+      && !(expectedIndeterminateProposal && /failed|ERR_FAILED/i.test(msg.text()))
+      && !(expectedRevokedAssemblyRead && msg.text().includes('401 (Unauthorized)'))
+      && !(expectedAssemblyRefreshDenied && msg.text().includes('403 (Forbidden)'))) {
       browserErrors.push(`console.error: ${msg.text()}`);
     }
   });
@@ -286,6 +291,14 @@ test('AG-03 isolated E2E: Steam OpenID -> D1 Session -> Access -> F01 Home & AG-
   await page.route('**/api/**', route => route.fetch({
     headers: { ...route.request().headers(), cookie: uiSessionCookieHeader },
   }).then(response => route.fulfill({ response })));
+  await page.route('**/api/community-life/assembly', async route => {
+    if (denyNextAssemblyRefresh && route.request().method() === 'GET') {
+      denyNextAssemblyRefresh = false;
+      await route.fulfill({ status: 403, contentType: 'application/json', body: '{"error":"restricted"}' });
+      return;
+    }
+    await route.fallback();
+  });
 
   // Step 3: Verify F01 Home renders live D1 Chronicle entry + real AG-01/AG-02 cards + Admin Panel F13 tab
   await page.goto(`${uiUrl}/#home`, { waitUntil: 'domcontentloaded' });
@@ -370,9 +383,52 @@ test('AG-03 isolated E2E: Steam OpenID -> D1 Session -> Access -> F01 Home & AG-
   await page.getByRole('button', { name: 'Новое предложение' }).click();
   await page.getByLabel('Заголовок предложения').fill('Изолированная тема для повтора');
   await page.getByLabel('Описание и аргументация').fill('Проверка безопасного повтора реплики.');
+  let proposalResponseDropped = true;
+  let proposalPostCount = 0;
+  await page.route('**/api/community-life/assembly/threads', async route => {
+    if (route.request().method() !== 'POST') { await route.fallback(); return; }
+    proposalPostCount++;
+    if (!proposalResponseDropped) { await route.fallback(); return; }
+    proposalResponseDropped = false;
+    const committedResponse = await route.fetch({
+      headers: { ...route.request().headers(), cookie: sessionCookieHeader },
+    });
+    assert.equal(committedResponse.status(), 201, 'the proposal committed before its response was dropped');
+    await route.abort();
+  });
+  expectedIndeterminateProposal = true;
   await page.getByRole('button', { name: 'Опубликовать тему' }).click();
+  await page.getByText('Результат не подтверждён:', { exact: false }).waitFor({ state: 'visible', timeout: 5000 });
+  expectedIndeterminateProposal = false;
+  assert.equal(proposalPostCount, 1, 'the uncertain proposal is posted only once');
+  assert.equal(sqlite.prepare(`SELECT COUNT(*) AS count FROM community_assembly_threads WHERE title = ?`).get('Изолированная тема для повтора').count, 1,
+    'the lost response corresponds to one durable proposal');
+  await page.getByRole('button', { name: 'Проверить список тем' }).click();
   await page.getByText('Изолированная тема для повтора', { exact: true }).waitFor({ state: 'visible', timeout: 5000 });
-  await page.getByRole('button', { name: 'Открыть обсуждение' }).click();
+  await page.getByText('Список обновлён, но он не подтверждает результат именно этой попытки.', { exact: false }).waitFor({ state: 'visible' });
+  assert.equal(proposalPostCount, 1, 'checking the current list does not repeat the proposal POST');
+  await page.getByRole('button', { name: 'Подготовить новое предложение' }).click();
+  await page.getByLabel('Заголовок предложения').fill('Черновик перед отказом проверки');
+  await page.getByLabel('Описание и аргументация').fill('Это намерение не должно оставаться после отказа.');
+  proposalResponseDropped = true;
+  expectedIndeterminateProposal = true;
+  await page.getByRole('button', { name: 'Опубликовать тему' }).click();
+  await page.getByText('Результат не подтверждён:', { exact: false }).waitFor({ state: 'visible', timeout: 5000 });
+  expectedIndeterminateProposal = false;
+  denyNextAssemblyRefresh = true;
+  expectedAssemblyRefreshDenied = true;
+  await page.getByRole('button', { name: 'Проверить список тем' }).click();
+  await page.getByText('Доступ к обсуждениям MAD Assembly ограничен для текущей сессии.', { exact: true }).waitFor({ state: 'visible' });
+  expectedAssemblyRefreshDenied = false;
+  assert.equal(await page.getByText('Черновик перед отказом проверки', { exact: true }).count(), 0,
+    'a denied list refresh clears the uncertain proposal and its private draft');
+  assert.equal(proposalPostCount, 2, 'the denied refresh also does not repeat the uncertain proposal POST');
+  assert.equal(await page.getByLabel('Заголовок предложения').count(), 0,
+    'a denied list refresh removes the proposal form');
+  await page.getByRole('button', { name: 'Проверить снова', exact: true }).click();
+  await page.getByText('Изолированная тема для повтора', { exact: true }).waitFor({ state: 'visible', timeout: 5000 });
+  await page.locator('.community-life__record').filter({ hasText: 'Изолированная тема для повтора' })
+    .getByRole('button', { name: 'Открыть обсуждение' }).click();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true,
     'Assembly reply controls fit the mobile viewport');
   await page.getByRole('button', { name: 'UK', exact: true }).click();
@@ -417,7 +473,8 @@ test('AG-03 isolated E2E: Steam OpenID -> D1 Session -> Access -> F01 Home & AG-
   assert.equal(sqlite.prepare(`SELECT body FROM community_assembly_replies WHERE thread_id = ?`).get(assemblyThreadId).body, lostReplyBody);
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.getByText('Изолированная тема для повтора', { exact: true }).waitFor({ state: 'visible', timeout: 5000 });
-  await page.getByRole('button', { name: 'Открыть обсуждение' }).click();
+  await page.locator('.community-life__record').filter({ hasText: 'Изолированная тема для повтора' })
+    .getByRole('button', { name: 'Открыть обсуждение' }).click();
   await page.getByText(lostReplyBody, { exact: true }).waitFor({ state: 'visible', timeout: 5000 });
 
   // Revoke the second session before a new reply; UI and Worker fail closed and
@@ -425,7 +482,8 @@ test('AG-03 isolated E2E: Steam OpenID -> D1 Session -> Access -> F01 Home & AG-
   uiSessionCookieHeader = secondSessionCookie;
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.getByText('Изолированная тема для повтора', { exact: true }).waitFor({ state: 'visible', timeout: 5000 });
-  await page.getByRole('button', { name: 'Открыть обсуждение' }).click();
+  await page.locator('.community-life__record').filter({ hasText: 'Изолированная тема для повтора' })
+    .getByRole('button', { name: 'Открыть обсуждение' }).click();
   await page.getByText(lostReplyBody, { exact: true }).waitFor({ state: 'visible', timeout: 5000 });
   await page.getByLabel('Добавить реплику в обсуждение').fill('Не должна сохраниться после отзыва');
   sqlite.prepare(`UPDATE access_sessions SET revoked_at = ? WHERE token_digest = ?`).run(

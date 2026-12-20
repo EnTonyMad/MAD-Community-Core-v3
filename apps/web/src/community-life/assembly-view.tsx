@@ -16,6 +16,7 @@ const copy: Record<Locale, {
   proposeToggle: string; proposeClose: string; proposeHeading: string;
   fieldTitle: string; fieldSummary: string; proposeSend: string; sending: string;
   proposeSaved: string; proposeDenied: string; proposeError: string;
+  proposeUncertain: string; proposeCheckList: string; proposeChecked: string; proposePrepareNew: string;
   statusOpen: string; statusArchived: string; repliesCount: (n: number) => string;
   openDiscussion: string; back: string; repliesHeading: string; noReplies: string;
   replyLabel: string; replySend: string; replySaved: string; replyClosed: string;
@@ -50,6 +51,10 @@ const copy: Record<Locale, {
     proposeSaved: 'Тема обсуждения создана.',
     proposeDenied: 'Недостаточно прав для создания предложения.',
     proposeError: 'Не удалось создать тему обсуждения.',
+    proposeUncertain: 'Результат не подтверждён: сервер мог сохранить предложение. Автоматического повтора не будет. Проверьте список, прежде чем осознанно создавать новое предложение.',
+    proposeCheckList: 'Проверить список тем',
+    proposeChecked: 'Список обновлён, но он не подтверждает результат именно этой попытки. Просмотрите его перед созданием нового предложения.',
+    proposePrepareNew: 'Подготовить новое предложение',
     statusOpen: 'Открыто',
     statusArchived: 'Архив',
     repliesCount: n => `Реплик: ${n}`,
@@ -98,6 +103,10 @@ const copy: Record<Locale, {
     proposeSaved: 'Тему обговорення створено.',
     proposeDenied: 'Недостатньо прав для створення пропозиції.',
     proposeError: 'Не вдалося створити тему обговорення.',
+    proposeUncertain: 'Результат не підтверджено: сервер міг зберегти пропозицію. Автоматичного повтору не буде. Перевірте список, перш ніж свідомо створювати нову пропозицію.',
+    proposeCheckList: 'Перевірити список тем',
+    proposeChecked: 'Список оновлено, але він не підтверджує результат саме цієї спроби. Перегляньте його перед новою пропозицією.',
+    proposePrepareNew: 'Підготувати нову пропозицію',
     statusOpen: 'Відкрито',
     statusArchived: 'Архів',
     repliesCount: n => `Реплік: ${n}`,
@@ -146,6 +155,10 @@ const copy: Record<Locale, {
     proposeSaved: 'Discussion topic created.',
     proposeDenied: 'You do not have permission to create a proposal.',
     proposeError: 'Could not create discussion topic.',
+    proposeUncertain: 'The outcome is unconfirmed: the server may have saved the proposal. It will not be retried automatically. Check the list before deliberately creating a new proposal.',
+    proposeCheckList: 'Check topic list',
+    proposeChecked: 'The list was refreshed, but it cannot confirm this attempt’s result. Review it before creating a new proposal.',
+    proposePrepareNew: 'Prepare a new proposal',
     statusOpen: 'Open',
     statusArchived: 'Archived',
     repliesCount: n => `Replies: ${n}`,
@@ -189,7 +202,9 @@ export function AssemblyView({ locale }: { locale: Locale }) {
   const [formOpen, setFormOpen] = useState(false);
   const [title, setTitle] = useState('');
   const [summary, setSummary] = useState('');
-  const [proposeState, setProposeState] = useState<'idle' | 'sending' | 'saved' | 'denied' | 'error'>('idle');
+  const [proposeState, setProposeState] = useState<'idle' | 'sending' | 'saved' | 'denied' | 'error' | 'uncertain' | 'checking' | 'checked'>('idle');
+  const proposalListCheckPending = useRef(false);
+  const proposalSubmitInFlight = useRef(false);
 
   const [replyBody, setReplyBody] = useState('');
   const [replyState, setReplyState] = useState<'idle' | 'sending' | 'saved' | 'uncertain' | 'rejected'>('idle');
@@ -206,6 +221,8 @@ export function AssemblyView({ locale }: { locale: Locale }) {
     setTitle('');
     setSummary('');
     setProposeState('idle');
+    proposalListCheckPending.current = false;
+    proposalSubmitInFlight.current = false;
     setReplyBody('');
     setReplyState('idle');
     setUncertainReply(null);
@@ -248,6 +265,16 @@ export function AssemblyView({ locale }: { locale: Locale }) {
         if (!isCommunityAssemblyListResponse(body)) {
           clearProtectedProjection('error', false); return;
         }
+        if (!body.permissions.canPropose) {
+          proposalListCheckPending.current = false;
+          setFormOpen(false);
+          setTitle('');
+          setSummary('');
+          setProposeState('idle');
+        } else if (proposalListCheckPending.current) {
+          proposalListCheckPending.current = false;
+          setProposeState('checked');
+        }
         setThreads(body.threads);
         setPermissions(body.permissions);
         setSelectedId(current => current && body.threads.some(item => item.threadId === current) ? current : null);
@@ -268,8 +295,10 @@ export function AssemblyView({ locale }: { locale: Locale }) {
 
   const handlePropose = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!permissions.canPropose || proposeState === 'sending') return;
+    if (!permissions.canPropose || proposalSubmitInFlight.current || proposeState === 'sending'
+      || proposeState === 'uncertain' || proposeState === 'checking' || proposeState === 'checked') return;
     const requestEpoch = projectionEpoch.current;
+    proposalSubmitInFlight.current = true;
     setAccessChanged(false);
     setProposeState('sending');
     try {
@@ -286,13 +315,18 @@ export function AssemblyView({ locale }: { locale: Locale }) {
       });
       if (requestEpoch !== projectionEpoch.current) return;
       if (response.status === 401 || response.status === 403) { clearProtectedProjection('loading', true); return; }
-      if (!response.ok) { setProposeState('error'); return; }
+      if (!response.ok) {
+        setProposeState(response.status >= 500 ? 'uncertain' : 'error');
+        return;
+      }
       setProposeState('saved');
       setTitle('');
       setSummary('');
       setAttempt(n => n + 1);
     } catch {
-      if (requestEpoch === projectionEpoch.current) setProposeState('error');
+      if (requestEpoch === projectionEpoch.current) setProposeState('uncertain');
+    } finally {
+      if (requestEpoch === projectionEpoch.current) proposalSubmitInFlight.current = false;
     }
   };
 
@@ -404,13 +438,18 @@ export function AssemblyView({ locale }: { locale: Locale }) {
             <textarea required maxLength={2000} value={summary} onChange={event => setSummary(event.target.value)} />
           </label>
           <div className="community-life__actions">
-            <button type="submit" className="button primary" disabled={proposeState === 'sending'}>
+            <button type="submit" className="button primary" disabled={proposeState === 'sending' || proposeState === 'uncertain' || proposeState === 'checking' || proposeState === 'checked'}>
               {proposeState === 'sending' ? t.sending : t.proposeSend}
             </button>
+            {proposeState === 'uncertain' && <button type="button" className="button quiet" onClick={() => { proposalListCheckPending.current = true; setProposeState('checking'); setAttempt(value => value + 1); }}>{t.proposeCheckList}</button>}
+            {proposeState === 'checked' && <button type="button" className="button quiet" onClick={() => { setTitle(''); setSummary(''); setProposeState('idle'); }}>{t.proposePrepareNew}</button>}
           </div>
           {proposeState === 'saved' && <p role="status" className="community-life__notice">{t.proposeSaved}</p>}
           {proposeState === 'denied' && <p role="alert">{t.proposeDenied}</p>}
           {proposeState === 'error' && <p role="alert">{t.proposeError}</p>}
+          {proposeState === 'uncertain' && <p role="status" className="community-life__notice">{t.proposeUncertain}</p>}
+          {proposeState === 'checking' && <p role="status" className="community-life__notice">{t.loading}</p>}
+          {proposeState === 'checked' && <p role="status" className="community-life__notice">{t.proposeChecked}</p>}
         </form>
       </div>
     </section>}
