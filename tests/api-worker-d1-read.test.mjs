@@ -601,7 +601,7 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   });
   await browserPage.goto(`${uiServer.url}/#matches`, { waitUntil: 'domcontentloaded' });
   await browserPage.getByLabel('Поиск по карте', { exact: true }).fill('NoSuchMapForHomeFilter');
-  await browserPage.getByText('Совпадений среди загруженных страниц пока нет.', { exact: true }).waitFor();
+  await browserPage.getByText('В доступном архиве нет совпадений по карте и исходу.', { exact: true }).waitFor();
   await browserPage.locator('.mobile-nav-toggle').click();
   await browserPage.locator('#main-nav-list a[href="#home"]').click();
   await browserPage.locator('.home-match-link').filter({ hasText: 'Synthetic Map' }).waitFor();
@@ -629,7 +629,6 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
     'revocation clears the separate Home-selection disclosure');
   matchAllowed = true;
   await browserPage.getByLabel('Поиск по карте', { exact: true }).fill('');
-  await browserPage.getByRole('button', { name: 'Повторить', exact: true }).click();
   await browserPage.locator('.match-result[data-result="unknown"]').first().waitFor();
   await browserPage.goto(`${uiServer.url}/#roster/junior`, { waitUntil: 'domcontentloaded' });
   await browserPage.getByRole('heading', { name: 'MAD Junior', exact: true }).waitFor();

@@ -222,7 +222,9 @@ try {
   });
   await outcomeSelect.selectOption('draw');
   await filteredResponse;
-  assert.equal(await page.locator('.match-card').count(), 1, 'a coarse December month date is included when its full interval fits the selected year');
+  await page.waitForFunction(() => document.querySelectorAll('.match-card').length === 1);
+  assert.equal(await page.locator('.match-card').count(), 1, 'the confirmed month-precision match remains inside the selected year on the first server-filtered page');
+  assert.equal(trace.filter(line => line.startsWith('GET /api/matches?')).some(line => new URL(line.slice(4), demo.url).searchParams.has('period')), false, 'the existing local date period is not sent to the Worker');
   await page.locator('.match-card .details-button').click();
   await page.locator('.match-card.expanded .lineup').waitFor();
   await page.getByRole('button', { name: 'Открыть профиль' }).first().click();
