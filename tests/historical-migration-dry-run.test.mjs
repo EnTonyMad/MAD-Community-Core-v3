@@ -2,7 +2,24 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { runSyntheticHistoricalMigration } from './support/persistence/historical-migration-dry-run.mjs';
+import { runSyntheticHistoricalMigration, runSyntheticSnapshotPlan } from './support/persistence/historical-migration-dry-run.mjs';
+import { InMemoryHistoricalImportTransactionBoundary } from '../modules/matches/src/testing/in-memory-historical-import-transaction.ts';
+
+test('snapshot-shaped synthetic operator plan is deterministic, aggregate-only and has no write authority', async () => {
+  const registry = new InMemoryHistoricalImportTransactionBoundary();
+  const before = await registry.snapshot();
+  const first = runSyntheticSnapshotPlan();
+  const second = runSyntheticSnapshotPlan();
+  assert.deepEqual(second, first, 'repeated planning returns the same aggregate disposition');
+  assert.deepEqual(first, {
+    mode: 'synthetic-snapshot-plan-only', registry: 'incomplete',
+    writePermission: 'none: no current scoped grant or target observation',
+    counts: { inputMatches: 2433, distinctCanonical: 2428, duplicate: 1, suppressed: 1, held: 2, quarantine: 1, unknownOutcome: 1, acceptedCrosswalk: 2428 },
+    reasons: { crosswalkIncomplete: 1, proposedNotAccepted: 1, ambiguousAssociation: 1 }, noWrite: true,
+  });
+  assert.deepEqual(await registry.snapshot(), before, 'dry-run does not create receipts or canonical records');
+  assert.equal(JSON.stringify(first).includes('synthetic-snapshot-record'), false, 'operator output contains aggregates only');
+});
 
 const expected = [
   ['first', 'accepted'],

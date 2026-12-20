@@ -5,8 +5,10 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { membershipAtMatch, resolveConfirmedAccount } from '../../../modules/community/src/domain.ts';
 import { assessMatch, associateSourceRecord, sourceRecordKey } from '../../../modules/matches/src/domain.ts';
-import { HistoricalImportRepository } from '../../../modules/matches/src/persistence/historical-import-repository.ts';
+import { HistoricalImportRepository, preflightHistoricalImport } from '../../../modules/matches/src/persistence/historical-import-repository.ts';
+import { InMemoryHistoricalImportTransactionBoundary } from '../../../modules/matches/src/testing/in-memory-historical-import-transaction.ts';
 import { HISTORICAL_IMPORT_VERSIONS } from './historical-import-fixtures.mjs';
+import { importInput } from './historical-import-fixtures.mjs';
 import { accounts, correctionReplay, deliveries, membershipPeriods, suppressedSourceRecords } from './historical-migration-fixtures.mjs';
 import { SqlitePersistenceTestAdapter } from './sqlite-reference-adapter.mjs';
 import { contributionsForCanonical } from './unified-import-scenario.mjs';
@@ -131,7 +133,75 @@ export async function runSyntheticHistoricalMigration() {
   }
 }
 
+/** Aggregate-only plan over a generated historical snapshot-shaped fixture; never calls ingest. */
+export function runSyntheticSnapshotPlan() {
+  const count = 2433;
+  const sourceId = 'synthetic-pinned-snapshot';
+  const rows = Array.from({ length: count }, (_, index) => ({
+    sourceId, sourceRecordId: `synthetic-snapshot-record-${index}`, payloadDigest: digestOf(`synthetic-payload-${index}`),
+    outcome: index === 1 ? unknown : confirmed(index % 3 === 0 ? 'draw' : index % 3 === 1 ? 'win' : 'loss', `fixture-outcome-${index}`),
+  }));
+  rows[count - 5] = { ...rows[count - 5], sourceRecordId: rows[0].sourceRecordId, payloadDigest: rows[0].payloadDigest };
+  rows[count - 4] = { ...rows[count - 4], sourceId: 'synthetic-suppressed-source', sourceRecordId: 'synthetic-deleted-record' };
+  rows[count - 3] = { ...rows[count - 3], sourceRecordId: 'synthetic-proposed-only' };
+  rows[count - 2] = { ...rows[count - 2], sourceRecordId: 'synthetic-ambiguous-link' };
+  rows[count - 1] = { ...rows[count - 1], sourceRecordId: 'synthetic-unmapped-record' };
+
+  const accepted = new Map(rows.slice(0, count - 5).map((row, index) => [row.sourceRecordId, `synthetic-canonical-${index}`]));
+  accepted.set(rows[count - 5].sourceRecordId, 'synthetic-canonical-0');
+  const proposed = new Map([[rows[count - 3].sourceRecordId, 'synthetic-proposed-canonical']]);
+  const ambiguous = new Set([rows[count - 2].sourceRecordId]);
+  const suppressed = new Set([sourceRecordKey({ sourceId: rows[count - 4].sourceId, sourceRecordId: rows[count - 4].sourceRecordId })]);
+  const registry = { status: 'incomplete', accepted, proposed, ambiguous };
+  const seenSources = new Set();
+  const canonical = new Set();
+  const counts = { inputMatches: rows.length, distinctCanonical: 0, duplicate: 0, suppressed: 0, held: 0, quarantine: 0, unknownOutcome: 0, acceptedCrosswalk: 0 };
+  const reasons = { crosswalkIncomplete: 0, proposedNotAccepted: 0, ambiguousAssociation: 0 };
+
+  for (const row of rows) {
+    const key = sourceRecordKey({ sourceId: row.sourceId, sourceRecordId: row.sourceRecordId });
+    if (suppressed.has(key)) { counts.suppressed += 1; continue; }
+    if (seenSources.has(key)) { counts.duplicate += 1; continue; }
+    seenSources.add(key);
+    if (registry.ambiguous.has(row.sourceRecordId)) { counts.quarantine += 1; reasons.ambiguousAssociation += 1; continue; }
+    const canonicalMatchId = registry.accepted.get(row.sourceRecordId);
+    if (!canonicalMatchId) {
+      counts.held += 1;
+      if (registry.proposed.has(row.sourceRecordId)) reasons.proposedNotAccepted += 1;
+      else reasons.crosswalkIncomplete += 1;
+      continue;
+    }
+    counts.acceptedCrosswalk += 1;
+    const fixture = importInput({
+      admission: { ...importInput().admission, sourceId: row.sourceId },
+      identity: { ...importInput().identity, sourceId: row.sourceId, sourceRecordId: row.sourceRecordId, payloadDigest: row.payloadDigest },
+      observed: { ...importInput().observed, source: { sourceId: row.sourceId, sourceRecordId: row.sourceRecordId }, outcome: row.outcome },
+      association: { status: 'accepted', canonicalMatchId, expectedRevision: null, evidenceRef: 'synthetic-crosswalk-evidence' },
+      archiveReference: `synthetic-archive:${row.sourceRecordId}`, archiveDigest: row.payloadDigest,
+    });
+    const classified = preflightHistoricalImport(fixture);
+    if (classified.disposition) { counts.quarantine += 1; reasons.ambiguousAssociation += 1; continue; }
+    if (canonical.has(canonicalMatchId)) { counts.duplicate += 1; continue; }
+    canonical.add(canonicalMatchId);
+    counts.distinctCanonical += 1;
+    if (classified.canonicalReadRecord?.outcome === 'unknown') counts.unknownOutcome += 1;
+  }
+
+  return {
+    mode: 'synthetic-snapshot-plan-only',
+    registry: registry.status,
+    writePermission: 'none: no current scoped grant or target observation',
+    counts,
+    reasons,
+    noWrite: true,
+  };
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (process.argv.length === 3 && process.argv[2] === '--snapshot-plan') {
+    console.log(JSON.stringify(runSyntheticSnapshotPlan(), null, 2));
+    process.exit(0);
+  }
   if (process.argv.length !== 2) throw new Error('This dry-run accepts only its bundled synthetic fixtures');
   const { rows, verification, replay, delivery, final } = await runSyntheticHistoricalMigration();
   console.log(JSON.stringify({
