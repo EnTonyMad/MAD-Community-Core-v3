@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { preflightTemporalRoster } from '../modules/community/src/roster-temporal-preflight.ts';
 
-function person({ key, membership = 'active', steam = true, steamToken = null, periods = null, identity = 'confirmed', source = 'present', suppression = 'clear' }) {
+function person({ key, personRef = null, membership = 'active', steam = true, steamToken = null, periods = null, identity = 'confirmed', source = 'present', suppression = 'clear' }) {
   const evidence = [];
   const add = (suffix, claim) => {
     const ref = `${key}-${suffix}`;
@@ -11,13 +11,13 @@ function person({ key, membership = 'active', steam = true, steamToken = null, p
   };
   const periodInput = periods ?? [{ start: { kind: 'known', value: '2025-01-01', precision: 'day' }, end: membership === 'active' ? { kind: 'open' } : { kind: 'known', value: '2025-12-01', precision: 'day' } }];
   const normalizedPeriods = periodInput.map((period, index) => ({
-    periodRef: `${key}-period-${index + 1}`,
+    periodRef: period.periodRef ?? `${key}-period-${index + 1}`,
     start: { ...period.start, evidenceRef: add(`start-${index + 1}`, 'membership-start') },
     end: { ...period.end, evidenceRef: add(`end-${index + 1}`, period.end.kind === 'open' ? 'membership-status' : 'membership-end') },
   }));
   const steamLinks = steam ? [{ subjectToken: steamToken ?? `synthetic:steam-${key}`, status: 'confirmed', evidenceRef: add('steam', 'steam-link') }] : [];
   return {
-    personRef: `person-${key}`,
+    personRef: personRef ?? `person-${key}`,
     identity: { status: identity, evidenceRef: add('identity', 'identity') },
     currentRole: { value: 'member', evidenceRef: add('role', 'role') },
     membershipStatus: { value: membership, evidenceRef: add('membership-status', 'membership-status') },
@@ -44,6 +44,18 @@ test('synthetic temporal roster preflight preserves periods, provenance, suppres
     person({ key: 'identity-conflict', identity: 'conflicted' }),
     person({ key: 'deleted-source', source: 'deleted', suppression: 'confirmed' }),
     person({ key: 'deleted-unverified', source: 'deleted', suppression: 'unknown' }),
+    person({ key: 'present-suppressed', suppression: 'confirmed' }),
+    person({ key: 'duplicate-person-a', personRef: 'person-duplicate' }),
+    person({ key: 'duplicate-person-b', personRef: 'person-duplicate', membership: 'former' }),
+    person({ key: 'duplicate-suppressed', personRef: 'person-duplicate-suppressed', source: 'deleted', suppression: 'confirmed' }),
+    person({ key: 'duplicate-suppressed-copy', personRef: 'person-duplicate-suppressed', source: 'deleted', suppression: 'confirmed' }),
+    person({ key: 'duplicate-period-a', periods: [{ periodRef: 'shared-period', start: { kind: 'known', value: '2022-01-01', precision: 'day' }, end: { kind: 'known', value: '2022-12-01', precision: 'day' } }] }),
+    person({ key: 'duplicate-period-b', periods: [{ periodRef: 'shared-period', start: { kind: 'known', value: '2023-01-01', precision: 'day' }, end: { kind: 'open' } }] }),
+    person({ key: 'offset-order', periods: [
+      { start: { kind: 'known', value: '2024-01-01T02:00:00+02:00', precision: 'instant' }, end: { kind: 'known', value: '2024-01-01T00:20:00Z', precision: 'instant' } },
+      { start: { kind: 'known', value: '2024-01-01T00:30:00Z', precision: 'instant' }, end: { kind: 'open' } },
+    ] }),
+    person({ key: 'impossible-date', periods: [{ start: { kind: 'known', value: '2024-02-30', precision: 'day' }, end: { kind: 'open' } }] }),
     person({ key: 'overlap', periods: [
       { start: { kind: 'known', value: '2022-01-01', precision: 'day' }, end: { kind: 'known', value: '2023-01-01', precision: 'day' } },
       { start: { kind: 'known', value: '2022-12-01', precision: 'day' }, end: { kind: 'open' } },
@@ -66,5 +78,13 @@ test('synthetic temporal roster preflight preserves periods, provenance, suppres
   assert.ok(byRef.get('person-steam-conflict-b').holds.includes('steam-subject-conflict'));
   assert.equal(byRef.get('person-deleted-source').decision, 'skip-suppressed');
   assert.equal(byRef.get('person-deleted-unverified').decision, 'hold');
+  assert.equal(byRef.get('person-present-suppressed').decision, 'hold');
+  assert.ok(byRef.get('person-present-suppressed').holds.includes('suppression-blocks-present-source'));
+  assert.ok(byRef.get('person-duplicate').holds.includes('duplicate-person-ref'));
+  assert.equal(byRef.get('person-duplicate-suppressed').decision, 'hold', 'duplicate identity cannot bypass suppression hold');
+  assert.ok(byRef.get('person-duplicate-period-a').holds.includes('duplicate-period-ref'));
+  assert.ok(byRef.get('person-duplicate-period-b').holds.includes('duplicate-period-ref'));
+  assert.equal(byRef.get('person-offset-order').decision, 'classified-no-write');
+  assert.ok(byRef.get('person-impossible-date').holds.includes('invalid-membership-interval'));
   assert.ok(byRef.get('person-overlap').holds.includes('overlapping-membership-periods'));
 });

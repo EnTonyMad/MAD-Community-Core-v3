@@ -37,7 +37,10 @@ export type TemporalRosterHold =
   | 'steam-link-unconfirmed'
   | 'steam-subject-not-synthetic'
   | 'steam-subject-conflict'
-  | 'deletion-suppression-unverified';
+  | 'deletion-suppression-unverified'
+  | 'duplicate-person-ref'
+  | 'duplicate-period-ref'
+  | 'suppression-blocks-present-source';
 
 export type TemporalRosterRow = Readonly<{
   personRef: string;
@@ -58,7 +61,10 @@ export type TemporalRosterPreflight = Readonly<{
 
 /** Stable output for the same normalized input; dates use half-open [start,end) semantics. */
 export function preflightTemporalRoster(people: readonly TemporalRosterPerson[]): TemporalRosterPreflight {
-  const sorted = [...people].sort((a, b) => a.personRef.localeCompare(b.personRef, 'en'));
+  const sorted = [...people].sort((a, b) => a.personRef.localeCompare(b.personRef, 'en')
+    || JSON.stringify(a).localeCompare(JSON.stringify(b), 'en'));
+  const personRefCounts = countBy(sorted, person => person.personRef);
+  const periodRefCounts = countBy(sorted.flatMap(person => person.periods), period => period.periodRef);
   const steamOwners = new Map<string, Set<string>>();
   for (const person of sorted) for (const link of person.steamLinks) {
     if (link.status !== 'confirmed' || !/^synthetic:[a-z0-9-]{1,64}$/i.test(link.subjectToken)) continue;
@@ -69,6 +75,7 @@ export function preflightTemporalRoster(people: readonly TemporalRosterPerson[])
 
   const rows = sorted.map(person => {
     const holds = new Set<TemporalRosterHold>();
+    if ((personRefCounts.get(person.personRef) ?? 0) > 1) holds.add('duplicate-person-ref');
     const evidenceByRef = new Map(person.evidence.map(item => [item.ref, item]));
     const evidenceMatches = (ref: string, claim: TemporalEvidence['claim']): boolean => {
       const item = evidenceByRef.get(ref);
@@ -84,12 +91,14 @@ export function preflightTemporalRoster(people: readonly TemporalRosterPerson[])
     if (person.membershipStatus.value === 'unknown') holds.add('membership-status-unknown');
     if (person.periods.length === 0) holds.add('missing-membership-period');
 
-    const checkedPeriods = [...person.periods].sort((a, b) => boundSortKey(a.start).localeCompare(boundSortKey(b.start)) || a.periodRef.localeCompare(b.periodRef, 'en'));
+    const checkedPeriods = [...person.periods].sort((a, b) => comparePeriodStart(a.start, b.start)
+      || a.periodRef.localeCompare(b.periodRef, 'en') || JSON.stringify(a).localeCompare(JSON.stringify(b), 'en'));
     let previousEnd: string | null = null;
     let sawOpen = false;
     for (let index = 0; index < checkedPeriods.length; index += 1) {
       const period = checkedPeriods[index];
       if (!period) continue;
+      if ((periodRefCounts.get(period.periodRef) ?? 0) > 1) holds.add('duplicate-period-ref');
       if (!evidenceMatches(period.start.evidenceRef, 'membership-start') || !evidenceMatches(period.end.evidenceRef, period.end.kind === 'open' ? 'membership-status' : 'membership-end')) holds.add('provenance-missing-or-mismatched');
       if (period.start.kind === 'unknown' || period.end.kind === 'unknown') holds.add('unknown-membership-date');
       if (period.start.kind !== 'known' || (period.end.kind !== 'known' && period.end.kind !== 'open')) continue;
@@ -119,8 +128,12 @@ export function preflightTemporalRoster(people: readonly TemporalRosterPerson[])
     }
     if (!evidenceMatches(person.suppression.evidenceRef, 'suppression') || person.suppression.state === 'unknown' || person.suppression.state === 'conflicted'
       || (person.source.state === 'deleted' && person.suppression.state !== 'confirmed')) holds.add('deletion-suppression-unverified');
+    if (person.source.state === 'present' && person.suppression.state === 'confirmed') holds.add('suppression-blocks-present-source');
 
-    const identityConflict = ['identity-unconfirmed', 'steam-link-unconfirmed', 'steam-subject-conflict'].some(reason => holds.has(reason as TemporalRosterHold));
+    const identityConflict = [
+      'identity-unconfirmed', 'duplicate-person-ref', 'duplicate-period-ref',
+      'steam-link-unconfirmed', 'steam-subject-not-synthetic', 'steam-subject-conflict',
+    ].some(reason => holds.has(reason as TemporalRosterHold));
     const decision = person.suppression.state === 'confirmed' && person.source.state === 'deleted' && !identityConflict
       ? 'skip-suppressed' as const : holds.size > 0 ? 'hold' as const : 'classified-no-write' as const;
     return Object.freeze({
@@ -138,8 +151,19 @@ export function preflightTemporalRoster(people: readonly TemporalRosterPerson[])
   return Object.freeze({ mode: 'synthetic-offline-no-write', writes, rows: Object.freeze(rows) });
 }
 
-function boundSortKey(bound: MembershipBound): string {
-  return bound.kind === 'known' ? bound.value : bound.kind === 'unknown' ? '~unknown' : '~open';
+function comparePeriodStart(a: MembershipBound, b: MembershipBound): number {
+  const normalizedA = a.kind === 'known' ? normalizeComparableDate(a.value, a.precision) : null;
+  const normalizedB = b.kind === 'known' ? normalizeComparableDate(b.value, b.precision) : null;
+  if (normalizedA && normalizedB) return normalizedA.localeCompare(normalizedB);
+  if (normalizedA) return -1;
+  if (normalizedB) return 1;
+  return `${a.kind}:${a.kind === 'known' ? a.value : ''}`.localeCompare(`${b.kind}:${b.kind === 'known' ? b.value : ''}`, 'en');
+}
+
+function countBy<T>(items: readonly T[], key: (item: T) => string): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const item of items) counts.set(key(item), (counts.get(key(item)) ?? 0) + 1);
+  return counts;
 }
 
 function normalizeComparableDate(value: string, precision: 'instant' | 'day' | 'month'): string | null {
@@ -154,5 +178,8 @@ function validDay(value: string): boolean {
 }
 
 function validInstant(value: string): boolean {
-  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(value) && Number.isFinite(Date.parse(value));
+  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,3})?(Z|[+-](\d{2}):(\d{2}))$/.exec(value);
+  if (!match || !validDay(match[1]!) || Number(match[2]) > 23 || Number(match[3]) > 59 || Number(match[4]) > 59
+    || (match[5] !== 'Z' && (Number(match[6]) > 23 || Number(match[7]) > 59))) return false;
+  return Number.isFinite(Date.parse(value));
 }
