@@ -7,6 +7,7 @@ export type RosterBootstrapTargetObservation = Readonly<{
   observedAt: string;
   accessRevision: string;
   complete: true;
+  recoveryGateEvidenceRef: string;
   identities: readonly RosterBootstrapTargetIdentity[];
 }>;
 
@@ -42,16 +43,17 @@ export async function executeRosterBootstrapPlan(input: Readonly<{
   sourceSnapshotDigest: string;
   target: RosterImportTarget;
   targetObservation: RosterBootstrapTargetObservationPort;
-  authorization: RosterImportAuthorizationPort;
+  authorization?: RosterImportAuthorizationPort;
+  mode?: 'dry-run' | 'write';
   now?: string;
-}>): Promise<Readonly<{ result: 'denied' | 'stale' | 'conflict' | 'written'; written: number }>> {
+}>): Promise<Readonly<{ result: 'dry-run' | 'denied' | 'stale' | 'conflict' | 'written'; eligible: number; held: number; suppressed: number; written: number }>> {
   const now = input.now ?? new Date().toISOString();
   const { plan, source, target } = input;
   let observation: RosterBootstrapTargetObservation;
   try { observation = await input.targetObservation.observe(target); }
-  catch { return { result: 'stale', written: 0 }; }
+  catch { return { result: 'stale', eligible: 0, held: 0, suppressed: 0, written: 0 }; }
   if (!validInstant(now) || !validInstant(observation.observedAt) || !observation.accessRevision
-    || observation.complete !== true || !target.isolated
+    || observation.complete !== true || !observation.recoveryGateEvidenceRef.trim() || !target.isolated
     || target.databaseName !== 'mad-30-data-isolated'
     || target.bindingName !== 'DB' || !target.databaseId
     || Date.parse(observation.observedAt) > Date.parse(now)
@@ -60,11 +62,12 @@ export async function executeRosterBootstrapPlan(input: Readonly<{
     || plan.sourceSnapshotRef !== source.sourceSnapshotRef || plan.sourceSnapshotDigest !== input.sourceSnapshotDigest
     || plan.ownerDocumentRef !== input.ownerDocumentRef
     || plan.ownerDocumentDigest !== input.ownerDocumentRef.match(/#sha256=([a-f0-9]{64})$/)?.[1]
-    || plan.inputDigest !== await digest(source)) return { result: 'stale', written: 0 };
+    || plan.inputDigest !== await digest(source)) return { result: 'stale', eligible: 0, held: 0, suppressed: 0, written: 0 };
   const { planDigest: declaredDigest, ...unsignedPlan } = plan;
-  if (declaredDigest !== await digest(unsignedPlan)) return { result: 'stale', written: 0 };
+  if (declaredDigest !== await digest(unsignedPlan)) return { result: 'stale', eligible: 0, held: 0, suppressed: 0, written: 0 };
   const targetObservationDigest = await digest({ target, observedAt: observation.observedAt,
-    accessRevision: observation.accessRevision, complete: observation.complete, identities: observation.identities });
+    accessRevision: observation.accessRevision, complete: observation.complete,
+    recoveryGateEvidenceRef: observation.recoveryGateEvidenceRef, identities: observation.identities });
   const bootstrapContext = { planDigest: declaredDigest, ownerDocumentDigest: plan.ownerDocumentDigest,
     sourceSnapshotDigest: plan.sourceSnapshotDigest, targetObservationDigest };
   const candidateBySource = new Map(source.candidates.map(candidate => [candidate.sourceRecordRef, candidate]));
@@ -74,16 +77,17 @@ export async function executeRosterBootstrapPlan(input: Readonly<{
     if (entry.action === 'suppressed' || entry.action === 'hold') continue;
     const candidate = candidateBySource.get(entry.sourceRecordRef);
     if (!candidate || candidate.sourceRecordId !== entry.sourceRecordId || !entry.personRef || !entry.receiptRef
-      || !entry.nicknamePeriodRef || !entry.membershipPeriodRef) return { result: 'stale', written: 0 };
+      || !entry.nicknamePeriodRef || !entry.membershipPeriodRef) return { result: 'stale', eligible: 0, held: 0, suppressed: 0, written: 0 };
     const subject = candidate.steamSourceEvidence?.subject ?? candidate.steam?.subject;
-    const sourceMatches = targetIdentities.filter(identity => identity.sourceRecordId === candidate.sourceRecordId);
+    const sourceMatches = targetIdentities.filter(identity => identity.sourceRecordId === candidate.sourceRecordId
+      || identity.sourceRecordRef === candidate.sourceRecordRef);
     const steamMatches = subject ? targetIdentities.filter(identity => identity.steamSubject === subject) : [];
     const matchedRefs = new Set([...sourceMatches, ...steamMatches].map(identity => identity.personRef));
     const occupiedRef = targetIdentities.some(identity => identity.personRef === entry.personRef);
     if (matchedRefs.size > 1 || (matchedRefs.size === 1 && !matchedRefs.has(entry.personRef))
       || (occupiedRef && !matchedRefs.has(entry.personRef))
       || (entry.action === 'first-allocation' && matchedRefs.size === 0 && occupiedRef)
-      || (entry.action === 'link-existing' && matchedRefs.size !== 1)) return { result: 'conflict', written: 0 };
+      || (entry.action === 'link-existing' && matchedRefs.size !== 1)) return { result: 'conflict', eligible: 0, held: 0, suppressed: 0, written: 0 };
     const evidenceRef = candidate.mapping?.evidenceRef ?? candidate.identityEvidenceRef;
     const mapping: RosterOwnerCanonicalMapping = Object.freeze({
       ownerRecordId: candidate.ownerRecordId ?? candidate.sourceRecordId,
@@ -109,6 +113,10 @@ export async function executeRosterBootstrapPlan(input: Readonly<{
         confirmedBy: 'pending-real-scoped-grant', confirmedAt: source.recordedAt, accountLinkRef: entry.steamAccountLinkRef }) } : {}),
     }));
   }
+  const held = plan.entries.filter(entry => entry.action === 'hold').length;
+  const suppressed = plan.entries.filter(entry => entry.action === 'suppressed').length;
+  if (input.mode !== 'write') return { result: 'dry-run', eligible: writeCandidates.length, held, suppressed, written: 0 };
+  if (!input.authorization) return { result: 'denied', eligible: 0, held, suppressed, written: 0 };
   const grant = await input.authorization.authorize({ target, sourceRef: source.sourceRef,
     candidateCount: writeCandidates.length, bootstrapContext });
   if (!grant.allowed || grant.scope !== 'current-roster-write' || !grant.actorRef?.trim()
@@ -118,7 +126,7 @@ export async function executeRosterBootstrapPlan(input: Readonly<{
     || grant.bootstrapContext.ownerDocumentDigest !== plan.ownerDocumentDigest
     || grant.bootstrapContext.sourceSnapshotDigest !== plan.sourceSnapshotDigest
     || grant.bootstrapContext.targetObservationDigest !== targetObservationDigest
-    || !validInstant(grant.expiresAt) || Date.parse(grant.expiresAt) <= Date.parse(now)) return { result: 'denied', written: 0 };
+    || !validInstant(grant.expiresAt) || Date.parse(grant.expiresAt) <= Date.parse(now)) return { result: 'denied', eligible: 0, held, suppressed, written: 0 };
   const confirmedCandidates = writeCandidates.map(candidate => Object.freeze({
     ...candidate,
     ...(candidate.mapping ? { mapping: Object.freeze({ ...candidate.mapping, confirmedBy: grant.actorRef! }) } : {}),
@@ -127,7 +135,7 @@ export async function executeRosterBootstrapPlan(input: Readonly<{
   }));
   const writer = new D1RosterImportWriter(input.db as D1Database, { authorize: async () => grant });
   const result = await writer.run({ ...source, candidates: confirmedCandidates }, { mode: 'write', target, bootstrapContext });
-  return result.result === 'written' ? { result: 'written', written: result.written }
-    : result.result === 'conflict' ? { result: 'conflict', written: 0 }
-      : { result: 'denied', written: 0 };
+  return result.result === 'written' ? { result: 'written', eligible: result.eligible, held, suppressed, written: result.written }
+    : result.result === 'conflict' ? { result: 'conflict', eligible: result.eligible, held, suppressed, written: 0 }
+      : { result: 'denied', eligible: 0, held, suppressed, written: 0 };
 }

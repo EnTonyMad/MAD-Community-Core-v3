@@ -1,7 +1,8 @@
 import type { RosterImportInput } from './d1-roster-import-writer.ts';
 
 export type RosterBootstrapTargetIdentity = Readonly<{
-  sourceRecordId: string;
+  sourceRecordId?: string;
+  sourceRecordRef?: string;
   personRef: string;
   steamSubject?: string;
 }>;
@@ -137,7 +138,8 @@ export async function planRosterBootstrap(
         action: 'hold', state: 'held', reason: 'duplicate-steam' }));
       continue;
     }
-    const sourceMatches = existing.filter(identity => identity.sourceRecordId === candidate.sourceRecordId);
+    const sourceMatches = existing.filter(identity => identity.sourceRecordId === candidate.sourceRecordId
+      || identity.sourceRecordRef === candidate.sourceRecordRef);
     const steamMatches = steamSubject ? existing.filter(identity => identity.steamSubject === steamSubject) : [];
     const targetPersonRefs = new Set([...sourceMatches, ...steamMatches].map(identity => identity.personRef));
     if (targetPersonRefs.size > 1) {

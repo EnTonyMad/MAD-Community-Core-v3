@@ -8,6 +8,7 @@ import { D1RosterImportWriter } from '../modules/community/src/persistence/d1-ro
 import { convertRosterOwnerUpdate } from '../modules/community/src/persistence/roster-owner-update-converter.ts';
 import { planRosterBootstrap } from '../modules/community/src/persistence/roster-bootstrap-planner.ts';
 import { executeRosterBootstrapPlan } from '../modules/community/src/persistence/roster-bootstrap-executor.ts';
+import { D1RosterBootstrapTargetObserver } from '../modules/community/src/persistence/d1-roster-bootstrap-observer.ts';
 import { D1SteamRosterDirectory, createD1SteamCommunityReaders } from '../modules/community/src/persistence/d1-steam-readers.ts';
 import { RosterReadApplication } from '../modules/community/src/roster-application.ts';
 
@@ -17,6 +18,7 @@ function d1Adapter(db) {
     async first() { return db.prepare(sql).get(...values) ?? null; },
     async all() { return { success: true, results: db.prepare(sql).all(...values) }; },
     async run() {
+      if (/^\s*SELECT\b/i.test(sql)) return { success: true, results: db.prepare(sql).all(...values), meta: { changes: 0 } };
       const result = db.prepare(sql).run(...values);
       return { success: true, meta: { changes: Number(result.changes) } };
     },
@@ -388,7 +390,8 @@ test('bootstrap execution requires matching fresh target evidence and a scoped g
     });
     const target = { bindingName: 'DB', databaseName: 'mad-30-data-isolated', databaseId: 'synthetic-d1', isolated: true };
     const now = stamp;
-    let observation = { observedAt: now, accessRevision: 'access-rev-1', complete: true, identities: [] };
+    let observation = { observedAt: now, accessRevision: 'access-rev-1', complete: true,
+      recoveryGateEvidenceRef: 'synthetic-recovery-gate', identities: [] };
     const targetObservation = { async observe(observedTarget) { assert.deepEqual(observedTarget, target); return observation; } };
     let calls = 0;
     const authorization = { async authorize(request) {
@@ -399,7 +402,9 @@ test('bootstrap execution requires matching fresh target evidence and a scoped g
         bootstrapContext: request.bootstrapContext };
     } };
     const args = { db, source, plan, ownerDocumentRef, sourceSnapshotDigest, target, targetObservation, authorization, now };
-    assert.equal((await executeRosterBootstrapPlan({ ...args, authorization: { async authorize() { return { allowed: false }; } } })).result, 'denied');
+    assert.deepEqual(await executeRosterBootstrapPlan(args), { result: 'dry-run', eligible: 3, held: 0, suppressed: 1, written: 0 });
+    assert.equal(calls, 0, 'the default operator mode is no-write and does not ask for a write grant');
+    assert.equal((await executeRosterBootstrapPlan({ ...args, mode: 'write', authorization: { async authorize() { return { allowed: false }; } } })).result, 'denied');
     observation = { ...observation, observedAt: '2026-12-20T09:00:00.000Z' };
     assert.equal((await executeRosterBootstrapPlan(args)).result, 'stale');
     observation = { ...observation, observedAt: now, identities: [] };
@@ -409,8 +414,8 @@ test('bootstrap execution requires matching fresh target evidence and a scoped g
     assert.equal((await executeRosterBootstrapPlan(args)).result, 'conflict', 'a newly observed foreign source/Steam target blocks the stale allocation');
     observation = { ...observation, identities: [] };
     assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM community_roster_members').get().count, 0);
-    const first = await executeRosterBootstrapPlan(args);
-    assert.deepEqual(first, { result: 'written', written: 3 });
+    const first = await executeRosterBootstrapPlan({ ...args, mode: 'write' });
+    assert.deepEqual(first, { result: 'written', eligible: 3, held: 0, suppressed: 1, written: 3 });
     const activeSteam = plan.entries.find(entry => entry.sourceRecordId === 'legacy-fixture-active-steam');
     assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM community_external_account_links WHERE person_ref = ? AND account_link_id = ?')
       .get(activeSteam.personRef, activeSteam.steamAccountLinkRef).count, 1, 'the planned Steam link uses the same canonical personRef');
@@ -424,10 +429,49 @@ test('bootstrap execution requires matching fresh target evidence and a scoped g
         ...(candidate.steam ? { steamSubject: candidate.steam.subject } : {}),
       }; }) };
     observation = replayObservation;
-    const replay = await executeRosterBootstrapPlan(args);
-    assert.deepEqual(replay, { result: 'written', written: 0 });
+    const replay = await executeRosterBootstrapPlan({ ...args, mode: 'write' });
+    assert.deepEqual(replay, { result: 'written', eligible: 3, held: 0, suppressed: 1, written: 0 });
     assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM community_roster_members').get().count, 3);
     assert.equal(calls, 2, 'each transition performs a fresh grant check');
+  } finally { sqlite.close(); }
+});
+
+test('private D1 observer distinguishes verified empty, complete identities, and unavailable or foreign targets', async () => {
+  const sqlite = new DatabaseSync(':memory:');
+  try {
+    for (const name of ['0005_community_identity_reads.sql', '0011_community_nickname_periods.sql', '0022_community_membership_periods_and_roster_import.sql']) {
+      sqlite.exec(await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
+    }
+    const db = d1Adapter(sqlite);
+    const target = { bindingName: 'DB', databaseName: 'mad-30-data-isolated', databaseId: 'synthetic-observer-d1', isolated: true };
+    let foreignId = false;
+    const gate = { async verify({ target: requested }) { return { allowed: true,
+      databaseName: requested.databaseName, databaseId: foreignId ? 'another-d1' : requested.databaseId,
+      accessRevision: 'synthetic-read-revision', expiresAt: '2030-01-01T00:00:00.000Z',
+      recoveryGateEvidenceRef: 'synthetic-recovery-checkpoint' }; } };
+    const observer = new D1RosterBootstrapTargetObserver(db, gate, () => stamp);
+    const empty = await observer.observe(target);
+    assert.equal(empty.complete, true);
+    assert.equal(empty.identities.length, 0, 'only verified, fully read empty D1 yields an empty identity set');
+    assert.ok(empty.recoveryGateEvidenceRef);
+
+    const source = inputFixture();
+    const writer = new D1RosterImportWriter(db, { async authorize(request) { return { allowed: true,
+      scope: 'current-roster-write', sourceRef: request.sourceRef, databaseName: target.databaseName,
+      databaseId: target.databaseId, accessRevision: 'synthetic-write-revision', expiresAt: '2030-01-01T00:00:00.000Z' }; } });
+    await writer.run(source, { mode: 'write', target });
+    const observed = await observer.observe(target);
+    const activeSteam = source.candidates[0];
+    assert.ok(observed.identities.some(identity => identity.sourceRecordRef === activeSteam.sourceRecordRef));
+    assert.ok(observed.identities.some(identity => identity.steamSubject === activeSteam.steam.subject));
+    assert.equal(new Set(observed.identities.map(identity => identity.personRef)).size, 3);
+
+    foreignId = true;
+    await assert.rejects(() => observer.observe(target), /Target observation unauthorized/);
+    foreignId = false;
+    await assert.rejects(() => observer.observe({ ...target, databaseName: 'production' }), /Target observation unavailable/);
+    const incomplete = new D1RosterBootstrapTargetObserver({ prepare: db.prepare, async batch() { return []; } }, gate, () => stamp);
+    await assert.rejects(() => incomplete.observe(target), /Target observation incomplete/);
   } finally { sqlite.close(); }
 });
 
