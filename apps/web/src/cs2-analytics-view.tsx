@@ -327,6 +327,9 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
     add(individual.wins, number(a.wins), number(b?.wins));
     add(individual.draws, number(a.draws), number(b?.draws));
     add(individual.losses, number(a.losses), number(b?.losses));
+    if (a.wrapped?.unknownOutcomeMatches !== undefined || b?.wrapped?.unknownOutcomeMatches !== undefined) {
+      add(individual.unknownOutcomes, number(a.wrapped?.unknownOutcomeMatches), number(b?.wrapped?.unknownOutcomeMatches));
+    }
     add(text.kills, number(a?.kills), number(b?.kills)); add(text.deaths, number(a?.deaths), number(b?.deaths)); add(text.assists, number(a?.assists), number(b?.assists));
     const plusMinus = (stats: MatchProfileStatisticsDto | undefined): TextValue => {
       if (!stats) return { value: '—', unknown: true, unknownLabel: text.noStatistics };

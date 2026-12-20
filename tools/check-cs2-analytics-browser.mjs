@@ -14,6 +14,8 @@ try {
     let summaryFailureStatus = null;
     let delayed503Period = null;
     let chemistryOverride = null;
+    let wrappedMetricOverride = null;
+    let wrappedMetricProfileIndex = 0;
     const chemistryPairs = [
       { members: ['CurrentNickA', 'CurrentNickB'], eligibleMatches: 6, confirmedOutcomes: { wins: 3, draws: 1, losses: 1 }, unknownOutcomeMatches: 1, winPercent: 60, coverage: 'unknown' },
       { members: ['CurrentNickA', 'MAD-3'], eligibleMatches: 5, confirmedOutcomes: { wins: 2, draws: 1, losses: 1 }, unknownOutcomeMatches: 1, winPercent: 50, coverage: 'unknown' },
@@ -53,6 +55,22 @@ try {
       return summaryFailureStatus
         ? route.fulfill({ status: summaryFailureStatus, body: '' })
         : route.continue();
+    });
+    await page.route('**/api/roster/profiles/**', async route => {
+      if (!wrappedMetricOverride) { await route.fallback(); return; }
+      const response = await route.fetch();
+      const body = await response.json();
+      if (body.statistics?.wrapped) {
+        const side = wrappedMetricProfileIndex++ % 2;
+        if (wrappedMetricOverride === 'both-absent' || (wrappedMetricOverride === 'one-zero' && side === 0)) {
+          delete body.statistics.wrapped;
+        } else if (wrappedMetricOverride === 'one-zero') {
+          const wrapped = body.statistics.wrapped;
+          wrapped.unknownOutcomeMatches = 0;
+          wrapped.eligibleMatches = wrapped.knownOutcomeMatches;
+        }
+      }
+      await route.fulfill({ response, json: body });
     });
     const setVisibility = state => page.evaluate(nextState => {
       Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => nextState });
@@ -216,6 +234,25 @@ try {
     const comparison = page.getByRole('region', { name: 'Сравнение игроков' });
     await cell(comparison, 'Убийства · CurrentNickA', 42).waitFor();
     await cell(comparison, 'Матчи · CurrentNickA', 4).waitFor();
+    wrappedMetricOverride = 'one-zero';
+    wrappedMetricProfileIndex = 0;
+    const oneWrappedResponses = Promise.all([0, 1].map(() => page.waitForResponse(response => new URL(response.url()).pathname.startsWith('/api/roster/profiles/') && response.status() === 200)));
+    await page.getByRole('button', { name: 'Сравнить', exact: true }).click();
+    await oneWrappedResponses;
+    const unknownA = comparison.locator('dt.info-cell__label').filter({ hasText: /^Неизвестный исход · CurrentNickA$/ }).locator('xpath=..').locator('.info-cell__value');
+    const unknownB = comparison.locator('dt.info-cell__label').filter({ hasText: /^Неизвестный исход · CurrentNickB$/ }).locator('xpath=..').locator('.info-cell__value');
+    await unknownA.waitFor();
+    await unknownB.waitFor();
+    assert.match(await unknownA.innerText(), /^—/, 'missing wrapped outcome count is displayed as unknown');
+    assert.match(await unknownB.innerText(), /^0(?:\n|$)/, 'a confirmed zero remains visible');
+    wrappedMetricOverride = 'both-absent';
+    wrappedMetricProfileIndex = 0;
+    const noWrappedResponses = Promise.all([0, 1].map(() => page.waitForResponse(response => new URL(response.url()).pathname.startsWith('/api/roster/profiles/') && response.status() === 200)));
+    await page.getByRole('button', { name: 'Сравнить', exact: true }).click();
+    await noWrappedResponses;
+    assert.equal(await cell(comparison, 'Неизвестный исход · CurrentNickA', '—').count(), 0, 'the row is omitted when both profiles lack the unknown outcome field');
+    assert.equal(await cell(comparison, 'Неизвестный исход · CurrentNickB', 0).count(), 0);
+    wrappedMetricOverride = null;
     assert.equal(await page.evaluate(() => document.activeElement?.id), 'analytics-results-heading', 'an explicit comparison also focuses its results');
 
     const selectedA = await page.locator('#analytics-player-a').inputValue();
