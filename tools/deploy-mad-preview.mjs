@@ -202,8 +202,6 @@ function stableSmokeFailureClass(error) {
   if (message.startsWith('No-store is missing')) return 'API cache-control';
   if (message.startsWith('Public API returned')) return 'synthetic guest API projection';
   if (message.startsWith('Match card projection')) return 'match-card projection';
-  if (message.startsWith('HTTP smoke expected')) return 'HTTP status';
-  if (message.startsWith('curl smoke failed')) return 'curl transport';
   if (message.startsWith('Headless Chromium')) return 'Chromium browser rendering';
   if (message.startsWith('A headless Chromium')) return 'Chromium availability';
   return 'unclassified smoke assertion';
@@ -351,18 +349,32 @@ class PreviewSmokeError extends Error {
   }
 }
 
+class PreviewTransportError extends PreviewSmokeError {
+  constructor({ url, stage, status, error }) {
+    const { hostname, pathname } = new URL(url);
+    const result = Number.isInteger(status) ? `curl exit ${status}` : 'curl did not complete';
+    const timedOut = error?.code === 'ETIMEDOUT';
+    super(`${stage} HTTP smoke transport failed for ${hostname}${pathname}; ${result}${timedOut ? ' (timeout)' : ''}.`);
+    // DNS, connection, timeout, empty reply, send and receive errors can be transient.
+    this.retryable = timedOut || [6, 7, 28, 52, 55, 56].includes(status);
+  }
+}
+
 function request(url, expectedStatus = 200, extraHeaders = [], timeoutMs = 20_000, stage = 'Preview') {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'mad-preview-smoke-'));
   const bodyPath = path.join(directory, 'body');
   const headersPath = path.join(directory, 'headers');
   const timeoutSeconds = Math.max(1, Math.ceil(timeoutMs / 1_000));
   try {
-    const status = execFileSync('curl', [
+    const result = spawnSync('curl', [
       '--silent', '--show-error', '--max-time', String(timeoutSeconds), '--connect-timeout', String(Math.min(10, timeoutSeconds)),
       '--output', bodyPath, '--dump-header', headersPath, '--write-out', '%{http_code}',
       ...extraHeaders.flatMap(header => ['--header', header]), url,
     ], { encoding: 'utf8', timeout: timeoutMs + 1_000, stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: process.env.PATH, HOME: os.tmpdir() } });
-    const code = Number(status.trim());
+    if (result.error || result.status !== 0) {
+      throw new PreviewTransportError({ url, stage, status: result.status, error: result.error });
+    }
+    const code = Number(result.stdout.trim());
     const body = readFileSync(bodyPath, 'utf8');
     const blocks = readFileSync(headersPath, 'utf8').trim().split(/\r?\n\r?\n/);
     const headers = new Headers(blocks.at(-1)?.split(/\r?\n/).slice(1).reduce((result, line) => {
@@ -374,11 +386,19 @@ function request(url, expectedStatus = 200, extraHeaders = [], timeoutMs = 20_00
       throw new PreviewSmokeError(previewSmokeFailureMessage({ url, expectedStatus, status: code, headers, body, stage }));
     }
     return { body, headers, status: code };
-  } catch (error) {
-    if (error instanceof Error && error.message.startsWith('HTTP smoke')) throw error;
-    throw new Error(`curl smoke failed for ${new URL(url).pathname}.`);
   } finally {
     rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+export function requestPreviewRoot(baseUrl, stage, retryTransport = false) {
+  const getRoot = () => request(`${baseUrl}/`, 200, [], 20_000, stage);
+  try {
+    return getRoot();
+  } catch (error) {
+    if (!retryTransport || !(error instanceof PreviewTransportError) || !error.retryable) throw error;
+    console.warn(`${error.safeDiagnostic} Retrying once.`);
+    return getRoot();
   }
 }
 
@@ -408,11 +428,11 @@ function runChromium(baseUrl, expectedIdentity = null, stage = 'Preview Chromium
   }
 }
 
-function smoke(baseUrl, expectedIdentity = null, { candidateStableUrl, stage = 'Preview' } = {}) {
+function smoke(baseUrl, expectedIdentity = null, { candidateStableUrl, stage = 'Preview', retryRootTransport = false } = {}) {
   const get = route => request(`${baseUrl}${route}`, 200, [], 20_000, stage);
   let rootResponse;
   try {
-    rootResponse = get('/');
+    rootResponse = requestPreviewRoot(baseUrl, stage, retryRootTransport);
   } catch (error) {
     if (error?.safeDiagnostic) {
       const expectedLabel = safeIdentity(expectedIdentity);
@@ -502,7 +522,7 @@ async function main() {
   if (!candidateVersions.some(version => version.id === uploaded.version_id)) throw new Error('Uploaded candidate is missing from Wrangler versions list.');
   assertPreviewBindings(versionView(uploaded.version_id, cloudflareEnv));
   const stableUrl = stableUrlFromVersionUrl(uploaded.preview_url);
-  const previousSmoke = smoke(stableUrl, null, { stage: 'previous stable' });
+  const previousSmoke = smoke(stableUrl, null, { stage: 'previous stable', retryRootTransport: true });
   if (!validPreviewIdentity(previousSmoke)) throw new Error('The previous stable Preview does not identify its exact build SHA/date; promotion stopped.');
   Object.assign(previous, previousSmoke);
   const candidateBuildDate = requireValue(process.env.MAD_PREVIEW_BUILD_DATE, 'Expected PR build date is missing.');
@@ -512,7 +532,7 @@ async function main() {
   await promoteAfterSmoke({
     candidate,
     previous,
-    smokeCandidate: async () => smoke(uploaded.preview_url, candidate, { candidateStableUrl: stableUrl, stage: 'uploaded candidate' }),
+    smokeCandidate: async () => smoke(uploaded.preview_url, candidate, { candidateStableUrl: stableUrl, stage: 'uploaded candidate', retryRootTransport: true }),
     verifyFreshHead,
     promote: async versionId => {
       runWrangler(['versions', 'deploy', `${versionId}@100%`, '--config', 'wrangler.preview.toml', '--name', workerName, '--yes', '--message', `Promote Package G Preview ${expectedSha}`], cloudflareEnv);

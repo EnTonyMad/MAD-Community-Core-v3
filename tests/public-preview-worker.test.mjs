@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { createServer } from 'node:http';
 import test from 'node:test';
+import { promisify } from 'node:util';
 import { fetchPublicPreview } from '../apps/api/src/preview-worker.ts';
 import { previewMatchReadRepository } from '../apps/api/src/preview-fixtures.ts';
 import { fileURLToPath } from 'node:url';
@@ -392,4 +394,41 @@ test('Preview HTTP smoke diagnostics identify the phase and classify errors with
   assert.match(message, /cf-ray=abc123-LHR/);
   assert.match(message, /response-class=cloudflare-worker-exception-1101/);
   assert.equal(message.includes(secretMarker), false);
+});
+
+test('Preview root retries a transport failure once and reports HTTP failures without retrying', async t => {
+  let attempts = 0;
+  const server = createServer((_request, response) => {
+    attempts += 1;
+    if (attempts === 1) {
+      response.destroy();
+      return;
+    }
+    if (attempts === 2) {
+      response.end('Synthetic Preview');
+      return;
+    }
+    response.writeHead(500).end('Error 1101: private-response-content');
+  });
+  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const scriptUrl = new URL('../tools/deploy-mad-preview.mjs', import.meta.url).href;
+  const run = () => promisify(execFile)(process.execPath, ['--input-type=module', '--eval', `
+    import { requestPreviewRoot } from ${JSON.stringify(scriptUrl)};
+    console.log(requestPreviewRoot(${JSON.stringify(origin)}, 'previous stable', true).body);
+  `]);
+
+  const result = await run();
+  assert.match(result.stdout, /Synthetic Preview/);
+  assert.match(result.stderr, /previous stable HTTP smoke transport failed.*curl exit 52.*Retrying once/);
+  assert.equal(attempts, 2);
+
+  await assert.rejects(run(), error => {
+    assert.match(error.stderr, /previous stable HTTP smoke expected 200 and received 500/);
+    assert.match(error.stderr, /response-class=cloudflare-worker-exception-1101/);
+    assert.doesNotMatch(error.stderr, /private-response-content|Retrying once/);
+    return true;
+  });
+  assert.equal(attempts, 3);
 });
