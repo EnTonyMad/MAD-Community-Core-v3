@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { createUnifiedApplicationRouter } from '../apps/api/src/application-router.ts';
 import { D1RosterImportWriter } from '../modules/community/src/persistence/d1-roster-import-writer.ts';
+import { convertRosterOwnerUpdate } from '../modules/community/src/persistence/roster-owner-update-converter.ts';
 import { D1SteamRosterDirectory, createD1SteamCommunityReaders } from '../modules/community/src/persistence/d1-steam-readers.ts';
 import { RosterReadApplication } from '../modules/community/src/roster-application.ts';
 
@@ -37,6 +38,11 @@ function d1Adapter(db) {
 
 const hash = value => createHash('sha256').update(value, 'utf8').digest('hex');
 const stamp = '2026-12-20T10:00:00.000Z';
+function canonical(value) {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  if (value && typeof value === 'object') return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${canonical(value[key])}`).join(',')}}`;
+  return JSON.stringify(value);
+}
 
 function candidate({ key, role = 'Member', membership = 'active', steam = null, start = null, end = null, mapping = true }) {
   const sourceRecordId = `legacy-fixture-${key}`;
@@ -118,6 +124,17 @@ test('offline roster writer migrates, suppresses before mapping, appends periods
     assert.equal(denied.result, 'unauthorized');
     assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM community_roster_members').get().count, 0, 'write needs a scoped authorizer');
 
+    const rejoin = candidate({ key: 'active-rejoin' });
+    rejoin.periods = [
+      { periodRef: 'period-rejoin-first', start: { status: 'confirmed', value: '2020-01-01', precision: 'day', evidenceRef: 'evidence-rejoin-first-start' },
+        end: { status: 'confirmed', value: '2021-01-01', precision: 'day', evidenceRef: 'evidence-rejoin-first-end' }, evidenceRef: 'evidence-rejoin-first', confirmedBy: 'synthetic-owner-approval', confirmedAt: stamp },
+      { periodRef: 'period-rejoin-current', start: { status: 'confirmed', value: '2023-01-01', precision: 'day', evidenceRef: 'evidence-rejoin-current-start' },
+        end: { status: 'open', evidenceRef: 'evidence-rejoin-current-end' }, evidenceRef: 'evidence-rejoin-current', confirmedBy: 'synthetic-owner-approval', confirmedAt: stamp },
+    ];
+    const rejoinPlan = await writer.run({ sourceRef: 'fixture-source', sourceSnapshotRef: 'fixture-snapshot-revision', recordedAt: stamp,
+      candidates: [rejoin], suppressions: [] });
+    assert.equal(rejoinPlan.eligible, 1, 'a confirmed rejoin with a final open active period is eligible');
+
     const first = await writer.run(input, { mode: 'write', target });
     assert.deepEqual(first, { mode: 'write', result: 'written', eligible: 3, held: 0, suppressed: 1, written: 3 });
     assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM community_roster_members').get().count, 3);
@@ -156,6 +173,11 @@ test('offline roster writer migrates, suppresses before mapping, appends periods
       'a later payload conflict rolls back earlier rows in the same D1 batch');
     assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM community_roster_members').get().count, 3);
 
+    const changedSuppression = structuredClone(input);
+    changedSuppression.suppressions[0].recordedAt = '2026-12-20T10:01:00.000Z';
+    const suppressionConflict = await writer.run(changedSuppression, { mode: 'write', target });
+    assert.equal(suppressionConflict.result, 'conflict', 'a changed suppression receipt is not reported as success');
+
     const refs = new Map();
     const directory = new D1SteamRosterDirectory(db, {
       async profileReferenceFor(personRef) {
@@ -183,7 +205,57 @@ test('offline roster writer migrates, suppresses before mapping, appends periods
     assert.deepEqual(await membership.currentMembership('person:fixture-former'), { status: 'inactive' });
 
     assert.throws(() => sqlite.prepare(`UPDATE community_membership_periods SET end_status = 'closed' WHERE person_ref = 'person:fixture-former'`).run(), /append-only/);
+
+    const preexisting = candidate({ key: 'preexisting-canonical' });
+    const preexistingInput = { sourceRef: 'fixture-source', sourceSnapshotRef: 'fixture-snapshot-revision', recordedAt: stamp,
+      candidates: [preexisting], suppressions: [] };
+    const preexistingDigest = hash(canonical({ sourceRef: preexistingInput.sourceRef,
+      sourceSnapshotRef: preexistingInput.sourceSnapshotRef, candidate: preexisting }));
+    sqlite.prepare(`INSERT INTO community_roster_members (person_ref, revision, identity_status, membership_status, role_status, role_value)
+      VALUES (?, ?, 'confirmed', 'active', 'confirmed', 'Member')`).run(preexisting.mapping.personRef, `roster-import:${preexistingDigest}`);
+    const receiptOnly = await writer.run(preexistingInput, { mode: 'write', target });
+    assert.equal(receiptOnly.written, 1, 'written counts receipt inserts even when canonical identity already exists');
   } finally {
     sqlite.close();
   }
+});
+
+test('owner update converter preserves unknown dates, requires explicit canonical mappings, and dry-runs against a pinned source', async () => {
+  const owner = {
+    decision_date: '2026-12-19',
+    source: { repository: 'synthetic-owner-doc', commit: 'a'.repeat(40), path: 'private/owner.json', as_of: '2026-12-19' },
+    active_members: [
+      { id: 'legacy-a', canonical_nick: 'Fixture A', role: 'Member', steam_id: '76561199999999901', join_date: '2018-01-01' },
+      { id: 'legacy-b', canonical_nick: 'Fixture B', role: 'Warden', steam_id: null, join_date: '2019-02-02' },
+      { id: 'legacy-deleted', canonical_nick: 'Fixture D', role: 'Member', steam_id: null, join_date: '2017-03-03' },
+    ],
+    inactive_members: [
+      { id: 'legacy-c', canonical_nick: 'Fixture C', role: 'Member', steam_id: '76561199999999903', join_date: '2016-04-04' },
+    ],
+    deletion_instruction: { legacy_member_id_sha256: hash('legacy-deleted') },
+  };
+  const source = { format: 'synthetic-pinned-source-v1', tables: { mad_roster: [
+    { member_id: 'legacy-a', nickname: 'Fixture A', steam_id64: '76561199999999901' },
+    { member_id: 'legacy-b', nickname: 'Fixture B', steam_id64: null },
+    { member_id: 'legacy-c', nickname: 'Fixture C', steam_id64: '76561199999999903' },
+    { member_id: 'legacy-deleted', nickname: 'Fixture D', steam_id64: null },
+  ] } };
+  const mapping = ['legacy-a', 'legacy-b', 'legacy-c'].map((id, index) => ({
+    ownerRecordId: id, sourceRecordId: id, personRef: `person:fixture-owner-${id}`,
+    evidenceRef: `synthetic-map-evidence-${id}`, confirmedBy: 'synthetic-owner-approval',
+    receiptRef: `receipt-owner-${id}`, nicknamePeriodRef: `nickname-owner-${id}`,
+    membershipPeriodRef: `membership-owner-${id}`,
+    ...(index !== 1 ? { steamAccountLinkRef: `steam-owner-${id}` } : {}),
+  }));
+  const converted = await convertRosterOwnerUpdate(owner, source, {
+    repository: 'EnTonyMad/MAD-Community-Core', commit: 'b'.repeat(40), path: 'snapshots/pinned/snapshot.json',
+  }, mapping, stamp);
+  assert.equal(converted.ownerRows, 4);
+  assert.equal(converted.sourceMatched, 4);
+  assert.equal(converted.missingCanonicalMapping, 1);
+  assert.equal(converted.input.candidates[0].periods[0].start.status, 'unknown', 'source join dates do not become invented membership boundaries');
+  assert.equal(converted.input.candidates[1].periods[0].end.status, 'open', 'current active membership is separately represented');
+  assert.equal(converted.input.candidates[3].periods[0].end.status, 'unknown', 'former membership is not made current');
+  const dryRun = await new D1RosterImportWriter({ prepare() { throw new Error('must stay no-I/O'); } }).run(converted.input);
+  assert.deepEqual(dryRun, { mode: 'dry-run', result: 'planned', eligible: 3, held: 0, suppressed: 1, written: 0 });
 });

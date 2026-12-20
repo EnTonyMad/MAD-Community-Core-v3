@@ -171,7 +171,9 @@ function validateCandidate(candidate: RosterImportCandidate): boolean {
   });
   if ((candidate.currentMembership === 'active') !== (sorted.at(-1)?.end.status === 'open')) return false;
   if (candidate.currentMembership === 'unknown') return false;
-  if (sorted.length > 1 && sorted.some(period => period.start.status === 'unknown' || period.end.status !== 'confirmed')) return false;
+  if (sorted.length > 1 && sorted.some((period, index) => period.start.status === 'unknown'
+    || (index < sorted.length - 1 && period.end.status !== 'confirmed')
+    || (index === sorted.length - 1 && period.end.status !== (candidate.currentMembership === 'active' ? 'open' : 'confirmed')))) return false;
   if (sorted.length > 1 && sorted.some(period => (period.start.status === 'confirmed' && period.start.precision === 'approximate')
     || (period.end.status === 'confirmed' && period.end.precision === 'approximate'))) return false;
   if (sorted.length === 1 && ((sorted[0]!.start.status === 'confirmed' && sorted[0]!.start.precision === 'approximate')
@@ -305,7 +307,6 @@ export class D1RosterImportWriter {
         const legacyDigest = await digest(candidate.sourceRecordId);
         const steamDigest = candidate.steam ? await digest(candidate.steam.subject) : '';
         const where = `WHERE ${suppressionGuard}`;
-        receiptStatementIndexes.push(statements.length);
         statements.push(this.db.prepare(`
           INSERT INTO community_roster_members (
             person_ref, revision, identity_status, membership_status, role_status, role_value
@@ -357,6 +358,7 @@ export class D1RosterImportWriter {
             input.sourceRef, period.evidenceRef, period.confirmedBy, period.confirmedAt, periodDigest, legacyDigest, steamDigest));
         }
 
+        receiptStatementIndexes.push(statements.length);
         statements.push(this.db.prepare(`
           INSERT INTO community_roster_import_receipts (
             receipt_ref, source_ref, source_record_ref, person_ref, mapping_evidence_ref, identity_evidence_ref,
