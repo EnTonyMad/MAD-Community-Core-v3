@@ -20,6 +20,7 @@ const expected = [
   ['archive-rights', 'rejected', 'archive-rights-unconfirmed'],
   ['invalid-time', 'quarantined', 'invalid-match-timestamp'],
   ['checksum-mismatch', 'quarantined', 'checksum-mismatch'],
+  ['suppressed-source', 'suppressed', 'synthetic-source-suppression'],
 ];
 
 test('synthetic migration command reports one disposition per delivery with evidence', () => {
@@ -29,7 +30,7 @@ test('synthetic migration command reports one disposition per delivery with evid
   assert.equal(report.mode, 'synthetic-only');
   assert.deepEqual(report.rows.map(({ label, status, reason }) => reason ? [label, status, reason] : [label, status]), expected);
   assert.deepEqual(report.counts, {
-    accepted: 3, replay: 1, 'receipt-conflict': 1, quarantined: 8, incomplete: 1, rejected: 1,
+    accepted: 3, replay: 1, 'receipt-conflict': 1, quarantined: 8, incomplete: 1, rejected: 1, suppressed: 1,
   });
   const rows = new Map(report.rows.map(row => [row.label, row]));
   assert.equal(rows.get('first').stableKey, rows.get('changed-bytes').stableKey);
@@ -47,6 +48,7 @@ test('synthetic migration command reports one disposition per delivery with evid
   assert.equal(rows.get('checksum-mismatch').receiptId, undefined);
   assert.notEqual(rows.get('checksum-mismatch').expectedDigest, rows.get('checksum-mismatch').payloadDigest);
   assert.equal(output.includes('SameNick'), false);
+  assert.deepEqual(rows.get('suppressed-source'), { label: 'suppressed-source', status: 'suppressed', reason: 'synthetic-source-suppression' });
 });
 
 test('verified backup restores exact import state and delivers only current contribution revisions', async () => {
@@ -57,7 +59,7 @@ test('verified backup restores exact import state and delivers only current cont
   assert.equal(report.replay.status, 'replay');
   assert.equal(report.replay.prior.canonicalRevision, 'r2');
   assert.equal(report.replay.receiptId, report.rows.find(row => row.label === 'correction').receiptId);
-  assert.equal(report.restored.receipts.length, 11);
+  assert.equal(report.restored.receipts.length, 11, 'suppressed fixture never creates an import receipt');
   assert.deepEqual(report.restored.outbox.map(row => row.state), Array(4).fill('pending'));
   assert.deepEqual(report.delivery.map(row => row.outcome), ['superseded', 'superseded', 'delivered', 'delivered']);
 

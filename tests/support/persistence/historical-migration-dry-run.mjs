@@ -7,7 +7,7 @@ import { membershipAtMatch, resolveConfirmedAccount } from '../../../modules/com
 import { assessMatch, associateSourceRecord, sourceRecordKey } from '../../../modules/matches/src/domain.ts';
 import { HistoricalImportRepository } from '../../../modules/matches/src/persistence/historical-import-repository.ts';
 import { HISTORICAL_IMPORT_VERSIONS } from './historical-import-fixtures.mjs';
-import { accounts, correctionReplay, deliveries, membershipPeriods } from './historical-migration-fixtures.mjs';
+import { accounts, correctionReplay, deliveries, membershipPeriods, suppressedSourceRecords } from './historical-migration-fixtures.mjs';
 import { SqlitePersistenceTestAdapter } from './sqlite-reference-adapter.mjs';
 import { contributionsForCanonical } from './unified-import-scenario.mjs';
 
@@ -101,7 +101,14 @@ export async function runSyntheticHistoricalMigration() {
     const allocateId = () => `dry-run-${++nextId}`;
     const imports = new HistoricalImportRepository(adapter, allocateId);
     const rows = [];
-    for (const row of deliveries) rows.push(await importDelivery(adapter, imports, row));
+    for (const row of deliveries) {
+      const stableKey = sourceRecordKey({ sourceId: row.sourceId, sourceRecordId: row.recordId });
+      if (suppressedSourceRecords.has(stableKey)) {
+        rows.push({ label: row.label, status: 'suppressed', reason: 'synthetic-source-suppression' });
+        continue;
+      }
+      rows.push(await importDelivery(adapter, imports, row));
+    }
 
     const beforeBackup = await readState(adapter);
     const backupPath = join(directory, 'backup.sqlite');

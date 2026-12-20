@@ -49,8 +49,13 @@ export const deliveries = [
   other('archive-rights', base, { archiveRights: 'unknown' }),
   other('invalid-time', { ...base, playedAt: 'not-a-timestamp' }),
   other('checksum-mismatch', base, { checksum: 'sha256:invalid' }),
+  other('suppressed-source', base, { sourceId: 'synthetic-suppressed-source', recordId: 'synthetic-deleted-record', payload: '{suppressed-before-parse' }),
 ].map(withChecksum);
 export const correctionReplay = withChecksum({ ...correction, expectedRevision: 'r1-linked', label: 'correction-replay' });
+
+// Synthetic suppression is deliberately keyed by source provenance and checked before parsing
+// or resolving participant identities. This is fixture evidence only, not a live suppression list.
+export const suppressedSourceRecords = new Set([JSON.stringify(['synthetic-suppressed-source', 'synthetic-deleted-record'])]);
 
 const account = (subject, personId) => ({
   provider: 'synthetic', subject, personId, status: 'confirmed', evidenceRef: `account-proof:${personId}`,
