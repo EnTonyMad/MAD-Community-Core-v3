@@ -89,6 +89,7 @@ export function preflightTemporalRoster(people: readonly TemporalRosterPerson[])
     let sawOpen = false;
     for (let index = 0; index < checkedPeriods.length; index += 1) {
       const period = checkedPeriods[index];
+      if (!period) continue;
       if (!evidenceMatches(period.start.evidenceRef, 'membership-start') || !evidenceMatches(period.end.evidenceRef, period.end.kind === 'open' ? 'membership-status' : 'membership-end')) holds.add('provenance-missing-or-mismatched');
       if (period.start.kind === 'unknown' || period.end.kind === 'unknown') holds.add('unknown-membership-date');
       if (period.start.kind !== 'known' || (period.end.kind !== 'known' && period.end.kind !== 'open')) continue;
@@ -141,7 +142,8 @@ function boundSortKey(bound: MembershipBound): string {
   return bound.kind === 'known' ? bound.value : bound.kind === 'unknown' ? '~unknown' : '~open';
 }
 
-function normalizeComparableDate(value: string, precision: 'instant' | 'day'): string | null {
+function normalizeComparableDate(value: string, precision: 'instant' | 'day' | 'month'): string | null {
+  if (precision === 'month') return null;
   if (precision === 'day') return /^\d{4}-\d{2}-\d{2}$/.test(value) && validDay(value) ? `${value}T00:00:00.000Z` : null;
   return validInstant(value) ? new Date(value).toISOString() : null;
 }
