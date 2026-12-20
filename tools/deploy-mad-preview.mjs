@@ -73,12 +73,39 @@ export function parseVersionsList(output) {
   return versions;
 }
 
+const validVersionId = value => typeof value === 'string'
+  && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+
+export async function waitForUploadedCandidate({ candidateId, listVersions, sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)), now = Date.now, timeoutMs = 12_000, intervalMs = 750 }) {
+  if (!validVersionId(candidateId) || typeof listVersions !== 'function' || typeof sleep !== 'function' || typeof now !== 'function'
+    || !Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 20_000
+    || !Number.isFinite(intervalMs) || intervalMs <= 0 || intervalMs > timeoutMs) {
+    throw new Error('Uploaded candidate confirmation has invalid ID or wait bounds.');
+  }
+  const deadline = now() + timeoutMs;
+  while (true) {
+    const remaining = deadline - now();
+    if (remaining <= 0) throw new Error('Uploaded candidate did not appear in Wrangler versions list before the bounded deadline.');
+    let versions;
+    try { versions = await listVersions(); }
+    catch { throw new Error('Wrangler versions listing failed while confirming the uploaded candidate.'); }
+    if (!Array.isArray(versions) || versions.some(version => typeof version?.id !== 'string')) {
+      throw new Error('Wrangler versions list was invalid while confirming the uploaded candidate.');
+    }
+    if (now() > deadline) throw new Error('Uploaded candidate did not appear in Wrangler versions list before the bounded deadline.');
+    if (versions.some(version => version.id === candidateId)) return;
+    const pause = Math.min(intervalMs, deadline - now());
+    if (pause <= 0) throw new Error('Uploaded candidate did not appear in Wrangler versions list before the bounded deadline.');
+    await sleep(pause);
+  }
+}
+
 export function parseVersionUploadOutput(output) {
   let records;
   try { records = output.trim().split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line)); }
   catch { throw new Error('Wrangler structured upload output was not valid JSON Lines.'); }
   const uploaded = records.findLast(record => record?.type === 'version-upload');
-  if (!uploaded || typeof uploaded.version_id !== 'string' || typeof uploaded.preview_url !== 'string') {
+  if (!uploaded || !validVersionId(uploaded.version_id) || typeof uploaded.preview_url !== 'string') {
     throw new Error('Wrangler did not return a candidate version ID and preview URL.');
   }
   return uploaded;
@@ -518,8 +545,10 @@ async function main() {
   } finally {
     rmSync(outputPath, { force: true });
   }
-  const candidateVersions = parseVersionsList(runWrangler(['versions', 'list', '--config', 'wrangler.preview.toml', '--name', workerName, '--json'], cloudflareEnv));
-  if (!candidateVersions.some(version => version.id === uploaded.version_id)) throw new Error('Uploaded candidate is missing from Wrangler versions list.');
+  await waitForUploadedCandidate({
+    candidateId: uploaded.version_id,
+    listVersions: () => parseVersionsList(runWrangler(['versions', 'list', '--config', 'wrangler.preview.toml', '--name', workerName, '--json'], cloudflareEnv)),
+  });
   assertPreviewBindings(versionView(uploaded.version_id, cloudflareEnv));
   const stableUrl = stableUrlFromVersionUrl(uploaded.preview_url);
   const previousSmoke = smoke(stableUrl, null, { stage: 'previous stable', retryRootTransport: true });

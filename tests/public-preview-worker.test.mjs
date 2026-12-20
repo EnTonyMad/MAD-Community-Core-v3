@@ -16,6 +16,7 @@ import {
   parseVersionUploadOutput,
   parseVersionView,
   parseVersionsList,
+  waitForUploadedCandidate,
   parseWorkerPresence,
   classifyStableVersion,
   promoteAfterSmoke,
@@ -346,18 +347,59 @@ test('only an existing stable ASSETS version qualifies for Preview promotion and
 });
 
 test('versions list is used as an ID index while versions view supplies bindings', () => {
-  const listed = parseVersionsList(JSON.stringify([{ id: 'candidate-id', metadata: { created_on: '2026-12-11T00:00:00Z' } }]));
-  assert.equal(listed.some(version => version.id === 'candidate-id'), true);
+  const versionId = '123e4567-e89b-12d3-a456-426614174000';
+  const listed = parseVersionsList(JSON.stringify([{ id: versionId, metadata: { created_on: '2026-12-11T00:00:00Z' } }]));
+  assert.equal(listed.some(version => version.id === versionId), true);
   assert.equal('resources' in listed[0], false);
-  const viewed = parseVersionView(JSON.stringify({ id: 'candidate-id', resources: { bindings: [{ type: 'assets', name: 'ASSETS' }] } }), 'candidate-id');
+  const viewed = parseVersionView(JSON.stringify({ id: versionId, resources: { bindings: [{ type: 'assets', name: 'ASSETS' }] } }), versionId);
   assert.doesNotThrow(() => assertPreviewBindings(viewed));
   assert.throws(() => parseVersionsList(JSON.stringify({ items: [{ id: 'candidate-id' }] })), /documented version array/);
-  assert.throws(() => parseVersionView(JSON.stringify({ id: 'candidate-id', metadata: {} }), 'candidate-id'), /requested version and its bindings/);
-  assert.throws(() => assertPreviewBindings({ id: 'candidate-id', resources: { bindings: [] } }), /exactly the ASSETS binding/);
-  assert.deepEqual(parseVersionUploadOutput('{"type":"version-upload","version_id":"candidate-id","preview_url":"https://version-mad-30-preview.example.workers.dev"}\n'), {
-    type: 'version-upload', version_id: 'candidate-id', preview_url: 'https://version-mad-30-preview.example.workers.dev',
+  assert.throws(() => parseVersionView(JSON.stringify({ id: versionId, metadata: {} }), versionId), /requested version and its bindings/);
+  assert.throws(() => assertPreviewBindings({ id: versionId, resources: { bindings: [] } }), /exactly the ASSETS binding/);
+  assert.deepEqual(parseVersionUploadOutput(`{"type":"version-upload","version_id":"${versionId}","preview_url":"https://version-mad-30-preview.example.workers.dev"}\n`), {
+    type: 'version-upload', version_id: versionId, preview_url: 'https://version-mad-30-preview.example.workers.dev',
   });
-  assert.throws(() => parseVersionUploadOutput('{"type":"version-upload","version_id":"candidate-id"}\n'), /candidate version ID and preview URL/);
+  assert.throws(() => parseVersionUploadOutput('{"type":"version-upload","version_id":"candidate-id","preview_url":"https://version-mad-30-preview.example.workers.dev"}\n'), /candidate version ID and preview URL/);
+  assert.throws(() => parseVersionUploadOutput('{"type":"version-upload","version_id":"","preview_url":"https://version-mad-30-preview.example.workers.dev"}\n'), /candidate version ID and preview URL/);
+});
+
+test('uploaded Preview candidate confirmation retries only the read-only listing within one deadline', async () => {
+  const candidateId = '123e4567-e89b-12d3-a456-426614174000';
+  let clock = 0;
+  let lists = 0;
+  const sleeps = [];
+  await waitForUploadedCandidate({
+    candidateId,
+    timeoutMs: 4000,
+    intervalMs: 1000,
+    now: () => clock,
+    sleep: async milliseconds => { sleeps.push(milliseconds); clock += milliseconds; },
+    listVersions: async () => {
+      lists += 1;
+      return lists < 3 ? [] : [{ id: candidateId }];
+    },
+  });
+  assert.equal(lists, 3);
+  assert.deepEqual(sleeps, [1000, 1000]);
+
+  let invalidIdLists = 0;
+  await assert.rejects(waitForUploadedCandidate({ candidateId: 'not-a-version', listVersions: async () => { invalidIdLists += 1; return []; } }), /invalid ID or wait bounds/);
+  assert.equal(invalidIdLists, 0, 'invalid upload IDs do not trigger another Cloudflare read');
+
+  let failedLists = 0;
+  await assert.rejects(waitForUploadedCandidate({ candidateId, listVersions: async () => { failedLists += 1; throw new Error('sensitive CLI detail'); } }), /versions listing failed/);
+  assert.equal(failedLists, 1, 'a listing error fails closed without retry');
+
+  let lateClock = 0;
+  await assert.rejects(waitForUploadedCandidate({
+    candidateId,
+    timeoutMs: 2500,
+    intervalMs: 1000,
+    now: () => lateClock,
+    sleep: async milliseconds => { lateClock += milliseconds; },
+    listVersions: async () => [],
+  }), /before the bounded deadline/);
+  assert.equal(lateClock, 2500, 'the single deadline bounds all read-only retries');
 });
 
 test('exact PR validation accepts only the current open same-repository Draft #44 head', () => {
