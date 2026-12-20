@@ -105,7 +105,7 @@ test('offline roster writer migrates, suppresses before mapping, appends periods
     const target = { bindingName: 'DB', databaseName: 'mad-30-data-isolated', databaseId: 'synthetic-isolated-d1', isolated: true };
     const authorization = {
       async authorize(request) {
-        return { allowed: true, scope: 'current-roster-import', sourceRef: request.sourceRef,
+        return { allowed: true, scope: 'current-roster-write', sourceRef: request.sourceRef,
           databaseName: request.target.databaseName, databaseId: request.target.databaseId,
           accessRevision: 'synthetic-access-revision', expiresAt: '2030-01-01T00:00:00.000Z' };
       },

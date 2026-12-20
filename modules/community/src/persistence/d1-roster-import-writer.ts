@@ -70,7 +70,7 @@ export type RosterImportAuthorizationPort = Readonly<{
     candidateCount: number;
   }>): Promise<Readonly<{
     allowed: true;
-    scope: 'current-roster-import';
+    scope: 'current-roster-write';
     sourceRef: string;
     databaseName: string;
     databaseId: string;
@@ -271,7 +271,7 @@ export class D1RosterImportWriter {
     }
     try {
       const authorization = await this.authorize.authorize({ target, sourceRef: input.sourceRef, candidateCount: input.candidates.length });
-      if (!authorization.allowed || authorization.scope !== 'current-roster-import'
+      if (!authorization.allowed || authorization.scope !== 'current-roster-write'
         || authorization.sourceRef !== input.sourceRef || authorization.databaseName !== target.databaseName
         || authorization.databaseId !== target.databaseId || !authorization.accessRevision
         || !isIsoInstant(authorization.expiresAt) || Date.parse(authorization.expiresAt) <= Date.now()) {
