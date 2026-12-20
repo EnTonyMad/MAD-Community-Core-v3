@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { runSyntheticHistoricalMigration, runSyntheticSnapshotPlan } from './support/persistence/historical-migration-dry-run.mjs';
+import { runSyntheticHistoricalMigration, runSyntheticSnapshotPlan, verifySnapshotPlanInput } from './support/persistence/historical-migration-dry-run.mjs';
+import { createHash } from 'node:crypto';
 import { InMemoryHistoricalImportTransactionBoundary } from '../modules/matches/src/testing/in-memory-historical-import-transaction.ts';
 
 test('snapshot-shaped synthetic operator plan is deterministic, aggregate-only and has no write authority', async () => {
@@ -12,13 +13,36 @@ test('snapshot-shaped synthetic operator plan is deterministic, aggregate-only a
   const second = runSyntheticSnapshotPlan();
   assert.deepEqual(second, first, 'repeated planning returns the same aggregate disposition');
   assert.deepEqual(first, {
-    mode: 'synthetic-snapshot-plan-only', registry: 'incomplete',
+    mode: 'synthetic-snapshot-plan-only', registry: 'complete', inputVerification: 'verified-synthetic-fixture', recoveryCheckpoint: 'synthetic-fixture-only',
     writePermission: 'none: no current scoped grant or target observation',
     counts: { inputMatches: 2433, distinctCanonical: 2428, duplicate: 1, suppressed: 1, held: 2, quarantine: 1, unknownOutcome: 1, acceptedCrosswalk: 2428 },
     reasons: { crosswalkIncomplete: 1, proposedNotAccepted: 1, ambiguousAssociation: 1 }, noWrite: true,
   });
   assert.deepEqual(await registry.snapshot(), before, 'dry-run does not create receipts or canonical records');
   assert.equal(JSON.stringify(first).includes('synthetic-snapshot-record'), false, 'operator output contains aggregates only');
+});
+
+test('snapshot adapter verifies digest, manifest, trusted read scope, complete crosswalk and recovery before classification', () => {
+  const bytes = Buffer.from(JSON.stringify({ manifest: { matchCount: 2, distinctSourceRecords: 2 }, matches: [
+    { sourceId: 'fixture', sourceRecordId: 'one', payloadDigest: 'sha256:one' },
+    { sourceId: 'fixture', sourceRecordId: 'two', payloadDigest: 'sha256:two' },
+  ] }));
+  const digest = createHash('sha256').update(bytes).digest('hex');
+  const context = {
+    pinnedSource: { repository: 'synthetic/fixtures', commit: 'b'.repeat(40), path: 'snapshot.json', sha256: digest },
+    scopeApproval: { status: 'confirmed', scope: 'historical-snapshot-read-dry-run', writeAllowed: false, evidenceRef: 'synthetic-scope-only' },
+    registry: { status: 'complete', coverage: 'complete', accepted: new Map(), proposed: new Map(), ambiguous: new Set() },
+    recoveryCheckpoint: { status: 'verified', snapshotSha256: digest, evidenceRef: 'synthetic-checkpoint-only' },
+  };
+  assert.equal(verifySnapshotPlanInput(bytes, context).status, 'verified');
+  assert.equal(verifySnapshotPlanInput(bytes, { ...context, pinnedSource: { ...context.pinnedSource, sha256: '0'.repeat(64) } }).reason, 'pinned-digest-mismatch');
+  const truncated = Buffer.from(JSON.stringify({ manifest: { matchCount: 3, distinctSourceRecords: 2 }, matches: JSON.parse(bytes).matches }));
+  const truncatedDigest = createHash('sha256').update(truncated).digest('hex');
+  assert.equal(verifySnapshotPlanInput(truncated, { ...context, pinnedSource: { ...context.pinnedSource, sha256: truncatedDigest },
+    recoveryCheckpoint: { status: 'verified', snapshotSha256: truncatedDigest, evidenceRef: 'synthetic-checkpoint-only' } }).reason, 'snapshot-manifest-count-mismatch');
+  assert.equal(verifySnapshotPlanInput(bytes, { ...context, scopeApproval: undefined }).reason, 'read-dry-run-scope-not-confirmed');
+  assert.equal(verifySnapshotPlanInput(bytes, { ...context, registry: { ...context.registry, status: 'incomplete' } }).reason, 'registry-crosswalk-incomplete');
+  assert.equal(verifySnapshotPlanInput(bytes, { ...context, recoveryCheckpoint: undefined }).reason, 'recovery-checkpoint-unverified');
 });
 
 const expected = [

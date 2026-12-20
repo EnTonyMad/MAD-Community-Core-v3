@@ -14,6 +14,7 @@ import { SqlitePersistenceTestAdapter } from './sqlite-reference-adapter.mjs';
 import { contributionsForCanonical } from './unified-import-scenario.mjs';
 
 const digestOf = payload => `sha256:${createHash('sha256').update(payload).digest('hex')}`;
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const confirmed = (value, evidenceRef) => ({ status: 'confirmed', value, evidenceRef });
 const unknown = { status: 'unknown' };
 
@@ -133,31 +134,52 @@ export async function runSyntheticHistoricalMigration() {
   }
 }
 
-/** Aggregate-only plan over a generated historical snapshot-shaped fixture; never calls ingest. */
-export function runSyntheticSnapshotPlan() {
-  const count = 2433;
-  const sourceId = 'synthetic-pinned-snapshot';
-  const rows = Array.from({ length: count }, (_, index) => ({
-    sourceId, sourceRecordId: `synthetic-snapshot-record-${index}`, payloadDigest: digestOf(`synthetic-payload-${index}`),
-    outcome: index === 1 ? unknown : confirmed(index % 3 === 0 ? 'draw' : index % 3 === 1 ? 'win' : 'loss', `fixture-outcome-${index}`),
-  }));
-  rows[count - 5] = { ...rows[count - 5], sourceRecordId: rows[0].sourceRecordId, payloadDigest: rows[0].payloadDigest };
-  rows[count - 4] = { ...rows[count - 4], sourceId: 'synthetic-suppressed-source', sourceRecordId: 'synthetic-deleted-record' };
-  rows[count - 3] = { ...rows[count - 3], sourceRecordId: 'synthetic-proposed-only' };
-  rows[count - 2] = { ...rows[count - 2], sourceRecordId: 'synthetic-ambiguous-link' };
-  rows[count - 1] = { ...rows[count - 1], sourceRecordId: 'synthetic-unmapped-record' };
+/**
+ * Offline read-only boundary for snapshot.json bytes. The supplied context is an
+ * operator/adapter result, not authority created by this function. It deliberately
+ * has no writer or D1 dependency.
+ */
+export function verifySnapshotPlanInput(bytes, { pinnedSource, scopeApproval, registry, recoveryCheckpoint } = {}) {
+  const blocked = reason => ({ status: 'blocked', reason, noWrite: true });
+  if (!Buffer.isBuffer(bytes) || !pinnedSource || typeof pinnedSource.repository !== 'string' || !pinnedSource.repository.trim()
+    || typeof pinnedSource.commit !== 'string' || !/^[a-f0-9]{40}$/.test(pinnedSource.commit)
+    || typeof pinnedSource.path !== 'string' || !pinnedSource.path.trim()
+    || typeof pinnedSource.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(pinnedSource.sha256)) return blocked('trusted-pinned-source-required');
+  const expectedSha256 = pinnedSource.sha256;
+  const actualSha256 = sha256(bytes);
+  if (actualSha256 !== expectedSha256) return blocked('pinned-digest-mismatch');
+  if (!scopeApproval || scopeApproval.status !== 'confirmed' || scopeApproval.scope !== 'historical-snapshot-read-dry-run'
+    || scopeApproval.writeAllowed !== false || typeof scopeApproval.evidenceRef !== 'string' || !scopeApproval.evidenceRef.trim()) {
+    return blocked('read-dry-run-scope-not-confirmed');
+  }
+  if (!registry || registry.status !== 'complete' || registry.coverage !== 'complete'
+    || !(registry.accepted instanceof Map) || !(registry.proposed instanceof Map) || !(registry.ambiguous instanceof Set)) {
+    return blocked('registry-crosswalk-incomplete');
+  }
+  if (!recoveryCheckpoint || recoveryCheckpoint.status !== 'verified' || recoveryCheckpoint.snapshotSha256 !== expectedSha256
+    || typeof recoveryCheckpoint.evidenceRef !== 'string' || !recoveryCheckpoint.evidenceRef.trim()) {
+    return blocked('recovery-checkpoint-unverified');
+  }
+  let snapshot;
+  try { snapshot = JSON.parse(bytes.toString('utf8')); } catch { return blocked('snapshot-json-invalid'); }
+  if (!snapshot || !snapshot.manifest || !Array.isArray(snapshot.matches)
+    || !Number.isSafeInteger(snapshot.manifest.matchCount) || snapshot.manifest.matchCount !== snapshot.matches.length
+    || !Number.isSafeInteger(snapshot.manifest.distinctSourceRecords)
+    || snapshot.manifest.distinctSourceRecords !== new Set(snapshot.matches.map(row => `${row?.sourceId}\u0000${row?.sourceRecordId}`)).size) {
+    return blocked('snapshot-manifest-count-mismatch');
+  }
+  if (snapshot.matches.some(row => !row || typeof row.sourceId !== 'string' || !row.sourceId.trim()
+    || typeof row.sourceRecordId !== 'string' || !row.sourceRecordId.trim() || typeof row.payloadDigest !== 'string')) {
+    return blocked('snapshot-row-invalid');
+  }
+  return { status: 'verified', snapshot, snapshotSha256: actualSha256, noWrite: true };
+}
 
-  const accepted = new Map(rows.slice(0, count - 5).map((row, index) => [row.sourceRecordId, `synthetic-canonical-${index}`]));
-  accepted.set(rows[count - 5].sourceRecordId, 'synthetic-canonical-0');
-  const proposed = new Map([[rows[count - 3].sourceRecordId, 'synthetic-proposed-canonical']]);
-  const ambiguous = new Set([rows[count - 2].sourceRecordId]);
-  const suppressed = new Set([sourceRecordKey({ sourceId: rows[count - 4].sourceId, sourceRecordId: rows[count - 4].sourceRecordId })]);
-  const registry = { status: 'incomplete', accepted, proposed, ambiguous };
+function classifySnapshotRows(rows, registry, suppressed) {
   const seenSources = new Set();
   const canonical = new Set();
   const counts = { inputMatches: rows.length, distinctCanonical: 0, duplicate: 0, suppressed: 0, held: 0, quarantine: 0, unknownOutcome: 0, acceptedCrosswalk: 0 };
   const reasons = { crosswalkIncomplete: 0, proposedNotAccepted: 0, ambiguousAssociation: 0 };
-
   for (const row of rows) {
     const key = sourceRecordKey({ sourceId: row.sourceId, sourceRecordId: row.sourceRecordId });
     if (suppressed.has(key)) { counts.suppressed += 1; continue; }
@@ -186,10 +208,46 @@ export function runSyntheticSnapshotPlan() {
     counts.distinctCanonical += 1;
     if (classified.canonicalReadRecord?.outcome === 'unknown') counts.unknownOutcome += 1;
   }
+  return { counts, reasons };
+}
+
+/** Aggregate-only plan over a generated snapshot.json fixture; never calls ingest. */
+export function runSyntheticSnapshotPlan() {
+  const count = 2433;
+  const sourceId = 'synthetic-pinned-snapshot';
+  const rows = Array.from({ length: count }, (_, index) => ({
+    sourceId, sourceRecordId: `synthetic-snapshot-record-${index}`, payloadDigest: digestOf(`synthetic-payload-${index}`),
+    outcome: index === 1 ? unknown : confirmed(index % 3 === 0 ? 'draw' : index % 3 === 1 ? 'win' : 'loss', `fixture-outcome-${index}`),
+  }));
+  rows[count - 5] = { ...rows[count - 5], sourceRecordId: rows[0].sourceRecordId, payloadDigest: rows[0].payloadDigest };
+  rows[count - 4] = { ...rows[count - 4], sourceId: 'synthetic-suppressed-source', sourceRecordId: 'synthetic-deleted-record' };
+  rows[count - 3] = { ...rows[count - 3], sourceRecordId: 'synthetic-proposed-only' };
+  rows[count - 2] = { ...rows[count - 2], sourceRecordId: 'synthetic-ambiguous-link' };
+  rows[count - 1] = { ...rows[count - 1], sourceRecordId: 'synthetic-unmapped-record' };
+
+  const accepted = new Map(rows.slice(0, count - 5).map((row, index) => [row.sourceRecordId, `synthetic-canonical-${index}`]));
+  accepted.set(rows[count - 5].sourceRecordId, 'synthetic-canonical-0');
+  const proposed = new Map([[rows[count - 3].sourceRecordId, 'synthetic-proposed-canonical']]);
+  const ambiguous = new Set([rows[count - 2].sourceRecordId]);
+  const suppressed = new Set([sourceRecordKey({ sourceId: rows[count - 4].sourceId, sourceRecordId: rows[count - 4].sourceRecordId })]);
+  const registry = { status: 'complete', coverage: 'complete', accepted, proposed, ambiguous };
+  const bytes = Buffer.from(JSON.stringify({ manifest: { matchCount: rows.length,
+    distinctSourceRecords: new Set(rows.map(row => `${row.sourceId}\u0000${row.sourceRecordId}`)).size }, matches: rows }));
+  const expectedSha256 = sha256(bytes);
+  const verified = verifySnapshotPlanInput(bytes, {
+    pinnedSource: { repository: 'synthetic/fixtures', commit: 'a'.repeat(40), path: 'snapshot.json', sha256: expectedSha256 },
+    scopeApproval: { status: 'confirmed', scope: 'historical-snapshot-read-dry-run', writeAllowed: false, evidenceRef: 'synthetic-test-scope-only' },
+    registry,
+    recoveryCheckpoint: { status: 'verified', snapshotSha256: expectedSha256, evidenceRef: 'synthetic-test-checkpoint-only' },
+  });
+  if (verified.status !== 'verified') throw new Error(`Synthetic snapshot fixture failed verification: ${verified.reason}`);
+  const { counts, reasons } = classifySnapshotRows(verified.snapshot.matches, registry, suppressed);
 
   return {
     mode: 'synthetic-snapshot-plan-only',
     registry: registry.status,
+    inputVerification: 'verified-synthetic-fixture',
+    recoveryCheckpoint: 'synthetic-fixture-only',
     writePermission: 'none: no current scoped grant or target observation',
     counts,
     reasons,
