@@ -168,3 +168,6 @@
 .cl-home-item p { margin: 0; }
 
 
+@media (max-width: 360px) {
+  .community-life__period h2 { font-size: 18px; line-height: 1.25; }
+}
