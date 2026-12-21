@@ -166,8 +166,8 @@ test('Calendar creation and canonical ordering survive local HTTP server and sto
   }), previewEnv);
   assert.equal(publicPost.status, 405);
   const publicHome = await fetchPublicPreview(new Request('https://preview.invalid' + homePath, { headers: session }), previewEnv);
-  assert.equal(publicHome.status, 200);
-  assert.equal((await publicHome.json()).calendar.items.some(item => item.key === saved.id), false);
+  assert.equal(publicHome.status, 503);
+  assert.deepEqual(await publicHome.json(), { error: 'unavailable' });
 
   revokeAtCommit = true;
   assert.equal((await post(event, 'synthetic-revoked-before-commit')).status, 403);
