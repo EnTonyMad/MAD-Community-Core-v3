@@ -191,6 +191,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           MAD_30_PREVIEW_FREE_CONFIRMED: ${{ vars.MAD_30_PREVIEW_FREE_CONFIRMED }}
           MAD_PREVIEW_EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+          MAD_PREVIEW_BUILD_DATE: ${{ needs.validate.outputs.build_date }}
           MAD_PREVIEW_WRANGLER_BIN: ${{ runner.temp }}/mad-wrangler/node_modules/.bin/wrangler
           GITHUB_TOKEN: ${{ github.token }}
         run: node tools/deploy-mad-preview.mjs
