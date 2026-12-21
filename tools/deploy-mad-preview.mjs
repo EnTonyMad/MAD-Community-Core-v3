@@ -292,22 +292,35 @@ function runWrangler(args, env) {
 
 const SAFE_WRANGLER_CODES = new Set(['10000', '10001', '10006', '10007', '10013', '10021', '10036', '10042', '10043', '10044', '10045', '10046', '10047', '10048']);
 export function classifyWranglerFailure(error) {
-  const raw = `${error?.stderr ?? ''}\n${error?.stdout ?? ''}`;
+  const stderr = String(error?.stderr ?? '');
+  const stdout = String(error?.stdout ?? '');
+  const raw = `${stderr}\n${stdout}`.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '');
   const httpStatus = /\bHTTP(?: status)?[: ]+(\d{3})\b/i.exec(raw)?.[1]
     ?? /\bstatus(?: code)?[: =]+(\d{3})\b/i.exec(raw)?.[1]
     ?? null;
-  const candidateCode = /\bcode[: =]+(\d{5})\b/i.exec(raw)?.[1] ?? null;
+  const candidateCode = /\bcode[: =]+(\d{5})\b/i.exec(raw)?.[1]
+    ?? /\[code:\s*(\d{5})\]/i.exec(raw)?.[1]
+    ?? /["']code["']\s*:\s*["']?(\d{5})/i.exec(raw)?.[1]
+    ?? null;
   const code = candidateCode && SAFE_WRANGLER_CODES.has(candidateCode) ? candidateCode : null;
   let category = 'unknown';
   if (httpStatus === '401' || httpStatus === '403' || code === '10000') category = 'authorization';
   else if (httpStatus === '429') category = 'rate-limited';
   else if (httpStatus && Number(httpStatus) >= 500) category = 'service-error';
+  else if (/Could not resolve|Build failed|esbuild/i.test(raw)) category = 'build';
+  else if (/assets?[^\n]*(?:missing|invalid|not found)|(?:missing|invalid|not found)[^\n]*assets?/i.test(raw)) category = 'assets';
+  else if (/invalid config|configuration error|wrangler\.toml/i.test(raw)) category = 'config';
   else if (/network|fetch failed|ECONN|ETIMEDOUT/i.test(raw)) category = 'network';
   else if (code) category = 'wrangler-api-error';
+  const errno = new Set(['EACCES', 'EADDRINUSE', 'ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'ENOENT', 'ENOTFOUND', 'ETIMEDOUT']).has(error?.code)
+    ? error.code : null;
   return Object.freeze({
     category,
     httpStatus: httpStatus && Number(httpStatus) >= 100 && Number(httpStatus) <= 599 ? httpStatus : null,
     code,
+    errno,
+    stderrPresent: stderr.length > 0,
+    stdoutPresent: stdout.length > 0,
     exitCode: Number.isInteger(error?.status) ? error.status : 'unknown',
   });
 }
