@@ -412,16 +412,18 @@ export class D1RosterImportWriter {
       }
 
       if (statements.length === 0) return summary('write', plan.rows.length ? 'written' : 'held', 0, plan.held, plan.suppressed, 0);
-      const batchResults = await this.db.batch(statements);
-      const receiptRefs = plan.rows.map(row => row.candidate.mapping!.receiptRef);
-      let existingReceiptCount = 0;
-      if (receiptRefs.length > 0) {
-        const receiptCount = await this.db.prepare(`
-          SELECT COUNT(*) AS count FROM community_roster_import_receipts WHERE receipt_ref IN (${receiptRefs.map(() => '?').join(',')})
-        `).bind(...receiptRefs).first<{ count: number }>();
-        existingReceiptCount = Number(receiptCount?.count ?? 0);
+      if (plan.rows.length > 0) {
+        const receiptRefs = plan.rows.map(row => row.candidate.mapping!.receiptRef);
+        statements.push(this.db.prepare(`
+          INSERT INTO community_roster_import_receipts (
+            receipt_ref, source_ref, source_record_ref, person_ref, mapping_evidence_ref, identity_evidence_ref,
+            membership_evidence_ref, role_evidence_ref, nickname_evidence_ref, payload_digest, recorded_at
+          ) SELECT '', ?, '', '', '', '', '', '', '', ?, ?
+          WHERE (SELECT COUNT(*) FROM community_roster_import_receipts
+            WHERE receipt_ref IN (${receiptRefs.map(() => '?').join(',')})) != ?
+        `).bind(input.sourceRef, '0'.repeat(64), input.recordedAt, ...receiptRefs, receiptRefs.length));
       }
-      if (existingReceiptCount !== plan.rows.length) return summary('write', 'conflict', plan.rows.length, plan.held, plan.suppressed, 0);
+      const batchResults = await this.db.batch(statements);
       const written = receiptStatementIndexes.reduce((sum, index) => sum + Number(batchResults[index]?.meta?.changes ?? 0), 0);
       return summary('write', plan.held ? 'held' : 'written', plan.rows.length, plan.held, plan.suppressed, written);
     } catch (error) {

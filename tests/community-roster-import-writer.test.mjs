@@ -511,6 +511,48 @@ test('private D1 observer distinguishes verified empty, complete identities, and
   } finally { sqlite.close(); }
 });
 
+test('bootstrap batch rolls back every row when a receipt is skipped by a late suppression', async () => {
+  const sqlite = new DatabaseSync(':memory:');
+  try {
+    for (const name of ['0005_community_identity_reads.sql', '0011_community_nickname_periods.sql', '0022_community_membership_periods_and_roster_import.sql']) {
+      sqlite.exec(await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
+    }
+    const db = d1Adapter(sqlite);
+    const source = inputFixture();
+    source.candidates[0].suppressionSourceIds = [source.candidates[0].sourceRecordId];
+    const ownerDocumentRef = `library-file:synthetic-owner#sha256=${'c'.repeat(64)}`;
+    const sourceSnapshotDigest = 'd'.repeat(64);
+    let id = 0;
+    const plan = await planRosterBootstrap(source, ownerDocumentRef, sourceSnapshotDigest, {
+      newOpaqueId: () => `${String(++id).padStart(32, '0')}`,
+    });
+    const target = { bindingName: 'DB', databaseName: 'mad-30-data-isolated', databaseId: '50d2ebda-2d58-4552-96c6-2dd7442fca1d', isolated: true };
+    const now = new Date().toISOString();
+    const observation = { observedAt: now, accessRevision: 'synthetic-revision', complete: true,
+      recoveryGateEvidenceRef: 'synthetic-recovery', identities: [] };
+    const targetObservation = { async observe() { return observation; } };
+    const authorization = { async authorize(request) { return { allowed: true, scope: 'current-roster-write',
+      sourceRef: request.sourceRef, databaseName: target.databaseName, databaseId: target.databaseId,
+      accessRevision: observation.accessRevision, expiresAt: new Date(Date.parse(now) + 60_000).toISOString(),
+      actorRef: 'synthetic-approver', bootstrapContext: request.bootstrapContext }; } };
+    const racingDb = { prepare: db.prepare, async batch(statements) {
+      const first = source.candidates[0];
+      db.prepare(`INSERT INTO community_roster_import_suppressions
+        (suppression_ref, digest_kind, subject_digest, source_ref, evidence_ref, recorded_by, recorded_at)
+        VALUES (?, 'legacy-source-id', ?, ?, ?, 'synthetic-race', ?)`)
+        .bind('synthetic-late-suppression', hash(first.sourceRecordId), source.sourceRef, 'synthetic-race-evidence', now).run();
+      return db.batch(statements);
+    } };
+    const result = await executeRosterBootstrapPlan({ db: racingDb, source, plan, ownerDocumentRef,
+      sourceSnapshotDigest, target, targetObservation, authorization, mode: 'write', now });
+    assert.notEqual(result.result, 'written', 'the incomplete receipt set is rejected within the D1 batch');
+    assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM community_roster_members').get().count, 0,
+      'all earlier member writes roll back with the missing receipt');
+    assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM community_roster_import_receipts').get().count, 0,
+      'no partial receipt set is committed');
+  } finally { sqlite.close(); }
+});
+
 test('suppression aliases block owner-source IDs even when the canonical pinned source ID differs', async () => {
   const item = candidate({ key: 'owner-alias' });
   item.suppressionSourceIds = ['owner-record-alias'];
