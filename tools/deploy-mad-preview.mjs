@@ -284,9 +284,32 @@ function runWrangler(args, env) {
       cwd: root, encoding: 'utf8', env, timeout: 120_000, maxBuffer: 8 * 1024 * 1024,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-  } catch {
-    throw new Error(`Wrangler ${args.slice(0, 2).join(' ')} failed; command output is suppressed to protect environment values.`);
+  } catch (error) {
+    const detail = classifyWranglerFailure(error);
+    throw new Error(`Wrangler ${args.slice(0, 2).join(' ')} failed; exit=${detail.exitCode}; category=${detail.category}; http=${detail.httpStatus ?? 'none'}; code=${detail.code ?? 'none'}.`);
   }
+}
+
+const SAFE_WRANGLER_CODES = new Set(['10000', '10001', '10006', '10007', '10013', '10021', '10036', '10042', '10043', '10044', '10045', '10046', '10047', '10048']);
+export function classifyWranglerFailure(error) {
+  const raw = `${error?.stderr ?? ''}\n${error?.stdout ?? ''}`;
+  const httpStatus = /\bHTTP(?: status)?[: ]+(\d{3})\b/i.exec(raw)?.[1]
+    ?? /\bstatus(?: code)?[: =]+(\d{3})\b/i.exec(raw)?.[1]
+    ?? null;
+  const candidateCode = /\bcode[: =]+(\d{5})\b/i.exec(raw)?.[1] ?? null;
+  const code = candidateCode && SAFE_WRANGLER_CODES.has(candidateCode) ? candidateCode : null;
+  let category = 'unknown';
+  if (httpStatus === '401' || httpStatus === '403' || code === '10000') category = 'authorization';
+  else if (httpStatus === '429') category = 'rate-limited';
+  else if (httpStatus && Number(httpStatus) >= 500) category = 'service-error';
+  else if (/network|fetch failed|ECONN|ETIMEDOUT/i.test(raw)) category = 'network';
+  else if (code) category = 'wrangler-api-error';
+  return Object.freeze({
+    category,
+    httpStatus: httpStatus && Number(httpStatus) >= 100 && Number(httpStatus) <= 599 ? httpStatus : null,
+    code,
+    exitCode: Number.isInteger(error?.status) ? error.status : 'unknown',
+  });
 }
 
 function readJsonOutput(output, label) {
