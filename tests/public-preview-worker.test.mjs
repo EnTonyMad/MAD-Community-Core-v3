@@ -12,6 +12,7 @@ import {
   assertCurrentPullRequest,
   assertPreviewBindings,
   assertPreviewLabel,
+  classifyPreviewStatusSmoke,
   assertCandidatePreviewBindings,
   assertPreviewConfig,
   assertPreviewRobotsHeader,
@@ -340,6 +341,14 @@ test('legacy stable rollback keeps its old label while candidate and promoted sm
   assert.doesNotThrow(() => assertPreviewLabel('Public Preview · synthetic-only', { requireFoundation: false }));
   assert.doesNotThrow(() => assertPreviewLabel('Public Preview · MAD 3.0 v0.1 Preview', { requireFoundation: true }));
   assert.throws(() => assertPreviewLabel('Public Preview · synthetic-only', { requireFoundation: true }), /version stage/);
+});
+
+test('only prior stable baseline smoke accepts the exact old synthetic status shape', () => {
+  const old = { status: 'ok', preview: 'mad-30-preview', data: 'synthetic-only' };
+  assert.equal(classifyPreviewStatusSmoke(200, old, { allowLegacySynthetic: true }), 'legacy-synthetic-baseline');
+  assert.throws(() => classifyPreviewStatusSmoke(200, old), /ready\/unavailable contract/);
+  assert.equal(classifyPreviewStatusSmoke(503, { status: 'unavailable', preview: 'mad-30-preview' }), 'isolated-d1');
+  assert.throws(() => classifyPreviewStatusSmoke(200, { status: 'ready', preview: 'mad-30-preview', data: 'synthetic-only' }), /ready\/unavailable contract/);
 });
 
 test('candidate requires exactly the approved D1 plus ASSETS while the old rollback can remain ASSETS-only', () => {

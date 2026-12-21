@@ -95,6 +95,14 @@ export function assertPreviewLabel(body, { requireFoundation = false } = {}) {
   }
 }
 
+export function classifyPreviewStatusSmoke(status, body, { allowLegacySynthetic = false } = {}) {
+  if (allowLegacySynthetic && status === 200 && body?.status === 'ok' && body?.preview === 'mad-30-preview' && body?.data === 'synthetic-only'
+    && Object.keys(body).length === 3) return 'legacy-synthetic-baseline';
+  if (body?.preview === 'mad-30-preview' && Object.keys(body).every(key => ['preview', 'status'].includes(key))
+    && ((status === 200 && body.status === 'ready') || (status === 503 && body.status === 'unavailable'))) return 'isolated-d1';
+  throw new Error('Preview D1 status did not match the minimal ready/unavailable contract.');
+}
+
 export function parseVersionsList(output) {
   let versions;
   try { versions = JSON.parse(output); } catch { throw new Error('Wrangler versions list did not return valid JSON.'); }
@@ -497,7 +505,7 @@ export function requestPreviewRoot(baseUrl, stage, retryTransport = false) {
   }
 }
 
-function runChromium(baseUrl, expectedIdentity = null, stage = 'Preview Chromium') {
+function runChromium(baseUrl, expectedIdentity = null, stage = 'Preview Chromium', legacyBaseline = false) {
   const candidates = ['google-chrome', 'chromium', 'chromium-browser'];
   const binary = candidates.find(candidate => spawnSync('sh', ['-c', `command -v ${candidate}`], { encoding: 'utf8' }).status === 0);
   if (!binary) throw new Error('A headless Chromium executable is required for Preview smoke.');
@@ -511,7 +519,8 @@ function runChromium(baseUrl, expectedIdentity = null, stage = 'Preview Chromium
     const dom = result.stdout ?? '';
     try { assertPreviewLabel(dom, { requireFoundation: !!expectedIdentity }); }
     catch { throw new Error('Headless Chromium did not render the expected Preview shell label.'); }
-    if (result.error || result.status !== 0 || !dom.includes('ПУБЛИЧНЫЙ PREVIEW') || !dom.includes('Архив матчей')) {
+    if (result.error || result.status !== 0 || !dom.includes('ПУБЛИЧНЫЙ PREVIEW') || !dom.includes('Архив матчей')
+      || (legacyBaseline && !dom.includes('Synthetic MAD'))) {
       throw new Error('Headless Chromium did not render the expected Preview shell and archive entry point.');
     }
     if (expectedIdentity) {
@@ -559,17 +568,26 @@ function smoke(baseUrl, expectedIdentity = null, { candidateStableUrl, stage = '
   if (![200, 503].includes(statusResponse.status)) throw new Error('Preview D1 status returned an unexpected HTTP status.');
   let d1Status;
   try { d1Status = JSON.parse(statusResponse.body); } catch { throw new Error('Preview D1 status was not valid JSON.'); }
-  if (d1Status?.preview !== 'mad-30-preview'
-    || !((statusResponse.status === 200 && d1Status.status === 'ready') || (statusResponse.status === 503 && d1Status.status === 'unavailable'))
-    || Object.keys(d1Status).some(key => !['preview', 'status'].includes(key))) {
-    throw new Error('Preview D1 status did not match the minimal ready/unavailable contract.');
+  const statusMode = classifyPreviewStatusSmoke(statusResponse.status, d1Status, { allowLegacySynthetic: !expectedIdentity });
+  if (statusMode === 'legacy-synthetic-baseline') {
+    const matches = JSON.parse(get('/api/matches?limit=2').body);
+    if (!Array.isArray(matches.items) || matches.items.length !== 2
+      || matches.items.some(item => !String(item.cardRef).startsWith('preview-match-') || 'participants' in item)
+      || matches.items.some(item => !item.teams?.sides?.every(team => team.name.startsWith('Synthetic ')))) {
+      throw new Error('Legacy stable baseline returned an unexpected synthetic compatibility projection.');
+    }
+    const card = JSON.parse(request(`${baseUrl}/api/matches/${encodeURIComponent(matches.items[0].cardRef)}`).body);
+    if (card.projectionContext !== matches.projectionContext || 'participants' in card) throw new Error('Legacy stable baseline match card is inconsistent.');
+    request(`${baseUrl}/api/roster`, 404, ['X-Mad-Role: Admin']);
+    request(`${baseUrl}/api/matches/profiles/preview-profile-disabled?period=all`, 404, ['X-Mad-Role: Admin']);
+  } else {
+    for (const route of ['/api/matches?limit=2', '/api/community-life/home', '/api/roster', '/api/matches/profiles/preview-profile-disabled?period=all']) {
+      const response = request(`${baseUrl}${route}`, 503, [], 20_000, stage);
+      if (!/no-store/i.test(response.headers.get('cache-control') ?? '')) throw new Error(`No-store is missing from ${route}.`);
+      if (!/unavailable/i.test(response.body)) throw new Error(`Unavailable data route returned an unexpected body for ${route}.`);
+    }
   }
-  for (const route of ['/api/matches?limit=2', '/api/community-life/home', '/api/roster', '/api/matches/profiles/preview-profile-disabled?period=all']) {
-    const response = request(`${baseUrl}${route}`, 503, [], 20_000, stage);
-    if (!/no-store/i.test(response.headers.get('cache-control') ?? '')) throw new Error(`No-store is missing from ${route}.`);
-    if (!/unavailable/i.test(response.body)) throw new Error(`Unavailable data route returned an unexpected body for ${route}.`);
-  }
-  runChromium(baseUrl, buildIdentity, `${stage} Chromium`);
+  runChromium(baseUrl, buildIdentity, `${stage} Chromium`, statusMode === 'legacy-synthetic-baseline');
   return buildIdentity;
 }
 
