@@ -374,7 +374,7 @@ test('private bootstrap plan reuses opaque IDs, suppresses first, and holds conf
     'existing-person-ref-collision', 'an allocated personRef already owned by another target identity is held');
 });
 
-test('bootstrap execution requires matching fresh target evidence and a scoped grant, then replays idempotently', async () => {
+test('bootstrap execution is bound to the approved target, requires a short scoped grant, and refuses replay', async () => {
   const sqlite = new DatabaseSync(':memory:');
   try {
     for (const name of ['0005_community_identity_reads.sql', '0011_community_nickname_periods.sql', '0022_community_membership_periods_and_roster_import.sql']) {
@@ -388,8 +388,8 @@ test('bootstrap execution requires matching fresh target evidence and a scoped g
     const plan = await planRosterBootstrap(source, ownerDocumentRef, sourceSnapshotDigest, {
       newOpaqueId: () => `${String(++id).padStart(32, '0')}`,
     });
-    const target = { bindingName: 'DB', databaseName: 'mad-30-data-isolated', databaseId: 'synthetic-d1', isolated: true };
-    const now = stamp;
+    const target = { bindingName: 'DB', databaseName: 'mad-30-data-isolated', databaseId: '50d2ebda-2d58-4552-96c6-2dd7442fca1d', isolated: true };
+    const now = new Date().toISOString();
     let observation = { observedAt: now, accessRevision: 'access-rev-1', complete: true,
       recoveryGateEvidenceRef: 'synthetic-recovery-gate', identities: [] };
     const targetObservation = { async observe(observedTarget) { assert.deepEqual(observedTarget, target); return observation; } };
@@ -398,7 +398,7 @@ test('bootstrap execution requires matching fresh target evidence and a scoped g
       calls++;
       return { allowed: true, scope: 'current-roster-write', sourceRef: request.sourceRef,
         databaseName: request.target.databaseName, databaseId: request.target.databaseId,
-        accessRevision: observation.accessRevision, expiresAt: '2030-01-01T00:00:00.000Z', actorRef: 'synthetic-approver',
+        accessRevision: observation.accessRevision, expiresAt: new Date(Date.parse(now) + 60_000).toISOString(), actorRef: 'synthetic-approver',
         bootstrapContext: request.bootstrapContext };
     } };
     const args = { db, source, plan, ownerDocumentRef, sourceSnapshotDigest, target, targetObservation, authorization, now };
@@ -411,6 +411,14 @@ test('bootstrap execution requires matching fresh target evidence and a scoped g
         expiresAt: '2000-01-01T00:00:00.000Z', actorRef: 'synthetic-approver', bootstrapContext: request.bootstrapContext };
     } } });
     assert.equal(expiredGrant.result, 'denied', 'an expired grant is rejected at the write boundary');
+    const overlongGrant = await executeRosterBootstrapPlan({ ...args, mode: 'write', authorization: { async authorize(request) {
+      return { allowed: true, scope: 'current-roster-write', sourceRef: request.sourceRef,
+        databaseName: target.databaseName, databaseId: target.databaseId, accessRevision: observation.accessRevision,
+        expiresAt: new Date(Date.parse(now) + 5 * 60_000 + 1).toISOString(), actorRef: 'synthetic-approver', bootstrapContext: request.bootstrapContext };
+    } } });
+    assert.equal(overlongGrant.result, 'denied', 'a grant longer than five minutes is rejected');
+    const wrongTarget = await executeRosterBootstrapPlan({ ...args, target: { ...target, databaseId: 'another-d1' }, mode: 'write' });
+    assert.equal(wrongTarget.result, 'stale', 'a different D1 identity is rejected before authorization');
     assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM community_roster_members').get().count, 0);
     observation = { ...observation, observedAt: '2026-12-20T09:00:00.000Z' };
     assert.equal((await executeRosterBootstrapPlan(args)).result, 'stale');
@@ -421,6 +429,15 @@ test('bootstrap execution requires matching fresh target evidence and a scoped g
     assert.equal((await executeRosterBootstrapPlan(args)).result, 'conflict', 'a newly observed foreign source/Steam target blocks the stale allocation');
     observation = { ...observation, identities: [] };
     assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM community_roster_members').get().count, 0);
+    const lateFailureDb = { prepare: db.prepare, async batch(statements) {
+      return db.batch([...statements.slice(0, -1), db.prepare('INSERT INTO missing_bootstrap_table (value) VALUES (1)')]);
+    } };
+    const lateFailure = await executeRosterBootstrapPlan({ ...args, db: lateFailureDb, mode: 'write' });
+    assert.equal(lateFailure.result, 'denied', 'a late batch error does not report a successful bootstrap');
+    assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM community_roster_members').get().count, 0,
+      'the transactional batch rolls back earlier member inserts after a late error');
+    assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM community_roster_import_receipts').get().count, 0,
+      'the late failure leaves no bootstrap receipt');
     const first = await executeRosterBootstrapPlan({ ...args, mode: 'write' });
     assert.deepEqual(first, { result: 'written', eligible: 3, held: 0, suppressed: 1, written: 3 });
     const activeSteam = plan.entries.find(entry => entry.sourceRecordId === 'legacy-fixture-active-steam');
@@ -431,15 +448,15 @@ test('bootstrap execution requires matching fresh target evidence and a scoped g
     assert.equal((await createD1SteamCommunityReaders(db).memberships.currentMembership(activeSteam.personRef)).status, 'active',
       'the existing D1 API reader sees the executed canonical membership');
     const replayObservation = { ...observation, identities: source.candidates.filter(candidate => candidate.sourceRecordId !== 'legacy-fixture-suppressed')
-      .map(candidate => { const entry = plan.entries.find(item => item.sourceRecordRef === candidate.sourceRecordRef); return {
+      .flatMap(candidate => { const entry = plan.entries.find(item => item.sourceRecordRef === candidate.sourceRecordRef); return [{
         sourceRecordId: candidate.sourceRecordId, personRef: entry.personRef,
         ...(candidate.steam ? { steamSubject: candidate.steam.subject } : {}),
-      }; }) };
+      }, { sourceRecordId: '', personRef: entry.personRef, receiptRef: entry.receiptRef }]; }) };
     observation = replayObservation;
     const replay = await executeRosterBootstrapPlan({ ...args, mode: 'write' });
-    assert.deepEqual(replay, { result: 'written', eligible: 3, held: 0, suppressed: 1, written: 0 });
+    assert.deepEqual(replay, { result: 'replay', eligible: 0, held: 0, suppressed: 0, written: 0 });
     assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM community_roster_members').get().count, 3);
-    assert.equal(calls, 2, 'each transition performs a fresh grant check');
+    assert.equal(calls, 2, 'a replay is refused before obtaining another write grant');
     const { now: _fixedNow, ...runtimeArgs } = args;
     const movingObserver = { async observe() {
       await new Promise(resolve => setTimeout(resolve, 15));
@@ -479,6 +496,7 @@ test('private D1 observer distinguishes verified empty, complete identities, and
     const activeSteam = source.candidates[0];
     assert.ok(observed.identities.some(identity => identity.sourceRecordRef === activeSteam.sourceRecordRef));
     assert.ok(observed.identities.some(identity => identity.steamSubject === activeSteam.steam.subject));
+    assert.ok(observed.identities.some(identity => identity.receiptRef === source.candidates[0].mapping.receiptRef));
     assert.equal(new Set(observed.identities.map(identity => identity.personRef)).size, 3);
 
     foreignId = true;

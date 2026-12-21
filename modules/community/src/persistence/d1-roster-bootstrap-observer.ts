@@ -69,7 +69,7 @@ export class D1RosterBootstrapTargetObserver implements RosterBootstrapTargetObs
          'community_membership_periods','community_nickname_periods','community_roster_import_suppressions')`),
       this.db.prepare('SELECT person_ref AS personRef FROM community_roster_members ORDER BY person_ref'),
       this.db.prepare('SELECT COUNT(*) AS count FROM community_roster_members'),
-      this.db.prepare('SELECT source_record_ref AS sourceRecordRef, person_ref AS personRef FROM community_roster_import_receipts ORDER BY source_record_ref, person_ref'),
+      this.db.prepare('SELECT receipt_ref AS receiptRef, source_record_ref AS sourceRecordRef, person_ref AS personRef FROM community_roster_import_receipts ORDER BY receipt_ref'),
       this.db.prepare('SELECT COUNT(*) AS count FROM community_roster_import_receipts'),
       this.db.prepare(`SELECT subject AS steamSubject, person_ref AS personRef FROM community_external_account_links
         WHERE provider = 'steam' AND status = 'confirmed' ORDER BY subject, person_ref`),
@@ -95,12 +95,13 @@ export class D1RosterBootstrapTargetObserver implements RosterBootstrapTargetObs
       if (typeof row.personRef !== 'string' || !row.personRef.trim() || personRefs.has(row.personRef)) throw new Error('Target observation incomplete');
       personRefs.add(row.personRef);
     }
-    const byPerson = new Map<string, { sources: Set<string>; steam: Set<string> }>();
-    for (const personRef of personRefs) byPerson.set(personRef, { sources: new Set(), steam: new Set() });
+    const byPerson = new Map<string, { sources: Set<string>; steam: Set<string>; receipts: Set<string> }>();
+    for (const personRef of personRefs) byPerson.set(personRef, { sources: new Set(), steam: new Set(), receipts: new Set() });
     for (const row of receipts) {
-      if (typeof row.sourceRecordRef !== 'string' || !row.sourceRecordRef.trim() || typeof row.personRef !== 'string'
+      if (typeof row.receiptRef !== 'string' || !row.receiptRef.trim() || typeof row.sourceRecordRef !== 'string' || !row.sourceRecordRef.trim() || typeof row.personRef !== 'string'
         || !byPerson.has(row.personRef)) throw new Error('Target observation incomplete');
       byPerson.get(row.personRef)!.sources.add(row.sourceRecordRef);
+      byPerson.get(row.personRef)!.receipts.add(row.receiptRef);
     }
     for (const row of steamLinks) {
       if (typeof row.steamSubject !== 'string' || !row.steamSubject.trim() || typeof row.personRef !== 'string'
@@ -111,9 +112,12 @@ export class D1RosterBootstrapTargetObserver implements RosterBootstrapTargetObs
     for (const [personRef, links] of byPerson) {
       const sources = [...links.sources];
       const steam = [...links.steam];
-      if (!sources.length && !steam.length) identities.push(Object.freeze({ sourceRecordId: '', personRef }));
+      const receipts = [...links.receipts];
+      if (!sources.length && !steam.length && !receipts.length) identities.push(Object.freeze({ sourceRecordId: '', personRef }));
       else {
-        for (const sourceRecordRef of sources) identities.push(Object.freeze({ sourceRecordId: '', sourceRecordRef, personRef }));
+        for (const sourceRecordRef of sources) identities.push(Object.freeze({ sourceRecordId: '', sourceRecordRef, personRef,
+          ...(receipts.length === 1 ? { receiptRef: receipts[0] } : {}) }));
+        for (const receiptRef of receipts) identities.push(Object.freeze({ sourceRecordId: '', receiptRef, personRef }));
         for (const steamSubject of steam) identities.push(Object.freeze({ sourceRecordId: '', steamSubject, personRef }));
       }
     }

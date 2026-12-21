@@ -15,6 +15,9 @@ export type RosterBootstrapTargetObservationPort = Readonly<{
   observe(target: RosterImportTarget): Promise<RosterBootstrapTargetObservation>;
 }>;
 
+const approvedTargetDatabaseId = '50d2ebda-2d58-4552-96c6-2dd7442fca1d';
+const maximumGrantLifetimeMs = 5 * 60_000;
+
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
   if (value && typeof value === 'object') return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${canonical((value as Record<string, unknown>)[key])}`).join(',')}}`;
@@ -46,7 +49,7 @@ export async function executeRosterBootstrapPlan(input: Readonly<{
   authorization?: RosterImportAuthorizationPort;
   mode?: 'dry-run' | 'write';
   now?: string;
-}>): Promise<Readonly<{ result: 'dry-run' | 'denied' | 'stale' | 'conflict' | 'written'; eligible: number; held: number; suppressed: number; written: number }>> {
+}>): Promise<Readonly<{ result: 'dry-run' | 'denied' | 'stale' | 'conflict' | 'replay' | 'written'; eligible: number; held: number; suppressed: number; written: number }>> {
   const currentTime = () => input.now ?? new Date().toISOString();
   const { plan, source, target } = input;
   let observation: RosterBootstrapTargetObservation;
@@ -56,7 +59,7 @@ export async function executeRosterBootstrapPlan(input: Readonly<{
   if (!validInstant(now) || !validInstant(observation.observedAt) || !observation.accessRevision
     || observation.complete !== true || !observation.recoveryGateEvidenceRef.trim() || !target.isolated
     || target.databaseName !== 'mad-30-data-isolated'
-    || target.bindingName !== 'DB' || !target.databaseId
+    || target.bindingName !== 'DB' || target.databaseId !== approvedTargetDatabaseId
     || Date.parse(observation.observedAt) > Date.parse(now)
     || Date.parse(now) - Date.parse(observation.observedAt) > 5 * 60_000
     || plan.state !== 'proposed-unconfirmed' || plan.sourceRef !== source.sourceRef
@@ -85,6 +88,9 @@ export async function executeRosterBootstrapPlan(input: Readonly<{
     const steamMatches = subject ? targetIdentities.filter(identity => identity.steamSubject === subject) : [];
     const matchedRefs = new Set([...sourceMatches, ...steamMatches].map(identity => identity.personRef));
     const occupiedRef = targetIdentities.some(identity => identity.personRef === entry.personRef);
+    if (targetIdentities.some(identity => identity.receiptRef === entry.receiptRef)) {
+      return { result: 'replay', eligible: 0, held: 0, suppressed: 0, written: 0 };
+    }
     if (matchedRefs.size > 1 || (matchedRefs.size === 1 && !matchedRefs.has(entry.personRef))
       || (occupiedRef && !matchedRefs.has(entry.personRef))
       || (entry.action === 'first-allocation' && matchedRefs.size === 0 && occupiedRef)
@@ -127,11 +133,13 @@ export async function executeRosterBootstrapPlan(input: Readonly<{
     || grant.bootstrapContext.ownerDocumentDigest !== plan.ownerDocumentDigest
     || grant.bootstrapContext.sourceSnapshotDigest !== plan.sourceSnapshotDigest
     || grant.bootstrapContext.targetObservationDigest !== targetObservationDigest
-    || !validInstant(grant.expiresAt) || Date.parse(grant.expiresAt) <= Date.parse(now)) return { result: 'denied', eligible: 0, held, suppressed, written: 0 };
+    || !validInstant(grant.expiresAt) || Date.parse(grant.expiresAt) <= Date.parse(now)
+    || Date.parse(grant.expiresAt) - Date.parse(now) > maximumGrantLifetimeMs) return { result: 'denied', eligible: 0, held, suppressed, written: 0 };
   const writeNow = currentTime();
   if (!validInstant(writeNow) || Date.parse(observation.observedAt) > Date.parse(writeNow)
     || Date.parse(writeNow) - Date.parse(observation.observedAt) > 5 * 60_000
-    || Date.parse(grant.expiresAt) <= Date.parse(writeNow)) {
+    || Date.parse(grant.expiresAt) <= Date.parse(writeNow)
+    || Date.parse(grant.expiresAt) - Date.parse(writeNow) > maximumGrantLifetimeMs) {
     return { result: 'stale', eligible: 0, held, suppressed, written: 0 };
   }
   const confirmedCandidates = writeCandidates.map(candidate => Object.freeze({
@@ -142,6 +150,9 @@ export async function executeRosterBootstrapPlan(input: Readonly<{
   }));
   const writer = new D1RosterImportWriter(input.db as D1Database, { authorize: async () => grant });
   const result = await writer.run({ ...source, candidates: confirmedCandidates }, { mode: 'write', target, bootstrapContext });
+  if (result.result === 'written' && result.written !== writeCandidates.length) {
+    return { result: 'replay', eligible: 0, held, suppressed, written: 0 };
+  }
   return result.result === 'written' ? { result: 'written', eligible: result.eligible, held, suppressed, written: result.written }
     : result.result === 'conflict' ? { result: 'conflict', eligible: result.eligible, held, suppressed, written: 0 }
       : { result: 'denied', eligible: 0, held, suppressed, written: 0 };

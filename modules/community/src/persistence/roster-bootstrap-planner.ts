@@ -5,6 +5,7 @@ export type RosterBootstrapTargetIdentity = Readonly<{
   sourceRecordRef?: string;
   personRef: string;
   steamSubject?: string;
+  receiptRef?: string;
 }>;
 
 export type RosterBootstrapPlanEntry = Readonly<{
