@@ -10,6 +10,7 @@ const expectedRepository = 'EnTonyMad/MAD-Community-Core-v3';
 const expectedBranch = 'feat/mad-unified-application-a';
 const expectedBaseBranch = 'feat/mad-03-3-connected-matches';
 const expectedPr = 44;
+const isolatedDatabaseId = '50d2ebda-2d58-4552-96c6-2dd7442fca1d';
 
 export function assertExistingWorker(workerAbsent) {
   if (typeof workerAbsent !== 'boolean') throw new Error('Preview Worker existence could not be established.');
@@ -20,6 +21,30 @@ export function assertPreviewBindings(version) {
   const bindings = version?.resources?.bindings;
   if (!Array.isArray(bindings) || bindings.length !== 1 || bindings[0]?.type !== 'assets' || bindings[0]?.name !== 'ASSETS') {
     throw new Error('The Preview version is not isolated to exactly the ASSETS binding; deployment stopped.');
+  }
+}
+
+export function assertCandidatePreviewBindings(version) {
+  const bindings = version?.resources?.bindings;
+  if (!Array.isArray(bindings) || bindings.length !== 2) {
+    throw new Error('The Preview candidate must expose exactly ASSETS and the approved isolated D1 binding.');
+  }
+  const assets = bindings.filter(binding => binding?.type === 'assets' && binding?.name === 'ASSETS');
+  const database = bindings.filter(binding => binding?.type === 'd1' && binding?.name === 'DB' && binding?.id === isolatedDatabaseId);
+  if (assets.length !== 1 || database.length !== 1) {
+    throw new Error('The Preview candidate D1 binding is missing, mismatched, or accompanied by an unapproved binding.');
+  }
+}
+
+export function assertPreviewConfig(configText) {
+  const assets = [...configText.matchAll(/^binding\s*=\s*["']ASSETS["']\s*$/gm)];
+  const dbBlocks = [...configText.matchAll(/^\[\[d1_databases\]\]\s*\n((?:^(?!\[).*(?:\n|$))*)/gm)];
+  if (assets.length !== 1 || dbBlocks.length !== 1) throw new Error('Preview config must define exactly ASSETS and the approved isolated D1 binding.');
+  const block = dbBlocks[0][1];
+  if (!/^binding\s*=\s*["']DB["']\s*$/m.test(block)
+    || !/^database_name\s*=\s*["']mad-30-data-isolated["']\s*$/m.test(block)
+    || !new RegExp(`^database_id\\s*=\\s*["']${isolatedDatabaseId}["']\\s*$`, 'm').test(block)) {
+    throw new Error('Preview config does not target the exact approved isolated D1 binding.');
   }
 }
 
@@ -478,8 +503,8 @@ function runChromium(baseUrl, expectedIdentity = null, stage = 'Preview Chromium
       `--user-data-dir=${path.join(profile, 'profile')}`, '--timeout=20000', '--virtual-time-budget=5000', '--dump-dom', `${baseUrl}/#matches`,
     ], { encoding: 'utf8', timeout: 30_000, maxBuffer: 8 * 1024 * 1024, env: { PATH: process.env.PATH, HOME: profile, XDG_CONFIG_HOME: profile } });
     const dom = result.stdout ?? '';
-    if (result.error || result.status !== 0 || !dom.includes('ПУБЛИЧНЫЙ PREVIEW') || !dom.includes('Архив матчей') || !dom.includes('Synthetic MAD')) {
-      throw new Error('Headless Chromium did not render the public Preview and synthetic match list.');
+    if (result.error || result.status !== 0 || !dom.includes('ПУБЛИЧНЫЙ PREVIEW') || !dom.includes('v0.1 Preview') || !dom.includes('Архив матчей')) {
+      throw new Error('Headless Chromium did not render the v0.1 Preview shell and archive entry point.');
     }
     if (expectedIdentity) {
       const actual = parsePreviewBuildIdentity(dom);
@@ -504,7 +529,7 @@ function smoke(baseUrl, expectedIdentity = null, { candidateStableUrl, stage = '
     }
     throw error;
   }
-  if (!/public preview/i.test(rootResponse.body) || !rootResponse.body.includes('noindex,nofollow,noarchive')) {
+  if (!/public preview/i.test(rootResponse.body) || !rootResponse.body.includes('v0.1 Preview') || !rootResponse.body.includes('noindex,nofollow,noarchive')) {
     throw new StablePreviewIdentityError({ stage, expected: expectedIdentity, actual: parsePreviewBuildIdentity(rootResponse.body), status: rootResponse.status, headers: rootResponse.headers, reason: 'ordinary / guest or crawler isolation marker was invalid' });
   }
   const buildIdentity = parsePreviewBuildIdentity(rootResponse.body);
@@ -517,20 +542,21 @@ function smoke(baseUrl, expectedIdentity = null, { candidateStableUrl, stage = '
   const robots = get('/robots.txt');
   if (!robots.body.includes('Disallow: /')) throw new Error('robots.txt does not disallow crawling.');
 
-  for (const route of ['/api/preview/status', '/api/matches?limit=2', '/api/community-life/home']) {
-    const response = get(route);
+  const statusResponse = request(`${baseUrl}/api/preview/status`, null, [], 20_000, stage);
+  if (!/no-store/i.test(statusResponse.headers.get('cache-control') ?? '')) throw new Error('No-store is missing from /api/preview/status.');
+  if (![200, 503].includes(statusResponse.status)) throw new Error('Preview D1 status returned an unexpected HTTP status.');
+  let d1Status;
+  try { d1Status = JSON.parse(statusResponse.body); } catch { throw new Error('Preview D1 status was not valid JSON.'); }
+  if (d1Status?.preview !== 'mad-30-preview'
+    || !((statusResponse.status === 200 && d1Status.status === 'ready') || (statusResponse.status === 503 && d1Status.status === 'unavailable'))
+    || Object.keys(d1Status).some(key => !['preview', 'status'].includes(key))) {
+    throw new Error('Preview D1 status did not match the minimal ready/unavailable contract.');
+  }
+  for (const route of ['/api/matches?limit=2', '/api/community-life/home', '/api/roster', '/api/matches/profiles/preview-profile-disabled?period=all']) {
+    const response = request(`${baseUrl}${route}`, 503, [], 20_000, stage);
     if (!/no-store/i.test(response.headers.get('cache-control') ?? '')) throw new Error(`No-store is missing from ${route}.`);
+    if (!/unavailable/i.test(response.body)) throw new Error(`Unavailable data route returned an unexpected body for ${route}.`);
   }
-  const matches = JSON.parse(get('/api/matches?limit=2').body);
-  if (!Array.isArray(matches.items) || matches.items.length !== 2
-    || matches.items.some(item => !String(item.cardRef).startsWith('preview-match-') || 'participants' in item)
-    || matches.items.some(item => !item.teams?.sides?.every(team => team.name.startsWith('Synthetic ')))) {
-    throw new Error('Public API returned an unexpected projection or non-synthetic data.');
-  }
-  const card = JSON.parse(request(`${baseUrl}/api/matches/${encodeURIComponent(matches.items[0].cardRef)}`).body);
-  if (card.projectionContext !== matches.projectionContext || 'participants' in card) throw new Error('Match card projection is inconsistent or includes participant fields.');
-  request(`${baseUrl}/api/roster`, 404, ['X-Mad-Role: Admin']);
-  request(`${baseUrl}/api/matches/profiles/preview-profile-disabled?period=all`, 404, ['X-Mad-Role: Admin']);
   runChromium(baseUrl, buildIdentity, `${stage} Chromium`);
   return buildIdentity;
 }
@@ -555,6 +581,7 @@ async function main() {
   const githubToken = requireValue(process.env.GITHUB_TOKEN, 'Read-only GitHub token is unavailable.');
   const eventPath = requireValue(process.env.GITHUB_EVENT_PATH, 'GitHub event file is unavailable.');
   const event = JSON.parse(readFileSync(eventPath, 'utf8'));
+  assertPreviewConfig(readFileSync(path.join(root, 'wrangler.preview.toml'), 'utf8'));
 
   // Remove credentials from child tools unless that tool needs the corresponding one.
   delete process.env.CLOUDFLARE_API_TOKEN;
@@ -588,7 +615,7 @@ async function main() {
     candidateId: uploaded.version_id,
     listVersions: () => parseVersionsList(runWrangler(['versions', 'list', '--config', 'wrangler.preview.toml', '--name', workerName, '--json'], cloudflareEnv)),
   });
-  assertPreviewBindings(versionView(uploaded.version_id, cloudflareEnv));
+  assertCandidatePreviewBindings(versionView(uploaded.version_id, cloudflareEnv));
   const stableUrl = stableUrlFromVersionUrl(uploaded.preview_url);
   const previousSmoke = smoke(stableUrl, null, { stage: 'previous stable', retryRootTransport: true });
   if (!validPreviewIdentity(previousSmoke)) throw new Error('The previous stable Preview does not identify its exact build SHA/date; promotion stopped.');

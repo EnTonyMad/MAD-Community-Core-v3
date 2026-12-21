@@ -11,6 +11,8 @@ import {
   assertExistingWorker,
   assertCurrentPullRequest,
   assertPreviewBindings,
+  assertCandidatePreviewBindings,
+  assertPreviewConfig,
   assertPreviewRobotsHeader,
   previewSmokeFailureMessage,
   parseVersionUploadOutput,
@@ -41,60 +43,46 @@ function fixtureAssets() {
   };
 }
 
-test('public Preview serves only the explicit synthetic match projection regardless of client role headers', async () => {
+test('public Preview does not return synthetic or private data without a protected reader', async () => {
   const assets = fixtureAssets();
   const response = await fetchPublicPreview(new Request('https://preview.invalid/api/matches?limit=2', {
     headers: { 'x-mad-role': 'Admin', 'x-mad-principal': 'production-owner', authorization: 'Bearer client-supplied-value' },
   }), { ASSETS: assets });
   const body = await response.json();
-
-  assert.equal(response.status, 200);
+  assert.equal(response.status, 503);
+  assert.deepEqual(body, { error: 'unavailable' });
   assert.match(response.headers.get('cache-control') ?? '', /no-store/);
   assert.equal(response.headers.get('x-robots-tag'), 'noindex, nofollow, noarchive');
-  assert.equal(body.items.length, 2);
-  for (const item of body.items) {
-    assert.deepEqual(Object.keys(item).sort(), ['cardRef', 'completeness', 'composition', 'map', 'matchDate', 'matchFormat', 'result', 'revision', 'score', 'teams'].sort());
-    assert.match(item.cardRef, /^preview-match-/);
-    assert.equal('participants' in item, false);
-    assert.equal(item.teams.status, 'confirmed');
-    assert.ok(item.teams.sides.every(side => side.name.startsWith('Synthetic ')));
-  }
+  assert.equal(JSON.stringify(body).includes('Synthetic '), false);
   assert.equal(JSON.stringify(body).includes('production-owner'), false);
   assert.equal(JSON.stringify(body).includes('client-supplied-value'), false);
 });
 
-test('public Preview paginates synthetic canonical matches newest first without cursor gaps', async () => {
-  const worker = fileURLToPath(new URL('./support/persistence/public-preview-read-page-worker.mjs', import.meta.url));
-  const fetchPageFromFreshProcess = cursor => JSON.parse(execFileSync(process.execPath, [worker, cursor ?? ''], { encoding: 'utf8' }));
-  const firstResponse = fetchPageFromFreshProcess(null);
-  const first = firstResponse.body;
-  assert.equal(firstResponse.status, 200);
-  assert.equal(first.items.length, 1);
-  assert.equal(first.items[0].cardRef, 'preview-match-2', 'later confirmed match time is first regardless of fixture ID');
-  assert.equal(first.items[0].matchDate.precision, 'date-time');
-  assert.ok(first.nextCursor);
+test('Preview status reports only aggregate D1 availability and never queries rows', async () => {
+  const assets = fixtureAssets();
+  let query = '';
+  const ready = await fetchPublicPreview(new Request('https://preview.invalid/api/preview/status'), {
+    ASSETS: assets,
+    DB: { prepare(sql) { query = sql; return { async first() { return { value: 1 }; } }; } },
+  });
+  assert.equal(query, 'SELECT 1');
+  assert.deepEqual(await ready.json(), { status: 'ready', preview: 'mad-30-preview' });
+  const unavailable = await fetchPublicPreview(new Request('https://preview.invalid/api/preview/status'), { ASSETS: assets });
+  assert.equal(unavailable.status, 503);
+  assert.deepEqual(await unavailable.json(), { status: 'unavailable', preview: 'mad-30-preview' });
+});
 
-  // The adapter cursor is bound to its immutable view and carries the offset, so a fresh
-  // request/worker invocation resumes the same page without in-process cursor state.
-  const secondResponse = fetchPageFromFreshProcess(first.nextCursor);
-  const second = secondResponse.body;
-  assert.equal(secondResponse.status, 200);
-  assert.equal(second.items.length, 1);
-  assert.equal(second.items[0].cardRef, 'preview-match-1');
-  assert.equal(second.nextCursor, null);
-  assert.equal(new Set([first.items[0].cardRef, second.items[0].cardRef]).size, 2);
-
-  const profileRecords = await previewMatchReadRepository.recordsForPerson('preview-person-shared');
-  const archiveSnapshot = await previewMatchReadRepository.readCanonicalSnapshot();
-  assert.deepEqual(profileRecords.map(record => record.matchId), archiveSnapshot.items.map(record => record.matchId));
-  assert.deepEqual(archiveSnapshot.items.map(record => record.matchId), ['preview-match-002', 'preview-match-001']);
+test('public Preview match routes are unavailable without an approved data projection', async () => {
+  const response = await fetchPublicPreview(new Request('https://preview.invalid/api/matches?limit=2'), { ASSETS: fixtureAssets() });
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { error: 'unavailable' });
 });
 
 test('public Preview never opens roster or profile projections and rejects non-read requests', async () => {
   const assets = fixtureAssets();
   for (const path of ['/api/roster', '/api/roster/profiles/preview-profile-disabled?period=all', '/api/matches/profiles/preview-profile-disabled?period=all']) {
     const response = await fetchPublicPreview(new Request(`https://preview.invalid${path}`, { headers: { 'x-mad-role': 'Admin' } }), { ASSETS: assets });
-    assert.equal(response.status, 404, path);
+    assert.equal(response.status, 503, path);
     assert.match(response.headers.get('cache-control') ?? '', /no-store/);
   }
   const write = await fetchPublicPreview(new Request('https://preview.invalid/api/matches', { method: 'POST', body: '{}' }), { ASSETS: assets });
@@ -117,7 +105,8 @@ test('public Preview applies crawler controls and cache denial to every entry po
   assert.equal(robots.headers.get('x-robots-tag'), 'noindex, nofollow, noarchive');
 
   const status = await fetchPublicPreview(new Request('https://preview.invalid/api/preview/status'), { ASSETS: assets });
-  assert.deepEqual(await status.json(), { status: 'ok', preview: 'mad-30-preview', data: 'synthetic-only' });
+  assert.equal(status.status, 503);
+  assert.deepEqual(await status.json(), { status: 'unavailable', preview: 'mad-30-preview' });
   assert.match(status.headers.get('cache-control') ?? '', /no-store/);
 });
 
@@ -344,6 +333,30 @@ test('only an existing stable ASSETS version qualifies for Preview promotion and
   assert.throws(() => classifyStableVersion({ id: 'wrong-binding', resources: { bindings: [{ type: 'kv_namespace', name: 'OTHER' }] } }), /exactly the ASSETS binding/);
   assert.throws(() => classifyStableVersion({ id: 'bootstrap', resources: { bindings: [] } }), /exactly the ASSETS binding/);
   assert.throws(() => classifyStableVersion({ id: 'uninspectable', resources: {} }), /exactly the ASSETS binding/);
+});
+
+test('candidate requires exactly the approved D1 plus ASSETS while the old rollback can remain ASSETS-only', () => {
+  const assetsOnly = { id: 'old-stable', resources: { bindings: [{ type: 'assets', name: 'ASSETS' }] } };
+  assert.doesNotThrow(() => classifyStableVersion(assetsOnly));
+  const approved = { id: 'candidate', resources: { bindings: [
+    { type: 'assets', name: 'ASSETS' },
+    { type: 'd1', name: 'DB', id: '50d2ebda-2d58-4552-96c6-2dd7442fca1d' },
+  ] } };
+  assert.doesNotThrow(() => assertCandidatePreviewBindings(approved));
+  for (const bindings of [
+    [{ type: 'assets', name: 'ASSETS' }],
+    [...approved.resources.bindings, { type: 'kv_namespace', name: 'EXTRA' }],
+    [{ type: 'assets', name: 'ASSETS' }, { type: 'd1', name: 'DB', id: 'wrong' }],
+    [{ type: 'assets', name: 'ASSETS' }, { type: 'd1', name: 'OTHER', id: '50d2ebda-2d58-4552-96c6-2dd7442fca1d' }],
+    [{ type: 'assets', name: 'ASSETS' }, { type: 'd1', name: 'DB' }],
+  ]) assert.throws(() => assertCandidatePreviewBindings({ resources: { bindings } }), /D1 binding/);
+});
+
+test('preview config pins exactly the approved isolated D1 target', () => {
+  const config = `name = "mad-30-preview"\n[assets]\ndirectory = "./apps/web/dist"\nbinding = "ASSETS"\n[[d1_databases]]\nbinding = "DB"\ndatabase_name = "mad-30-data-isolated"\ndatabase_id = "50d2ebda-2d58-4552-96c6-2dd7442fca1d"\n`;
+  assert.doesNotThrow(() => assertPreviewConfig(config));
+  assert.throws(() => assertPreviewConfig(config.replace('50d2ebda-2d58-4552-96c6-2dd7442fca1d', 'wrong')), /exact approved isolated D1/);
+  assert.throws(() => assertPreviewConfig(`${config}[[d1_databases]]\nbinding = "OTHER"\n`), /exactly ASSETS and the approved isolated D1/);
 });
 
 test('versions list is used as an ID index while versions view supplies bindings', () => {
