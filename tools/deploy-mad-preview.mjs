@@ -517,7 +517,7 @@ function runChromium(baseUrl, expectedIdentity = null, stage = 'Preview Chromium
       `--user-data-dir=${path.join(profile, 'profile')}`, '--timeout=20000', '--virtual-time-budget=5000', '--dump-dom', `${baseUrl}/#matches`,
     ], { encoding: 'utf8', timeout: 30_000, maxBuffer: 8 * 1024 * 1024, env: { PATH: process.env.PATH, HOME: profile, XDG_CONFIG_HOME: profile } });
     const dom = result.stdout ?? '';
-    try { assertPreviewLabel(dom, { requireFoundation: !!expectedIdentity }); }
+    try { assertPreviewLabel(dom, { requireFoundation: !legacyBaseline }); }
     catch { throw new Error('Headless Chromium did not render the expected Preview shell label.'); }
     if (result.error || result.status !== 0 || !dom.includes('ПУБЛИЧНЫЙ PREVIEW') || !dom.includes('Архив матчей')
       || (legacyBaseline && !dom.includes('Synthetic MAD'))) {
