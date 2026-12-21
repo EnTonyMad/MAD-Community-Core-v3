@@ -562,6 +562,8 @@ async function main() {
   delete process.env.GITHUB_TOKEN;
   const verifyFreshHead = () => verifyPullRequest(expectedSha, githubToken, event);
   await verifyFreshHead();
+  const candidateBuildDate = requireValue(process.env.MAD_PREVIEW_BUILD_DATE, 'Expected PR build date is missing.');
+  if (!buildDatePattern.test(candidateBuildDate)) throw new Error('Expected PR build date is invalid.');
 
   const baseEnv = { ...process.env, NO_COLOR: '1', WRANGLER_SEND_METRICS: 'false' };
   const cloudflareEnv = { ...baseEnv, CLOUDFLARE_API_TOKEN: cloudflareToken, CLOUDFLARE_ACCOUNT_ID: cloudflareAccount };
@@ -591,8 +593,6 @@ async function main() {
   const previousSmoke = smoke(stableUrl, null, { stage: 'previous stable', retryRootTransport: true });
   if (!validPreviewIdentity(previousSmoke)) throw new Error('The previous stable Preview does not identify its exact build SHA/date; promotion stopped.');
   Object.assign(previous, previousSmoke);
-  const candidateBuildDate = requireValue(process.env.MAD_PREVIEW_BUILD_DATE, 'Expected PR build date is missing.');
-  if (!buildDatePattern.test(candidateBuildDate)) throw new Error('Expected PR build date is invalid.');
   const candidate = { versionId: uploaded.version_id, buildSha: expectedSha, buildDate: candidateBuildDate };
   const probeStable = (timeoutMs, expected, verifiedPrevious) => stablePreviewIdentity(stableUrl, timeoutMs, expected, verifiedPrevious);
   await promoteAfterSmoke({
