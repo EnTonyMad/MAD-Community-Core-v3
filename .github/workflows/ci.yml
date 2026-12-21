@@ -181,6 +181,8 @@ jobs:
           node tools/preview-build-artifact.mjs verify "$RUNNER_TEMP/mad-preview-payload" "$GITHUB_RUN_ID" "$BUILD_SHA" "$MAD_PREVIEW_BUILD_DATE"
           rm -rf apps/web/dist
           cp -a "$RUNNER_TEMP/mad-preview-payload/dist" apps/web/dist
+      - name: Install Worker production dependencies without credentials
+        run: npm ci --omit=dev --no-audit --no-fund
       - name: Install only the locked Wrangler CLI
         run: npm install --prefix "$RUNNER_TEMP/mad-wrangler" --no-save --ignore-scripts --no-audit --no-fund wrangler@4.171.0
       - name: Upload, smoke, and conditionally promote mad-30-preview
