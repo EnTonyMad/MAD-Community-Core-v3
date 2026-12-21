@@ -134,7 +134,16 @@ test('F06 Achievements registry starts empty, requires verified evidence, dedupl
     headers: { 'x-test-principal': 'person:president', 'Content-Type': 'application/json', 'Idempotency-Key': 'ach-key-001' },
     body: JSON.stringify(payload),
   });
+  assert.equal(created2.status, 201);
   assert.equal((await created2.json()).item.id, c1.item.id);
+
+  const keyConflict = await http.request('/community-life/achievements', {
+    method: 'POST',
+    headers: { 'x-test-principal': 'person:president', 'Content-Type': 'application/json', 'Idempotency-Key': 'ach-key-001' },
+    body: JSON.stringify({ ...payload, metricValue: '43 kills' }),
+  });
+  assert.equal(keyConflict.status, 409);
+  assert.deepEqual(await keyConflict.json(), { status: 'conflict', error: 'idempotency_conflict' });
 
   // Member sees verified achievement without raw person_ref or holders list
   const memberList = await (await http.request('/community-life/achievements', { headers: { 'x-test-principal': 'person:member' } })).json();

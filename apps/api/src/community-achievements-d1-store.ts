@@ -26,6 +26,7 @@ type AchievementRow = {
   description_uk: string;
   description_en: string;
   holder_nickname: string | null;
+  holder_person_ref: string | null;
   metric_value: string | null;
   evidence_note: string;
   achieved_date: string | null;
@@ -103,6 +104,7 @@ const ACHIEVEMENT_SELECT = `
         LIMIT 1
       )
     END AS holder_nickname,
+    a.holder_person_ref,
     a.metric_value,
     a.evidence_note,
     a.achieved_date,
@@ -128,6 +130,17 @@ function projectRow(row: AchievementRow): CommunityAchievementDto {
     revision: row.revision,
     updatedAt: new Date(row.updated_at).toISOString(),
   });
+}
+
+async function matchesCreate(row: AchievementRow, input: NormalizedAchievementCreate): Promise<boolean> {
+  return row.category === input.category
+    && row.title_ru === input.title.ru && row.title_uk === input.title.uk && row.title_en === input.title.en
+    && row.description_ru === input.description.ru && row.description_uk === input.description.uk && row.description_en === input.description.en
+    && (row.holder_person_ref === null
+      ? input.holderMemberRef === null
+      : input.holderMemberRef !== null && await opaqueAchievementHolderRef(row.holder_person_ref) === input.holderMemberRef)
+    && row.metric_value === input.metricValue && row.evidence_note === input.evidenceNote
+    && row.achieved_date === input.achievedDate && row.date_precision === input.datePrecision;
 }
 
 export class CommunityAchievementsD1Store implements CommunityAchievementsStorePort {
@@ -196,7 +209,9 @@ export class CommunityAchievementsD1Store implements CommunityAchievementsStoreP
     `).bind(actorRef, idempotencyKey).all<AchievementRow>());
     if (existing.length > 0) {
       if (!(await this.isAuthorizedManagerAndOpenGate(actorRef))) return { outcome: 'aborted' };
-      return { outcome: 'created', item: projectRow(existing[0]!) };
+      return await matchesCreate(existing[0]!, input)
+        ? { outcome: 'created', item: projectRow(existing[0]!) }
+        : { outcome: 'conflict' };
     }
 
     let holderPersonRef: string | null = null;
@@ -264,7 +279,12 @@ export class CommunityAchievementsD1Store implements CommunityAchievementsStoreP
     const inserted = changesOf(batchRes[0] as D1Write);
     const rows = rowsOf(batchRes[1] as D1Rows<AchievementRow>);
     if (inserted === 0) {
-      if (rows.length === 1) return { outcome: 'created', item: projectRow(rows[0]!) };
+      if (rows.length === 1) {
+        if (!(await this.isAuthorizedManagerAndOpenGate(actorRef))) return { outcome: 'aborted' };
+        return await matchesCreate(rows[0]!, input)
+          ? { outcome: 'created', item: projectRow(rows[0]!) }
+          : { outcome: 'conflict' };
+      }
       return { outcome: 'aborted' };
     }
     if (rows.length !== 1) throw new Error('Achievement not durable after create');

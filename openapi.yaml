@@ -1414,6 +1414,11 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/CommunityAchievementsError' }
+        '409':
+          description: Idempotency-Key was already used with a different achievement payload.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAchievementsError' }
         '503':
           description: Achievements storage unavailable.
           content:

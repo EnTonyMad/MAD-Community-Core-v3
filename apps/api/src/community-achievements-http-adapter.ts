@@ -57,6 +57,9 @@ export function createCommunityAchievementsHttpAdapter(
     if (result.status === 'not_found') {
       return c.json<CommunityAchievementsErrorDto>({ status: 'not_found', error: 'holder_not_found' }, 404, NO_STORE);
     }
+    if (result.status === 'conflict') {
+      return c.json<CommunityAchievementsErrorDto>({ status: 'conflict', error: 'idempotency_conflict' }, 409, NO_STORE);
+    }
     if (result.status === 'unavailable') {
       return c.json<CommunityAchievementsErrorDto>({ status: 'unavailable', error: 'service_unavailable' }, 503, NO_STORE);
     }

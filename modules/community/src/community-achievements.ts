@@ -41,6 +41,7 @@ export type NormalizedAchievementUpdate = Readonly<{
 
 export type AchievementCreateStoreResult =
   | Readonly<{ outcome: 'created'; item: CommunityAchievementDto }>
+  | Readonly<{ outcome: 'conflict' }>
   | Readonly<{ outcome: 'holder_not_found' }>
   | Readonly<{ outcome: 'aborted' }>;
 
@@ -81,6 +82,7 @@ export type CommunityAchievementsReadResult =
 
 export type CommunityAchievementCreateResult =
   | Readonly<{ status: 'created'; item: CommunityAchievementDto }>
+  | Readonly<{ status: 'conflict' }>
   | Readonly<{ status: 'invalid'; reason: string }>
   | Readonly<{ status: 'not_found' }>
   | Readonly<{ status: 'restricted' }>
@@ -330,6 +332,7 @@ export class CommunityAchievementsApplication {
       );
       if (result.outcome === 'aborted') return { status: 'restricted' };
       if (result.outcome === 'holder_not_found') return { status: 'not_found' };
+      if (result.outcome === 'conflict') return { status: 'conflict' };
       const after = await this.authorize(context);
       if (!after || !after.canManage || after.accessRevision !== before.accessRevision) {
         return { status: 'restricted' };
