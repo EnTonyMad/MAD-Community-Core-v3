@@ -125,7 +125,7 @@ export async function executeRosterBootstrapPlan(input: Readonly<{
   if (input.mode !== 'write') return { result: 'dry-run', eligible: writeCandidates.length, held, suppressed, written: 0 };
   if (!input.authorization) return { result: 'denied', eligible: 0, held, suppressed, written: 0 };
   const grant = await input.authorization.authorize({ target, sourceRef: source.sourceRef,
-    candidateCount: writeCandidates.length, bootstrapContext });
+    candidateCount: writeCandidates.length, accessRevision: observation.accessRevision, bootstrapContext });
   if (!grant.allowed || grant.scope !== 'current-roster-write' || !grant.actorRef?.trim()
     || grant.sourceRef !== source.sourceRef || grant.databaseName !== target.databaseName
     || grant.databaseId !== target.databaseId || grant.accessRevision !== observation.accessRevision

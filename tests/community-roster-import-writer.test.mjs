@@ -9,6 +9,7 @@ import { convertRosterOwnerUpdate } from '../modules/community/src/persistence/r
 import { planRosterBootstrap } from '../modules/community/src/persistence/roster-bootstrap-planner.ts';
 import { executeRosterBootstrapPlan } from '../modules/community/src/persistence/roster-bootstrap-executor.ts';
 import { D1RosterBootstrapTargetObserver } from '../modules/community/src/persistence/d1-roster-bootstrap-observer.ts';
+import { createGitHubActionsApprovalApi, createGitHubRosterBootstrapAuthorizationPort } from '../modules/community/src/persistence/github-roster-bootstrap-authorization.ts';
 import { D1SteamRosterDirectory, createD1SteamCommunityReaders } from '../modules/community/src/persistence/d1-steam-readers.ts';
 import { RosterReadApplication } from '../modules/community/src/roster-application.ts';
 
@@ -551,6 +552,97 @@ test('bootstrap batch rolls back every row when a receipt is skipped by a late s
     assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM community_roster_import_receipts').get().count, 0,
       'no partial receipt set is committed');
   } finally { sqlite.close(); }
+});
+
+test('GitHub bootstrap authorization requires API owner approval and a separately consumed exact private grant', async () => {
+  const now = Date.parse('2026-12-21T21:00:00.000Z');
+  const runId = 50900000001;
+  const sha = 'a'.repeat(40);
+  const ref = 'feat/mad-unified-application-a';
+  const workflowPath = '.github/workflows/roster-bootstrap-operator.yml';
+  const environmentName = 'mad-30-preview';
+  const target = { bindingName: 'DB', databaseName: 'mad-30-data-isolated', databaseId: '50d2ebda-2d58-4552-96c6-2dd7442fca1d', isolated: true };
+  const context = { planDigest: 'b'.repeat(64), ownerDocumentDigest: 'c'.repeat(64),
+    sourceSnapshotDigest: 'd'.repeat(64), targetObservationDigest: 'e'.repeat(64) };
+  const request = { target, sourceRef: 'synthetic-source', candidateCount: 2, accessRevision: 'synthetic-access-revision', bootstrapContext: context };
+  let run = { id: runId, event: 'workflow_dispatch', status: 'in_progress', head_branch: ref, head_sha: sha,
+    path: `${workflowPath}@refs/heads/${ref}`, head_repository: { full_name: 'EnTonyMad/MAD-Community-Core-v3' },
+    actor: { id: 171423972 } };
+  let approvals = [{ state: 'approved', user: { id: 171423972 }, environments: [{ name: environmentName,
+    reviewers: [{ type: 'User', reviewer: { id: 171423972 }, state: 'approved' }] }] }];
+  let consumed = false;
+  let policyEnabled = true;
+  const policy = { grantId: 'synthetic-single-use', scope: 'current-roster-write', runId, ref, sha, workflowPath, environmentName,
+    sourceRef: request.sourceRef, candidateCount: request.candidateCount, target, accessRevision: request.accessRevision,
+    bootstrapContext: context, expiresAt: new Date(now + 60_000).toISOString() };
+  const grants = { async find(input) {
+    assert.deepEqual(input, { ...request, runId, ref, sha, environmentName });
+    return policyEnabled ? policy : null;
+  }, async consume(grantId) { assert.equal(grantId, policy.grantId); if (consumed) return false; consumed = true; return true; } };
+  let githubApiCalls = 0;
+  const github = { async getRun(id) { githubApiCalls++; assert.equal(id, runId); return run; },
+    async getApprovals(id) { githubApiCalls++; assert.equal(id, runId); return approvals; } };
+  const config = { runId, ref, sha, workflowPath, environmentName, grants, github, now: () => now };
+  const authorized = await createGitHubRosterBootstrapAuthorizationPort(config).authorize(request);
+  assert.equal(authorized.allowed, true);
+  if (authorized.allowed) {
+    assert.equal(authorized.scope, 'current-roster-write');
+    assert.equal(authorized.actorRef, 'github-user:171423972');
+    assert.equal(authorized.databaseId, target.databaseId);
+    assert.equal(authorized.accessRevision, request.accessRevision);
+  }
+  assert.equal(githubApiCalls, 2, 'run identity and reviewer decision are fetched independently from GitHub');
+  const replay = await createGitHubRosterBootstrapAuthorizationPort(config).authorize(request);
+  assert.equal(replay.allowed, false, 'a consumed trusted grant cannot be issued twice');
+
+  consumed = false;
+  run = { ...run, actor: { id: 171423972 } };
+  approvals = [];
+  assert.equal((await createGitHubRosterBootstrapAuthorizationPort(config).authorize(request)).allowed, false,
+    'the owner being the run actor without an approval is denied');
+  approvals = [{ state: 'approved', user: { id: 123 }, environments: [{ name: environmentName,
+    reviewers: [{ reviewer: { id: 171423972 }, state: 'approved' }] }] }];
+  assert.equal((await createGitHubRosterBootstrapAuthorizationPort(config).authorize(request)).allowed, false,
+    'approval by a different immutable account ID is denied');
+  approvals = [{ state: 'approved', user: { id: 171423972 }, environments: [{ name: 'other-environment', reviewers: [] }] }];
+  assert.equal((await createGitHubRosterBootstrapAuthorizationPort(config).authorize(request)).allowed, false,
+    'approval for a different environment is denied');
+  approvals = [{ state: 'approved', user: { id: 171423972 }, environments: [{ name: environmentName,
+    state: 'approved', reviewers: [{ reviewer: { id: 171423972 }, state: 'approved' }] }] }];
+  run = { ...run, event: 'pull_request' };
+  assert.equal((await createGitHubRosterBootstrapAuthorizationPort(config).authorize(request)).allowed, false,
+    'PR-triggered runs cannot authorize roster writes');
+  run = { ...run, event: 'workflow_dispatch', head_sha: 'f'.repeat(40) };
+  assert.equal((await createGitHubRosterBootstrapAuthorizationPort(config).authorize(request)).allowed, false,
+    'a different run SHA is denied');
+  run = { ...run, head_sha: sha };
+  policyEnabled = false;
+  assert.equal((await createGitHubRosterBootstrapAuthorizationPort(config).authorize(request)).allowed, false,
+    'the GitHub approval alone cannot synthesize the private digest-bound grant');
+  policyEnabled = true;
+  policy.expiresAt = new Date(now - 1).toISOString();
+  assert.equal((await createGitHubRosterBootstrapAuthorizationPort(config).authorize(request)).allowed, false,
+    'an expired private grant is denied even with an owner approval');
+  policy.expiresAt = new Date(now + 60_000).toISOString();
+  policy.scope = 'other-scope';
+  assert.equal((await createGitHubRosterBootstrapAuthorizationPort(config).authorize(request)).allowed, false,
+    'a private grant with a different scope is denied');
+  policy.scope = 'current-roster-write';
+
+  const urls = [];
+  const api = createGitHubActionsApprovalApi('synthetic-token', async (url, init) => {
+    urls.push(String(url));
+    assert.equal(init.method, 'GET');
+    assert.equal(init.cache, 'no-store');
+    assert.equal(init.headers.authorization, 'Bearer synthetic-token');
+    return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
+  });
+  await api.getRun(runId);
+  await api.getApprovals(runId);
+  assert.deepEqual(urls, [
+    `https://api.github.com/repos/EnTonyMad/MAD-Community-Core-v3/actions/runs/${runId}`,
+    `https://api.github.com/repos/EnTonyMad/MAD-Community-Core-v3/actions/runs/${runId}/approvals`,
+  ]);
 });
 
 test('suppression aliases block owner-source IDs even when the canonical pinned source ID differs', async () => {

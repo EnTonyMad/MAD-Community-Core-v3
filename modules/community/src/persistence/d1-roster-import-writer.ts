@@ -73,6 +73,7 @@ export type RosterImportAuthorizationPort = Readonly<{
     target: RosterImportTarget;
     sourceRef: string;
     candidateCount: number;
+    accessRevision?: string;
     bootstrapContext?: Readonly<{
       planDigest: string;
       ownerDocumentDigest: string;
