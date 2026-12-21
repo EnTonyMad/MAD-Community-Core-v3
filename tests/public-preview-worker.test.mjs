@@ -11,6 +11,7 @@ import {
   assertExistingWorker,
   assertCurrentPullRequest,
   assertPreviewBindings,
+  assertPreviewLabel,
   assertCandidatePreviewBindings,
   assertPreviewConfig,
   assertPreviewRobotsHeader,
@@ -333,6 +334,12 @@ test('only an existing stable ASSETS version qualifies for Preview promotion and
   assert.throws(() => classifyStableVersion({ id: 'wrong-binding', resources: { bindings: [{ type: 'kv_namespace', name: 'OTHER' }] } }), /exactly the ASSETS binding/);
   assert.throws(() => classifyStableVersion({ id: 'bootstrap', resources: { bindings: [] } }), /exactly the ASSETS binding/);
   assert.throws(() => classifyStableVersion({ id: 'uninspectable', resources: {} }), /exactly the ASSETS binding/);
+});
+
+test('legacy stable rollback keeps its old label while candidate and promoted smoke require v0.1', () => {
+  assert.doesNotThrow(() => assertPreviewLabel('Public Preview · synthetic-only', { requireFoundation: false }));
+  assert.doesNotThrow(() => assertPreviewLabel('Public Preview · MAD 3.0 v0.1 Preview', { requireFoundation: true }));
+  assert.throws(() => assertPreviewLabel('Public Preview · synthetic-only', { requireFoundation: true }), /version stage/);
 });
 
 test('candidate requires exactly the approved D1 plus ASSETS while the old rollback can remain ASSETS-only', () => {

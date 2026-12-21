@@ -89,6 +89,12 @@ export function assertPreviewRobotsHeader(baseUrl, headers, { candidateStableUrl
   }
 }
 
+export function assertPreviewLabel(body, { requireFoundation = false } = {}) {
+  if (!/public preview/i.test(body) || (requireFoundation && !body.includes('v0.1 Preview'))) {
+    throw new Error('Preview shell label does not match the expected version stage.');
+  }
+}
+
 export function parseVersionsList(output) {
   let versions;
   try { versions = JSON.parse(output); } catch { throw new Error('Wrangler versions list did not return valid JSON.'); }
@@ -503,8 +509,10 @@ function runChromium(baseUrl, expectedIdentity = null, stage = 'Preview Chromium
       `--user-data-dir=${path.join(profile, 'profile')}`, '--timeout=20000', '--virtual-time-budget=5000', '--dump-dom', `${baseUrl}/#matches`,
     ], { encoding: 'utf8', timeout: 30_000, maxBuffer: 8 * 1024 * 1024, env: { PATH: process.env.PATH, HOME: profile, XDG_CONFIG_HOME: profile } });
     const dom = result.stdout ?? '';
-    if (result.error || result.status !== 0 || !dom.includes('ПУБЛИЧНЫЙ PREVIEW') || !dom.includes('v0.1 Preview') || !dom.includes('Архив матчей')) {
-      throw new Error('Headless Chromium did not render the v0.1 Preview shell and archive entry point.');
+    try { assertPreviewLabel(dom, { requireFoundation: !!expectedIdentity }); }
+    catch { throw new Error('Headless Chromium did not render the expected Preview shell label.'); }
+    if (result.error || result.status !== 0 || !dom.includes('ПУБЛИЧНЫЙ PREVIEW') || !dom.includes('Архив матчей')) {
+      throw new Error('Headless Chromium did not render the expected Preview shell and archive entry point.');
     }
     if (expectedIdentity) {
       const actual = parsePreviewBuildIdentity(dom);
@@ -529,7 +537,11 @@ function smoke(baseUrl, expectedIdentity = null, { candidateStableUrl, stage = '
     }
     throw error;
   }
-  if (!/public preview/i.test(rootResponse.body) || !rootResponse.body.includes('v0.1 Preview') || !rootResponse.body.includes('noindex,nofollow,noarchive')) {
+  try { assertPreviewLabel(rootResponse.body, { requireFoundation: !!expectedIdentity }); }
+  catch {
+    throw new StablePreviewIdentityError({ stage, expected: expectedIdentity, actual: parsePreviewBuildIdentity(rootResponse.body), status: rootResponse.status, headers: rootResponse.headers, reason: 'ordinary / guest Preview label was invalid' });
+  }
+  if (!rootResponse.body.includes('noindex,nofollow,noarchive')) {
     throw new StablePreviewIdentityError({ stage, expected: expectedIdentity, actual: parsePreviewBuildIdentity(rootResponse.body), status: rootResponse.status, headers: rootResponse.headers, reason: 'ordinary / guest or crawler isolation marker was invalid' });
   }
   const buildIdentity = parsePreviewBuildIdentity(rootResponse.body);
