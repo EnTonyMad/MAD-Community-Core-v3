@@ -279,7 +279,8 @@ function requireValue(value, message) {
 
 function runWrangler(args, env) {
   try {
-    return execFileSync('npx', ['wrangler', ...args], {
+    const binary = env.MAD_PREVIEW_WRANGLER_BIN;
+    return execFileSync(binary || 'npx', binary ? args : ['wrangler', ...args], {
       cwd: root, encoding: 'utf8', env, timeout: 120_000, maxBuffer: 8 * 1024 * 1024,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
