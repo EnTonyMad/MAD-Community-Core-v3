@@ -339,6 +339,7 @@ test('only an existing stable ASSETS version qualifies for Preview promotion and
 
 test('legacy stable rollback keeps its old label while candidate and promoted smoke require v0.1', () => {
   assert.doesNotThrow(() => assertPreviewLabel('Public Preview · synthetic-only', { requireFoundation: false }));
+  assert.doesNotThrow(() => assertPreviewLabel('ПУБЛИЧНЫЙ PREVIEW · only synthetic data', { requireFoundation: false }));
   assert.doesNotThrow(() => assertPreviewLabel('Public Preview · MAD 3.0 v0.1 Preview', { requireFoundation: true }));
   assert.throws(() => assertPreviewLabel('Public Preview · synthetic-only', { requireFoundation: true }), /version stage/);
 });

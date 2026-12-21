@@ -90,7 +90,7 @@ export function assertPreviewRobotsHeader(baseUrl, headers, { candidateStableUrl
 }
 
 export function assertPreviewLabel(body, { requireFoundation = false } = {}) {
-  if (!/public preview/i.test(body) || (requireFoundation && !body.includes('v0.1 Preview'))) {
+  if (!/(?:public|публичный)\s+preview/i.test(body) || (requireFoundation && !body.includes('v0.1 Preview'))) {
     throw new Error('Preview shell label does not match the expected version stage.');
   }
 }
