@@ -330,11 +330,22 @@ test('Cloudflare candidate noindex is normalized and accepted only for its exact
   assert.throws(() => assertPreviewRobotsHeader(stableUrl, edgeHeaders), /must include noindex, nofollow, and noarchive/);
 });
 
-test('only an existing stable ASSETS version qualifies for Preview promotion and rollback', () => {
+test('only the legacy ASSETS-only or exact isolated-D1 stable version qualifies for Preview promotion and rollback', () => {
   assert.equal(classifyStableVersion({ id: 'healthy', resources: { bindings: [{ type: 'assets', name: 'ASSETS' }] } }), 'assets');
-  assert.throws(() => classifyStableVersion({ id: 'wrong-binding', resources: { bindings: [{ type: 'kv_namespace', name: 'OTHER' }] } }), /exactly the ASSETS binding/);
-  assert.throws(() => classifyStableVersion({ id: 'bootstrap', resources: { bindings: [] } }), /exactly the ASSETS binding/);
-  assert.throws(() => classifyStableVersion({ id: 'uninspectable', resources: {} }), /exactly the ASSETS binding/);
+  const approved = { id: 'approved-foundation', resources: { bindings: [
+    { type: 'assets', name: 'ASSETS' },
+    { type: 'd1', name: 'DB', id: '50d2ebda-2d58-4552-96c6-2dd7442fca1d' },
+  ] } };
+  assert.equal(classifyStableVersion(approved), 'isolated-d1');
+  assert.throws(() => classifyStableVersion({ id: 'wrong-binding', resources: { bindings: [{ type: 'kv_namespace', name: 'OTHER' }] } }), /unapproved binding set/);
+  assert.throws(() => classifyStableVersion({ id: 'wrong-d1', resources: { bindings: [
+    { type: 'assets', name: 'ASSETS' }, { type: 'd1', name: 'DB', id: 'wrong' },
+  ] } }), /unapproved binding set/);
+  assert.throws(() => classifyStableVersion({ id: 'extra-binding', resources: { bindings: [
+    ...approved.resources.bindings, { type: 'kv_namespace', name: 'OTHER' },
+  ] } }), /unapproved binding set/);
+  assert.throws(() => classifyStableVersion({ id: 'bootstrap', resources: { bindings: [] } }), /unapproved binding set/);
+  assert.throws(() => classifyStableVersion({ id: 'uninspectable', resources: {} }), /unapproved binding set/);
 });
 
 test('legacy stable rollback keeps its old label while candidate and promoted smoke require v0.1', () => {
@@ -385,7 +396,7 @@ test('versions list is used as an ID index while versions view supplies bindings
   assert.doesNotThrow(() => assertPreviewBindings(viewed));
   assert.throws(() => parseVersionsList(JSON.stringify({ items: [{ id: 'candidate-id' }] })), /documented version array/);
   assert.throws(() => parseVersionView(JSON.stringify({ id: versionId, metadata: {} }), versionId), /requested version and its bindings/);
-  assert.throws(() => assertPreviewBindings({ id: versionId, resources: { bindings: [] } }), /exactly the ASSETS binding/);
+  assert.throws(() => assertPreviewBindings({ id: versionId, resources: { bindings: [] } }), /unapproved binding set/);
   assert.deepEqual(parseVersionUploadOutput(`{"type":"version-upload","version_id":"${versionId}","preview_url":"https://version-mad-30-preview.example.workers.dev"}\n`), {
     type: 'version-upload', version_id: versionId, preview_url: 'https://version-mad-30-preview.example.workers.dev',
   });

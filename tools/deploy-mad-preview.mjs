@@ -19,8 +19,13 @@ export function assertExistingWorker(workerAbsent) {
 
 export function assertPreviewBindings(version) {
   const bindings = version?.resources?.bindings;
-  if (!Array.isArray(bindings) || bindings.length !== 1 || bindings[0]?.type !== 'assets' || bindings[0]?.name !== 'ASSETS') {
-    throw new Error('The Preview version is not isolated to exactly the ASSETS binding; deployment stopped.');
+  const assetsOnly = Array.isArray(bindings) && bindings.length === 1
+    && bindings[0]?.type === 'assets' && bindings[0]?.name === 'ASSETS';
+  const approvedD1 = Array.isArray(bindings) && bindings.length === 2
+    && bindings.some(binding => binding?.type === 'assets' && binding?.name === 'ASSETS')
+    && bindings.some(binding => binding?.type === 'd1' && binding?.name === 'DB' && binding?.id === isolatedDatabaseId);
+  if (!assetsOnly && !approvedD1) {
+    throw new Error('The Preview version has an unapproved binding set; deployment stopped.');
   }
 }
 
@@ -50,7 +55,7 @@ export function assertPreviewConfig(configText) {
 
 export function classifyStableVersion(version) {
   assertPreviewBindings(version);
-  return 'assets';
+  return version.resources.bindings.length === 1 ? 'assets' : 'isolated-d1';
 }
 
 function assertStablePreviewUrl(baseUrl) {
