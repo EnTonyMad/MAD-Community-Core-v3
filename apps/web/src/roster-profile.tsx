@@ -142,14 +142,51 @@ export function ParticipantRoster({ members, onSelect }: { members: readonly Pre
   </div>;
 }
 
-// Only the isolated Preview exposes this image endpoint. The opaque reference is
-// already part of the public roster; Steam IDs never reach the browser.
+// Public avatar cache, verified 2026-12-22: MAD 2.2 collector joined to the active
+// isolated D1 roster by confirmed Steam binding. Only public profile references
+// and public image hashes are retained here; do not use this map as a roster.
+// Regenerate this cache when current member identity or publication scope changes.
+const previewAvatarSnapshot: Readonly<Record<string, string>> = {
+  "dd4ca271e5d0ea27a9dce15865ae123347a4f13783c5fd1c02064b2b9371fe7f": "bb0ea3afac108ea13adc78566c6f38131badb1f0",
+  "2d43abf482cf486ff2143ea37640012115f46af7fc95a15b29494d46a17a2334": "b25ead21369f53b4d0192253cc9a04fa65f244c2",
+  "a345e5de71e8d7e914eef976dbef861d91d4fb0067b8ceec61e411f9e18c8ccb": "bb930be5c973132f2079cd5df27fb43e3a97a32e",
+  "aec57c9528db5b6091dd8e11603fd67a1a99c42d8359ced55a35b63d47a65daf": "2ce8b2dd2856657bbbfe728ce2eca50198486534",
+  "e848a869f8177c8b0a6f8146591ee85420ace478c9dc7d2ea62cb39df7ef4749": "f5b4cfd333df438880f7edf646e772e0cea4149a",
+  "5ef2d7013dea7a23c1fbc95d7b546a86cc3e24d6649bb87ee54e76138223154c": "a1132ddd0a648632ba5948385c8d6eeb0d1d425e",
+  "6ccfef313c7995ac8ae19d41172edd29e7c85725bef4724fb0faa92b8d6e0817": "5e173612d3a7b4983b2b3cdea03326f303e5c204",
+  "8eab69ff8fb04c1ab767fffc89ab752415aff959379c22380ce7ac85289e28e9": "027710dfe5b50c36062d6da0bce8306fcc19f5e2",
+  "945d79c223428eb7b202ff7bacfc76d965e7b4601004b430b080c0fda590f154": "4780df7c05514b1f40d00912c0da38d6f083e708",
+  "701b50be34a2ac541eb0734eb1ad8597d7e14c6d99a82b828d53ae09a7a06627": "58c40095bbc08b27a4e116f18021ede0960f11bb",
+  "eeaf4c501d37ba7a9d8b132dacb8657e5b64070ef9e6dbadff6612fb920d97e8": "8904b73019d7a33ee0b22f0386580e974fbd0235",
+  "e539b880683b85783a15358389d01100b9ab49a7dcf19eb07cf3c44a6e4ecb31": "1483ecf589a3bcd6714dca265e9ab5fe16dfd57a",
+  "980faec519af97c5f2acb2dacc0ef472589c18205f1b68dbeb2c381195acdaf9": "284ddfb0c64f7171c4968ec678a6a27bf9123eec",
+  "afaff01317de7b43e77e1418f869053583587bd1597e4551cce83c0aaf0b1b16": "66cac7cd75ce4c98b8bb2e97a865e4b6a2d8b82b",
+  "85be8effdefd37ca17d62d099f394e00ead422d91dee6da0d680cda08854fcf0": "f4e300a386bb1d167e3f0a69dd5b00ac0455996d",
+  "7902becc23937e05fafab7d3a134c9f09028d88764fd5398f97f6ec4de335b76": "befe2078111ad2f839979ccd314538061854244a",
+  "3cf13efa1e4452d0fe5f4a01d8095e2d9e3408b6d4eb507a82382f2c86537196": "9f37aeb8a2786c3c91ece677fad39430d29cc96c",
+  "2aa504ace674c6e7dd3fd285b8bf30742dc1bc93a20a7493ccc1b12e447ae165": "236caf4df5cd405840c6f01ca849e8bd345fb90e",
+  "3fb08dfead19bb9f8f75b0c27f6cc047e15df9229dce38025ca74206c3489b3d": "ba1e7d9a9f2b95b90a742d89bb38c3cf90fc7311",
+  "7f3240ac6de8016cd4493f985cf9bf09490cc740d1d705cd51f0fc061dc2fb9a": "e9b75d73cae5a226edae769539f4e2a370238e3b",
+  "2c3be1b21f7be6c040b886d77723c95bc4ec6e8bae2e0a7055825a980ffe17b4": "b58b771771387f4e0e663d3e6277a0f3ff0e2709",
+  "71b346d25babd2bef7d64355f5f864010795bda8e51c5aed5ca5dc554b92eafc": "61bbf3f374a040f94574abc2cdd695147fd0faae",
+  "2396847175c7ea49af9e12bd12e8c722329ab9e46f9cf3f50b8f607cb7cc9918": "22a65552f6eaa719ed25d26109f7e1bcaa4109f9",
+  "db3bfe3d9f5566acefe888ff9e4edd13c4266df9ba8b1987aecaaae600a9023f": "e13d2deb0ff64ee715757490e48353db323d23bc",
+  "b7d39fb48e4d26fe96631bf6dea13b24554486fb57deb9a82a875eb122b68cd0": "3e6c1e03ed67a8f07b6921fc248e1b954827717a",
+  "b53d9ed7095d374a0d273d89d16a702cf6ad3018688858b38ded0b81c2885f68": "ab980380f7bfeca97dc1fcb163c9491aacdbd800",
+  "784b0f008f8ad14bdc763b85c415e89329d0d8f42e58d1a12dbd88cddabbfa9f": "232febb7936b7848310cb6e55a996ec8431002cd",
+  "9a511a7b6fdca4ba636efb1cbd56301974f43cdb7c100139ec18a7b605b7f0bc": "94f68bfe1f96436be743f66697da9c2696c8720d",
+};
+
 export function RosterAvatar({ profileRef, large = false }: { profileRef: string | undefined; large?: boolean }) {
   const [failedRef, setFailedRef] = useState<string>();
+  const [failedSnapshotRef, setFailedSnapshotRef] = useState<string>();
   if (!profileRef || !/^preview-[0-9a-f]{64}$/.test(profileRef)) return null;
+  const cachedHash = previewAvatarSnapshot[profileRef.slice(8)];
+  const cachedSrc = cachedHash ? `https://avatars.steamstatic.com/${cachedHash}_full.jpg` : undefined;
+  const src = failedRef === profileRef ? (failedSnapshotRef === profileRef ? undefined : cachedSrc) : `/api/roster/avatars/${profileRef}`;
   return <span className={large ? "roster-avatar roster-avatar--large" : "roster-avatar"} aria-hidden="true">
     <span className="roster-avatar-fallback">MAD</span>
-    {failedRef !== profileRef && <img className="roster-avatar-image" src={`/api/roster/avatars/${profileRef}`} alt="" loading={large ? "eager" : "lazy"} decoding="async" onError={() => setFailedRef(profileRef)} />}
+    {src && <img key={src} className="roster-avatar-image" src={src} alt="" referrerPolicy="no-referrer" loading={large ? "eager" : "lazy"} decoding="async" onError={() => failedRef === profileRef ? setFailedSnapshotRef(profileRef) : setFailedRef(profileRef)} />}
   </span>;
 }
 
