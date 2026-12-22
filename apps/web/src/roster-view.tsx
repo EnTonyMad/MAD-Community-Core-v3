@@ -335,7 +335,7 @@ export function RosterView({ locale, mode = 'all' }: { locale: Locale; mode?: 'a
       </div>
     </section>}
     {selected && <section className="matches-panel roster-member-profile" aria-labelledby="roster-profile-heading" aria-busy={profileState === 'loading'}>
-      <div className="panel-head"><div className="roster-profile-identity">{profileState === 'ready' && <RosterAvatar key={selected.member.profileRef} profileRef={selected.member.profileRef} large />}<div><h2 id="roster-profile-heading" tabIndex={-1} ref={headingRef}>{profileName}</h2>{profile?.role && <span className="panel-note">{profile.role}</span>}</div></div><button className="button quiet" type="button" onClick={backToRoster}>{isJunior ? jText.back : text.back}</button></div>
+      <div className="panel-head"><div className="roster-profile-identity">{profileState === 'ready' && <RosterAvatar key={selected.member.profileRef ?? 'none'} profileRef={selected.member.profileRef} large />}<div><h2 id="roster-profile-heading" tabIndex={-1} ref={headingRef}>{profileName}</h2>{profile?.role && <span className="panel-note">{profile.role}</span>}</div></div><button className="button quiet" type="button" onClick={backToRoster}>{isJunior ? jText.back : text.back}</button></div>
       <div className="profile-period-controls"><label htmlFor="roster-period">{text.period}</label><select id="roster-period" value={period} onChange={event => {
         const nextPeriod = event.target.value as Period;
         const completed = nextPeriod === 'previous-month' || nextPeriod === 'previous-year' ? completedWrappedRange(nextPeriod) : null;

@@ -144,7 +144,7 @@ export function ParticipantRoster({ members, onSelect }: { members: readonly Pre
 
 // Only the isolated Preview exposes this image endpoint. The opaque reference is
 // already part of the public roster; Steam IDs never reach the browser.
-export function RosterAvatar({ profileRef, large = false }: { profileRef?: string; large?: boolean }) {
+export function RosterAvatar({ profileRef, large = false }: { profileRef: string | undefined; large?: boolean }) {
   const [failedRef, setFailedRef] = useState<string>();
   if (!profileRef || !/^preview-[0-9a-f]{64}$/.test(profileRef)) return null;
   return <span className={large ? "roster-avatar roster-avatar--large" : "roster-avatar"} aria-hidden="true">
