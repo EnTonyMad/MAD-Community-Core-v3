@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { normalizeLegacySnapshotSource } from '../modules/matches/src/persistence/legacy-snapshot-source-normalizer.ts';
+import { normalizeLegacySnapshotSource } from '../apps/api/src/ops/legacy-snapshot-source-normalizer.ts';
 
 test('legacy normalizer suppresses first and only sends confirmed crosswalk rows to trusted confirmation', () => {
   const base = { sourceId: 'synthetic-legacy', payloadDigest: `sha256:${'a'.repeat(64)}`, outcome: 'unknown', playedAt: null, map: null };

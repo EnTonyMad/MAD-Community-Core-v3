@@ -1,5 +1,5 @@
-import type { CollectorSource } from '../../../integrations/src/collector.ts';
-import type { ImportCommitInput } from './historical-import-repository.ts';
+import type { CollectorSource } from '../../../../modules/integrations/src/collector.ts';
+import type { ImportCommitInput } from '../../../../modules/matches/src/persistence/historical-import-repository.ts';
 
 export type LegacySnapshotMatch = Readonly<{
   sourceId: string;
