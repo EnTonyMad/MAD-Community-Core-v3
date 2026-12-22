@@ -212,6 +212,7 @@ export class StablePreviewIdentityError extends Error {
     super(`Preview HTML does not show the exact build SHA and UTC build date; ${safeDiagnostic}`);
     this.name = 'StablePreviewIdentityError';
     this.safeDiagnostic = safeDiagnostic;
+    this.reason = reason;
     this.expectedIdentity = validPreviewIdentity(expected) ? { ...expected } : null;
     this.actualIdentity = validPreviewIdentity(actual) ? { ...actual } : null;
   }
@@ -291,7 +292,15 @@ export async function promoteAfterSmoke({ candidate, previous, smokeCandidate, v
     await promote(candidate.versionId);
     stableDeadlineAt = now() + stableWaitMs;
     try {
+    try {
       await awaitCandidateStability();
+    } catch (error) {
+      if (!(waitForStable && error instanceof StablePreviewIdentityError
+        && error.reason === 'bounded wait expired before consecutive confirmation'
+        && samePreviewIdentity(error.actualIdentity, candidate))) throw error;
+      stableDeadlineAt = now() + stableWaitMs;
+      await awaitCandidateStability();
+    }
       try {
         await smokeStable(candidate);
       } catch (error) {

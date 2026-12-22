@@ -362,6 +362,31 @@ test('promotion retries only a predecessor race within one shared deadline, then
   assert.equal(readings.length, 0);
 });
 
+test('candidate propagation gets one fresh bounded window only after timeout on exact candidate identity', async () => {
+  const previous = { versionId: 'old', buildSha: 'a'.repeat(40), buildDate: '2026-12-18T10:00:00Z' };
+  const candidate = { versionId: 'new', buildSha: 'b'.repeat(40), buildDate: '2026-12-19T10:00:00Z' };
+  let time = 0;
+  const deadlines = [];
+  let waits = 0;
+  const events = [];
+  await promoteAfterSmoke({
+    candidate, previous, smokeCandidate: async () => {}, verifyFreshHead: async () => {}, promote: async () => {},
+    now: () => time, stableWaitMs: 100,
+    waitForStable: async ({ deadlineAt }) => {
+      deadlines.push(deadlineAt);
+      waits++;
+      if (waits === 1) {
+        time = deadlineAt;
+        throw new StablePreviewIdentityError({ stage: 'stable propagation', expected: candidate, actual: candidate, reason: 'bounded wait expired before consecutive confirmation' });
+      }
+    },
+    smokeStable: async () => events.push('smoke'), rollback: async () => events.push('rollback'),
+  });
+  assert.equal(waits, 2);
+  assert.deepEqual(deadlines, [100, 200]);
+  assert.deepEqual(events, ['smoke']);
+});
+
 test('shared propagation timeout rolls back and verifies the recorded prior identity', async () => {
   let time = 0;
   const previous = { versionId: 'stable-v1', buildSha: 'a'.repeat(40), buildDate: '2026-12-18T10:00:00Z' };
