@@ -6,6 +6,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { D1HistoricalImportPositionReader } from '../modules/matches/src/persistence/d1-historical-import-position-reader.ts';
+import { D1MatchReadRepository } from '../modules/matches/src/persistence/d1-match-read-repository.ts';
+import { createD1HistoricalArchiveRunner } from '../apps/api/src/ops/d1-historical-archive-runner.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -57,17 +59,11 @@ function countedPositionReader(database) {
 }
 
 test('positioned Collector reads the D1 terminal prefix, resumes after restart, replays without duplicates, and rolls back failed writes', async t => {
-  const writerPath = path.join(root, 'modules/matches/src/persistence/d1-historical-import-transaction.ts');
-  const repositoryPath = path.join(root, 'modules/matches/src/persistence/historical-import-repository.ts');
-  const collectorModule = await import('../modules/integrations/src/collector.ts');
-  if (!existsSync(path.join(root, 'migrations/0002_matches_d1_core.sql')) || !existsSync(writerPath)
-    || typeof collectorModule.positionedCollectorIngestion !== 'function' || typeof collectorModule.runPositionedCollectorComposition !== 'function') {
-    t.skip('requires the already-integrated D1 import writer and positioned Collector composition from the selected integration base');
+  if (!existsSync(path.join(root, 'migrations/0002_matches_d1_core.sql'))) {
+    t.skip('requires the existing canonical D1 match schema');
     return;
   }
-  const [{ HistoricalImportRepository }, { D1HistoricalImportTransactionBoundary }] = await Promise.all([import(repositoryPath), import(writerPath)]);
-  const runPositionedCollectorComposition = collectorModule.runPositionedCollectorComposition;
-  const positionedCollectorIngestion = collectorModule.positionedCollectorIngestion;
+  assert.equal(typeof createD1HistoricalArchiveRunner, 'function');
   const directory = mkdtempSync(path.join(tmpdir(), 'mad-collector-local-d1-'));
   const persistPath = path.join(directory, 'persist');
   const configPath = path.join(directory, 'wrangler.toml');
@@ -97,6 +93,7 @@ test('positioned Collector reads the D1 terminal prefix, resumes after restart, 
   } finally { await bootstrap.platform.dispose(); platforms.delete(bootstrap.platform); }
 
   const firstUnknown = { cursor: '1', input: makeInput('record-1', 'match-1', 'unknown', 'sha256:synthetic-one') };
+  firstUnknown.input.admission = { sourceId: 'local-d1-approved-synthetic', descriptorRevision: 'untrusted-row-claim', allowed: false, archiveRights: 'denied', purpose: 'synthetic untrusted input claim', retentionClass: 'other-source' };
   const secondKnown = { cursor: '2', input: makeInput('record-2', 'match-2', 'win', 'sha256:synthetic-two') };
   const repeatSecond = { cursor: '3', input: makeInput('record-2', 'match-2', 'win', 'sha256:synthetic-two') };
   const third = { cursor: '4', input: makeInput('record-3', 'match-3', 'draw', 'sha256:synthetic-three') };
@@ -104,24 +101,42 @@ test('positioned Collector reads the D1 terminal prefix, resumes after restart, 
   let { platform, database } = await open();
   let ids = 0;
   const reader = new D1HistoricalImportPositionReader(database);
-  const repository = new HistoricalImportRepository(new D1HistoricalImportTransactionBoundary(database), () => `local-id-${++ids}`);
-  const allow = async sourceId => sourceId === 'local-d1-approved-synthetic';
-  assert.deepEqual((await runPositionedCollectorComposition([source([firstUnknown, secondKnown])], positionedCollectorIngestion, repository, reader, allow)).map(run => run.status), ['complete']);
+  const runner = createD1HistoricalArchiveRunner(database, {
+    async readAdmission(sourceId) {
+      return sourceId === 'local-d1-approved-synthetic'
+        ? { sourceId, descriptorRevision: 'synthetic-trusted-r1', allowed: true, archiveRights: 'confirmed', purpose: 'synthetic archive test', retentionClass: 'permitted-match-archive' }
+        : null;
+    },
+  }, () => `local-id-${++ids}`);
+  assert.deepEqual((await runner.run([source([firstUnknown, secondKnown])])).map(run => run.status), ['complete']);
   assert.equal(await reader.readContiguousPosition('local-d1-approved-synthetic'), 2);
   assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_canonical_records').first()).count, 2);
   const firstStored = await database.prepare('SELECT record_json FROM match_canonical_records WHERE match_id = ?').bind('match-1').first();
   assert.equal(JSON.parse(firstStored.record_json).outcome, 'unknown', 'unknown remains unknown rather than becoming a loss or zero');
+  const apiSnapshot = await new D1MatchReadRepository(database).readCanonicalSnapshot();
+  assert.equal(apiSnapshot.items.length, 2, 'the existing D1 match read repository sees the imported archive rows');
+  assert.equal(apiSnapshot.items.find(item => item.matchId === 'match-1')?.outcome, 'unknown');
+  assert.deepEqual(await runner.run([{ id: 'unapproved-synthetic-source', async readAfter() { return [firstUnknown]; } }]),
+    [{ sourceId: 'unapproved-synthetic-source', status: 'blocked' }]);
+  assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_canonical_records').first()).count, 2,
+    'a source without a trusted admission cannot create an archive row');
   await platform.dispose();
   platforms.delete(platform);
 
   ({ platform, database } = await open());
   const resumedReader = new D1HistoricalImportPositionReader(database);
-  const resumedRepository = new HistoricalImportRepository(new D1HistoricalImportTransactionBoundary(database), () => `local-id-${++ids}`);
-  assert.deepEqual((await runPositionedCollectorComposition([source([firstUnknown, secondKnown])], positionedCollectorIngestion, resumedRepository, resumedReader, allow)).map(run => run.status), ['complete']);
+  const resumedRunner = createD1HistoricalArchiveRunner(database, {
+    async readAdmission(sourceId) {
+      return sourceId === 'local-d1-approved-synthetic'
+        ? { sourceId, descriptorRevision: 'synthetic-trusted-r1', allowed: true, archiveRights: 'confirmed', purpose: 'synthetic archive test', retentionClass: 'permitted-match-archive' }
+        : null;
+    },
+  }, () => `local-id-${++ids}`);
+  assert.deepEqual((await resumedRunner.run([source([firstUnknown, secondKnown])])).map(run => run.status), ['complete']);
   assert.equal(await resumedReader.readContiguousPosition('local-d1-approved-synthetic'), 2, 'restart reads the saved D1 source position');
 
   await database.exec(`CREATE TRIGGER fail_position_five BEFORE INSERT ON match_source_positions WHEN NEW.sequence = 5 BEGIN SELECT RAISE(ABORT, 'synthetic atomic-write failure'); END;`);
-  assert.deepEqual((await runPositionedCollectorComposition([source([repeatSecond, third, failing])], positionedCollectorIngestion, resumedRepository, resumedReader, allow)).map(run => run.status), ['pending']);
+  assert.deepEqual((await resumedRunner.run([source([repeatSecond, third, failing])])).map(run => run.status), ['pending']);
   const afterRollback = await resumedReader.readContiguousPosition('local-d1-approved-synthetic');
   assert.equal(afterRollback, 4, 'failed D1 batch does not advance the prefix');
   assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_canonical_records').first()).count, 3, 'failed batch rolls back its canonical row');
@@ -129,7 +144,7 @@ test('positioned Collector reads the D1 terminal prefix, resumes after restart, 
   assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_source_positions WHERE source_id = ? AND sequence = 5').bind('local-d1-approved-synthetic').first()).count, 0);
   await database.exec('DROP TRIGGER fail_position_five;');
 
-  assert.deepEqual((await runPositionedCollectorComposition([source([failing])], positionedCollectorIngestion, resumedRepository, resumedReader, allow)).map(run => run.status), ['complete']);
+  assert.deepEqual((await resumedRunner.run([source([failing])])).map(run => run.status), ['complete']);
   assert.equal(await resumedReader.readContiguousPosition('local-d1-approved-synthetic'), 5);
   assert.equal((await database.prepare('SELECT COUNT(*) AS count FROM match_canonical_records').first()).count, 4);
   assert.equal((await database.prepare('SELECT disposition FROM match_source_positions WHERE source_id = ? AND sequence = 3').bind('local-d1-approved-synthetic').first()).disposition, 'replay');
