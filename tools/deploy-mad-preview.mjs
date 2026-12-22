@@ -483,7 +483,8 @@ function request(url, expectedStatus = 200, extraHeaders = [], timeoutMs = 20_00
       throw new PreviewTransportError({ url, stage, status: result.status, error: result.error });
     }
     const code = Number(result.stdout.trim());
-    const body = readFileSync(bodyPath, 'utf8');
+    const bodyBytes = readFileSync(bodyPath);
+    const body = bodyBytes.toString('utf8');
     const blocks = readFileSync(headersPath, 'utf8').trim().split(/\r?\n\r?\n/);
     const headers = new Headers(blocks.at(-1)?.split(/\r?\n/).slice(1).reduce((result, line) => {
       const colon = line.indexOf(':');
@@ -493,7 +494,7 @@ function request(url, expectedStatus = 200, extraHeaders = [], timeoutMs = 20_00
     if (expectedStatus !== null && code !== expectedStatus) {
       throw new PreviewSmokeError(previewSmokeFailureMessage({ url, expectedStatus, status: code, headers, body, stage }));
     }
-    return { body, headers, status: code };
+    return { body, bodyBytes, headers, status: code };
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -558,12 +559,29 @@ function smoke(baseUrl, expectedIdentity = null, { candidateStableUrl, stage = '
   if (!rootResponse.body.includes('noindex,nofollow,noarchive')) {
     throw new StablePreviewIdentityError({ stage, expected: expectedIdentity, actual: parsePreviewBuildIdentity(rootResponse.body), status: rootResponse.status, headers: rootResponse.headers, reason: 'ordinary / guest or crawler isolation marker was invalid' });
   }
+  if (!rootResponse.body.includes('href="/apple-touch-icon.png?v=mad-pwa-1"')
+    || !rootResponse.body.includes('name="apple-mobile-web-app-title" content="MAD"')
+    || !rootResponse.body.includes('name="apple-mobile-web-app-capable" content="yes"')) {
+    throw new Error('Preview root is missing the canonical MAD Apple install metadata.');
+  }
   const buildIdentity = parsePreviewBuildIdentity(rootResponse.body);
   if (!buildIdentity) throw new StablePreviewIdentityError({ stage, expected: expectedIdentity, actual: null, status: rootResponse.status, headers: rootResponse.headers, reason: 'ordinary / did not expose a valid SHA and UTC build date' });
   if (expectedIdentity && !samePreviewIdentity(buildIdentity, expectedIdentity)) {
     throw new StablePreviewIdentityError({ stage, expected: expectedIdentity, actual: buildIdentity, status: rootResponse.status, headers: rootResponse.headers });
   }
   assertPreviewRobotsHeader(baseUrl, rootResponse.headers, { candidateStableUrl });
+
+  const appleIcon = get('/apple-touch-icon.png?v=mad-pwa-1');
+  assertAppleTouchIconResponse(appleIcon.status, appleIcon.headers, appleIcon.bodyBytes,
+    readFileSync(path.join(root, 'apps/web/public/apple-touch-icon.png')));
+  const manifestResponse = get('/manifest.json');
+  let manifest;
+  try { manifest = JSON.parse(manifestResponse.body); } catch { throw new Error('Preview web manifest was not valid JSON.'); }
+  if (manifest.name !== 'MAD' || manifest.short_name !== 'MAD' || manifest.display !== 'standalone'
+    || !Array.isArray(manifest.icons) || !manifest.icons.some(icon => icon.sizes === '192x192')
+    || !manifest.icons.some(icon => icon.sizes === '512x512')) {
+    throw new Error('Preview web manifest identity or install icon sizes are invalid.');
+  }
 
   const robots = get('/robots.txt');
   if (!robots.body.includes('Disallow: /')) throw new Error('robots.txt does not disallow crawling.');
@@ -606,6 +624,19 @@ function smoke(baseUrl, expectedIdentity = null, { candidateStableUrl, stage = '
   }
   runChromium(baseUrl, buildIdentity, `${stage} Chromium`, statusMode === 'legacy-synthetic-baseline');
   return buildIdentity;
+}
+
+export function assertAppleTouchIconResponse(status, headers, bytes, expectedBytes = null) {
+  if (status !== 200 || !/^image\/png(?:\s*;|\s*$)/i.test(headers.get('content-type') ?? '')) {
+    throw new Error('Preview Apple touch icon did not return HTTP 200 image/png.');
+  }
+  if (!Buffer.isBuffer(bytes) || bytes.length < 24 || bytes.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a'
+    || bytes.toString('ascii', 12, 16) !== 'IHDR' || bytes.readUInt32BE(16) !== 180 || bytes.readUInt32BE(20) !== 180) {
+    throw new Error('Preview Apple touch icon is not a valid 180x180 PNG.');
+  }
+  if (expectedBytes && (!Buffer.isBuffer(expectedBytes) || !bytes.equals(expectedBytes))) {
+    throw new Error('Preview Apple touch icon does not match the approved original PNG.');
+  }
 }
 
 async function verifyPullRequest(expectedSha, githubToken, event) {

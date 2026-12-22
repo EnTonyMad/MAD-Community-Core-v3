@@ -30,6 +30,7 @@ import {
   StablePreviewIdentityError,
   stableUrlFromVersionUrl,
   waitForStableVersion,
+  assertAppleTouchIconResponse,
 } from '../tools/deploy-mad-preview.mjs';
 
 function fixtureAssets() {
@@ -578,6 +579,14 @@ test('Preview HTTP smoke diagnostics identify the phase and classify errors with
   assert.match(message, /cf-ray=abc123-LHR/);
   assert.match(message, /response-class=cloudflare-worker-exception-1101/);
   assert.equal(message.includes(secretMarker), false);
+});
+
+test('Preview smoke accepts only the versioned canonical 180x180 PNG response', () => {
+  const icon = readFileSync(new URL('../apps/web/public/apple-touch-icon.png', import.meta.url));
+  assertAppleTouchIconResponse(200, new Headers({ 'content-type': 'image/png' }), icon, icon);
+  assert.throws(() => assertAppleTouchIconResponse(200, new Headers({ 'content-type': 'image/png' }), icon, Buffer.from('different')), /does not match the approved original PNG/);
+  assert.throws(() => assertAppleTouchIconResponse(200, new Headers({ 'content-type': 'text/html; charset=utf-8' }), Buffer.from('<html>fallback</html>')), /HTTP 200 image\/png/);
+  assert.throws(() => assertAppleTouchIconResponse(200, new Headers({ 'content-type': 'image/png' }), Buffer.from('not png')), /valid 180x180 PNG/);
 });
 
 test('Preview root retries a transport failure once and reports HTTP failures without retrying', async t => {
