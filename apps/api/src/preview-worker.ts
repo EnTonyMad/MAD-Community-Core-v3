@@ -59,28 +59,54 @@ async function publicRosterApi(path: string, env: PreviewEnvironment): Promise<R
 }
 
 
-// Resolve only the public avatar from Steam. Never expose upstream XML or account identifiers.
-export async function fetchSteamAvatar(steamId: string, fetcher: typeof fetch = fetch): Promise<Response | null> {
-  if (!/^[0-9]{17}$/.test(steamId)) return null;
+// Resolve only public profile images, never return account identifiers or upstream pages.
+function steamAvatarUrl(raw: string): URL | null {
   try {
-    const profile = await fetcher('https://steamcommunity.com/profiles/' + steamId + '/?xml=1', {
-      redirect: 'error', signal: AbortSignal.timeout(4500), headers: { accept: 'application/xml,text/xml' },
-    });
-    if (!profile.ok) return null;
-    const xml = await profile.text();
-    if (xml.length > 512_000 || !xml.includes('<steamID64>' + steamId + '</steamID64>')) return null;
-    const match = xml.match(/<avatarFull>\s*(?:<!\[CDATA\[)?(https:\/\/[^\s<\]]+)(?:\]\]>)?\s*<\/avatarFull>/i);
-    if (!match) return null;
-    const url = new URL(match[1]!);
+    const url = new URL(raw.replace(/^http:\/\//i, 'https://'));
     if (url.username || url.password || url.port || url.search || url.hash || url.protocol !== 'https:'
       || !['avatars.steamstatic.com', 'avatars.akamai.steamstatic.com', 'avatars.cloudflare.steamstatic.com', 'avatars.fastly.steamstatic.com', 'steamcdn-a.akamaihd.net', 'cdn.akamai.steamstatic.com'].includes(url.hostname)
-      || !/^\/(?:steamcommunity\/public\/images\/avatars\/[0-9a-f]{2}\/)?[0-9a-f]{40}_full\.jpg$/i.test(url.pathname)) return null;
-    const response = await fetcher(url.href, { redirect: 'error', signal: AbortSignal.timeout(4500), headers: { accept: 'image/jpeg' } });
-    if (!response.ok || !/^image\/jpeg\b/i.test(response.headers.get('content-type') ?? '')) return null;
-    const bytes = await response.arrayBuffer();
-    if (bytes.byteLength < 4 || bytes.byteLength > 256_000 || new Uint8Array(bytes)[0] !== 255 || new Uint8Array(bytes)[1] !== 216) return null;
-    return new Response(bytes, { headers: { 'content-type': 'image/jpeg', 'cache-control': 'public, max-age=21600' } });
+      || !/^\/(?:steamcommunity\/public\/images\/avatars\/[0-9a-f]{2}\/)?[0-9a-f]{40}(?:_full|_medium)?\.jpg$/i.test(url.pathname)) return null;
+    return url;
   } catch { return null; }
+}
+
+export async function fetchSteamAvatar(steamId: string, fetcher: typeof fetch = fetch): Promise<Response | null> {
+  if (!/^[0-9]{17}$/.test(steamId)) return null;
+  const base = 'https://steamcommunity.com/profiles/' + steamId + '/';
+  for (const xml of [true, false]) {
+    try {
+      const profile = await fetcher(base + (xml ? '?xml=1' : ''), {
+        redirect: 'error', signal: AbortSignal.timeout(4500), headers: { accept: xml ? 'application/xml,text/xml,*/*' : 'text/html' },
+      });
+      if (!profile.ok) continue;
+      const body = await profile.text();
+      if (body.length > 1_500_000) continue;
+      let candidate: string | undefined;
+      if (xml) {
+        const identity = body.match(/<steamID64>\s*(?:<!\[CDATA\[)?\s*([0-9]{17})\s*(?:\]\]>)?\s*<\/steamID64>/i)?.[1];
+        if (identity !== steamId) continue;
+        candidate = body.match(/<avatarFull>\s*(?:<!\[CDATA\[)?(https?:\/\/[^\s<\]]+)(?:\]\]>)?\s*<\/avatarFull>/i)?.[1];
+      } else {
+        // Steam's current public HTML profile includes the profile owner's numeric ID and social preview image.
+        const identity = body.match(/g_rgProfileData\s*=\s*\{[^;]*?"steamid"\s*:\s*"([0-9]{17})"/i)?.[1];
+        if (identity !== steamId) continue;
+        for (const tag of body.match(/<meta\b[^>]*>/gi) ?? []) {
+          if (/\bproperty\s*=\s*["']og:image["']/i.test(tag)) {
+            candidate = tag.match(/\bcontent\s*=\s*["']([^"']+)["']/i)?.[1];
+            if (candidate) break;
+          }
+        }
+      }
+      const url = candidate && steamAvatarUrl(candidate);
+      if (!url) continue;
+      const response = await fetcher(url.href, { redirect: 'error', signal: AbortSignal.timeout(4500), headers: { accept: 'image/jpeg' } });
+      if (!response.ok || !/^image\/jpeg\b/i.test(response.headers.get('content-type') ?? '')) continue;
+      const bytes = await response.arrayBuffer();
+      if (bytes.byteLength < 4 || bytes.byteLength > 256_000 || new Uint8Array(bytes)[0] !== 255 || new Uint8Array(bytes)[1] !== 216) continue;
+      return new Response(bytes, { headers: { 'content-type': 'image/jpeg', 'cache-control': 'public, max-age=21600' } });
+    } catch { /* Try the alternate public representation, then fall back to MAD. */ }
+  }
+  return null;
 }
 
 async function publicAvatarApi(request: Request, env: PreviewEnvironment, profileRef: string): Promise<Response> {
@@ -89,8 +115,8 @@ async function publicAvatarApi(request: Request, env: PreviewEnvironment, profil
     const member = (await readPublicRoster(env, true)).find(row => row.profileRef === profileRef);
     if (!member?.steamId || !/^[0-9]{17}$/.test(member.steamId)) return privateJson({ error: 'not_found' }, 404);
     const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(profileRef + ':' + member.steamId));
-    const key = new Request(new URL('/__avatar-cache-v1/' + Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join(''), request.url));
-    const cache = await caches.open('mad-preview-avatars-v1').catch(() => null);
+    const key = new Request(new URL('/__avatar-cache-v2/' + Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join(''), request.url));
+    const cache = await caches.open('mad-preview-avatars-v2').catch(() => null);
     const cached = await cache?.match(key).catch(() => undefined);
     if (cached) return cached;
     const avatar = await fetchSteamAvatar(member.steamId);
