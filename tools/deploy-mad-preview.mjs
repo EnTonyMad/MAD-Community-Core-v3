@@ -559,7 +559,13 @@ function smoke(baseUrl, expectedIdentity = null, { candidateStableUrl, stage = '
   if (!rootResponse.body.includes('noindex,nofollow,noarchive')) {
     throw new StablePreviewIdentityError({ stage, expected: expectedIdentity, actual: parsePreviewBuildIdentity(rootResponse.body), status: rootResponse.status, headers: rootResponse.headers, reason: 'ordinary / guest or crawler isolation marker was invalid' });
   }
-  if (!rootResponse.body.includes('href="/apple-touch-icon.png?v=mad-pwa-2"')
+  // The rollback baseline is the already deployed version, not the candidate.
+  // Permit the previous approved icon version only there; candidate and promoted
+  // checks still require the exact new icon and PNG bytes.
+  const iconRoute = expectedIdentity
+    ? '/apple-touch-icon.png?v=mad-pwa-2'
+    : ['/apple-touch-icon.png?v=mad-pwa-2', '/apple-touch-icon.png?v=mad-pwa-1', '/apple-touch-icon.png'].find(route => rootResponse.body.includes(`href="${route}"`));
+  if (!iconRoute || !rootResponse.body.includes(`href="${iconRoute}"`)
     || !rootResponse.body.includes('name="apple-mobile-web-app-title" content="MAD"')
     || !rootResponse.body.includes('name="apple-mobile-web-app-capable" content="yes"')) {
     throw new Error('Preview root is missing the canonical MAD Apple install metadata.');
@@ -571,9 +577,9 @@ function smoke(baseUrl, expectedIdentity = null, { candidateStableUrl, stage = '
   }
   assertPreviewRobotsHeader(baseUrl, rootResponse.headers, { candidateStableUrl });
 
-  const appleIcon = get('/apple-touch-icon.png?v=mad-pwa-2');
+  const appleIcon = get(iconRoute);
   assertAppleTouchIconResponse(appleIcon.status, appleIcon.headers, appleIcon.bodyBytes,
-    readFileSync(path.join(root, 'apps/web/public/apple-touch-icon.png')));
+    expectedIdentity ? readFileSync(path.join(root, 'apps/web/public/apple-touch-icon.png')) : null);
   const manifestResponse = get('/manifest.json');
   let manifest;
   try { manifest = JSON.parse(manifestResponse.body); } catch { throw new Error('Preview web manifest was not valid JSON.'); }
