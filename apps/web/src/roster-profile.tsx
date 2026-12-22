@@ -1,4 +1,4 @@
-import type { RefObject } from "react";
+import { useState, type RefObject } from "react";
 import type { MatchParticipantDto, MatchProfileResponseDto } from "../../../packages/contracts/src/matches-http.js";
 import type { RosterMemberDto } from "../../../packages/contracts/src/roster-http.js";
 import { InfoCell, InfoGrid } from "./info-cell";
@@ -142,13 +142,25 @@ export function ParticipantRoster({ members, onSelect }: { members: readonly Pre
   </div>;
 }
 
+// Only the isolated Preview exposes this image endpoint. The opaque reference is
+// already part of the public roster; Steam IDs never reach the browser.
+export function RosterAvatar({ profileRef, large = false }: { profileRef?: string; large?: boolean }) {
+  const [failedRef, setFailedRef] = useState<string>();
+  if (!profileRef || !/^preview-[0-9a-f]{64}$/.test(profileRef)) return null;
+  return <span className={large ? "roster-avatar roster-avatar--large" : "roster-avatar"} aria-hidden="true">
+    <span className="roster-avatar-fallback">MAD</span>
+    {failedRef !== profileRef && <img className="roster-avatar-image" src={`/api/roster/avatars/${profileRef}`} alt="" loading={large ? "eager" : "lazy"} decoding="async" onError={() => setFailedRef(profileRef)} />}
+  </span>;
+}
+
 export function ActiveMemberRoster({ members, labels, onSelect }: { members: readonly RosterMemberDto[]; labels: { roster: string; unknown: string; role: string; open: string }; onSelect: (member: RosterMemberDto, index: number) => void }) {
   return <div className="match-list" aria-label={labels.roster}>
     {members.map((member, index) => <article className="match-card" key={member.profileRef ?? `member-${index}`}>
       <div className="roster-member-row">
-        <div className="roster-member-identity">
-          <strong className="match-title">{member.nickname ?? "—"}{member.nickname === null || member.nickname === undefined ? <span className="sr-only"> {labels.unknown}</span> : null}</strong>
-          {member.role && <p className="panel-note">{member.role}</p>}
+        <div className="roster-member-identity roster-member-identity--avatar">
+          <RosterAvatar profileRef={member.profileRef} />
+          <div className="roster-member-name"><strong className="match-title">{member.nickname ?? "—"}{member.nickname === null || member.nickname === undefined ? <span className="sr-only"> {labels.unknown}</span> : null}</strong>
+          {member.role && <p className="panel-note">{member.role}</p>}</div>
         </div>
         {member.profileRef && <button className="button quiet" type="button" data-roster-profile-trigger={index} onClick={() => onSelect(member, index)}>{labels.open}</button>}
       </div>

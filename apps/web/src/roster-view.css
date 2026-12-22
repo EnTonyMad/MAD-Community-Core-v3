@@ -18,3 +18,12 @@
 @media (max-width: 700px) {
   .roster-member-row { min-height: 60px; }
 }
+
+.roster-member-identity--avatar, .roster-profile-identity { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.roster-member-name, .roster-profile-identity > div { min-width: 0; overflow-wrap: anywhere; }
+.roster-avatar { position: relative; display: inline-grid; place-items: center; width: 44px; height: 44px; flex: 0 0 44px; overflow: hidden; border: 1px solid #505052; background: #202022; border-radius: 3px; }
+.roster-avatar-fallback { color: #c1c1c3; font-size: 11px; font-weight: 800; letter-spacing: .05em; }
+.roster-avatar-image { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.roster-avatar--large { width: 72px; height: 72px; flex-basis: 72px; }
+.roster-avatar--large .roster-avatar-fallback { font-size: 18px; }
+@media (max-width: 700px) { .roster-avatar { width: 38px; height: 38px; flex-basis: 38px; } .roster-avatar--large { width: 56px; height: 56px; flex-basis: 56px; } }

@@ -3,7 +3,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import test from 'node:test';
 import { promisify } from 'node:util';
-import { fetchPublicPreview } from '../apps/api/src/preview-worker.ts';
+import { fetchPublicPreview, fetchSteamAvatar } from '../apps/api/src/preview-worker.ts';
 import { previewMatchReadRepository } from '../apps/api/src/preview-fixtures.ts';
 import { fileURLToPath } from 'node:url';
 import {
@@ -109,6 +109,36 @@ test('owner-approved roster returns only public display fields from D1', async (
   const profile = await fetchPublicPreview(new Request('https://preview.invalid/api/roster/profiles/' + payload.items[0].profileRef), env);
   assert.equal(profile.status, 200);
   assert.equal((await profile.json()).nickname, 'Example');
+});
+
+
+test('Steam avatar reads public XML and allows only the Steam image origin', async () => {
+  const steamId = '76561197968575517';
+  const hash = 'a'.repeat(40);
+  const profile = url => new Response('<profile><steamID64>' + steamId + '</steamID64><avatarFull><![CDATA[' + url + ']]></avatarFull></profile>');
+  const calls = [];
+  const image = 'https://avatars.steamstatic.com/' + hash + '_full.jpg';
+  const result = await fetchSteamAvatar(steamId, async url => {
+    calls.push(url);
+    return calls.length === 1 ? profile(image) : new Response(new Uint8Array([255,216,255,217]), { headers: { 'content-type': 'image/jpeg' } });
+  });
+  assert.equal(result?.status, 200);
+  assert.equal(result?.headers.get('content-type'), 'image/jpeg');
+  assert.equal(calls[1], image);
+  assert.equal(await fetchSteamAvatar(steamId, async () => profile('https://example.com/' + hash + '_full.jpg')), null);
+  assert.equal(await fetchSteamAvatar('invalid', async () => { throw new Error('must not fetch'); }), null);
+});
+
+test('Preview roster avatar without a confirmed Steam link remains a fallback', async () => {
+  const env = { ASSETS: fixtureAssets(), DB: { prepare(sql) {
+    if (sql.startsWith('SELECT state')) return { async first() { return { state: 'open' }; } };
+    return { async all() { return { results: [{ personRef: 'person:example', nickname: 'Example', role: 'Member' }] }; } };
+  } } };
+  const roster = await fetchPublicPreview(new Request('https://preview.invalid/api/roster'), env);
+  const {items} = await roster.json();
+  const avatar = await fetchPublicPreview(new Request('https://preview.invalid/api/roster/avatars/' + items[0].profileRef), env);
+  assert.equal(avatar.status, 404);
+  assert.equal(avatar.headers.get('cache-control').includes('no-store'), true);
 });
 
 test('public Preview applies crawler controls and cache denial to every entry point', async () => {

@@ -13,7 +13,7 @@ const crawlerPolicy = 'noindex, nofollow, noarchive';
 
 // Owner-approved public Preview roster: only active display fields, not Steam IDs,
 // internal person references, source evidence, or either account's credentials.
-async function readPublicRoster(env: PreviewEnvironment) {
+async function readPublicRoster(env: PreviewEnvironment, forAvatar = false) {
   if (!env.DB) throw new Error('unavailable');
   const gate = await env.DB.prepare("SELECT state FROM community_recovery_gate WHERE gate_id = 'primary'").first<{state: string}>();
   if (gate?.state !== 'open') throw new Error('unavailable');
@@ -22,6 +22,10 @@ async function readPublicRoster(env: PreviewEnvironment) {
       (SELECT n.nickname FROM community_nickname_periods n
         WHERE n.person_ref=m.person_ref AND n.status='confirmed' AND n.end_status='open'
         ORDER BY n.confirmed_at DESC, n.nickname_period_id DESC LIMIT 1) AS nickname
+      ${forAvatar ? `, (SELECT CASE WHEN COUNT(DISTINCT l.subject)=1 THEN MIN(l.subject) ELSE NULL END
+        FROM community_external_account_links l WHERE l.person_ref=m.person_ref
+          AND l.provider='steam' AND l.status='confirmed' AND l.valid_until IS NULL
+          AND (l.valid_from IS NULL OR l.valid_from <= strftime('%Y-%m-%dT%H:%M:%fZ','now'))) AS steamId` : ''}
     FROM community_roster_members m
     WHERE m.membership_status='active' AND m.identity_status='confirmed'
       AND m.role_status='confirmed'
@@ -32,11 +36,11 @@ async function readPublicRoster(env: PreviewEnvironment) {
     ORDER BY CASE m.role_value WHEN 'MAD DAD' THEN 0 WHEN 'President' THEN 1
       WHEN 'Vice-President' THEN 2 WHEN 'Main Warden' THEN 3 WHEN 'Warden' THEN 4
       WHEN 'Ancient' THEN 5 WHEN 'Legend' THEN 6 ELSE 7 END, nickname COLLATE NOCASE
-  `).all<{ personRef: string; role: string; nickname: string | null }>();
+  `).all<{ personRef: string; role: string; nickname: string | null; steamId?: string | null }>();
   return Promise.all(results.filter(row => row.nickname).map(async row => {
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('mad-preview-roster:' + row.personRef));
     const profileRef = 'preview-' + Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
-    return { profileRef, nickname: row.nickname, role: row.role };
+    return { profileRef, nickname: row.nickname, role: row.role, ...(forAvatar ? { steamId: row.steamId } : {}) };
   }));
 }
 
@@ -54,8 +58,52 @@ async function publicRosterApi(path: string, env: PreviewEnvironment): Promise<R
   }
 }
 
+
+// Resolve only the public avatar from Steam. Never expose upstream XML or account identifiers.
+export async function fetchSteamAvatar(steamId: string, fetcher: typeof fetch = fetch): Promise<Response | null> {
+  if (!/^[0-9]{17}$/.test(steamId)) return null;
+  try {
+    const profile = await fetcher('https://steamcommunity.com/profiles/' + steamId + '/?xml=1', {
+      redirect: 'error', signal: AbortSignal.timeout(4500), headers: { accept: 'application/xml,text/xml' },
+    });
+    if (!profile.ok) return null;
+    const xml = await profile.text();
+    if (xml.length > 512_000 || !xml.includes('<steamID64>' + steamId + '</steamID64>')) return null;
+    const match = xml.match(/<avatarFull>\s*(?:<!\[CDATA\[)?(https:\/\/[^\s<\]]+)(?:\]\]>)?\s*<\/avatarFull>/i);
+    if (!match) return null;
+    const url = new URL(match[1]!);
+    if (url.username || url.password || url.port || url.search || url.hash || url.protocol !== 'https:'
+      || !['avatars.steamstatic.com', 'avatars.akamai.steamstatic.com', 'avatars.cloudflare.steamstatic.com', 'avatars.fastly.steamstatic.com', 'steamcdn-a.akamaihd.net', 'cdn.akamai.steamstatic.com'].includes(url.hostname)
+      || !/^\/(?:steamcommunity\/public\/images\/avatars\/[0-9a-f]{2}\/)?[0-9a-f]{40}_full\.jpg$/i.test(url.pathname)) return null;
+    const response = await fetcher(url.href, { redirect: 'error', signal: AbortSignal.timeout(4500), headers: { accept: 'image/jpeg' } });
+    if (!response.ok || !/^image\/jpeg\b/i.test(response.headers.get('content-type') ?? '')) return null;
+    const bytes = await response.arrayBuffer();
+    if (bytes.byteLength < 4 || bytes.byteLength > 256_000 || new Uint8Array(bytes)[0] !== 255 || new Uint8Array(bytes)[1] !== 216) return null;
+    return new Response(bytes, { headers: { 'content-type': 'image/jpeg', 'cache-control': 'public, max-age=21600' } });
+  } catch { return null; }
+}
+
+async function publicAvatarApi(request: Request, env: PreviewEnvironment, profileRef: string): Promise<Response> {
+  try {
+    // Check current publication eligibility and Steam binding before even reading cached bytes.
+    const member = (await readPublicRoster(env, true)).find(row => row.profileRef === profileRef);
+    if (!member?.steamId || !/^[0-9]{17}$/.test(member.steamId)) return privateJson({ error: 'not_found' }, 404);
+    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(profileRef + ':' + member.steamId));
+    const key = new Request(new URL('/__avatar-cache-v1/' + Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join(''), request.url));
+    const cache = await caches.open('mad-preview-avatars-v1').catch(() => null);
+    const cached = await cache?.match(key).catch(() => undefined);
+    if (cached) return cached;
+    const avatar = await fetchSteamAvatar(member.steamId);
+    const result = avatar ?? new Response(null, { status: 404, headers: { 'cache-control': 'public, max-age=600' } });
+    await cache?.put(key, result.clone()).catch(() => undefined);
+    return result;
+  } catch { return privateJson({ error: 'unavailable' }, 503); }
+}
+
 async function fetchApi(request: Request, env: PreviewEnvironment): Promise<Response> {
   const path = new URL(request.url).pathname;
+  const avatarRef = /^\/api\/roster\/avatars\/(preview-[0-9a-f]{64})$/.exec(path)?.[1];
+  if (request.method === 'GET' && avatarRef) return publicAvatarApi(request, env, avatarRef);
   if (request.method === 'GET' && (path === '/api/roster' || /^\/api\/roster\/profiles\/preview-[0-9a-f]{64}$/.test(path))) return publicRosterApi(path, env);
   if (path === '/api/preview/status' && request.method === 'GET') {
     try {
