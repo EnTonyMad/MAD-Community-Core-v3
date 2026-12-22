@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { join } from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
 import { fetchPublicPreview, fetchSteamAvatar } from '../apps/api/src/preview-worker.ts';
@@ -159,6 +161,56 @@ test('public Preview applies crawler controls and cache denial to every entry po
   assert.equal(status.status, 503);
   assert.deepEqual(await status.json(), { status: 'unavailable', preview: 'mad-30-preview' });
   assert.match(status.headers.get('cache-control') ?? '', /no-store/);
+});
+
+test('built MAD iOS touch icon is the exact 180px PNG and both HTML entry points reference it', async () => {
+  const webRoot = fileURLToPath(new URL('../apps/web/', import.meta.url));
+  const originalIcon = readFileSync(join(webRoot, 'public/icons/apple-touch-icon.png'));
+  const rootIcon = readFileSync(join(webRoot, 'public/apple-touch-icon.png'));
+  const builtIcon = readFileSync(join(webRoot, 'dist/apple-touch-icon.png'));
+  assert.deepEqual(rootIcon, originalIcon, 'the canonical root path is an exact copy of the approved icon');
+  assert.deepEqual(builtIcon, originalIcon, 'Vite copies the exact icon into the deployable asset');
+  assert.deepEqual([...builtIcon.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
+  assert.equal(builtIcon.readUInt32BE(16), 180);
+  assert.equal(builtIcon.readUInt32BE(20), 180);
+
+  const assetNames = new Map([
+    ['/public-preview.html', 'public-preview.html'],
+    ['/index.html', 'index.html'],
+    ['/apple-touch-icon.png', 'apple-touch-icon.png'],
+    ['/manifest.json', 'manifest.json'],
+  ]);
+  const assets = { async fetch(request) {
+    const pathname = new URL(request.url).pathname;
+    const name = assetNames.get(pathname);
+    if (!name) return new Response('not found', { status: 404, headers: { 'content-type': 'text/plain' } });
+    const bytes = readFileSync(join(webRoot, 'dist', name));
+    const contentType = name.endsWith('.png') ? 'image/png' : name.endsWith('.json') ? 'application/manifest+json' : 'text/html; charset=utf-8';
+    return new Response(request.method === 'HEAD' ? null : bytes, { status: 200, headers: { 'content-type': contentType } });
+  } };
+
+  for (const path of ['/', '/index.html']) {
+    const html = await fetchPublicPreview(new Request(`https://preview.invalid${path}`), { ASSETS: assets });
+    assert.equal(html.status, 200);
+    assert.match(html.headers.get('content-type') ?? '', /^text\/html/i);
+    const body = await html.text();
+    assert.match(body, /rel="apple-touch-icon" type="image\/png" sizes="180x180" href="\/apple-touch-icon\.png\?v=mad-pwa-1"/);
+    assert.match(body, /name="apple-mobile-web-app-title" content="MAD"/);
+    assert.match(body, /name="apple-mobile-web-app-capable" content="yes"/);
+    assert.match(body, /rel="manifest" href="\/manifest\.json"/);
+  }
+
+  const icon = await fetchPublicPreview(new Request('https://preview.invalid/apple-touch-icon.png?v=mad-pwa-1'), { ASSETS: assets });
+  assert.equal(icon.status, 200);
+  assert.equal(icon.headers.get('content-type'), 'image/png');
+  assert.deepEqual(Buffer.from(await icon.arrayBuffer()), originalIcon, 'the HTTP asset is the exact PNG, not an HTML fallback');
+  const manifestResponse = await fetchPublicPreview(new Request('https://preview.invalid/manifest.json'), { ASSETS: assets });
+  assert.equal(manifestResponse.status, 200);
+  const manifest = await manifestResponse.json();
+  assert.equal(manifest.name, 'MAD');
+  assert.equal(manifest.short_name, 'MAD');
+  assert.equal(manifest.display, 'standalone');
+  assert.deepEqual(manifest.icons.map(icon => icon.sizes).sort(), ['192x192', '512x512']);
 });
 
 test('candidate smoke failure stops before changing the stable deployment', async () => {
