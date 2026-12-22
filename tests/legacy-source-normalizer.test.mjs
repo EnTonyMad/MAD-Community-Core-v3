@@ -37,7 +37,7 @@ test('pinned projector suppresses before map and retains private provenance whil
   };
   const digest = async text => Buffer.from(await crypto.subtle.digest('SHA-256', Buffer.from(text))).toString('hex');
   const projected = await projectPinnedLegacySnapshot(tables, {
-    crosswalk: [{ legacyMemberId: 'mapped', currentPersonRef: 'person-a', basis: 'exact', legacyIdAlsoMatches: ['steam-ok'] }],
+    crosswalk: [{ legacyMemberId: 'mapped', currentPersonRef: 'person-a', basis: 'exact', legacyIdAlsoMatches: true }],
     suppression: [{ digestKind: 'legacy-source-id', subjectDigest: await digest('deleted'), evidence: 'synthetic' }],
   }, 'b'.repeat(64), 'synthetic-source');
   assert.equal(projected.suppressedParticipants, 1);

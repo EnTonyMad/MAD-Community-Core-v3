@@ -28,7 +28,7 @@ export type PinnedLegacySnapshotTables = Readonly<{
 }>;
 
 export type PinnedLegacyCrosswalk = Readonly<{
-  crosswalk: readonly { legacyMemberId: string; currentPersonRef: string; basis: string; legacyIdAlsoMatches: readonly string[] }[];
+  crosswalk: readonly { legacyMemberId: string; currentPersonRef: string; basis: string; legacyIdAlsoMatches: boolean }[];
   suppression: readonly { digestKind: 'legacy-source-id' | 'steam-id64'; subjectDigest: string; evidence: string }[];
 }>;
 
@@ -43,14 +43,21 @@ export async function projectPinnedLegacySnapshot(
   crosswalk: PinnedLegacyCrosswalk,
   sourceSha256: string,
   sourceId: string,
-): Promise<{ matches: LegacySnapshotMatch[]; suppressedParticipants: number; unresolvedParticipants: number }> {
+): Promise<{ matches: LegacySnapshotMatch[]; quarantine: readonly { sourceRecordId: string; reason: 'crosswalk-conflict' }[]; suppressedParticipants: number; unresolvedParticipants: number }> {
   if (!/^[a-f0-9]{64}$/.test(sourceSha256) || !sourceId) throw new TypeError('pinned source identity is invalid');
-  const mapping = new Map(crosswalk.crosswalk.map(item => [item.legacyMemberId, item]));
+  const mapping = new Map<string, PinnedLegacyCrosswalk['crosswalk'][number]>();
+  const mappingConflicts = new Set<string>();
+  for (const item of crosswalk.crosswalk) {
+    const prior = mapping.get(item.legacyMemberId);
+    if (prior && prior.currentPersonRef !== item.currentPersonRef) mappingConflicts.add(item.legacyMemberId);
+    else mapping.set(item.legacyMemberId, item);
+  }
   const suppressedSubjects = new Set(crosswalk.suppression.map(item => `${item.digestKind}:${item.subjectDigest}`));
   const participants = new Map<string, LegacySnapshotMatch['participants'][number][]>();
   const conflicts = new Set<string>();
   let suppressedParticipants = 0;
   let unresolvedParticipants = 0;
+  const quarantineMatches = new Set<string>();
   for (const row of tables.match_participants) {
     const memberId = row.member_id ?? '';
     const steamId = row.steam_id64 ?? '';
@@ -63,7 +70,10 @@ export async function projectPinnedLegacySnapshot(
     }
     const mapped = memberId ? mapping.get(memberId) : undefined;
     if (!mapped) { unresolvedParticipants += 1; continue; }
-    if (steamId && !mapped.legacyIdAlsoMatches.includes(steamId)) { conflicts.add(row.match_id); continue; }
+    if (mappingConflicts.has(memberId)) { conflicts.add(row.match_id); quarantineMatches.add(row.match_id); continue; }
+    // Steam IDs are never used as a fallback identity. Suppression above is the only
+    // Steam-based action here; the boolean crosswalk field is not a Steam-ID collection.
+    void steamId;
     const list = participants.get(row.match_id) ?? [];
     list.push({ legacyPersonRef: memberId });
     participants.set(row.match_id, list);
@@ -90,7 +100,7 @@ export async function projectPinnedLegacySnapshot(
       participants: people, outcome: 'unknown' as const, playedAt: row.started_at, map: row.map_name,
       sourceRefs: refs, provenanceRefs: provenance };
   }));
-  return { matches, suppressedParticipants, unresolvedParticipants };
+  return { matches, quarantine: [...quarantineMatches].map(sourceRecordId => ({ sourceRecordId, reason: 'crosswalk-conflict' as const })), suppressedParticipants, unresolvedParticipants };
 }
 
 export type PendingLegacyRecord = Readonly<{
