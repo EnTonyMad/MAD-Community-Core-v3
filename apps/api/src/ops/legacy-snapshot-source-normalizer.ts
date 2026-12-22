@@ -9,6 +9,9 @@ export type LegacySnapshotMatch = Readonly<{
   outcome: 'win' | 'draw' | 'loss' | 'unknown';
   playedAt: string | null;
   map: string | null;
+  provenanceRefs?: readonly string[];
+  sourceRefs?: readonly string[];
+  identityConflict?: boolean;
 }>;
 
 export type LegacyCrosswalk = Readonly<{
@@ -16,6 +19,79 @@ export type LegacyCrosswalk = Readonly<{
   people: ReadonlyMap<string, string>;
   suppressedPeople: ReadonlySet<string>;
 }>;
+
+export type PinnedLegacySnapshotTables = Readonly<{
+  matches: readonly { id: string; canonical_key: string | null; started_at: string | null; map_name: string | null }[];
+  match_participants: readonly { match_id: string; member_id: string | null; steam_id64: string | null }[];
+  match_source_refs: readonly { match_id: string; provider: string; provider_match_id: string; source_ref: string }[];
+  match_provenance: readonly { match_id: string; source_id: string; source_path: string; source_line: number }[];
+}>;
+
+export type PinnedLegacyCrosswalk = Readonly<{
+  crosswalk: readonly { legacyMemberId: string; currentPersonRef: string; basis: string; legacyIdAlsoMatches: readonly string[] }[];
+  suppression: readonly { digestKind: 'legacy-source-id' | 'steam-id64'; subjectDigest: string; evidence: string }[];
+}>;
+
+const sha256 = async (value: string): Promise<string> => {
+  const bytes = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
+};
+
+/** Projects the pinned legacy table shape in memory only; all returned references stay private pointers. */
+export async function projectPinnedLegacySnapshot(
+  tables: PinnedLegacySnapshotTables,
+  crosswalk: PinnedLegacyCrosswalk,
+  sourceSha256: string,
+  sourceId: string,
+): Promise<{ matches: LegacySnapshotMatch[]; suppressedParticipants: number; unresolvedParticipants: number }> {
+  if (!/^[a-f0-9]{64}$/.test(sourceSha256) || !sourceId) throw new TypeError('pinned source identity is invalid');
+  const mapping = new Map(crosswalk.crosswalk.map(item => [item.legacyMemberId, item]));
+  const suppressedSubjects = new Set(crosswalk.suppression.map(item => `${item.digestKind}:${item.subjectDigest}`));
+  const participants = new Map<string, LegacySnapshotMatch['participants'][number][]>();
+  const conflicts = new Set<string>();
+  let suppressedParticipants = 0;
+  let unresolvedParticipants = 0;
+  for (const row of tables.match_participants) {
+    const memberId = row.member_id ?? '';
+    const steamId = row.steam_id64 ?? '';
+    const memberDigest = memberId ? await sha256(memberId) : '';
+    const steamDigest = steamId ? await sha256(steamId) : '';
+    if ((memberDigest && suppressedSubjects.has(`legacy-source-id:${memberDigest}`))
+      || (steamDigest && suppressedSubjects.has(`steam-id64:${steamDigest}`))) {
+      suppressedParticipants += 1;
+      continue;
+    }
+    const mapped = memberId ? mapping.get(memberId) : undefined;
+    if (!mapped) { unresolvedParticipants += 1; continue; }
+    if (steamId && !mapped.legacyIdAlsoMatches.includes(steamId)) { conflicts.add(row.match_id); continue; }
+    const list = participants.get(row.match_id) ?? [];
+    list.push({ legacyPersonRef: memberId });
+    participants.set(row.match_id, list);
+  }
+  const sourceRefs = new Map<string, string[]>();
+  for (const row of tables.match_source_refs) {
+    const list = sourceRefs.get(row.match_id) ?? [];
+    list.push(`${row.provider}:${row.provider_match_id}:${row.source_ref}`);
+    sourceRefs.set(row.match_id, list);
+  }
+  const provenanceRefs = new Map<string, string[]>();
+  for (const row of tables.match_provenance) {
+    const list = provenanceRefs.get(row.match_id) ?? [];
+    list.push(`${row.source_id}:${row.source_path}:${row.source_line}`);
+    provenanceRefs.set(row.match_id, list);
+  }
+  const matches = await Promise.all(tables.matches.filter(row => !conflicts.has(row.id)).map(async row => {
+    const people = participants.get(row.id) ?? [];
+    const refs = [...(sourceRefs.get(row.id) ?? [])].sort();
+    const provenance = [...(provenanceRefs.get(row.id) ?? [])].sort();
+    const payload = JSON.stringify({ id: row.id, canonicalKey: row.canonical_key, startedAt: row.started_at,
+      map: row.map_name, people: people.map(person => person.legacyPersonRef).sort(), refs, provenance });
+    return { sourceId, sourceRecordId: row.id, payloadDigest: `sha256:${await sha256(payload)}` as const,
+      participants: people, outcome: 'unknown' as const, playedAt: row.started_at, map: row.map_name,
+      sourceRefs: refs, provenanceRefs: provenance };
+  }));
+  return { matches, suppressedParticipants, unresolvedParticipants };
+}
 
 export type PendingLegacyRecord = Readonly<{
   status: 'pending-target-readback' | 'suppressed' | 'unresolved-identity';
