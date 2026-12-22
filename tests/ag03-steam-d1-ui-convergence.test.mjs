@@ -288,9 +288,17 @@ test('AG-03 isolated E2E: Steam OpenID -> D1 Session -> Access -> F01 Home & AG-
   });
 
   let uiSessionCookieHeader = sessionCookieHeader;
+  let downgradeOnNextAchievementRead = false;
   await page.route('**/api/**', route => route.fetch({
     headers: { ...route.request().headers(), cookie: uiSessionCookieHeader },
   }).then(response => route.fulfill({ response })));
+  await page.route('**/api/community-life/achievements', async route => {
+    if (!downgradeOnNextAchievementRead || route.request().method() !== 'GET') return route.fallback();
+    downgradeOnNextAchievementRead = false;
+    const response = await route.fetch({ headers: { ...route.request().headers(), cookie: uiSessionCookieHeader } });
+    const latest = await response.json();
+    await route.fulfill({ response, json: { ...latest, permissions: { canManage: false }, holders: undefined } });
+  });
   await page.route('**/api/community-life/assembly', async route => {
     if (denyNextAssemblyRefresh && route.request().method() === 'GET') {
       denyNextAssemblyRefresh = false;
@@ -375,6 +383,38 @@ test('AG-03 isolated E2E: Steam OpenID -> D1 Session -> Access -> F01 Home & AG-
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.getByText('Черновик основания после конфликта', { exact: true }).waitFor({ state: 'visible', timeout: 5000 });
   assert.equal(await page.getByText('44 kills', { exact: true }).count(), 1, 'the confirmed correction persists after reload');
+
+  // A valid read-only projection after a later 409 clears privileged local state
+  // while keeping the latest authorized registry projection visible.
+  await page.getByRole('button', { name: 'Исправить показатель или основание' }).click();
+  await page.getByLabel('Подтверждённое основание (обязательно)').fill('Черновик удалить после конфликта прав');
+  const currentAchievement = sqlite.prepare(`SELECT revision FROM community_achievements WHERE achievement_id = ?`).get(conflictItem.id);
+  const readOnlyConflict = await worker.fetch(new Request(`${PUBLIC_ORIGIN}/api/community-life/achievements/${encodeURIComponent(conflictItem.id)}`, {
+    method: 'PATCH',
+    headers: { cookie: secondSessionCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ expectedRevision: currentAchievement.revision, metricValue: '45 kills', evidenceNote: 'Read-only conflict fixture', reason: 'Concurrent isolated revision' }),
+  }), { DB: db });
+  assert.equal(readOnlyConflict.status, 200);
+  downgradeOnNextAchievementRead = true;
+  expectedAchievementConflict = true;
+  const readOnlyList = page.waitForResponse(response => new URL(response.url()).pathname === '/api/community-life/achievements'
+    && response.request().method() === 'GET');
+  const readOnlyPatch = page.waitForResponse(response => new URL(response.url()).pathname.endsWith(`/${conflictItem.id}`)
+    && response.request().method() === 'PATCH');
+  await page.getByRole('button', { name: 'Сохранить исправление' }).click();
+  assert.equal((await readOnlyPatch).status(), 409);
+  const readOnlyProjection = await readOnlyList;
+  assert.equal(readOnlyProjection.status(), 200);
+  assert.equal((await readOnlyProjection.json()).permissions.canManage, false);
+  expectedAchievementConflict = false;
+  await page.waitForFunction(() => document.querySelectorAll('.cl-item-head .cl-head-actions button').length === 0, null, { timeout: 5000 });
+  assert.equal(await page.locator('.cl-form-card').count(), 0, 'read-only response closes the privileged editor');
+  assert.equal(await page.locator('input').evaluateAll(inputs => inputs.some(input => input.value === 'Черновик удалить после конфликта прав')),
+    false, 'read-only response clears the privileged draft');
+  assert.equal(await page.getByRole('button', { name: 'Исправить показатель или основание' }).count(), 0,
+    'read-only response removes privileged actions');
+  assert.equal(await page.getByText('Read-only conflict fixture', { exact: true }).count(), 1,
+    'read-only response renders the allowed current projection');
 
   // F19: drop the response after the Worker has durably inserted a reply, then
   // explicitly retry the same key/payload and verify D1 replay returns one row.
@@ -539,7 +579,7 @@ test('AG-03 isolated E2E: Steam OpenID -> D1 Session -> Access -> F01 Home & AG-
   await page.getByText('Доступ ограничен', { exact: true }).waitFor({ state: 'visible', timeout: 5000 });
   await page.getByRole('button', { name: 'Исправить показатель или основание' }).waitFor({ state: 'detached', timeout: 5000 });
   assert.equal(await page.locator('input').evaluateAll(inputs => inputs.some(input => input.value === '99 kills')), false, 'access loss clears the protected edit draft');
-  assert.equal(sqlite.prepare(`SELECT metric_value FROM community_achievements WHERE achievement_id = ?`).get(conflictItem.id).metric_value, '44 kills', 'no write occurs after authorization is withdrawn');
+  assert.equal(sqlite.prepare(`SELECT metric_value FROM community_achievements WHERE achievement_id = ?`).get(conflictItem.id).metric_value, '45 kills', 'no write occurs after authorization is withdrawn');
   // Restore the isolated fixture's original membership snapshot so the later
   // independent logout assertion continues to exercise the session endpoint.
   sqlite.prepare(`UPDATE community_roster_members SET revision = 'iso-rev-1', role_value = 'President' WHERE person_ref = ?`).run(PERSON_REF);

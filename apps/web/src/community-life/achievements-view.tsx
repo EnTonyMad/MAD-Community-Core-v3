@@ -460,8 +460,19 @@ export function AchievementsView({ locale }: { locale: Locale }) {
           return;
         }
         const latestBody: unknown = latestRes.ok ? await latestRes.json().catch(() => null) : null;
-        if (!isCommunityAchievementsListResponse(latestBody) || !latestBody.permissions.canManage) {
-          setEditing({ ...draft, conflictPending: true, latest: null });
+        if (!isCommunityAchievementsListResponse(latestBody)) {
+          setState({ status: 'error' });
+          setEditing(null); setShowCreate(false);
+          setTitleRu(''); setTitleUk(''); setTitleEn(''); setDescRu(''); setDescUk(''); setDescEn('');
+          setHolderMemberRef(''); setMetricValue(''); setEvidenceNote(''); setAchievedDate('');
+          setFeedback({ kind: 'error', message: t.genericErr });
+          return;
+        }
+        if (!latestBody.permissions.canManage) {
+          setState({ status: latestBody.status, items: latestBody.items, canManage: false, holders: [] });
+          setEditing(null); setShowCreate(false);
+          setTitleRu(''); setTitleUk(''); setTitleEn(''); setDescRu(''); setDescUk(''); setDescEn('');
+          setHolderMemberRef(''); setMetricValue(''); setEvidenceNote(''); setAchievedDate('');
           setFeedback({ kind: 'error', message: t.genericErr });
           return;
         }
