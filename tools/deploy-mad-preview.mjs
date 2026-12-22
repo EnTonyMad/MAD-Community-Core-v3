@@ -559,7 +559,7 @@ function smoke(baseUrl, expectedIdentity = null, { candidateStableUrl, stage = '
   if (!rootResponse.body.includes('noindex,nofollow,noarchive')) {
     throw new StablePreviewIdentityError({ stage, expected: expectedIdentity, actual: parsePreviewBuildIdentity(rootResponse.body), status: rootResponse.status, headers: rootResponse.headers, reason: 'ordinary / guest or crawler isolation marker was invalid' });
   }
-  if (!rootResponse.body.includes('href="/apple-touch-icon.png?v=mad-pwa-1"')
+  if (!rootResponse.body.includes('href="/apple-touch-icon.png?v=mad-pwa-2"')
     || !rootResponse.body.includes('name="apple-mobile-web-app-title" content="MAD"')
     || !rootResponse.body.includes('name="apple-mobile-web-app-capable" content="yes"')) {
     throw new Error('Preview root is missing the canonical MAD Apple install metadata.');
@@ -571,7 +571,7 @@ function smoke(baseUrl, expectedIdentity = null, { candidateStableUrl, stage = '
   }
   assertPreviewRobotsHeader(baseUrl, rootResponse.headers, { candidateStableUrl });
 
-  const appleIcon = get('/apple-touch-icon.png?v=mad-pwa-1');
+  const appleIcon = get('/apple-touch-icon.png?v=mad-pwa-2');
   assertAppleTouchIconResponse(appleIcon.status, appleIcon.headers, appleIcon.bodyBytes,
     readFileSync(path.join(root, 'apps/web/public/apple-touch-icon.png')));
   const manifestResponse = get('/manifest.json');

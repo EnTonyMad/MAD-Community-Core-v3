@@ -195,13 +195,13 @@ test('built MAD iOS touch icon is the exact 180px PNG and both HTML entry points
     assert.equal(html.status, 200);
     assert.match(html.headers.get('content-type') ?? '', /^text\/html/i);
     const body = await html.text();
-    assert.match(body, /rel="apple-touch-icon" type="image\/png" sizes="180x180" href="\/apple-touch-icon\.png\?v=mad-pwa-1"/);
+    assert.match(body, /rel="apple-touch-icon" type="image\/png" sizes="180x180" href="\/apple-touch-icon\.png\?v=mad-pwa-2"/);
     assert.match(body, /name="apple-mobile-web-app-title" content="MAD"/);
     assert.match(body, /name="apple-mobile-web-app-capable" content="yes"/);
     assert.match(body, /rel="manifest" href="\/manifest\.json"/);
   }
 
-  const icon = await fetchPublicPreview(new Request('https://preview.invalid/apple-touch-icon.png?v=mad-pwa-1'), { ASSETS: assets });
+  const icon = await fetchPublicPreview(new Request('https://preview.invalid/apple-touch-icon.png?v=mad-pwa-2'), { ASSETS: assets });
   assert.equal(icon.status, 200);
   assert.equal(icon.headers.get('content-type'), 'image/png');
   assert.deepEqual(Buffer.from(await icon.arrayBuffer()), originalIcon, 'the HTTP asset is the exact PNG, not an HTML fallback');
