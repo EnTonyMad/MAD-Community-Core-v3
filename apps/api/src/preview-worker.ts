@@ -72,11 +72,11 @@ function steamAvatarUrl(raw: string): URL | null {
 
 export async function fetchSteamAvatar(steamId: string, fetcher: typeof fetch = fetch): Promise<Response | null> {
   if (!/^[0-9]{17}$/.test(steamId)) return null;
-  const base = 'https://steamcommunity.com/profiles/' + steamId + '/';
+  const base = 'https://steamcommunity.com/profiles/' + steamId;
   for (const xml of [true, false]) {
     try {
       const profile = await fetcher(base + (xml ? '?xml=1' : ''), {
-        redirect: 'error', signal: AbortSignal.timeout(4500), headers: { accept: xml ? 'application/xml,text/xml,*/*' : 'text/html' },
+        redirect: 'error', signal: AbortSignal.timeout(4500), headers: { 'user-agent': 'MAD Community Core/1.0', accept: xml ? 'application/xml,text/xml,*/*' : 'text/html' },
       });
       if (!profile.ok) continue;
       const body = await profile.text();
@@ -109,16 +109,58 @@ export async function fetchSteamAvatar(steamId: string, fetcher: typeof fetch = 
   return null;
 }
 
+const legacyAvatarEndpoint = 'https://mad-community-core-dev.mad-community.workers.dev/api/avatars';
+type AvatarLinks = Record<string, string>;
+
+// Reuse the working MAD 2.2 collector. Only cache links for today's eligible D1 roster.
+async function legacyAvatarLinks(cache: Cache | null, request: Request, eligibleIds: ReadonlySet<string>): Promise<AvatarLinks> {
+  const key = new Request(new URL('/__avatar-cache-v3/legacy-links', request.url));
+  const cached = await cache?.match(key).catch(() => undefined);
+  if (cached) {
+    try { return await cached.json<AvatarLinks>(); } catch { /* refresh */ }
+  }
+  try {
+      const response = await fetch(legacyAvatarEndpoint, {
+        redirect: 'error', signal: AbortSignal.timeout(12000), headers: { accept: 'application/json' },
+      });
+      if (!response.ok) return {};
+      const body = await response.text();
+      if (body.length > 128000) return {};
+      const data: unknown = JSON.parse(body);
+      if (!data || typeof data !== 'object' || Array.isArray(data)) return {};
+      const links: AvatarLinks = {};
+      for (const [steamId, raw] of Object.entries(data)) {
+        if (!eligibleIds.has(steamId) || typeof raw !== 'string') continue;
+        const url = steamAvatarUrl(raw);
+        if (url) links[steamId] = url.href;
+      }
+      if (Object.keys(links).length) {
+        await cache?.put(key, new Response(JSON.stringify(links), { headers: {
+          'content-type': 'application/json', 'cache-control': 'public, max-age=21600',
+        } })).catch(() => undefined);
+      }
+      return links;
+  } catch { return {}; }
+}
+
 async function publicAvatarApi(request: Request, env: PreviewEnvironment, profileRef: string): Promise<Response> {
   try {
     // Check current publication eligibility and Steam binding before even reading cached bytes.
-    const member = (await readPublicRoster(env, true)).find(row => row.profileRef === profileRef);
+    const members = await readPublicRoster(env, true);
+    const member = members.find(row => row.profileRef === profileRef);
     if (!member?.steamId || !/^[0-9]{17}$/.test(member.steamId)) return privateJson({ error: 'not_found' }, 404);
     const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(profileRef + ':' + member.steamId));
-    const key = new Request(new URL('/__avatar-cache-v2/' + Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join(''), request.url));
-    const cache = await caches.open('mad-preview-avatars-v2').catch(() => null);
+    const key = new Request(new URL('/__avatar-cache-v3/' + Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join(''), request.url));
+    const cache = await caches.open('mad-preview-avatars-v3').catch(() => null);
     const cached = await cache?.match(key).catch(() => undefined);
     if (cached) return cached;
+    const eligible = new Set(members.flatMap(row => row.steamId && /^[0-9]{17}$/.test(row.steamId) ? [row.steamId] : []));
+    const legacy = await legacyAvatarLinks(cache, request, eligible);
+    const legacyUrl = legacy[member.steamId] && steamAvatarUrl(legacy[member.steamId]!);
+    // Redirect to the public Steam image only; no Steam ID or raw roster data in the response.
+    if (legacyUrl) {
+      return new Response(null, { status: 302, headers: { location: legacyUrl.href } });
+    }
     const avatar = await fetchSteamAvatar(member.steamId);
     const result = avatar ?? new Response(null, { status: 404, headers: { 'cache-control': 'public, max-age=600' } });
     await cache?.put(key, result.clone()).catch(() => undefined);
