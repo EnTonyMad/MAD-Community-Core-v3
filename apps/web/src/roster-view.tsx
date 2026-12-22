@@ -272,7 +272,7 @@ export function RosterView({ locale, mode = 'all' }: { locale: Locale; mode?: 'a
   const juniorCountConfirmed = state === 'ready' || state === 'empty';
   const searchInputId = isJunior ? 'roster-junior-nickname-search' : 'roster-nickname-search';
   return <section className="roster-connected" aria-labelledby="roster-heading">
-    <div className="page-heading"><div><p className="eyebrow">{isJunior ? jText.eyebrow : text.eyebrow}</p><h1 id="roster-heading">{sectionTitle}</h1></div>{!isJunior && <div className="heading-meta"><span className="demo-badge"><span className="demo-dot" />{text.mock}</span></div>}</div>
+    <div className="page-heading"><div><p className="eyebrow">{isJunior ? jText.eyebrow : text.eyebrow}</p><h1 id="roster-heading">{sectionTitle}</h1></div>{!isJunior && document.getElementById("root")?.dataset.roster !== "public" && <div className="heading-meta"><span className="demo-badge"><span className="demo-dot" />{text.mock}</span></div>}</div>
     {!rosterUnavailable() && (state === 'ready' || state === 'empty' || state === 'unauthenticated') && <SteamJourneyEntry locale={locale} state={journeyState} onLogoutUncertain={loadRoster} />}
     {isJunior && !selected && <section className="matches-panel roster-junior-summary" aria-labelledby="roster-junior-summary-heading">
       <div className="panel-head"><h2 id="roster-junior-summary-heading">{jText.summaryHeading}</h2><span className="panel-note">MAD Core</span></div>

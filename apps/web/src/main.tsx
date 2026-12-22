@@ -1088,7 +1088,7 @@ function App() {
             <h1>{text("title")}</h1>
             <span className="demo-badge"><span className="demo-dot" />{text("mock")}</span>
           </div>
-          {!rosterUnavailable() && <SteamJourneyEntry locale={locale} state={steamJourneyState} onLogoutUncertain={async () => {
+          {!rosterUnavailable() && document.getElementById("root")?.dataset.roster !== "public" && <SteamJourneyEntry locale={locale} state={steamJourneyState} onLogoutUncertain={async () => {
             discardProtectedData("error");
             await loadList(null);
           }} />}

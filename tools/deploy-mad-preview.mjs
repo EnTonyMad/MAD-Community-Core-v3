@@ -586,7 +586,19 @@ function smoke(baseUrl, expectedIdentity = null, { candidateStableUrl, stage = '
     request(`${baseUrl}/api/roster`, 404, ['X-Mad-Role: Admin']);
     request(`${baseUrl}/api/matches/profiles/preview-profile-disabled?period=all`, 404, ['X-Mad-Role: Admin']);
   } else {
-    for (const route of ['/api/matches?limit=2', '/api/community-life/home', '/api/roster', '/api/matches/profiles/preview-profile-disabled?period=all']) {
+    const publicRoster = rootResponse.body.includes('data-roster="public"');
+    if (publicRoster) {
+      const response = get('/api/roster');
+      const roster = JSON.parse(response.body);
+      if (!/no-store/i.test(response.headers.get('cache-control') ?? '') || !Array.isArray(roster.items)
+        || roster.items.length === 0 || roster.items.some(item => !item.nickname || !item.role ||
+          !/^preview-[0-9a-f]{64}$/.test(item.profileRef) || Object.keys(item).some(key => !['profileRef','nickname','role'].includes(key)))) {
+        throw new Error('Public roster projection unavailable or invalid.');
+      }
+      const profile = JSON.parse(get('/api/roster/profiles/' + roster.items[0].profileRef + '?period=all').body);
+      if (profile.nickname !== roster.items[0].nickname || profile.role !== roster.items[0].role) throw new Error('Public roster profile mismatch.');
+    }
+    for (const route of ['/api/matches?limit=2', '/api/community-life/home', ...(!publicRoster ? ['/api/roster'] : []), '/api/matches/profiles/preview-profile-disabled?period=all']) {
       const response = request(`${baseUrl}${route}`, 503, [], 20_000, stage);
       if (!/no-store/i.test(response.headers.get('cache-control') ?? '')) throw new Error(`No-store is missing from ${route}.`);
       if (!/unavailable/i.test(response.body)) throw new Error(`Unavailable data route returned an unexpected body for ${route}.`);

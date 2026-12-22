@@ -80,7 +80,7 @@ test('public Preview match routes are unavailable without an approved data proje
   assert.deepEqual(await response.json(), { error: 'unavailable' });
 });
 
-test('public Preview never opens roster or profile projections and rejects non-read requests', async () => {
+test('public Preview denies roster and profile without D1 and rejects non-read requests', async () => {
   const assets = fixtureAssets();
   for (const path of ['/api/roster', '/api/roster/profiles/preview-profile-disabled?period=all', '/api/matches/profiles/preview-profile-disabled?period=all']) {
     const response = await fetchPublicPreview(new Request(`https://preview.invalid${path}`, { headers: { 'x-mad-role': 'Admin' } }), { ASSETS: assets });
@@ -90,6 +90,25 @@ test('public Preview never opens roster or profile projections and rejects non-r
   const write = await fetchPublicPreview(new Request('https://preview.invalid/api/matches', { method: 'POST', body: '{}' }), { ASSETS: assets });
   assert.equal(write.status, 405);
   assert.equal((await write.json()).error, 'method_not_allowed');
+});
+
+test('owner-approved roster returns only public display fields from D1', async () => {
+  const personRef = 'person:private-canonical-reference';
+  const DB = { prepare(sql) {
+    if (sql.startsWith('SELECT state')) return { async first() { return { state: 'open' }; } };
+    assert.match(sql, /community_processing_restrictions/);
+    return { async all() { return { results: [{ personRef, nickname: 'Example', role: 'Member' }] }; } };
+  } };
+  const env = { ASSETS: fixtureAssets(), DB };
+  const response = await fetchPublicPreview(new Request('https://preview.invalid/api/roster'), env);
+  assert.equal(response.status, 200);
+  const payload = await response.json();
+  assert.equal(payload.items.length, 1);
+  assert.deepEqual(Object.keys(payload.items[0]).sort(), ['nickname', 'profileRef', 'role']);
+  assert.ok(!JSON.stringify(payload).includes(personRef));
+  const profile = await fetchPublicPreview(new Request('https://preview.invalid/api/roster/profiles/' + payload.items[0].profileRef), env);
+  assert.equal(profile.status, 200);
+  assert.equal((await profile.json()).nickname, 'Example');
 });
 
 test('public Preview applies crawler controls and cache denial to every entry point', async () => {
