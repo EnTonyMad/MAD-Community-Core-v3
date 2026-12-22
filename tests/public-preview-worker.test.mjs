@@ -389,6 +389,30 @@ test('shared propagation timeout rolls back and verifies the recorded prior iden
   assert.deepEqual(events, ['candidate-smoke', 'fresh-head', 'promote', 'rollback', `stable-smoke-${previous.buildSha}`]);
 });
 
+test('rollback smoke retries once only for the exact rejected candidate after bounded predecessor reconvergence', async () => {
+  const previous = { versionId: 'stable-v1', buildSha: 'a'.repeat(40), buildDate: '2026-12-18T10:00:00Z' };
+  const candidate = { versionId: 'candidate-v2', buildSha: 'b'.repeat(40), buildDate: '2026-12-19T10:00:00Z' };
+  const events = [];
+  let stableReads = 0;
+  await assert.rejects(promoteAfterSmoke({
+    candidate, previous,
+    smokeCandidate: async () => {}, verifyFreshHead: async () => {}, promote: async () => {},
+    waitForStable: async ({ expected, previous: prior }) => {
+      events.push(`wait:${expected.buildSha}:${prior.buildSha}`);
+      if (expected === candidate) throw new Error('candidate propagation timeout');
+    },
+    smokeStable: async identity => {
+      stableReads++;
+      if (identity === previous && stableReads === 1) {
+        throw new StablePreviewIdentityError({ stage: 'rollback smoke', expected: previous, actual: candidate, status: 200 });
+      }
+    },
+    rollback: async () => events.push('rollback'),
+  }), /recorded previous version was restored and its smoke passed/);
+  assert.deepEqual(events, ['wait:' + candidate.buildSha + ':' + previous.buildSha, 'rollback', 'wait:' + previous.buildSha + ':' + candidate.buildSha]);
+  assert.equal(stableReads, 2);
+});
+
 test('a stale PR head after candidate smoke blocks promotion', async () => {
   const calls = [];
   await assert.rejects(promoteAfterSmoke({

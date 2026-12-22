@@ -308,7 +308,16 @@ export async function promoteAfterSmoke({ candidate, previous, smokeCandidate, v
   } catch (promotionError) {
     try {
       await rollback(previous.versionId);
-      await smokeStable(previous);
+      try {
+        await smokeStable(previous);
+      } catch (rollbackSmokeError) {
+        // A stable URL may briefly serve the just-rejected candidate after rollback
+        // control-plane confirmation. Retry only that exact candidate identity once.
+        if (!(waitForStable && rollbackSmokeError instanceof StablePreviewIdentityError
+          && samePreviewIdentity(rollbackSmokeError.actualIdentity, candidate))) throw rollbackSmokeError;
+        await waitForStable({ expected: previous, previous: candidate });
+        await smokeStable(previous);
+      }
     } catch (rollbackError) {
       throw new Error(`Candidate ${failedStage} failed; rollback to the recorded previous version could not be verified (${safePreviewError(rollbackError)}).`);
     }
