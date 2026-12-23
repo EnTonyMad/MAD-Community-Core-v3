@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
-import { createOwnerLabelEventFromVerifiedDispatch, filterHistoricalParticipants, isAuthorizedDispatchContext, isPinnedOpenDraftPullRequest, OPERATOR_PIN, verifyTrustedRunnerBundle } from '../tools/historical-archive-owner-guard.mjs';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { createOwnerLabelEventFromVerifiedDispatch, filterHistoricalParticipants, formatPreflightChecks, isAuthorizedDispatchContext, isPinnedOpenDraftPullRequest, OPERATOR_PIN, verifyTrustedRunnerBundle } from '../tools/historical-archive-owner-guard.mjs';
+import { fetchAndStorePinnedSnapshot } from '../tools/download-pinned-historical-snapshot.mjs';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 function dispatchContext() {
   return {
     actorId: String(OPERATOR_PIN.ownerId), actor: OPERATOR_PIN.ownerLogin,
+    triggeringActor: OPERATOR_PIN.ownerLogin,
     repositoryId: String(OPERATOR_PIN.repositoryId), repository: OPERATOR_PIN.repository,
     ref: 'refs/heads/main',
   };
@@ -36,6 +38,54 @@ test('dispatch guard allows only the owner on main with the independently pinned
   assert.equal(isPinnedOpenDraftPullRequest({ ...pinned, base: { ...pinned.base, repo: { ...pinned.base.repo, id: 1 } } }), false);
   assert.equal(createOwnerLabelEventFromVerifiedDispatch(dispatchContext(), pinned)?.action, 'labeled');
   assert.equal(createOwnerLabelEventFromVerifiedDispatch({ ...dispatchContext(), actorId: '1' }, pinned), null);
+});
+
+test('failed preflight diagnostics contain only named boolean checks', () => {
+  const diagnostic = formatPreflightChecks({
+    dispatch_context: true,
+    pinned_pr: false,
+    exact_head_ci: true,
+    pinned_source: false,
+    trusted_bundle: true,
+    privateDetail: 'must not be logged',
+  });
+  assert.deepEqual(JSON.parse(diagnostic), {
+    dispatch_context: true,
+    pinned_pr: false,
+    exact_head_ci: true,
+    trusted_bundle: true,
+  });
+  assert.equal(diagnostic.includes('must not be logged'), false);
+});
+
+test('raw Contents API reads verify a synthetic source larger than 1 MB and reject changed bytes', async () => {
+  const bytes = Buffer.alloc(1_100_123, 0x41);
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  const blob = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+  const pin = {
+    sourceRepository: 'synthetic/source', sourcePath: 'snapshots/test.json', sourceCommit: 'a'.repeat(40),
+    sourceSize: bytes.length, sourceBlob: blob, sourceSha256: sha256,
+  };
+  const root = mkdtempSync(join(tmpdir(), 'pinned-source-test-'));
+  const outputFile = join(root, 'output');
+  writeFileSync(outputFile, '');
+  const fakeFetch = async (url, init) => {
+    assert.equal(url, `https://api.github.com/repos/synthetic/source/contents/snapshots/test.json?ref=${'a'.repeat(40)}`);
+    assert.equal(init.headers.accept, 'application/vnd.github.raw+json');
+    assert.equal(init.headers.authorization, 'Bearer synthetic-token');
+    assert.equal(init.redirect, 'error');
+    return new Response(bytes, { status: 200 });
+  };
+  try {
+    const storedPath = await fetchAndStorePinnedSnapshot('synthetic-token', outputFile, fakeFetch, pin);
+    assert.equal(statSync(storedPath).size, bytes.length);
+    assert.equal(statSync(storedPath).mode & 0o777, 0o600);
+    assert.deepEqual(readFileSync(storedPath), bytes);
+    assert.equal(readFileSync(outputFile, 'utf8'), `snapshot_path=${storedPath}\n`);
+    const changed = Buffer.from(bytes);
+    changed[0] ^= 0xff;
+    await assert.rejects(fetchAndStorePinnedSnapshot('synthetic-token', outputFile, async () => new Response(changed), pin));
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('suppression precedes linkage and a participant Steam mismatch is excluded as conflict', () => {

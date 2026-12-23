@@ -100,6 +100,7 @@ export const OPERATOR_PIN = Object.freeze({
   sourceCommit: '11fa8732999ce740c31ab9695f6e232713368242',
   sourcePath: 'snapshots/dev-d1/20261130T035922Z-46350353773/snapshot.json',
   sourceBlob: '9ca1b3f9a77a372cdb177a51ed4ce51be77ae3a5',
+  sourceSize: 2170247,
   sourceSha256: '282763eb15429e99c5f8ffd5639515580b1ebe1c20c426dda54023f7dd7a512e',
   targetName: 'mad-30-data-isolated',
   targetId: '50d2ebda-2d58-4552-96c6-2dd7442fca1d',
@@ -108,6 +109,7 @@ export const OPERATOR_PIN = Object.freeze({
 export function isAuthorizedDispatchContext(context) {
   return context?.actorId === String(OPERATOR_PIN.ownerId)
     && context?.actor === OPERATOR_PIN.ownerLogin
+    && context?.triggeringActor === OPERATOR_PIN.ownerLogin
     && context?.repositoryId === String(OPERATOR_PIN.repositoryId)
     && context?.repository === OPERATOR_PIN.repository
     && context?.ref === 'refs/heads/main';
@@ -159,10 +161,10 @@ export async function hasSuccessfulPinnedCi(headSha = OPERATOR_PIN.headSha) {
   } catch { return false; }
 }
 
-export async function verifyPinnedSourceBytes(bytes) {
+export async function verifyPinnedSourceBytes(bytes, pin = OPERATOR_PIN) {
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   const gitBlob = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
-  return sha256 === OPERATOR_PIN.sourceSha256 && gitBlob === OPERATOR_PIN.sourceBlob;
+  return bytes.length === pin.sourceSize && sha256 === pin.sourceSha256 && gitBlob === pin.sourceBlob;
 }
 
 /** Verifies trusted workflow context and independently re-reads the PR from GitHub's public API. */
@@ -172,26 +174,34 @@ export async function verifyDispatchAndCi(context, readPullRequest = fetchPinned
   return isPinnedOpenDraftPullRequest(pr) && await checkCi(pr.head.sha);
 }
 
-export async function verifyPinnedSourceAtGitHub() {
-  try {
-    const url = `https://raw.githubusercontent.com/${OPERATOR_PIN.sourceRepository}/${OPERATOR_PIN.sourceCommit}/${OPERATOR_PIN.sourcePath}`;
-    const response = await fetch(url, { signal: AbortSignal.timeout(20_000) });
-    if (!response.ok) return false;
-    return verifyPinnedSourceBytes(Buffer.from(await response.arrayBuffer()));
-  } catch { return false; }
+const PREFLIGHT_CHECK_NAMES = Object.freeze([
+  'dispatch_context', 'pinned_pr', 'exact_head_ci', 'trusted_bundle',
+]);
+
+export function formatPreflightChecks(checks) {
+  return JSON.stringify(Object.fromEntries(PREFLIGHT_CHECK_NAMES.map(name => [name, checks[name] === true])));
 }
 
 if (process.argv[1] && new URL(import.meta.url).pathname === process.argv[1]) {
   const context = {
-    actorId: process.env.GITHUB_ACTOR_ID,
-    actor: process.env.GITHUB_ACTOR,
-    repositoryId: process.env.GITHUB_REPOSITORY_ID,
-    repository: process.env.GITHUB_REPOSITORY,
-    ref: process.env.GITHUB_REF,
+    actorId: process.env.MAD22_CONTEXT_ACTOR_ID,
+    actor: process.env.MAD22_CONTEXT_ACTOR,
+    repositoryId: process.env.MAD22_CONTEXT_REPOSITORY_ID,
+    repository: process.env.MAD22_CONTEXT_REPOSITORY,
+    ref: process.env.MAD22_CONTEXT_REF,
+    triggeringActor: process.env.MAD22_CONTEXT_TRIGGERING_ACTOR,
   };
-  const valid = await verifyDispatchAndCi(context)
-    && await verifyPinnedSourceAtGitHub() && await verifyTrustedRunnerBundle(process.cwd());
-  if (!valid) throw new Error('historical archive dispatch preflight failed');
+  const pr = await fetchPinnedPullRequest();
+  const checks = {
+    dispatch_context: isAuthorizedDispatchContext(context),
+    pinned_pr: isPinnedOpenDraftPullRequest(pr),
+    exact_head_ci: await hasSuccessfulPinnedCi(OPERATOR_PIN.headSha),
+    trusted_bundle: await verifyTrustedRunnerBundle(process.cwd()),
+  };
+  if (Object.values(checks).some(value => value !== true)) {
+    process.stderr.write(`historical_archive_preflight_checks=${formatPreflightChecks(checks)}\n`);
+    throw new Error('historical archive dispatch preflight failed');
+  }
   if (process.env.GITHUB_OUTPUT) await (await import('node:fs/promises')).appendFile(process.env.GITHUB_OUTPUT, 'ready=true\n');
   process.stdout.write('owner_dispatch_pr_ci_source_bundle=verified\n');
 }
