@@ -105,27 +105,55 @@ export const OPERATOR_PIN = Object.freeze({
   targetId: '50d2ebda-2d58-4552-96c6-2dd7442fca1d',
 });
 
-export function isAuthorizedLabelEvent(event) {
-  const pr = event?.pull_request;
-  return event?.action === 'labeled' && event?.label?.name === 'mad-historical-import-once'
-    && event?.sender?.id === OPERATOR_PIN.ownerId && event.sender.login === OPERATOR_PIN.ownerLogin
-    && event?.repository?.id === OPERATOR_PIN.repositoryId && event.repository.full_name === OPERATOR_PIN.repository
-    && pr?.number === OPERATOR_PIN.pullRequest && pr.state === 'open' && pr.draft === true
+export function isAuthorizedDispatchContext(context) {
+  return context?.actorId === String(OPERATOR_PIN.ownerId)
+    && context?.actor === OPERATOR_PIN.ownerLogin
+    && context?.repositoryId === String(OPERATOR_PIN.repositoryId)
+    && context?.repository === OPERATOR_PIN.repository
+    && context?.ref === 'refs/heads/main';
+}
+
+export function isPinnedOpenDraftPullRequest(pr) {
+  return pr?.number === OPERATOR_PIN.pullRequest && pr.state === 'open' && pr.draft === true
     && pr.base?.ref === OPERATOR_PIN.baseRef && pr.base.repo?.id === OPERATOR_PIN.repositoryId
     && pr.base.repo.full_name === OPERATOR_PIN.repository
     && pr.head?.ref === OPERATOR_PIN.headRef && pr.head.repo?.id === OPERATOR_PIN.repositoryId
-    && pr.head.repo.full_name === OPERATOR_PIN.repository && pr.head.sha === OPERATOR_PIN.headSha;
+    && pr.head.repo.full_name === OPERATOR_PIN.repository && pr.head.sha === OPERATOR_PIN.headSha
+    && Array.isArray(pr.labels) && pr.labels.some(label => label?.name === 'mad-historical-import-once');
+}
+
+async function fetchPublicJson(url) {
+  const response = await fetch(url, {
+    headers: { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' },
+    signal: AbortSignal.timeout(12_000),
+  });
+  if (!response.ok) return null;
+  return response.json();
+}
+
+export async function fetchPinnedPullRequest(fetchJson = fetchPublicJson) {
+  try {
+    const pr = await fetchJson(`https://api.github.com/repos/${OPERATOR_PIN.repository}/pulls/${OPERATOR_PIN.pullRequest}`);
+    return isPinnedOpenDraftPullRequest(pr) ? pr : null;
+  } catch { return null; }
+}
+
+export function createOwnerLabelEventFromVerifiedDispatch(context, pr) {
+  if (!isAuthorizedDispatchContext(context) || !isPinnedOpenDraftPullRequest(pr)) return null;
+  return Object.freeze({
+    action: 'labeled',
+    label: Object.freeze({ name: 'mad-historical-import-once' }),
+    sender: Object.freeze({ id: OPERATOR_PIN.ownerId, login: OPERATOR_PIN.ownerLogin }),
+    repository: Object.freeze({ id: OPERATOR_PIN.repositoryId, full_name: OPERATOR_PIN.repository }),
+    pull_request: pr,
+  });
 }
 
 export async function hasSuccessfulPinnedCi(headSha = OPERATOR_PIN.headSha) {
   if (headSha !== OPERATOR_PIN.headSha) return false;
   try {
-    const response = await fetch(`https://api.github.com/repos/${OPERATOR_PIN.repository}/actions/runs?head_sha=${headSha}&event=pull_request&per_page=100`, {
-      headers: { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' },
-      signal: AbortSignal.timeout(12_000),
-    });
-    if (!response.ok) return false;
-    const body = await response.json();
+    const body = await fetchPublicJson(`https://api.github.com/repos/${OPERATOR_PIN.repository}/actions/runs?head_sha=${headSha}&event=pull_request&per_page=100`);
+    if (!body) return false;
     return Array.isArray(body.workflow_runs) && body.workflow_runs.some(run => run.name === 'CI'
       && run.head_sha === headSha && run.status === 'completed' && run.conclusion === 'success');
   } catch { return false; }
@@ -137,12 +165,11 @@ export async function verifyPinnedSourceBytes(bytes) {
   return sha256 === OPERATOR_PIN.sourceSha256 && gitBlob === OPERATOR_PIN.sourceBlob;
 }
 
-/** Reads only GitHub's trusted event payload. It does not accept action inputs or grant fields. */
-export async function verifyCurrentEventAndCi(eventPath) {
-  if (!eventPath) return false;
-  let event;
-  try { event = JSON.parse(await readFile(eventPath, 'utf8')); } catch { return false; }
-  return isAuthorizedLabelEvent(event) && await hasSuccessfulPinnedCi(event.pull_request.head.sha);
+/** Verifies trusted workflow context and independently re-reads the PR from GitHub's public API. */
+export async function verifyDispatchAndCi(context, readPullRequest = fetchPinnedPullRequest, checkCi = hasSuccessfulPinnedCi) {
+  if (!isAuthorizedDispatchContext(context)) return false;
+  const pr = await readPullRequest();
+  return isPinnedOpenDraftPullRequest(pr) && await checkCi(pr.head.sha);
 }
 
 export async function verifyPinnedSourceAtGitHub() {
@@ -155,9 +182,16 @@ export async function verifyPinnedSourceAtGitHub() {
 }
 
 if (process.argv[1] && new URL(import.meta.url).pathname === process.argv[1]) {
-  const valid = await verifyCurrentEventAndCi(process.env.GITHUB_EVENT_PATH)
+  const context = {
+    actorId: process.env.GITHUB_ACTOR_ID,
+    actor: process.env.GITHUB_ACTOR,
+    repositoryId: process.env.GITHUB_REPOSITORY_ID,
+    repository: process.env.GITHUB_REPOSITORY,
+    ref: process.env.GITHUB_REF,
+  };
+  const valid = await verifyDispatchAndCi(context)
     && await verifyPinnedSourceAtGitHub() && await verifyTrustedRunnerBundle(process.cwd());
-  if (!valid) throw new Error('historical archive owner-event preflight failed');
+  if (!valid) throw new Error('historical archive dispatch preflight failed');
   if (process.env.GITHUB_OUTPUT) await (await import('node:fs/promises')).appendFile(process.env.GITHUB_OUTPUT, 'ready=true\n');
-  process.stdout.write('owner_event_ci_source=verified\n');
+  process.stdout.write('owner_dispatch_pr_ci_source_bundle=verified\n');
 }

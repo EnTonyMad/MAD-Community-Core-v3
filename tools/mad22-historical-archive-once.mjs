@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { filterHistoricalParticipants, hasSuccessfulPinnedCi, isAuthorizedLabelEvent, OPERATOR_PIN, verifyPinnedSourceBytes, verifyTrustedRunnerBundle } from './historical-archive-owner-guard.mjs';
+import { createOwnerLabelEventFromVerifiedDispatch, fetchPinnedPullRequest, filterHistoricalParticipants, hasSuccessfulPinnedCi, isAuthorizedDispatchContext, isPinnedOpenDraftPullRequest, OPERATOR_PIN, verifyPinnedSourceBytes, verifyTrustedRunnerBundle } from './historical-archive-owner-guard.mjs';
 
 const fail = () => { throw new Error('historical archive operator preflight failed'); };
 const sha256 = value => createHash('sha256').update(value).digest('hex');
@@ -112,10 +112,19 @@ function createImportInput(row, canonicalMatchId, personRefs, associationStatus,
 
 async function runOperator() {
   await assertTrustedRunnerBundle();
-  const eventPath = process.env.GITHUB_EVENT_PATH;
-  ensure(typeof eventPath === 'string');
-  const event = JSON.parse(await (await import('node:fs/promises')).readFile(eventPath, 'utf8'));
-  ensure(isAuthorizedLabelEvent(event) && await hasSuccessfulPinnedCi(event.pull_request.head.sha));
+  const dispatchContext = {
+    actorId: process.env.GITHUB_ACTOR_ID,
+    actor: process.env.GITHUB_ACTOR,
+    repositoryId: process.env.GITHUB_REPOSITORY_ID,
+    repository: process.env.GITHUB_REPOSITORY,
+    ref: process.env.GITHUB_REF,
+  };
+  ensure(isAuthorizedDispatchContext(dispatchContext));
+  const verifiedPr = await fetchPinnedPullRequest();
+  ensure(isPinnedOpenDraftPullRequest(verifiedPr) && await hasSuccessfulPinnedCi(verifiedPr.head.sha));
+  // Adapt only independently verified dispatch and public PR facts to the existing admission contract.
+  const event = createOwnerLabelEventFromVerifiedDispatch(dispatchContext, verifiedPr);
+  ensure(event);
   const { tables } = await fetchPinnedSnapshot();
   const accountId = await verifyCloudflareTarget();
   const directory = await mkdtemp(join(tmpdir(), 'mad-historical-archive-once-'));
@@ -177,7 +186,7 @@ async function runOperator() {
     const preflight = {
       sourceSha256: OPERATOR_PIN.sourceSha256,
       sourceGitBlob: OPERATOR_PIN.sourceBlob,
-      successfulCi: { headSha: event.pull_request.head.sha, conclusion: 'success' },
+      successfulCi: { headSha: verifiedPr.head.sha, conclusion: 'success' },
       target: admissionOps.PINNED_ARCHIVE_TARGET,
       recoveryGateState,
       suppressionRecordCount: crosswalk.crosswalk.suppression.length,
