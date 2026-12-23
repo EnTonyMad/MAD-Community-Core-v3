@@ -341,7 +341,39 @@ async function runOperator() {
       return records.filter(record => Number(record.cursor) > after);
     } });
 
-    const runner = runnerOps.createD1HistoricalArchiveRunner(database, admissions);
+    const classifySafeError = err => {
+      const name = typeof err?.name === 'string' && /^[A-Za-z0-9_]{1,40}$/.test(err.name) ? err.name : 'Error';
+      const msg = typeof err?.message === 'string' ? err.message : '';
+      const matched = msg.match(/\b(SQLITE_[A-Z_]+|D1_[A-Z_]+|FOREIGN KEY|UNIQUE|NOT NULL|CHECK constraint|no such column|no such table|too many|size|exceed|timeout|aborted|conflict|quarantine|position|receipt|budget|limit|network|fetch|HTTP\s+[1-5][0-9]{2}|429|500|502|503|504|401|403|7429|7500)\b/i);
+      const tag = matched ? matched[1].replace(/\s+/g, '_').toLowerCase() : null;
+      return { name, ...(tag ? { tag } : {}) };
+    };
+    let lastDbError = null;
+    const rawStatements = new WeakMap();
+    const observeStatement = stmt => {
+      if (!stmt || typeof stmt !== 'object') return stmt;
+      const wrapped = {
+        bind: (...args) => observeStatement(stmt.bind(...args)),
+        all: async () => { try { return await stmt.all(); } catch (e) { lastDbError = { op: 'all', ...classifySafeError(e) }; throw e; } },
+        first: async (...args) => { try { return await stmt.first(...args); } catch (e) { lastDbError = { op: 'first', ...classifySafeError(e) }; throw e; } },
+        run: async () => { try { return await stmt.run(); } catch (e) { lastDbError = { op: 'run', ...classifySafeError(e) }; throw e; } },
+      };
+      const proxy = new Proxy(wrapped, {
+        get(target, prop) { return prop in target ? target[prop] : stmt[prop]; },
+      });
+      rawStatements.set(proxy, stmt);
+      return proxy;
+    };
+    const observedDatabase = {
+      prepare: sql => observeStatement(database.prepare(sql)),
+      batch: async stmts => {
+        try { return await database.batch(stmts.map(s => rawStatements.get(s) ?? s)); } catch (e) {
+          lastDbError = { op: 'batch', ...classifySafeError(e) };
+          throw e;
+        }
+      },
+    };
+    const runner = runnerOps.createD1HistoricalArchiveRunner(observedDatabase, admissions);
     operatorStage = 'import';
     operatorImportProgress.startingPosition = startingPosition;
     operatorImportProgress.totalRecords = tables.matches.length;
@@ -349,18 +381,39 @@ async function runOperator() {
     try {
       runs = await runner.run([source]);
     } catch (importError) {
-      operatorImportProgress.errorName = typeof importError?.name === 'string' && /^[A-Za-z0-9_]{1,40}$/.test(importError.name)
-        ? importError.name
-        : 'Error';
-      const msg = typeof importError?.message === 'string' ? importError.message : '';
-      const matched = msg.match(/\b(SQLITE_[A-Z_]+|D1_[A-Z_]+|timeout|aborted|conflict|quarantine|position|receipt|budget|limit|network|fetch|HTTP\s+[1-5][0-9]{2}|429|500|502|503|504|401|403)\b/i);
-      if (matched) operatorImportProgress.errorTag = matched[1].replace(/\s+/g, '_').toLowerCase();
+      const info = classifySafeError(importError);
+      operatorImportProgress.errorName = info.name;
+      if (info.tag) operatorImportProgress.errorTag = info.tag;
+      if (lastDbError) operatorImportProgress.lastDbError = lastDbError;
       try {
         operatorImportProgress.afterPosition = await positions.readContiguousPosition(admission.sourceId);
       } catch { /* ignore secondary diagnostic read failure */ }
       throw importError;
     }
-    ensure(Array.isArray(runs) && runs.length === 1 && runs[0].status === 'complete');
+    if (!Array.isArray(runs) || runs.length !== 1 || runs[0].status !== 'complete') {
+      operatorImportProgress.runStatus = Array.isArray(runs) && runs.length === 1 && typeof runs[0]?.status === 'string'
+        ? runs[0].status
+        : 'invalid';
+      if (lastDbError) operatorImportProgress.lastDbError = lastDbError;
+      try {
+        const afterPos = await positions.readContiguousPosition(admission.sourceId);
+        operatorImportProgress.afterPosition = afterPos;
+        const nextRec = records[afterPos]?.input;
+        if (nextRec) {
+          operatorImportProgress.nextRecord = {
+            cursor: records[afterPos].cursor,
+            associationStatus: nextRec.association?.status ?? 'unknown',
+            associationReason: nextRec.association?.reason ?? null,
+            mapStatus: nextRec.observed?.map?.status ?? 'unknown',
+            playedAtStatus: nextRec.observed?.playedAt?.status ?? 'unknown',
+            outcomeStatus: nextRec.observed?.outcome?.status ?? 'unknown',
+            participantCount: Array.isArray(nextRec.observed?.participants) ? nextRec.observed.participants.length : -1,
+            hasCanonicalReadRecord: !!nextRec.canonicalReadRecord,
+          };
+        }
+      } catch { /* ignore secondary diagnostic read failure */ }
+      fail();
+    }
     operatorChecks.import_complete = true;
     operatorStage = 'receipt_readback';
     const receipts = await database.prepare(`
