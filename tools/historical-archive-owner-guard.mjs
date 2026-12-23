@@ -172,6 +172,14 @@ export async function verifyDispatchAndCi(context, readPullRequest = fetchPinned
   return isPinnedOpenDraftPullRequest(pr) && await checkCi(pr.head.sha);
 }
 
+const PREFLIGHT_CHECK_NAMES = Object.freeze([
+  'dispatch_context', 'pinned_pr', 'exact_head_ci', 'pinned_source', 'trusted_bundle',
+]);
+
+export function formatPreflightChecks(checks) {
+  return JSON.stringify(Object.fromEntries(PREFLIGHT_CHECK_NAMES.map(name => [name, checks[name] === true])));
+}
+
 export async function verifyPinnedSourceAtGitHub() {
   try {
     const url = `https://raw.githubusercontent.com/${OPERATOR_PIN.sourceRepository}/${OPERATOR_PIN.sourceCommit}/${OPERATOR_PIN.sourcePath}`;
@@ -189,9 +197,18 @@ if (process.argv[1] && new URL(import.meta.url).pathname === process.argv[1]) {
     repository: process.env.GITHUB_REPOSITORY,
     ref: process.env.GITHUB_REF,
   };
-  const valid = await verifyDispatchAndCi(context)
-    && await verifyPinnedSourceAtGitHub() && await verifyTrustedRunnerBundle(process.cwd());
-  if (!valid) throw new Error('historical archive dispatch preflight failed');
+  const pr = await fetchPinnedPullRequest();
+  const checks = {
+    dispatch_context: isAuthorizedDispatchContext(context),
+    pinned_pr: isPinnedOpenDraftPullRequest(pr),
+    exact_head_ci: await hasSuccessfulPinnedCi(OPERATOR_PIN.headSha),
+    pinned_source: await verifyPinnedSourceAtGitHub(),
+    trusted_bundle: await verifyTrustedRunnerBundle(process.cwd()),
+  };
+  if (Object.values(checks).some(value => value !== true)) {
+    process.stderr.write(`historical_archive_preflight_checks=${formatPreflightChecks(checks)}\n`);
+    throw new Error('historical archive dispatch preflight failed');
+  }
   if (process.env.GITHUB_OUTPUT) await (await import('node:fs/promises')).appendFile(process.env.GITHUB_OUTPUT, 'ready=true\n');
   process.stdout.write('owner_dispatch_pr_ci_source_bundle=verified\n');
 }

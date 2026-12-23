@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
-import { createOwnerLabelEventFromVerifiedDispatch, filterHistoricalParticipants, isAuthorizedDispatchContext, isPinnedOpenDraftPullRequest, OPERATOR_PIN, verifyTrustedRunnerBundle } from '../tools/historical-archive-owner-guard.mjs';
+import { createOwnerLabelEventFromVerifiedDispatch, filterHistoricalParticipants, formatPreflightChecks, isAuthorizedDispatchContext, isPinnedOpenDraftPullRequest, OPERATOR_PIN, verifyTrustedRunnerBundle } from '../tools/historical-archive-owner-guard.mjs';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -36,6 +36,25 @@ test('dispatch guard allows only the owner on main with the independently pinned
   assert.equal(isPinnedOpenDraftPullRequest({ ...pinned, base: { ...pinned.base, repo: { ...pinned.base.repo, id: 1 } } }), false);
   assert.equal(createOwnerLabelEventFromVerifiedDispatch(dispatchContext(), pinned)?.action, 'labeled');
   assert.equal(createOwnerLabelEventFromVerifiedDispatch({ ...dispatchContext(), actorId: '1' }, pinned), null);
+});
+
+test('failed preflight diagnostics contain only named boolean checks', () => {
+  const diagnostic = formatPreflightChecks({
+    dispatch_context: true,
+    pinned_pr: false,
+    exact_head_ci: true,
+    pinned_source: false,
+    trusted_bundle: true,
+    privateDetail: 'must not be logged',
+  });
+  assert.deepEqual(JSON.parse(diagnostic), {
+    dispatch_context: true,
+    pinned_pr: false,
+    exact_head_ci: true,
+    pinned_source: false,
+    trusted_bundle: true,
+  });
+  assert.equal(diagnostic.includes('must not be logged'), false);
 });
 
 test('suppression precedes linkage and a participant Steam mismatch is excluded as conflict', () => {
