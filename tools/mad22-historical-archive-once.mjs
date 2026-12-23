@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createOwnerLabelEventFromVerifiedDispatch, fetchPinnedPullRequest, filterHistoricalParticipants, hasSuccessfulPinnedCi, isAuthorizedDispatchContext, isPinnedOpenDraftPullRequest, OPERATOR_PIN, verifyPinnedSourceBytes, verifyTrustedRunnerBundle } from './historical-archive-owner-guard.mjs';
+import { createOwnerLabelEventFromVerifiedDispatch, fetchPinnedPullRequest, filterHistoricalParticipants, formatHistoricalOperatorFailure, hasSuccessfulPinnedCi, hasValidPinnedSnapshotIntegrity, isAuthorizedDispatchContext, isPinnedOpenDraftPullRequest, OPERATOR_PIN, verifyPinnedSourceBytes, verifyTrustedRunnerBundle } from './historical-archive-owner-guard.mjs';
 
 const fail = () => { throw new Error('historical archive operator preflight failed'); };
 const sha256 = value => createHash('sha256').update(value).digest('hex');
@@ -15,7 +15,27 @@ const runnerRoot = resolve(process.cwd(), 'tools/trusted-historical-runner/bundl
 
 function ensure(condition) { if (!condition) fail(); }
 
-async function fetchPinnedSnapshot(filePath) {
+const operatorChecks = {
+  dispatch_context_verified: false,
+  pinned_pr_verified: false,
+  exact_ci_verified: false,
+  trusted_bundle_verified: false,
+  pinned_snapshot_verified: false,
+  snapshot_structure_valid: false,
+  cloudflare_target_verified: false,
+  remote_binding_initialized: false,
+  recovery_gate_open: false,
+  suppression_valid: false,
+  canonical_crosswalk_valid: false,
+  receipts_preflight_valid: false,
+  admission_verified: false,
+  import_complete: false,
+  receipt_readback_valid: false,
+  position_readback_valid: false,
+};
+let operatorStage = 'trusted_bundle';
+
+async function fetchPinnedSnapshot(filePath, onPinnedBytesVerified = () => {}, onStructureVerified = () => {}) {
   ensure(typeof filePath === 'string' && basename(filePath) === 'snapshot.json');
   const resolvedFilePath = resolve(filePath);
   const tempRoot = resolve(process.env.RUNNER_TEMP || tmpdir());
@@ -27,18 +47,17 @@ async function fetchPinnedSnapshot(filePath) {
   ensure(fileInfo.isFile() && (fileInfo.mode & 0o077) === 0);
   const bytes = await readFile(resolvedFilePath);
   ensure(await verifyPinnedSourceBytes(bytes));
+  onPinnedBytesVerified();
   let snapshot;
   try { snapshot = JSON.parse(bytes.toString('utf8')); } catch { fail(); }
   const tables = snapshot?.tables;
-  ensure(snapshot?.integrity?.table_allowlist_exact === true
-    && snapshot.integrity.sqlite_integrity_check === 'ok'
-    && Array.isArray(snapshot.integrity.foreign_key_violations)
-    && snapshot.integrity.foreign_key_violations.length === 0
+  ensure(hasValidPinnedSnapshotIntegrity(snapshot)
     && tables && Array.isArray(tables.mad_roster) && Array.isArray(tables.matches)
     && Array.isArray(tables.match_participants) && Array.isArray(tables.match_source_refs)
     && Array.isArray(tables.match_provenance));
   ensure(tables.matches.length === 2433 && tables.match_participants.length === 6003
     && tables.match_source_refs.length === 2447 && tables.match_provenance.length === 244);
+  onStructureVerified();
   return { snapshot, tables };
 }
 
@@ -118,6 +137,8 @@ function createImportInput(row, canonicalMatchId, personRefs, associationStatus,
 
 async function runOperator() {
   await assertTrustedRunnerBundle();
+  operatorChecks.trusted_bundle_verified = true;
+  operatorStage = 'dispatch_context';
   const dispatchContext = {
     actorId: process.env.MAD22_CONTEXT_ACTOR_ID,
     actor: process.env.MAD22_CONTEXT_ACTOR,
@@ -127,22 +148,36 @@ async function runOperator() {
     triggeringActor: process.env.MAD22_CONTEXT_TRIGGERING_ACTOR,
   };
   ensure(isAuthorizedDispatchContext(dispatchContext));
+  operatorChecks.dispatch_context_verified = true;
+  operatorStage = 'public_pr_ci';
   const verifiedPr = await fetchPinnedPullRequest();
-  ensure(isPinnedOpenDraftPullRequest(verifiedPr) && await hasSuccessfulPinnedCi(verifiedPr.head.sha));
+  ensure(isPinnedOpenDraftPullRequest(verifiedPr));
+  operatorChecks.pinned_pr_verified = true;
+  ensure(await hasSuccessfulPinnedCi(verifiedPr.head.sha));
+  operatorChecks.exact_ci_verified = true;
   // Adapt only independently verified dispatch and public PR facts to the existing admission contract.
   const event = createOwnerLabelEventFromVerifiedDispatch(dispatchContext, verifiedPr);
   ensure(event);
-  const { tables } = await fetchPinnedSnapshot(process.env.MAD22_SNAPSHOT_FILE);
+  operatorStage = 'snapshot_structure';
+  const { tables } = await fetchPinnedSnapshot(
+    process.env.MAD22_SNAPSHOT_FILE,
+    () => { operatorChecks.pinned_snapshot_verified = true; },
+    () => { operatorChecks.snapshot_structure_valid = true; },
+  );
+  operatorStage = 'cloudflare_target';
   const accountId = await verifyCloudflareTarget();
+  operatorChecks.cloudflare_target_verified = true;
   const directory = await mkdtemp(join(tmpdir(), 'mad-historical-archive-once-'));
   let platform;
   try {
+    operatorStage = 'remote_binding';
     await buildWranglerConfig(directory, accountId);
     const require = createRequire(new URL('../package.json', import.meta.url));
     const wrangler = require('wrangler');
     platform = await wrangler.getPlatformProxy({ configPath: join(directory, 'wrangler.toml'), remoteBindings: true, envFiles: [] });
     const database = platform?.env?.DB;
     ensure(database && typeof database.prepare === 'function' && typeof database.batch === 'function');
+    operatorChecks.remote_binding_initialized = true;
 
     const importURL = path => pathToFileURL(join(runnerRoot, path)).href;
     const [crosswalkOps, communityReaders, runnerOps, positionOps, normalizerOps, admissionOps] = await Promise.all([
@@ -154,11 +189,15 @@ async function runOperator() {
       import(importURL('apps/api/src/ops/owner-label-historical-admission.ts')),
     ]);
 
+    operatorStage = 'recovery_gate';
     const recoveryGateState = await crosswalkOps.readD1HistoricalRecoveryGate(database);
     ensure(recoveryGateState === 'open');
+    operatorChecks.recovery_gate_open = true;
     const confirmed = communityReaders.createD1SteamCommunityReaders(database);
+    operatorStage = 'suppression';
     const suppressions = await crosswalkOps.readD1HistoricalSuppressionDigests(database);
     ensure(suppressions.length === 6);
+    operatorChecks.suppression_valid = true;
     const roster = tables.mad_roster.filter(row => row?.status === 'active')
       .map(row => ({ member_id: row.member_id, steam_id64: row.steam_id64 }));
     const steamSubjects = new Set();
@@ -178,6 +217,7 @@ async function runOperator() {
     }
     const filteredParticipants = filterHistoricalParticipants(tables.match_participants, roster, suppressions);
     const { safeParticipants } = filteredParticipants;
+    operatorStage = 'canonical_crosswalk';
     const crosswalk = await crosswalkOps.deriveTargetConfirmedCrosswalk({
       sourceSha256: OPERATOR_PIN.sourceSha256,
       roster,
@@ -189,6 +229,7 @@ async function runOperator() {
       && crosswalkOps.matchesApprovedHistoricalAggregates(crosswalk.counts)
       && crosswalk.crosswalk.suppression.length === 6
       && filteredParticipants.suppressedCount === crosswalk.counts.suppressed);
+    operatorChecks.canonical_crosswalk_valid = true;
 
     const preflight = {
       sourceSha256: OPERATOR_PIN.sourceSha256,
@@ -199,6 +240,7 @@ async function runOperator() {
       suppressionRecordCount: crosswalk.crosswalk.suppression.length,
       crosswalk,
     };
+    operatorStage = 'receipts_preflight';
     const positions = new positionOps.D1HistoricalImportPositionReader(database);
     const startingPosition = await positions.readContiguousPosition(admissionOps.PINNED_HISTORICAL_SOURCE.sourceId);
     ensure(startingPosition <= tables.matches.length);
@@ -273,10 +315,13 @@ async function runOperator() {
     `).bind(sourceId).first();
     ensure(Number(positionState?.count ?? 0) === startingPosition
       && Number(positionState?.maximum ?? 0) === startingPosition);
+    operatorChecks.receipts_preflight_valid = true;
 
+    operatorStage = 'admission';
     const admissions = admissionOps.createOwnerLabelHistoricalAdmissionPort(event, async () => preflight);
     const admission = await admissions.readAdmission(admissionOps.PINNED_HISTORICAL_SOURCE.sourceId);
     ensure(admission?.allowed === true);
+    operatorChecks.admission_verified = true;
 
     const records = inputs.map((input, index) => ({ cursor: String(index + 1), input }));
     const source = Object.freeze({ id: admission.sourceId, async readAfter(cursor) {
@@ -286,8 +331,11 @@ async function runOperator() {
     } });
 
     const runner = runnerOps.createD1HistoricalArchiveRunner(database, admissions);
+    operatorStage = 'import';
     const runs = await runner.run([source]);
     ensure(Array.isArray(runs) && runs.length === 1 && runs[0].status === 'complete');
+    operatorChecks.import_complete = true;
+    operatorStage = 'receipt_readback';
     const receipts = await database.prepare(`
       SELECT disposition, COUNT(*) AS count
         FROM match_import_receipts
@@ -297,9 +345,12 @@ async function runOperator() {
     `).bind(admission.sourceId).all();
     ensure(receipts?.success === true && Array.isArray(receipts.results));
     const receiptCounts = Object.fromEntries(receipts.results.map(row => [row.disposition, row.count]));
+    ensure(Object.values(receiptCounts).reduce((sum, count) => sum + count, 0) === tables.matches.length);
+    operatorChecks.receipt_readback_valid = true;
+    operatorStage = 'position_readback';
     const contiguousPosition = await positions.readContiguousPosition(admission.sourceId);
-    ensure(contiguousPosition === tables.matches.length
-      && Object.values(receiptCounts).reduce((sum, count) => sum + count, 0) === tables.matches.length);
+    ensure(contiguousPosition === tables.matches.length);
+    operatorChecks.position_readback_valid = true;
     process.stdout.write(`${JSON.stringify({ status: 'complete', sourceRecords: tables.matches.length,
       receipts: receiptCounts, contiguousPosition, linked: crosswalk.counts.linked,
       unresolved: crosswalk.counts.unresolved, suppressed: crosswalk.counts.suppressed,
@@ -310,4 +361,7 @@ async function runOperator() {
 }
 
 try { await runOperator(); }
-catch { process.stderr.write('historical_archive_operator=blocked\n'); process.exitCode = 1; }
+catch {
+  process.stderr.write(`${formatHistoricalOperatorFailure(operatorStage, operatorChecks)}\n`);
+  process.exitCode = 1;
+}

@@ -106,6 +106,13 @@ export const OPERATOR_PIN = Object.freeze({
   targetId: '50d2ebda-2d58-4552-96c6-2dd7442fca1d',
 });
 
+export function hasValidPinnedSnapshotIntegrity(snapshot) {
+  return snapshot?.format === 'mad-dev-d1-sanitized-match-snapshot-v1'
+    && snapshot?.integrity?.table_allowlist_exact === true
+    && snapshot.integrity.sqlite_integrity_check === 'ok'
+    && snapshot.integrity.foreign_key_violations === 0;
+}
+
 export function isAuthorizedDispatchContext(context) {
   return context?.actorId === String(OPERATOR_PIN.ownerId)
     && context?.actor === OPERATOR_PIN.ownerLogin
@@ -180,6 +187,24 @@ const PREFLIGHT_CHECK_NAMES = Object.freeze([
 
 export function formatPreflightChecks(checks) {
   return JSON.stringify(Object.fromEntries(PREFLIGHT_CHECK_NAMES.map(name => [name, checks[name] === true])));
+}
+
+const OPERATOR_STAGE_CODES = Object.freeze([
+  'trusted_bundle', 'dispatch_context', 'public_pr_ci', 'snapshot_structure', 'cloudflare_target',
+  'remote_binding', 'recovery_gate', 'suppression', 'canonical_crosswalk', 'receipts_preflight', 'admission',
+  'import', 'receipt_readback', 'position_readback',
+]);
+const OPERATOR_CHECK_NAMES = Object.freeze([
+  'dispatch_context_verified', 'pinned_pr_verified', 'exact_ci_verified', 'trusted_bundle_verified',
+  'pinned_snapshot_verified', 'snapshot_structure_valid', 'cloudflare_target_verified',
+  'remote_binding_initialized', 'recovery_gate_open', 'suppression_valid', 'canonical_crosswalk_valid',
+  'receipts_preflight_valid', 'admission_verified', 'import_complete', 'receipt_readback_valid', 'position_readback_valid',
+]);
+
+export function formatHistoricalOperatorFailure(stage, checks) {
+  const safeStage = OPERATOR_STAGE_CODES.includes(stage) ? stage : 'unknown';
+  const safeChecks = Object.fromEntries(OPERATOR_CHECK_NAMES.map(name => [name, checks[name] === true]));
+  return `historical_archive_operator=blocked stage=${safeStage} checks=${JSON.stringify(safeChecks)}`;
 }
 
 if (process.argv[1] && new URL(import.meta.url).pathname === process.argv[1]) {
