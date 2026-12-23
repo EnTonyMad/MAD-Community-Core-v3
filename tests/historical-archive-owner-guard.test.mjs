@@ -136,10 +136,15 @@ test('owner-approved alias crosswalk accepts only whole exact groups and fixed c
   const sortPairs = pairs => [...pairs].sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
   const direct = ['direct-member', 'person-direct'];
   const alias = ['historical-alias', 'person-alias'];
+  const directSubject = 'steam-direct';
+  const aliasSubject = 'steam-alias';
+  const targetPairs = [[directSubject, direct[1]], [aliasSubject, alias[1]]];
   const approved = {
-    directPairCount: 1, aliasPairCount: 1, totalPairCount: 2, aliasParticipantRows: 2,
-    aliasDigest: digest(JSON.stringify(sortPairs([alias]))),
-    totalDigest: digest(JSON.stringify(sortPairs([direct, alias]))),
+    directPairCount: 1, aliasPairCount: 1, totalPairCount: 2, aliasParticipantRows: 2, targetLinkCount: 2,
+    aliasDigest: digest(JSON.stringify(sortPairs([[alias[0], aliasSubject]]))),
+    totalDigest: digest(JSON.stringify(sortPairs([[direct[0], directSubject], [alias[0], aliasSubject]]))),
+    targetLinksDigest: digest(JSON.stringify(sortPairs(targetPairs))),
+    targetSubjectsDigest: digest(JSON.stringify([directSubject, aliasSubject].sort((a, b) => a < b ? -1 : a > b ? 1 : 0))),
     counts: { linked: 3, unresolved: 1, suppressed: 1, conflicts: 0 },
   };
   const base = { crosswalk: [
@@ -148,17 +153,23 @@ test('owner-approved alias crosswalk accepts only whole exact groups and fixed c
   ], suppression: [] };
   const suppressions = [{ digestKind: 'legacy-source-id', subjectDigest: digest('suppressed-member') }];
   const participants = [
-    { match_id: 'm1', member_id: direct[0], steam_id64: 'steam-direct' },
-    { match_id: 'm2', member_id: alias[0], steam_id64: 'steam-alias' },
-    { match_id: 'm3', member_id: alias[0], steam_id64: 'steam-alias' },
+    { match_id: 'm1', member_id: direct[0], steam_id64: directSubject },
+    { match_id: 'm2', member_id: alias[0], steam_id64: aliasSubject },
+    { match_id: 'm3', member_id: alias[0], steam_id64: aliasSubject },
     { match_id: 'm4', member_id: 'unresolved-member', steam_id64: null },
     { match_id: 'm5', member_id: 'suppressed-member', steam_id64: null },
   ];
   const input = {
     base, baseCounts: { linked: 1, unresolved: 3, suppressed: 1, conflicts: 0 },
-    roster: [{ member_id: 'roster-member', steam_id64: 'steam-alias' }],
+    roster: [
+      { member_id: direct[0], steam_id64: directSubject },
+      { member_id: 'roster-member', steam_id64: aliasSubject },
+    ],
     participants,
-    confirmedTargetLinks: [{ subject: 'steam-alias', personRef: alias[1], evidenceRef: 'synthetic-target-readback' }],
+    confirmedTargetLinks: [
+      { subject: directSubject, personRef: direct[1], evidenceRef: 'synthetic-direct-readback' },
+      { subject: aliasSubject, personRef: alias[1], evidenceRef: 'synthetic-alias-readback' },
+    ],
     suppressions,
   };
   const result = buildOwnerApprovedHistoricalAliasCrosswalk(input, approved);
@@ -173,7 +184,15 @@ test('owner-approved alias crosswalk accepts only whole exact groups and fixed c
   assert.throws(() => buildOwnerApprovedHistoricalAliasCrosswalk({ ...input,
     suppressions: [...suppressions, { digestKind: 'legacy-source-id', subjectDigest: digest(alias[0]) }],
   }, approved));
-  assert.throws(() => buildOwnerApprovedHistoricalAliasCrosswalk(input, { ...approved, aliasDigest: '0'.repeat(64) }));
+  const capture = fn => { try { fn(); } catch (error) { return error; } assert.fail('expected mismatch rejection'); };
+  const changedAliasCommitment = capture(() => buildOwnerApprovedHistoricalAliasCrosswalk(input,
+    { ...approved, aliasDigest: '0'.repeat(64) }));
+  assert.equal(changedAliasCommitment.safeCheckpoint.code, 'approved_subject_commitment_mismatch');
+  assert.equal(changedAliasCommitment.safeCheckpoint.aliasRows, 2);
+  assert.equal(JSON.stringify(changedAliasCommitment.safeCheckpoint).includes('historical-alias'), false);
+  const changedTargetCommitment = capture(() => buildOwnerApprovedHistoricalAliasCrosswalk(input,
+    { ...approved, targetLinksDigest: '0'.repeat(64) }));
+  assert.equal(changedTargetCommitment.safeCheckpoint.code, 'target_link_commitment_mismatch');
 });
 
 test('preflight verifies exact bundle bytes and imports the runner entrypoint without credentials', async () => {
