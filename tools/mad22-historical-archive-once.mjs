@@ -371,7 +371,19 @@ async function runOperator() {
 }
 
 try { await runOperator(); }
-catch {
-  process.stderr.write(`${formatHistoricalOperatorFailure(operatorStage, operatorChecks)}\n`);
+catch (error) {
+  const report = [formatHistoricalOperatorFailure(operatorStage, operatorChecks)];
+  const checkpoint = error && typeof error === 'object' ? error.safeCheckpoint : null;
+  const codes = new Set(['base_mapping_invalid', 'base_mapping_conflict', 'target_links_invalid', 'direct_target_conflict',
+    'alias_group_incomplete', 'alias_target_conflict', 'approved_pair_counts_mismatch', 'approved_subject_commitment_mismatch',
+    'target_link_commitment_mismatch', 'approved_aggregate_mismatch']);
+  const countNames = ['baseRows', 'directPairs', 'aliasPairs', 'totalPairs', 'aliasRows', 'targetLinks',
+    'linked', 'unresolved', 'suppressed', 'conflicts'];
+  if (checkpoint && codes.has(checkpoint.code)) {
+    const counts = Object.fromEntries(countNames.filter(name => Number.isSafeInteger(checkpoint[name]) && checkpoint[name] >= 0)
+      .map(name => [name, checkpoint[name]]));
+    report.push(`historical_archive_alias_checkpoint=${JSON.stringify({ code: checkpoint.code, ...counts })}`);
+  }
+  process.stderr.write(`${report.join('\n')}\n`);
   process.exitCode = 1;
 }
