@@ -291,9 +291,22 @@ async function runOperator() {
       for (const delivery of await normalized.source.readAfter(null)) acceptedInputs.set(delivery.input.identity.sourceRecordId, delivery.input);
     }
     const byRecord = new Map(normalizedBase.matches.map(row => [row.sourceRecordId, row]));
+    let duplicateParticipantQuarantined = 0;
     const inputs = tables.matches.map((sourceMatch, index) => {
       const acceptedInput = acceptedInputs.get(sourceMatch.id);
-      if (acceptedInput) return acceptedInput;
+      if (acceptedInput) {
+        const confirmedPeople = acceptedInput.observed.participants
+          .filter(person => person.identity === 'confirmed' && person.personId !== null)
+          .map(person => person.personId);
+        if (new Set(confirmedPeople).size !== confirmedPeople.length) {
+          duplicateParticipantQuarantined += 1;
+          return {
+            ...acceptedInput,
+            association: { status: 'quarantine', reason: 'source-association-conflict' },
+          };
+        }
+        return acceptedInput;
+      }
       const row = byRecord.get(sourceMatch.id);
       if (!row) fail();
       const key = canonicalBySourceRecord.get(sourceMatch.id);
@@ -377,6 +390,7 @@ async function runOperator() {
     operatorStage = 'import';
     operatorImportProgress.startingPosition = startingPosition;
     operatorImportProgress.totalRecords = tables.matches.length;
+    operatorImportProgress.duplicateParticipantQuarantined = duplicateParticipantQuarantined;
     let runs;
     try {
       runs = await runner.run([source]);
@@ -432,8 +446,9 @@ async function runOperator() {
     ensure(contiguousPosition === tables.matches.length);
     operatorChecks.position_readback_valid = true;
     process.stdout.write(`${JSON.stringify({ status: 'complete', sourceRecords: tables.matches.length,
-      receipts: receiptCounts, contiguousPosition, linked: crosswalk.counts.linked,
-      unresolved: crosswalk.counts.unresolved, suppressed: crosswalk.counts.suppressed,
+      receipts: receiptCounts, contiguousPosition, duplicateParticipantQuarantined,
+      linked: crosswalk.counts.linked, unresolved: crosswalk.counts.unresolved,
+      suppressed: crosswalk.counts.suppressed,
       conflicts: crosswalk.counts.conflicts + conflictedTargetLinks + filteredParticipants.conflicts })}\n`);
   } finally {
     try { await platform?.dispose(); } finally { await rm(directory, { recursive: true, force: true }); }
