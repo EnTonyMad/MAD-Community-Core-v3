@@ -1,0 +1,443 @@
+{
+  "D2_window": {
+    "actual_s": 1200.0001738389983,
+    "end_utc": "2026-12-08T22:04:04.648277+00:00",
+    "planned_s": 1200,
+    "start_monotonic_ns": 29573407186694,
+    "start_utc": "2026-12-08T21:44:04.548536+00:00"
+  },
+  "actual_state_sha256": "9972be3d79672fac06f3d793766d0f775f6c39d5cc9b1f7c984f05789e862a8c",
+  "authority_revoke_vector": true,
+  "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+  "checkpoint_status_reconciliation": {
+    "basis": "summary+raw independently audit to the runner completion predicate; raw and summary hashes match",
+    "current_status": "SERIES_COMPLETE",
+    "original_status": "INCONCLUSIVE"
+  },
+  "cold_path_status": "INCONCLUSIVE; local SQLite does not confirm Worker/DB cold path",
+  "counts": {
+    "conflicts": 1,
+    "deliveries": 121,
+    "duplicate_deliveries": 10,
+    "expected_simulated_db_errors": 6,
+    "permission_checks": 20,
+    "result_reads": 100,
+    "retry_completions": 10,
+    "retry_deliveries": 10,
+    "unexpected_errors_or_mismatches": 0,
+    "unique_input_events": 100
+  },
+  "expected_state_sha256": "9972be3d79672fac06f3d793766d0f775f6c39d5cc9b1f7c984f05789e862a8c",
+  "latency_percentiles": {
+    "DELIVERY": {
+      "n": 121,
+      "p50_ns": 4502266,
+      "p95_ns": 11257590,
+      "p99_ns": 15397635
+    },
+    "PERMISSION": {
+      "n": 20,
+      "p50_ns": 289768,
+      "p95_ns": null,
+      "p99_ns": null
+    },
+    "READ": {
+      "n": 100,
+      "p50_ns": 280760,
+      "p95_ns": 3029915,
+      "p99_ns": 28530303
+    }
+  },
+  "limitations": {
+    "candidate_verdict": "INCONCLUSIVE until full required repeat matrix and provider evidence",
+    "physical_statement_counts": null,
+    "provider_metrics": "not measured"
+  },
+  "manifest_sha256": "68081bdf3d83f8336f30d20b5e55d7485abd2337af2d07834c7347e5b76b0eb8",
+  "metadata_match": true,
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "private_library_receipt": {
+    "byte_size": 164198,
+    "file_name": "D2-S-D1local-r1d-20261208T2133Z-68693afc4aac4ef9807f50917d7cc333.csv",
+    "reference": "library-file:fde1_bGliZmlsZV9zQUw0OVBhdjJja3ZlQ1FjVk0tMUZn_FileDrive_f3cc6f70dc808191b2547c68ebe198b6",
+    "sha256": "d142cf5001bd1aecd003f0c3ce227649b9fb954c388e5f54e0b8b90ec7fc63db"
+  },
+  "provider_requests": 0,
+  "python": "3.12.14",
+  "raw_evidence": {
+    "byte_size": 164198,
+    "file_name": "D2-S-D1local-r1d-20261208T2133Z.csv",
+    "private_library": "library-file:fde1_bGliZmlsZV9zQUw0OVBhdjJja3ZlQ1FjVk0tMUZn_FileDrive_f3cc6f70dc808191b2547c68ebe198b6",
+    "sha256": "d142cf5001bd1aecd003f0c3ce227649b9fb954c388e5f54e0b8b90ec7fc63db"
+  },
+  "repetition": 1,
+  "reproduction_command": [
+    "python3",
+    "benchmarks/mad-02.1.3/d2_runner.py",
+    "run",
+    "--series-id",
+    "D2-S-D1local-r1d-20261208T2133Z",
+    "--out",
+    "$PRIVATE_RAW_DIR"
+  ],
+  "resource_monitor_observations": [
+    {
+      "current_cgroup_memory_bytes": 257736704,
+      "free_disk_bytes": 5432295424,
+      "monotonic_ns": 29633409540212,
+      "pass": true,
+      "peak_rss_bytes": 20971520,
+      "scratch_bytes": 38513033,
+      "utc": "2026-12-08T21:45:04.550874+00:00"
+    },
+    {
+      "current_cgroup_memory_bytes": 257318912,
+      "free_disk_bytes": 5432283136,
+      "monotonic_ns": 29693414826109,
+      "pass": true,
+      "peak_rss_bytes": 20971520,
+      "scratch_bytes": 38526371,
+      "utc": "2026-12-08T21:46:04.556168+00:00"
+    },
+    {
+      "current_cgroup_memory_bytes": 257458176,
+      "free_disk_bytes": 5432254464,
+      "monotonic_ns": 29753416760194,
+      "pass": true,
+      "peak_rss_bytes": 20971520,
+      "scratch_bytes": 38555840,
+      "utc": "2026-12-08T21:47:04.558102+00:00"
+    },
+    {
+      "current_cgroup_memory_bytes": 257871872,
+      "free_disk_bytes": 5432238080,
+      "monotonic_ns": 29813417969435,
+      "pass": true,
+      "peak_rss_bytes": 20971520,
+      "scratch_bytes": 38569172,
+      "utc": "2026-12-08T21:48:04.559311+00:00"
+    },
+    {
+      "current_cgroup_memory_bytes": 257355776,
+      "free_disk_bytes": 5432217600,
+      "monotonic_ns": 29873461958254,
+      "pass": true,
+      "peak_rss_bytes": 20971520,
+      "scratch_bytes": 38587505,
+      "utc": "2026-12-08T21:49:04.603292+00:00"
+    },
+    {
+      "current_cgroup_memory_bytes": 257523712,
+      "free_disk_bytes": 5432217600,
+      "monotonic_ns": 29933511951626,
+      "pass": true,
+      "peak_rss_bytes": 20971520,
+      "scratch_bytes": 38592308,
+      "utc": "2026-12-08T21:50:04.653286+00:00"
+    },
+    {
+      "current_cgroup_memory_bytes": 257482752,
+      "free_disk_bytes": 5432209408,
+      "monotonic_ns": 29993560836121,
+      "pass": true,
+      "peak_rss_bytes": 20971520,
+      "scratch_bytes": 38601196,
+      "utc": "2026-12-08T21:51:04.702168+00:00"
+    },
+    {
+      "current_cgroup_memory_bytes": 247648256,
+      "free_disk_bytes": 5432197120,
+      "monotonic_ns": 30053565151596,
+      "pass": true,
+      "peak_rss_bytes": 20971520,
+      "scratch_bytes": 38609887,
+      "utc": "2026-12-08T21:52:04.706447+00:00"
+    },
+    {
+      "current_cgroup_memory_bytes": 259620864,
+      "free_disk_bytes": 5432184832,
+      "monotonic_ns": 30113612606731,
+      "pass": true,
+      "peak_rss_bytes": 20971520,
+      "scratch_bytes": 38618566,
+      "utc": "2026-12-08T21:53:04.753876+00:00"
+    },
+    {
+      "current_cgroup_memory_bytes": 259010560,
+      "free_disk_bytes": 5432176640,
+      "monotonic_ns": 30173661444837,
+      "pass": true,
+      "peak_rss_bytes": 20971520,
+      "scratch_bytes": 38627238,
+      "utc": "2026-12-08T21:54:04.802777+00:00"
+    },
+    {
+      "current_cgroup_memory_bytes": 258842624,
+      "free_disk_bytes": 5432168448,
+      "monotonic_ns": 30233677250832,
+      "pass": true,
+      "peak_rss_bytes": 20971520,
+      "scratch_bytes": 38635487,
+      "utc": "2026-12-08T21:55:04.818576+00:00"
+    },
+    {
+      "current_cgroup_memory_bytes": 258772992,
+      "free_disk_bytes": 5432164352,
+      "monotonic_ns": 30293724739925,
+      "pass": true,
+      "peak_rss_bytes": 20971520,
+      "scratch_bytes": 38635758,
+      "utc": "2026-12-08T21:56:04.866073+00:00"
+    },
+    {
+      "current_cgroup_memory_bytes": 258875392,
+      "free_disk_bytes": 5432164352,
+      "monotonic_ns": 30353755696117,
+      "pass": true,
+      "peak_rss_bytes": 20971520,
+      "scratch_bytes": 38636029,
+      "utc": "2026-12-08T21:57:04.897024+00:00"
+    },
+    {
+      "current_cgroup_memory_bytes": 258465792,
+      "free_disk_bytes": 5432164352,
+      "monotonic_ns": 30413782605716,
+      "pass": true,
+      "peak_rss_bytes": 20971520,
+      "scratch_bytes": 38636300,
+      "utc": "2026-12-08T21:58:04.923932+00:00"
+    },
+    {
+      "current_cgroup_memory_bytes": 247771136,
+      "free_disk_bytes": 5432229888,
+      "monotonic_ns": 30473815703869,
+      "pass": true,
+      "peak_rss_bytes": 20971520,
+      "scratch_bytes": 38636997,
+      "utc": "2026-12-08T21:59:04.957036+00:00"
+    },
+    {
+      "current_cgroup_memory_bytes": 258592768,
+      "free_disk_bytes": 5432160256,
+      "monotonic_ns": 30533861009765,
+      "pass": true,
+      "peak_rss_bytes": 20971520,
+      "scratch_bytes": 38642390,
+      "utc": "2026-12-08T22:00:05.002342+00:00"
+    },
+    {
+      "current_cgroup_memory_bytes": 258281472,
+      "free_disk_bytes": 5432156160,
+      "monotonic_ns": 30593862708819,
+      "pass": true,
+      "peak_rss_bytes": 20971520,
+      "scratch_bytes": 38645649,
+      "utc": "2026-12-08T22:01:05.004042+00:00"
+    },
+    {
+      "current_cgroup_memory_bytes": 247595008,
+      "free_disk_bytes": 5432221696,
+      "monotonic_ns": 30653910929636,
+      "pass": true,
+      "peak_rss_bytes": 20971520,
+      "scratch_bytes": 38645920,
+      "utc": "2026-12-08T22:02:05.052256+00:00"
+    },
+    {
+      "current_cgroup_memory_bytes": 258195456,
+      "free_disk_bytes": 5432156160,
+      "monotonic_ns": 30713937380591,
+      "pass": true,
+      "peak_rss_bytes": 20971520,
+      "scratch_bytes": 38646191,
+      "utc": "2026-12-08T22:03:05.078706+00:00"
+    }
+  ],
+  "restored_state_sha256": "9972be3d79672fac06f3d793766d0f775f6c39d5cc9b1f7c984f05789e862a8c",
+  "retry_outcomes": [
+    {
+      "actual_offset_s": 290.0005069969993,
+      "command_id": "d2-delivery-retry-095-5s",
+      "outcome": "duplicate",
+      "retry_after_s": 5,
+      "target": 95
+    },
+    {
+      "actual_offset_s": 293.00044008799887,
+      "command_id": "d2-delivery-retry-096-5s",
+      "outcome": "duplicate",
+      "retry_after_s": 5,
+      "target": 96
+    },
+    {
+      "actual_offset_s": 296.00053899299746,
+      "command_id": "d2-delivery-retry-097-5s",
+      "outcome": "duplicate",
+      "retry_after_s": 5,
+      "target": 97
+    },
+    {
+      "actual_offset_s": 299.0004015529994,
+      "command_id": "d2-delivery-retry-098-5s",
+      "outcome": "duplicate",
+      "retry_after_s": 5,
+      "target": 98
+    },
+    {
+      "actual_offset_s": 302.000440748001,
+      "command_id": "d2-delivery-retry-099-5s",
+      "outcome": "expected_simulated_db_error",
+      "retry_after_s": 5,
+      "target": 99
+    },
+    {
+      "actual_offset_s": 315.00055816999884,
+      "command_id": "d2-delivery-retry-095-30s",
+      "outcome": "expected_simulated_db_error",
+      "retry_after_s": 30,
+      "target": 95
+    },
+    {
+      "actual_offset_s": 318.0004382519983,
+      "command_id": "d2-delivery-retry-096-30s",
+      "outcome": "expected_simulated_db_error",
+      "retry_after_s": 30,
+      "target": 96
+    },
+    {
+      "actual_offset_s": 321.0004568029981,
+      "command_id": "d2-delivery-retry-097-30s",
+      "outcome": "expected_simulated_db_error",
+      "retry_after_s": 30,
+      "target": 97
+    },
+    {
+      "actual_offset_s": 324.0004492879998,
+      "command_id": "d2-delivery-retry-098-30s",
+      "outcome": "expected_simulated_db_error",
+      "retry_after_s": 30,
+      "target": 98
+    },
+    {
+      "actual_offset_s": 327.0003763679997,
+      "command_id": "d2-delivery-retry-099-30s",
+      "outcome": "expected_simulated_db_error",
+      "retry_after_s": 30,
+      "target": 99
+    }
+  ],
+  "runner_commit": "61b5250c4ab5d7d57a0cba08c1f76a2fc072d00b",
+  "runtime": "D1_LOCAL_EMULATION",
+  "runtime_gate": {
+    "disk_free_bytes": 5433339904,
+    "effective_cpus": 3,
+    "estimated_scratch_bytes_for_P_S": 268435456,
+    "memory_gate_bytes": 8589934592,
+    "memory_limit_bytes": 8589934592,
+    "minimum_free_reserve_bytes": 268435456,
+    "pass": true,
+    "scratch_limit_bytes": 10737418240
+  },
+  "scale": "S",
+  "scenario": "D2",
+  "scheduler_version": "heap-dispatch-v1; retries scheduled from each selected event first actual monotonic attempt (+5s,+30s)",
+  "seed": 21011,
+  "series_id": "D2-S-D1local-r1d-20261208T2133Z",
+  "sqlite_module": "2.6.0",
+  "sqlite_runtime": "3.53.1",
+  "status": "SERIES_COMPLETE",
+  "trace_sha256": "46e0711387d9376c46c0ca6300eea4def8596e2a3c3d7705830e0bde52ff63a6",
+  "warmup": {
+    "actual_s": 600.0002065139997,
+    "counts": {
+      "A": 30,
+      "R": 90,
+      "unique_commands": 90
+    },
+    "end_utc": "2026-12-08T21:44:04.539886+00:00",
+    "resource_observations": [
+      {
+        "current_cgroup_memory_bytes": 263331840,
+        "free_disk_bytes": 5432365056,
+        "monotonic_ns": 29033402959800,
+        "pass": true,
+        "peak_rss_bytes": 20840448,
+        "scratch_bytes": 38446738,
+        "utc": "2026-12-08T21:35:04.544300+00:00"
+      },
+      {
+        "current_cgroup_memory_bytes": 263483392,
+        "free_disk_bytes": 5432356864,
+        "monotonic_ns": 29093450787134,
+        "pass": true,
+        "peak_rss_bytes": 20971520,
+        "scratch_bytes": 38452860,
+        "utc": "2026-12-08T21:36:04.592120+00:00"
+      },
+      {
+        "current_cgroup_memory_bytes": 263303168,
+        "free_disk_bytes": 5432352768,
+        "monotonic_ns": 29153500753989,
+        "pass": true,
+        "peak_rss_bytes": 20971520,
+        "scratch_bytes": 38457581,
+        "utc": "2026-12-08T21:37:04.642087+00:00"
+      },
+      {
+        "current_cgroup_memory_bytes": 260931584,
+        "free_disk_bytes": 5432348672,
+        "monotonic_ns": 29213553267166,
+        "pass": true,
+        "peak_rss_bytes": 20971520,
+        "scratch_bytes": 38464172,
+        "utc": "2026-12-08T21:38:04.694600+00:00"
+      },
+      {
+        "current_cgroup_memory_bytes": 260747264,
+        "free_disk_bytes": 5432344576,
+        "monotonic_ns": 29273602732719,
+        "pass": true,
+        "peak_rss_bytes": 20971520,
+        "scratch_bytes": 38469345,
+        "utc": "2026-12-08T21:39:04.744065+00:00"
+      },
+      {
+        "current_cgroup_memory_bytes": 258699264,
+        "free_disk_bytes": 5432332288,
+        "monotonic_ns": 29333653156236,
+        "pass": true,
+        "peak_rss_bytes": 20971520,
+        "scratch_bytes": 38474076,
+        "utc": "2026-12-08T21:40:04.794490+00:00"
+      },
+      {
+        "current_cgroup_memory_bytes": 257708032,
+        "free_disk_bytes": 5432328192,
+        "monotonic_ns": 29393703116152,
+        "pass": true,
+        "peak_rss_bytes": 20971520,
+        "scratch_bytes": 38479253,
+        "utc": "2026-12-08T21:41:04.844450+00:00"
+      },
+      {
+        "current_cgroup_memory_bytes": 257900544,
+        "free_disk_bytes": 5432324096,
+        "monotonic_ns": 29453752517466,
+        "pass": true,
+        "peak_rss_bytes": 20971520,
+        "scratch_bytes": 38485816,
+        "utc": "2026-12-08T21:42:04.893849+00:00"
+      },
+      {
+        "current_cgroup_memory_bytes": 257470464,
+        "free_disk_bytes": 5432315904,
+        "monotonic_ns": 29513802299080,
+        "pass": true,
+        "peak_rss_bytes": 20971520,
+        "scratch_bytes": 38491442,
+        "utc": "2026-12-08T21:43:04.943632+00:00"
+      }
+    ],
+    "start_utc": "2026-12-08T21:34:04.539710+00:00"
+  }
+}

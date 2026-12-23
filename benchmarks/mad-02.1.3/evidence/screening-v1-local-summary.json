@@ -1,0 +1,2452 @@
+{
+  "attempt_accounting": {
+    "completed_logical_profiles": 12,
+    "duplicate_completed_profile_attempts": 1,
+    "inconclusive_main_run_attempts": 1,
+    "main_run_attempts": 14,
+    "passed_local_profiles": 12,
+    "provider_measurement_series": 0,
+    "separate_failed_attempts": 1
+  },
+  "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+  "cloud_calls": 0,
+  "cloud_resources_created": 0,
+  "duplicate_completed_attempts_preserved": 1,
+  "execution_attempt_count": 14,
+  "full_acceptance_criteria": {
+    "30_day_autonomy": "NOT_TESTED",
+    "FG-01..FG-07": "NOT_ACCEPTED",
+    "RPO<=24h": "NOT_TESTED",
+    "RTO<=4h": "NOT_TESTED",
+    "recovery_witness": "NOT_PROVIDED"
+  },
+  "full_protocol_status": "NOT_RUN",
+  "local_measurements_are_provider_evidence": false,
+  "measurement_series_provider_count": 0,
+  "notes": [
+    "local emulator technical screen only",
+    "accelerated replay is not long-duration operation",
+    "quota/network/physical row counters are null",
+    "raw CSVs remain in ephemeral private output"
+  ],
+  "plan": "MAD-02.1.3-B-INFRA-SCREEN-v1",
+  "plan_sha256": "7ccf102ed553b0630d28ce2a99e1b8439bdd0c1cda9a356ef118ef5b4e4748a1",
+  "preliminary_failed_attempts_outside_main_run": [
+    {
+      "end_utc": "2026-12-09T19:06:39.385685Z",
+      "excluded_from_completed_series_count": true,
+      "measurement_series_completed": false,
+      "note": "preserved setup/runner defect attempt; not replayed or stitched",
+      "raw_csv_bytes": 609,
+      "raw_csv_sha256": "f6c3809f9e0b633cf252fe696601b08a1a0645bcdc3fad7612442f5b9bdf6134",
+      "raw_integrity_verified": true,
+      "reason_code": "NameError",
+      "series_id": "screen-v1-20261209T1906Z-a4d1-d1localemulation-load_l",
+      "start_utc": "2026-12-09T19:06:38.945854Z",
+      "status": "INCONCLUSIVE"
+    }
+  ],
+  "private_raw_directory": null,
+  "provider_candidates": {
+    "D1": {
+      "blocker": "no independently verified account/quota/isolation/telemetry/continuity/backup evidence available",
+      "gates": {
+        "autonomy": "INCONCLUSIVE",
+        "compatibility": "INCONCLUSIVE",
+        "independent_backup_restore": "INCONCLUSIVE",
+        "portability": "INCONCLUSIVE",
+        "quotas": "INCONCLUSIVE",
+        "security": "INCONCLUSIVE",
+        "transactions": "INCONCLUSIVE",
+        "zero_cost": "INCONCLUSIVE"
+      },
+      "stage_b_authorized": false,
+      "status": "INCONCLUSIVE"
+    },
+    "NEON": {
+      "blocker": "no independently verified account/quota/isolation/telemetry/continuity/backup evidence available",
+      "gates": {
+        "autonomy": "INCONCLUSIVE",
+        "compatibility": "INCONCLUSIVE",
+        "independent_backup_restore": "INCONCLUSIVE",
+        "portability": "INCONCLUSIVE",
+        "quotas": "INCONCLUSIVE",
+        "security": "INCONCLUSIVE",
+        "transactions": "INCONCLUSIVE",
+        "zero_cost": "INCONCLUSIVE"
+      },
+      "stage_b_authorized": false,
+      "status": "INCONCLUSIVE"
+    },
+    "TURSO": {
+      "blocker": "no independently verified account/quota/isolation/telemetry/continuity/backup evidence available",
+      "gates": {
+        "autonomy": "INCONCLUSIVE",
+        "compatibility": "INCONCLUSIVE",
+        "independent_backup_restore": "INCONCLUSIVE",
+        "portability": "INCONCLUSIVE",
+        "quotas": "INCONCLUSIVE",
+        "security": "INCONCLUSIVE",
+        "transactions": "INCONCLUSIVE",
+        "zero_cost": "INCONCLUSIVE"
+      },
+      "stage_b_authorized": false,
+      "status": "INCONCLUSIVE"
+    }
+  },
+  "provider_measurement_series": 0,
+  "raw_csv_files_verified": 15,
+  "raw_csv_total_bytes_verified": 14326275,
+  "raw_storage": "private ephemeral /tmp only; no durable owner Library channel available in this session",
+  "recommendation": {
+    "reason": "no candidate has independently verified Stage A gates and complete Stage B metrics",
+    "shortlist": [],
+    "status": "NO_RECOMMENDATION"
+  },
+  "run_finished_utc": "2026-12-09T19:15:06.556822Z",
+  "run_id": "screen-v1-20261209T1910Z-b71e",
+  "run_started_utc": "2026-12-09T19:07:34.606821Z",
+  "runner_provenance_limit": "measurement code was an uncommitted working-tree version; the final source hash is recorded, but no launch-time source snapshot was persisted",
+  "runner_source_sha256_at_measurement_start": "NOT_CAPTURED",
+  "runner_source_sha256_current": "4c60a4841ab74a9064d1ba90419b7edb4ccdbc4cf6d785b58a9c37c6ca8f389a",
+  "seed": 21011,
+  "series": [
+    {
+      "adapter_statement_amplification": 79300.0,
+      "adapter_statement_count": 79300,
+      "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+      "canonical_record_count": 79300,
+      "canonical_state_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "classification": "local technical screen only; never a cloud-provider result",
+      "completion_inferred_legacy": true,
+      "elapsed_seconds": 1.094333489,
+      "end_utc": "2026-12-09T19:07:36.396105Z",
+      "error_count": 0,
+      "expected_records": 79300,
+      "fixture_records": 79300,
+      "fixture_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "integrity_check": "oracle count/state checks only; vendor constraints unmeasured",
+      "latency_ns": {
+        "n": 1,
+        "p50": 522661869,
+        "p95": null,
+        "p99": null
+      },
+      "measurement_series": true,
+      "network_bytes": null,
+      "operation_count": 1,
+      "physical_rows_read": null,
+      "physical_rows_written": null,
+      "plan": "MAD-02.1.3-B-INFRA-SCREEN-v1",
+      "plan_sha256": "7ccf102ed553b0630d28ce2a99e1b8439bdd0c1cda9a356ef118ef5b4e4748a1",
+      "process_cpu_seconds": 1.093780026,
+      "quota_units": null,
+      "raw_csv_bytes": 609,
+      "raw_csv_sha256": "e3f53150a6e183b778f5db8aed6803c2439b3f2f69cfe7f859ac6cbe9d010090",
+      "raw_integrity_verified": true,
+      "raw_storage": "private temporary directory; not a durable Library receipt",
+      "rpo_product_claim": null,
+      "rto_product_claim": null,
+      "run_id": "screen-v1-20261209T1910Z-b71e",
+      "runtime": "D1_LOCAL_EMULATION",
+      "runtime_version": {
+        "engine": "Python sqlite3; not Cloudflare D1/Workers",
+        "python": "3.12.14",
+        "sqlite": "3.53.1"
+      },
+      "sampled_process_peak_rss_bytes": 146567168,
+      "scale": "L",
+      "scenario": "load_l",
+      "scenario_started_utc": "2026-12-09T19:07:34.606821Z",
+      "seed": 21011,
+      "series_id": "screen-v1-20261209T1910Z-b71e-d1localemulation-load_l",
+      "setup_cpu_seconds": 0.0031322620000000523,
+      "setup_elapsed_seconds": 0.014961306,
+      "setup_statement_count": 5,
+      "source_receipts": "synthetic only",
+      "start_utc": "2026-12-09T19:07:34.606821Z",
+      "state_match": true,
+      "status": "PASS_LOCAL_SCREEN",
+      "storage_bytes_local_files": 18444288
+    },
+    {
+      "adapter_statement_amplification": 79300.0,
+      "adapter_statement_count": 79300,
+      "attempt_number": 2,
+      "authority_vector_pass": {
+        "internal": true,
+        "moderator": true,
+        "public": true,
+        "revoked": true,
+        "technical": true
+      },
+      "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+      "canonical_record_count": 79300,
+      "canonical_state_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "classification": "local technical screen only; never a cloud-provider result",
+      "elapsed_seconds": 1.06604912,
+      "end_utc": "2026-12-09T19:11:54.870431Z",
+      "error_count": 0,
+      "expected_records": 79300,
+      "fixture_records": 79300,
+      "fixture_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "integrity_check": "oracle count/state checks only; vendor constraints unmeasured",
+      "latency_ns": {
+        "n": 1,
+        "p50": 494335312,
+        "p95": null,
+        "p99": null
+      },
+      "measurement_series": true,
+      "measurement_series_completed": true,
+      "network_bytes": null,
+      "operation_count": 1,
+      "physical_rows_read": null,
+      "physical_rows_written": null,
+      "plan": "MAD-02.1.3-B-INFRA-SCREEN-v1",
+      "plan_sha256": "7ccf102ed553b0630d28ce2a99e1b8439bdd0c1cda9a356ef118ef5b4e4748a1",
+      "process_cpu_seconds": 1.0615686370000001,
+      "quota_units": null,
+      "raw_csv_bytes": 618,
+      "raw_csv_sha256": "17be1e1d0664fcb8855de62796efd75b2fc8063ccc6db9d82b3af058cc32ebb6",
+      "raw_integrity_verified": true,
+      "raw_storage": "private temporary directory; not a durable Library receipt",
+      "rpo_product_claim": null,
+      "rto_product_claim": null,
+      "run_id": "screen-v1-20261209T1910Z-b71e",
+      "runtime": "D1_LOCAL_EMULATION",
+      "runtime_version": {
+        "engine": "Python sqlite3; not Cloudflare D1/Workers",
+        "python": "3.12.14",
+        "sqlite": "3.53.1"
+      },
+      "sampled_process_peak_rss_bytes": 136716288,
+      "scale": "L",
+      "scenario": "load_l",
+      "scenario_started_utc": "2026-12-09T19:11:53.140017Z",
+      "seed": 21011,
+      "series_id": "screen-v1-20261209T1910Z-b71e-d1localemulation-load_l-attempt2",
+      "setup_cpu_seconds": 0.002295013999999984,
+      "setup_elapsed_seconds": 0.011761502,
+      "setup_statement_count": 5,
+      "source_receipts": "synthetic only",
+      "start_utc": "2026-12-09T19:11:53.140017Z",
+      "state_match": true,
+      "status": "PASS_LOCAL_SCREEN",
+      "storage_bytes_local_files": 18444288
+    },
+    {
+      "attempt_number": 1,
+      "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+      "measurement_series_completed": false,
+      "plan": "MAD-02.1.3-B-INFRA-SCREEN-v1",
+      "raw_csv_bytes": 426613,
+      "raw_csv_sha256": "7e61c6352dae06d78890ada03820800a3458bf3b65f8a27918629623f6c9321f",
+      "raw_integrity_verified": true,
+      "raw_storage": "private temporary directory; not a durable Library receipt",
+      "reason_code": "ValueError",
+      "resume_policy": "preserve this failed attempt; use a new unique attempt ID",
+      "run_id": "screen-v1-20261209T1910Z-b71e",
+      "runtime": "d1-local-emulation",
+      "scale": "L",
+      "scenario": "accelerated_day_replay",
+      "seed": 21011,
+      "series_id": "screen-v1-20261209T1910Z-b71e-d1localemulation-accelerated_day_replay",
+      "status": "INCONCLUSIVE"
+    },
+    {
+      "adapter_statement_amplification": 1.2492314448836188,
+      "adapter_statement_count": 11378,
+      "attempt_number": 2,
+      "authority_vector_pass": {
+        "internal": true,
+        "moderator": true,
+        "public": true,
+        "revoked": true,
+        "technical": true
+      },
+      "background_attempts": 854,
+      "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+      "canonical_record_count": 79897,
+      "canonical_state_sha256": "830ad5b460d58557ad41167488a4817453ac09f09644e1685e35f6c6fa0a0084",
+      "classification": "local technical screen only; never a cloud-provider result",
+      "commands": 9108,
+      "deadline_met": true,
+      "elapsed_seconds": 60.852506128,
+      "end_utc": "2026-12-09T19:12:57.052938Z",
+      "error_count": 0,
+      "fixture_records": 79300,
+      "fixture_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "integrity_check": "oracle count/state checks only; vendor constraints unmeasured",
+      "interactive_counts": {
+        "A_nested_in_R": 2270,
+        "R": 7440,
+        "U": 473,
+        "W": 341
+      },
+      "interpretation": "accelerated synthetic replay; not a 24-hour operation test",
+      "latency_ns": {
+        "n": 9108,
+        "p50": 141501,
+        "p95": 3762208,
+        "p99": 6220759
+      },
+      "measurement_series": true,
+      "measurement_series_completed": true,
+      "network_bytes": null,
+      "operation_count": 9108,
+      "oracle_state_match": true,
+      "physical_rows_read": null,
+      "physical_rows_written": null,
+      "plan": "MAD-02.1.3-B-INFRA-SCREEN-v1",
+      "plan_sha256": "7ccf102ed553b0630d28ce2a99e1b8439bdd0c1cda9a356ef118ef5b4e4748a1",
+      "process_cpu_seconds": 10.990296279999999,
+      "quota_units": null,
+      "raw_csv_bytes": 4450649,
+      "raw_csv_sha256": "c90fc016a122e4055bf5d91535d6716ee01b490417357ae6c6554c9f012cdfaa",
+      "raw_integrity_verified": true,
+      "raw_storage": "private temporary directory; not a durable Library receipt",
+      "rpo_product_claim": null,
+      "rto_product_claim": null,
+      "run_id": "screen-v1-20261209T1910Z-b71e",
+      "runtime": "D1_LOCAL_EMULATION",
+      "runtime_version": {
+        "engine": "Python sqlite3; not Cloudflare D1/Workers",
+        "python": "3.12.14",
+        "sqlite": "3.53.1"
+      },
+      "sampled_process_peak_rss_bytes": 140861440,
+      "scale": "L",
+      "scenario": "accelerated_day_replay",
+      "scenario_started_utc": "2026-12-09T19:11:55.636948Z",
+      "seed": 21011,
+      "series_id": "screen-v1-20261209T1910Z-b71e-d1localemulation-accelerated_day_replay-attempt2",
+      "setup_cpu_seconds": 0.46342554000000025,
+      "setup_elapsed_seconds": 0.480527164,
+      "setup_statement_count": 79305,
+      "source_receipts": "synthetic only",
+      "start_utc": "2026-12-09T19:11:55.636948Z",
+      "status": "PASS_LOCAL_SCREEN",
+      "storage_bytes_local_files": 18571264,
+      "target_wall_seconds": 60,
+      "virtual_day_seconds": 86400,
+      "wall_seconds": 59.993705609
+    },
+    {
+      "adapter_statement_amplification": 63.21313672922252,
+      "adapter_statement_count": 282942,
+      "attempt_number": 1,
+      "authority_vector_pass": {
+        "internal": true,
+        "moderator": true,
+        "public": true,
+        "revoked": true,
+        "technical": true
+      },
+      "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+      "canonical_record_count": 79740,
+      "canonical_state_sha256": "fdc5a978a3954dbf942b1c13a53f7f8e3c7672f3c3f06a656cec2bac5d3c2faf",
+      "classification": "local technical screen only; never a cloud-provider result",
+      "commands": 4476,
+      "completion_elapsed_seconds": 3.972097501,
+      "concurrency": 50,
+      "elapsed_seconds": 4.702591196,
+      "end_utc": "2026-12-09T19:13:03.148700Z",
+      "error_count": 0,
+      "fixture_records": 79300,
+      "fixture_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "integrity_check": "oracle count/state checks only; vendor constraints unmeasured",
+      "latency_ns": {
+        "n": 4476,
+        "p50": 34161194,
+        "p95": 113695498,
+        "p99": 164019413
+      },
+      "measurement_series": true,
+      "measurement_series_completed": true,
+      "network_bytes": null,
+      "operation_count": 4476,
+      "oracle_state_match": true,
+      "physical_rows_read": null,
+      "physical_rows_written": null,
+      "plan": "MAD-02.1.3-B-INFRA-SCREEN-v1",
+      "plan_sha256": "7ccf102ed553b0630d28ce2a99e1b8439bdd0c1cda9a356ef118ef5b4e4748a1",
+      "poll_attempts": 6,
+      "process_cpu_seconds": 3.711629237000002,
+      "quota_units": null,
+      "raw_csv_bytes": 2019798,
+      "raw_csv_sha256": "0d7e927d144df5fa3efd468cbd67165fa6c4680a084a5d9c55744e0ebdc2dc61",
+      "raw_integrity_verified": true,
+      "raw_storage": "private temporary directory; not a durable Library receipt",
+      "results_ordered_by_input": true,
+      "rpo_product_claim": null,
+      "rto_product_claim": null,
+      "run_id": "screen-v1-20261209T1910Z-b71e",
+      "runtime": "D1_LOCAL_EMULATION",
+      "runtime_version": {
+        "engine": "Python sqlite3; not Cloudflare D1/Workers",
+        "python": "3.12.14",
+        "sqlite": "3.53.1"
+      },
+      "sampled_process_peak_rss_bytes": 150114304,
+      "scale": "L",
+      "scenario": "peak_concurrency",
+      "scenario_started_utc": "2026-12-09T19:12:57.886136Z",
+      "seed": 21011,
+      "series_id": "screen-v1-20261209T1910Z-b71e-d1localemulation-peak_concurrency",
+      "setup_cpu_seconds": 0.49435626900000074,
+      "setup_elapsed_seconds": 0.533912536,
+      "setup_statement_count": 79305,
+      "source_receipts": "synthetic only",
+      "start_utc": "2026-12-09T19:12:57.886136Z",
+      "status": "PASS_LOCAL_SCREEN",
+      "storage_bytes_local_files": 18530304,
+      "trace_profile": "uniform local preview only",
+      "trace_sha256": "a9038bcfb42a8c3fb479bb758ba3403289fd29c81cb81ab0f4665982148368ec"
+    },
+    {
+      "adapter_statement_amplification": 0.0,
+      "adapter_statement_count": 0,
+      "attempt_number": 1,
+      "authority_vector_pass": {
+        "internal": true,
+        "moderator": true,
+        "public": true,
+        "revoked": true,
+        "technical": true
+      },
+      "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+      "canonical_record_count": 79400,
+      "canonical_state_sha256": "438f0050755c1728debede914ad3c436fba3972020975ff59aab9eac672f3fd4",
+      "classification": "local technical screen only; never a cloud-provider result",
+      "counts_match": true,
+      "deliveries": 121,
+      "elapsed_seconds": 0.841086109,
+      "end_utc": "2026-12-09T19:13:05.378903Z",
+      "error_count": 0,
+      "fixture_records": 79300,
+      "fixture_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "integrity_check": "oracle count/state checks only; vendor constraints unmeasured",
+      "latency_ns": {
+        "n": 121,
+        "p50": 10995,
+        "p95": 18276,
+        "p99": 91270
+      },
+      "measurement_series": true,
+      "measurement_series_completed": true,
+      "metadata": {
+        "authority": [
+          [
+            "internal",
+            {
+              "read_internal": true,
+              "read_public": true,
+              "write": false
+            }
+          ],
+          [
+            "moderator",
+            {
+              "read_internal": true,
+              "read_public": true,
+              "write": "moderation_only"
+            }
+          ],
+          [
+            "public",
+            {
+              "read_internal": false,
+              "read_public": true,
+              "write": false
+            }
+          ],
+          [
+            "revoked",
+            {
+              "active_session": false,
+              "read_internal": false,
+              "write": false
+            }
+          ],
+          [
+            "technical",
+            {
+              "read_internal": true,
+              "read_public": true,
+              "write": "technical_only"
+            }
+          ]
+        ],
+        "conflicts": [
+          [
+            "d2-events/d2-event-000",
+            {
+              "_collection": "d2-events",
+              "conflict_version": 2,
+              "id": "d2-event-000",
+              "idempotency_key": "d2-key-000",
+              "kind": "synthetic-d2-event",
+              "outcome": "quarantined",
+              "payload": "conflicting-payload-21011-d2-event-000",
+              "provenance": [
+                "synthetic-d2-fixture"
+              ],
+              "sequence": 0
+            }
+          ]
+        ]
+      },
+      "network_bytes": null,
+      "operation_count": 121,
+      "oracle_metadata_match": true,
+      "oracle_state_match": true,
+      "outcomes": {
+        "conflict": 1,
+        "duplicate": 20,
+        "inserted": 100
+      },
+      "physical_rows_read": null,
+      "physical_rows_written": null,
+      "plan": "MAD-02.1.3-B-INFRA-SCREEN-v1",
+      "plan_sha256": "7ccf102ed553b0630d28ce2a99e1b8439bdd0c1cda9a356ef118ef5b4e4748a1",
+      "planned_retries": 10,
+      "process_cpu_seconds": 0.6281862019999984,
+      "quota_units": null,
+      "raw_csv_bytes": 55059,
+      "raw_csv_sha256": "e7b4356adc1f7b4cecf0f1e767fac2ee111307e3e128dac65645df202952d3e6",
+      "raw_integrity_verified": true,
+      "raw_storage": "private temporary directory; not a durable Library receipt",
+      "retry_offsets_after_first_s": [
+        5,
+        30
+      ],
+      "retry_timing": "virtual schedule replayed without wall-clock delay",
+      "rpo_product_claim": null,
+      "rto_product_claim": null,
+      "run_id": "screen-v1-20261209T1910Z-b71e",
+      "runtime": "D1_LOCAL_EMULATION",
+      "runtime_version": {
+        "engine": "Python sqlite3; not Cloudflare D1/Workers",
+        "python": "3.12.14",
+        "sqlite": "3.53.1"
+      },
+      "sampled_process_peak_rss_bytes": 138768384,
+      "scale": "L",
+      "scenario": "dedupe_conflict",
+      "scenario_started_utc": "2026-12-09T19:13:03.999633Z",
+      "seed": 21011,
+      "series_id": "screen-v1-20261209T1910Z-b71e-d1localemulation-dedupe_conflict",
+      "setup_cpu_seconds": 0.4642677329999998,
+      "setup_elapsed_seconds": 0.486404587,
+      "setup_statement_count": 79305,
+      "source_receipts": "synthetic only",
+      "start_utc": "2026-12-09T19:13:03.999633Z",
+      "status": "PASS_LOCAL_SCREEN",
+      "storage_bytes_local_files": 18472960,
+      "transactional_atomicity": null
+    },
+    {
+      "adapter_statement_amplification": 1.0,
+      "adapter_statement_count": 950,
+      "aggregates": 30,
+      "archive_reads": 600,
+      "attempt_number": 1,
+      "authority_vector_pass": {
+        "internal": true,
+        "moderator": true,
+        "public": true,
+        "revoked": true,
+        "technical": true
+      },
+      "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+      "canonical_record_count": 79600,
+      "canonical_state_sha256": "d00f82ab155b5d9ebd28590df94ade0748b088988ee61a3d8ac272d6e852f722",
+      "classification": "local technical screen only; never a cloud-provider result",
+      "corrections": 10,
+      "counts_match": true,
+      "elapsed_seconds": 1.696451847,
+      "end_utc": "2026-12-09T19:13:08.412286Z",
+      "error_count": 0,
+      "fixture_records": 79300,
+      "fixture_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "integrity_check": "oracle count/state checks only; vendor constraints unmeasured",
+      "latency_ns": {
+        "n": 950,
+        "p50": 17972,
+        "p95": 3828994,
+        "p99": 5594793
+      },
+      "measurement_series": true,
+      "measurement_series_completed": true,
+      "network_bytes": null,
+      "operation_count": 950,
+      "oracle_state_match": true,
+      "participants_per_correction": 10,
+      "permission_checks": 20,
+      "physical_rows_read": null,
+      "physical_rows_written": null,
+      "plan": "MAD-02.1.3-B-INFRA-SCREEN-v1",
+      "plan_sha256": "7ccf102ed553b0630d28ce2a99e1b8439bdd0c1cda9a356ef118ef5b4e4748a1",
+      "process_cpu_seconds": 1.0221226890000032,
+      "quota_units": null,
+      "raw_csv_bytes": 395005,
+      "raw_csv_sha256": "6d62a4fa50034940900ad55d4fa37ba84d3a30f456c43ce63765e02aa82475d0",
+      "raw_integrity_verified": true,
+      "raw_storage": "private temporary directory; not a durable Library receipt",
+      "recalculation_jobs": 300,
+      "representations_per_participant": 3,
+      "rpo_product_claim": null,
+      "rto_product_claim": null,
+      "run_id": "screen-v1-20261209T1910Z-b71e",
+      "runtime": "D1_LOCAL_EMULATION",
+      "runtime_version": {
+        "engine": "Python sqlite3; not Cloudflare D1/Workers",
+        "python": "3.12.14",
+        "sqlite": "3.53.1"
+      },
+      "sampled_process_peak_rss_bytes": 139354112,
+      "scale": "L",
+      "scenario": "recompute",
+      "scenario_started_utc": "2026-12-09T19:13:06.184749Z",
+      "seed": 21011,
+      "series_id": "screen-v1-20261209T1910Z-b71e-d1localemulation-recompute",
+      "setup_cpu_seconds": 0.4627781589999991,
+      "setup_elapsed_seconds": 0.486123127,
+      "setup_statement_count": 79305,
+      "source_receipts": "synthetic only",
+      "start_utc": "2026-12-09T19:13:06.184749Z",
+      "status": "PASS_LOCAL_SCREEN",
+      "storage_bytes_local_files": 18509824
+    },
+    {
+      "adapter_statement_amplification": 1.0,
+      "adapter_statement_count": 20,
+      "attempt_number": 1,
+      "authority_vector_pass": {
+        "internal": true,
+        "moderator": true,
+        "public": true,
+        "revoked": true,
+        "technical": true
+      },
+      "backup_medium": "same local runtime filesystem; not independent",
+      "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+      "canonical_record_count": 79320,
+      "canonical_state_sha256": "81e66973d4ed4d5fae0a87d9bd0210c1895f12d35d0e9abb84ccdf299f6ad3c2",
+      "classification": "local technical screen only; never a cloud-provider result",
+      "elapsed_seconds": 2.461051948,
+      "end_utc": "2026-12-09T19:13:12.320508Z",
+      "error_count": 0,
+      "fixture_records": 79300,
+      "fixture_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "independent_backup_gate": "INCONCLUSIVE",
+      "integrity_check": "oracle count/state checks only; vendor constraints unmeasured",
+      "latency_ns": {
+        "n": 20,
+        "p50": 3199124,
+        "p95": null,
+        "p99": null
+      },
+      "measurement_series": true,
+      "measurement_series_completed": true,
+      "metadata_after_restore": {
+        "authority": [
+          [
+            "internal",
+            {
+              "read_internal": true,
+              "read_public": true,
+              "write": false
+            }
+          ],
+          [
+            "moderator",
+            {
+              "read_internal": true,
+              "read_public": true,
+              "write": "moderation_only"
+            }
+          ],
+          [
+            "public",
+            {
+              "read_internal": false,
+              "read_public": true,
+              "write": false
+            }
+          ],
+          [
+            "revoked",
+            {
+              "active_session": false,
+              "read_internal": false,
+              "write": false
+            }
+          ],
+          [
+            "technical",
+            {
+              "read_internal": true,
+              "read_public": true,
+              "write": "technical_only"
+            }
+          ]
+        ],
+        "conflicts": []
+      },
+      "network_bytes": null,
+      "operation_count": 20,
+      "oracle_match": true,
+      "physical_rows_read": null,
+      "physical_rows_written": null,
+      "plan": "MAD-02.1.3-B-INFRA-SCREEN-v1",
+      "plan_sha256": "7ccf102ed553b0630d28ce2a99e1b8439bdd0c1cda9a356ef118ef5b4e4748a1",
+      "process_cpu_seconds": 2.337926821,
+      "quota_units": null,
+      "raw_csv_bytes": 7845,
+      "raw_csv_sha256": "8f8bac7409379440e35574d1e51af6844c18251aa359874db0a38120379f7dbf",
+      "raw_integrity_verified": true,
+      "raw_storage": "private temporary directory; not a durable Library receipt",
+      "replayed_events": 20,
+      "rpo_lost_synthetic_events": 0,
+      "rpo_product_claim": null,
+      "rto_product_claim": null,
+      "rto_seconds_local_restore_only": 1.078784162,
+      "run_id": "screen-v1-20261209T1910Z-b71e",
+      "runtime": "D1_LOCAL_EMULATION",
+      "runtime_version": {
+        "engine": "Python sqlite3; not Cloudflare D1/Workers",
+        "python": "3.12.14",
+        "sqlite": "3.53.1"
+      },
+      "sampled_process_peak_rss_bytes": 248041472,
+      "scale": "L",
+      "scenario": "recovery",
+      "scenario_started_utc": "2026-12-09T19:13:09.227970Z",
+      "seed": 21011,
+      "series_id": "screen-v1-20261209T1910Z-b71e-d1localemulation-recovery",
+      "setup_cpu_seconds": 0.4628494759999988,
+      "setup_elapsed_seconds": 0.485369923,
+      "setup_statement_count": 79305,
+      "source_receipts": "synthetic only",
+      "start_utc": "2026-12-09T19:13:09.227970Z",
+      "state_after_restore_sha256": "81e66973d4ed4d5fae0a87d9bd0210c1895f12d35d0e9abb84ccdf299f6ad3c2",
+      "state_before_backup_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "status": "PASS_LOCAL_SCREEN",
+      "storage_bytes_local_files": 18452480
+    },
+    {
+      "adapter_statement_amplification": 79302.0,
+      "adapter_statement_count": 79302,
+      "attempt_number": 1,
+      "authority_vector_pass": {
+        "internal": true,
+        "moderator": true,
+        "public": true,
+        "revoked": true,
+        "technical": true
+      },
+      "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+      "canonical_record_count": 79300,
+      "canonical_state_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "classification": "local technical screen only; never a cloud-provider result",
+      "elapsed_seconds": 4.532394462,
+      "end_utc": "2026-12-09T19:13:18.440734Z",
+      "error_count": 0,
+      "expected_records": 79300,
+      "fixture_records": 79300,
+      "fixture_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "integrity_check": "oracle count/state checks only; vendor constraints unmeasured",
+      "latency_ns": {
+        "n": 1,
+        "p50": 3386898008,
+        "p95": null,
+        "p99": null
+      },
+      "measurement_series": true,
+      "measurement_series_completed": true,
+      "network_bytes": null,
+      "operation_count": 1,
+      "physical_rows_read": null,
+      "physical_rows_written": null,
+      "plan": "MAD-02.1.3-B-INFRA-SCREEN-v1",
+      "plan_sha256": "7ccf102ed553b0630d28ce2a99e1b8439bdd0c1cda9a356ef118ef5b4e4748a1",
+      "process_cpu_seconds": 0.627652212000001,
+      "quota_units": null,
+      "raw_csv_bytes": 618,
+      "raw_csv_sha256": "09be9256193cc96d103e9551498d20daed5dfb1fd1b28665e3d2b67b7d02fd94",
+      "raw_integrity_verified": true,
+      "raw_storage": "private temporary directory; not a durable Library receipt",
+      "rpo_product_claim": null,
+      "rto_product_claim": null,
+      "run_id": "screen-v1-20261209T1910Z-b71e",
+      "runtime": "LIBSQL_LOCAL_EMBEDDED_NOT_TURSO",
+      "runtime_version": {
+        "engine": "embedded file runtime; not Turso Cloud",
+        "libsql_client": "0.15.15",
+        "node": "v24.22.3"
+      },
+      "sampled_process_peak_rss_bytes": 191258624,
+      "scale": "L",
+      "scenario": "load_l",
+      "scenario_started_utc": "2026-12-09T19:13:13.010225Z",
+      "seed": 21011,
+      "series_id": "screen-v1-20261209T1910Z-b71e-libsqllocal-load_l",
+      "setup_cpu_seconds": 0.0005120769999997776,
+      "setup_elapsed_seconds": 0.018446301,
+      "setup_statement_count": 5,
+      "source_receipts": "synthetic only",
+      "start_utc": "2026-12-09T19:13:13.010225Z",
+      "state_match": true,
+      "status": "PASS_LOCAL_SCREEN",
+      "storage_bytes_local_files": 17338368
+    },
+    {
+      "adapter_statement_amplification": 1.2492314448836188,
+      "adapter_statement_count": 11378,
+      "attempt_number": 1,
+      "authority_vector_pass": {
+        "internal": true,
+        "moderator": true,
+        "public": true,
+        "revoked": true,
+        "technical": true
+      },
+      "background_attempts": 854,
+      "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+      "canonical_record_count": 79897,
+      "canonical_state_sha256": "830ad5b460d58557ad41167488a4817453ac09f09644e1685e35f6c6fa0a0084",
+      "classification": "local technical screen only; never a cloud-provider result",
+      "commands": 9108,
+      "deadline_met": true,
+      "elapsed_seconds": 61.192930402,
+      "end_utc": "2026-12-09T19:14:25.850721Z",
+      "error_count": 0,
+      "fixture_records": 79300,
+      "fixture_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "integrity_check": "oracle count/state checks only; vendor constraints unmeasured",
+      "interactive_counts": {
+        "A_nested_in_R": 2270,
+        "R": 7440,
+        "U": 473,
+        "W": 341
+      },
+      "interpretation": "accelerated synthetic replay; not a 24-hour operation test",
+      "latency_ns": {
+        "n": 9108,
+        "p50": 701121,
+        "p95": 4674116,
+        "p99": 7688988
+      },
+      "measurement_series": true,
+      "measurement_series_completed": true,
+      "network_bytes": null,
+      "operation_count": 9108,
+      "oracle_state_match": true,
+      "physical_rows_read": null,
+      "physical_rows_written": null,
+      "plan": "MAD-02.1.3-B-INFRA-SCREEN-v1",
+      "plan_sha256": "7ccf102ed553b0630d28ce2a99e1b8439bdd0c1cda9a356ef118ef5b4e4748a1",
+      "process_cpu_seconds": 4.887065344999996,
+      "quota_units": null,
+      "raw_csv_bytes": 4445406,
+      "raw_csv_sha256": "9b7cc3619e0e15248a831df7975f5ea8715eff673ad72bae37f47ba1a44b05bc",
+      "raw_integrity_verified": true,
+      "raw_storage": "private temporary directory; not a durable Library receipt",
+      "rpo_product_claim": null,
+      "rto_product_claim": null,
+      "run_id": "screen-v1-20261209T1910Z-b71e",
+      "runtime": "LIBSQL_LOCAL_EMBEDDED_NOT_TURSO",
+      "runtime_version": {
+        "engine": "embedded file runtime; not Turso Cloud",
+        "libsql_client": "0.15.15",
+        "node": "v24.22.3"
+      },
+      "sampled_process_peak_rss_bytes": 191635456,
+      "scale": "L",
+      "scenario": "accelerated_day_replay",
+      "scenario_started_utc": "2026-12-09T19:13:23.913725Z",
+      "seed": 21011,
+      "series_id": "screen-v1-20261209T1910Z-b71e-libsqllocal-accelerated_day_replay",
+      "setup_cpu_seconds": 0.0760680210000011,
+      "setup_elapsed_seconds": 4.89567966,
+      "setup_statement_count": 79307,
+      "source_receipts": "synthetic only",
+      "start_utc": "2026-12-09T19:13:23.913725Z",
+      "status": "PASS_LOCAL_SCREEN",
+      "storage_bytes_local_files": 17465344,
+      "target_wall_seconds": 60,
+      "virtual_day_seconds": 86400,
+      "wall_seconds": 59.993936792
+    },
+    {
+      "adapter_statement_amplification": 63.3777926720286,
+      "adapter_statement_count": 283679,
+      "attempt_number": 1,
+      "authority_vector_pass": {
+        "internal": true,
+        "moderator": true,
+        "public": true,
+        "revoked": true,
+        "technical": true
+      },
+      "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+      "canonical_record_count": 79740,
+      "canonical_state_sha256": "fdc5a978a3954dbf942b1c13a53f7f8e3c7672f3c3f06a656cec2bac5d3c2faf",
+      "classification": "local technical screen only; never a cloud-provider result",
+      "commands": 4476,
+      "completion_elapsed_seconds": 5.960212677,
+      "concurrency": 50,
+      "elapsed_seconds": 6.889845412,
+      "end_utc": "2026-12-09T19:14:39.681982Z",
+      "error_count": 0,
+      "fixture_records": 79300,
+      "fixture_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "integrity_check": "oracle count/state checks only; vendor constraints unmeasured",
+      "latency_ns": {
+        "n": 4476,
+        "p50": 51335215,
+        "p95": 178789948,
+        "p99": 258525883
+      },
+      "measurement_series": true,
+      "measurement_series_completed": true,
+      "network_bytes": null,
+      "operation_count": 4476,
+      "oracle_state_match": true,
+      "physical_rows_read": null,
+      "physical_rows_written": null,
+      "plan": "MAD-02.1.3-B-INFRA-SCREEN-v1",
+      "plan_sha256": "7ccf102ed553b0630d28ce2a99e1b8439bdd0c1cda9a356ef118ef5b4e4748a1",
+      "poll_attempts": 6,
+      "process_cpu_seconds": 2.0821249150000014,
+      "quota_units": null,
+      "raw_csv_bytes": 2056151,
+      "raw_csv_sha256": "528a9f9a21d70141c8078b5a6e63974dafc9ff61038047af4162ec0b2136c827",
+      "raw_integrity_verified": true,
+      "raw_storage": "private temporary directory; not a durable Library receipt",
+      "results_ordered_by_input": true,
+      "rpo_product_claim": null,
+      "rto_product_claim": null,
+      "run_id": "screen-v1-20261209T1910Z-b71e",
+      "runtime": "LIBSQL_LOCAL_EMBEDDED_NOT_TURSO",
+      "runtime_version": {
+        "engine": "embedded file runtime; not Turso Cloud",
+        "libsql_client": "0.15.15",
+        "node": "v24.22.3"
+      },
+      "sampled_process_peak_rss_bytes": 180088832,
+      "scale": "L",
+      "scenario": "peak_concurrency",
+      "scenario_started_utc": "2026-12-09T19:14:32.135319Z",
+      "seed": 21011,
+      "series_id": "screen-v1-20261209T1910Z-b71e-libsqllocal-peak_concurrency",
+      "setup_cpu_seconds": 0.07516541900000107,
+      "setup_elapsed_seconds": 5.755918136,
+      "setup_statement_count": 79307,
+      "source_receipts": "synthetic only",
+      "start_utc": "2026-12-09T19:14:32.135319Z",
+      "status": "PASS_LOCAL_SCREEN",
+      "storage_bytes_local_files": 17420288,
+      "trace_profile": "uniform local preview only",
+      "trace_sha256": "a9038bcfb42a8c3fb479bb758ba3403289fd29c81cb81ab0f4665982148368ec"
+    },
+    {
+      "adapter_statement_amplification": 0.0,
+      "adapter_statement_count": 0,
+      "attempt_number": 1,
+      "authority_vector_pass": {
+        "internal": true,
+        "moderator": true,
+        "public": true,
+        "revoked": true,
+        "technical": true
+      },
+      "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+      "canonical_record_count": 79400,
+      "canonical_state_sha256": "438f0050755c1728debede914ad3c436fba3972020975ff59aab9eac672f3fd4",
+      "classification": "local technical screen only; never a cloud-provider result",
+      "counts_match": true,
+      "deliveries": 121,
+      "elapsed_seconds": 1.238936375,
+      "end_utc": "2026-12-09T19:14:46.373693Z",
+      "error_count": 0,
+      "fixture_records": 79300,
+      "fixture_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "integrity_check": "oracle count/state checks only; vendor constraints unmeasured",
+      "latency_ns": {
+        "n": 121,
+        "p50": 11595,
+        "p95": 19884,
+        "p99": 40040
+      },
+      "measurement_series": true,
+      "measurement_series_completed": true,
+      "metadata": {
+        "authority": [
+          [
+            "internal",
+            {
+              "read_internal": true,
+              "read_public": true,
+              "write": false
+            }
+          ],
+          [
+            "moderator",
+            {
+              "read_internal": true,
+              "read_public": true,
+              "write": "moderation_only"
+            }
+          ],
+          [
+            "public",
+            {
+              "read_internal": false,
+              "read_public": true,
+              "write": false
+            }
+          ],
+          [
+            "revoked",
+            {
+              "active_session": false,
+              "read_internal": false,
+              "write": false
+            }
+          ],
+          [
+            "technical",
+            {
+              "read_internal": true,
+              "read_public": true,
+              "write": "technical_only"
+            }
+          ]
+        ],
+        "conflicts": [
+          [
+            "d2-events/d2-event-000",
+            {
+              "_collection": "d2-events",
+              "conflict_version": 2,
+              "id": "d2-event-000",
+              "idempotency_key": "d2-key-000",
+              "kind": "synthetic-d2-event",
+              "outcome": "quarantined",
+              "payload": "conflicting-payload-21011-d2-event-000",
+              "provenance": [
+                "synthetic-d2-fixture"
+              ],
+              "sequence": 0
+            }
+          ]
+        ]
+      },
+      "network_bytes": null,
+      "operation_count": 121,
+      "oracle_metadata_match": true,
+      "oracle_state_match": true,
+      "outcomes": {
+        "conflict": 1,
+        "duplicate": 20,
+        "inserted": 100
+      },
+      "physical_rows_read": null,
+      "physical_rows_written": null,
+      "plan": "MAD-02.1.3-B-INFRA-SCREEN-v1",
+      "plan_sha256": "7ccf102ed553b0630d28ce2a99e1b8439bdd0c1cda9a356ef118ef5b4e4748a1",
+      "planned_retries": 10,
+      "process_cpu_seconds": 0.454331916000001,
+      "quota_units": null,
+      "raw_csv_bytes": 56029,
+      "raw_csv_sha256": "0a4ba02f0726203725314e3021c739cc86cae0261db5e05204cca49eea24b042",
+      "raw_integrity_verified": true,
+      "raw_storage": "private temporary directory; not a durable Library receipt",
+      "retry_offsets_after_first_s": [
+        5,
+        30
+      ],
+      "retry_timing": "virtual schedule replayed without wall-clock delay",
+      "rpo_product_claim": null,
+      "rto_product_claim": null,
+      "run_id": "screen-v1-20261209T1910Z-b71e",
+      "runtime": "LIBSQL_LOCAL_EMBEDDED_NOT_TURSO",
+      "runtime_version": {
+        "engine": "embedded file runtime; not Turso Cloud",
+        "libsql_client": "0.15.15",
+        "node": "v24.22.3"
+      },
+      "sampled_process_peak_rss_bytes": 160313344,
+      "scale": "L",
+      "scenario": "dedupe_conflict",
+      "scenario_started_utc": "2026-12-09T19:14:44.104355Z",
+      "seed": 21011,
+      "series_id": "screen-v1-20261209T1910Z-b71e-libsqllocal-dedupe_conflict",
+      "setup_cpu_seconds": 0.07221845899999835,
+      "setup_elapsed_seconds": 3.939754721,
+      "setup_statement_count": 79307,
+      "source_receipts": "synthetic only",
+      "start_utc": "2026-12-09T19:14:44.104355Z",
+      "status": "PASS_LOCAL_SCREEN",
+      "storage_bytes_local_files": 17362944,
+      "transactional_atomicity": null
+    },
+    {
+      "adapter_statement_amplification": 1.0,
+      "adapter_statement_count": 950,
+      "aggregates": 30,
+      "archive_reads": 600,
+      "attempt_number": 1,
+      "authority_vector_pass": {
+        "internal": true,
+        "moderator": true,
+        "public": true,
+        "revoked": true,
+        "technical": true
+      },
+      "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+      "canonical_record_count": 79600,
+      "canonical_state_sha256": "d00f82ab155b5d9ebd28590df94ade0748b088988ee61a3d8ac272d6e852f722",
+      "classification": "local technical screen only; never a cloud-provider result",
+      "corrections": 10,
+      "counts_match": true,
+      "elapsed_seconds": 2.63727811,
+      "end_utc": "2026-12-09T19:14:55.816328Z",
+      "error_count": 0,
+      "fixture_records": 79300,
+      "fixture_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "integrity_check": "oracle count/state checks only; vendor constraints unmeasured",
+      "latency_ns": {
+        "n": 950,
+        "p50": 426656,
+        "p95": 5922664,
+        "p99": 10056524
+      },
+      "measurement_series": true,
+      "measurement_series_completed": true,
+      "network_bytes": null,
+      "operation_count": 950,
+      "oracle_state_match": true,
+      "participants_per_correction": 10,
+      "permission_checks": 20,
+      "physical_rows_read": null,
+      "physical_rows_written": null,
+      "plan": "MAD-02.1.3-B-INFRA-SCREEN-v1",
+      "plan_sha256": "7ccf102ed553b0630d28ce2a99e1b8439bdd0c1cda9a356ef118ef5b4e4748a1",
+      "process_cpu_seconds": 0.7231870800000024,
+      "quota_units": null,
+      "raw_csv_bytes": 403260,
+      "raw_csv_sha256": "8ffdb25492ad6601f8a1b7f8aa19d03f7f1137d524540e0faf5b817d38763fd0",
+      "raw_integrity_verified": true,
+      "raw_storage": "private temporary directory; not a durable Library receipt",
+      "recalculation_jobs": 300,
+      "representations_per_participant": 3,
+      "rpo_product_claim": null,
+      "rto_product_claim": null,
+      "run_id": "screen-v1-20261209T1910Z-b71e",
+      "runtime": "LIBSQL_LOCAL_EMBEDDED_NOT_TURSO",
+      "runtime_version": {
+        "engine": "embedded file runtime; not Turso Cloud",
+        "libsql_client": "0.15.15",
+        "node": "v24.22.3"
+      },
+      "sampled_process_peak_rss_bytes": 156078080,
+      "scale": "L",
+      "scenario": "recompute",
+      "scenario_started_utc": "2026-12-09T19:14:52.276392Z",
+      "seed": 21011,
+      "series_id": "screen-v1-20261209T1910Z-b71e-libsqllocal-recompute",
+      "setup_cpu_seconds": 0.11016384199999862,
+      "setup_elapsed_seconds": 5.027757959,
+      "setup_statement_count": 79307,
+      "source_receipts": "synthetic only",
+      "start_utc": "2026-12-09T19:14:52.276392Z",
+      "status": "PASS_LOCAL_SCREEN",
+      "storage_bytes_local_files": 17399808
+    },
+    {
+      "adapter_statement_amplification": 1.0,
+      "adapter_statement_count": 20,
+      "attempt_number": 1,
+      "authority_vector_pass": {
+        "internal": true,
+        "moderator": true,
+        "public": true,
+        "revoked": true,
+        "technical": true
+      },
+      "backup_medium": "same local runtime filesystem; not independent",
+      "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+      "canonical_record_count": 79320,
+      "canonical_state_sha256": "81e66973d4ed4d5fae0a87d9bd0210c1895f12d35d0e9abb84ccdf299f6ad3c2",
+      "classification": "local technical screen only; never a cloud-provider result",
+      "elapsed_seconds": 3.826317534,
+      "end_utc": "2026-12-09T19:15:06.427915Z",
+      "error_count": 0,
+      "fixture_records": 79300,
+      "fixture_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "independent_backup_gate": "INCONCLUSIVE",
+      "integrity_check": "oracle count/state checks only; vendor constraints unmeasured",
+      "latency_ns": {
+        "n": 20,
+        "p50": 4065508,
+        "p95": null,
+        "p99": null
+      },
+      "measurement_series": true,
+      "measurement_series_completed": true,
+      "metadata_after_restore": {
+        "authority": [
+          [
+            "internal",
+            {
+              "read_internal": true,
+              "read_public": true,
+              "write": false
+            }
+          ],
+          [
+            "moderator",
+            {
+              "read_internal": true,
+              "read_public": true,
+              "write": "moderation_only"
+            }
+          ],
+          [
+            "public",
+            {
+              "read_internal": false,
+              "read_public": true,
+              "write": false
+            }
+          ],
+          [
+            "revoked",
+            {
+              "active_session": false,
+              "read_internal": false,
+              "write": false
+            }
+          ],
+          [
+            "technical",
+            {
+              "read_internal": true,
+              "read_public": true,
+              "write": "technical_only"
+            }
+          ]
+        ],
+        "conflicts": []
+      },
+      "network_bytes": null,
+      "operation_count": 20,
+      "oracle_match": true,
+      "physical_rows_read": null,
+      "physical_rows_written": null,
+      "plan": "MAD-02.1.3-B-INFRA-SCREEN-v1",
+      "plan_sha256": "7ccf102ed553b0630d28ce2a99e1b8439bdd0c1cda9a356ef118ef5b4e4748a1",
+      "process_cpu_seconds": 1.5433146399999984,
+      "quota_units": null,
+      "raw_csv_bytes": 8006,
+      "raw_csv_sha256": "26d7a9d0cdcad78108d833be364dc10997f49158cc15bc986ed40696d995d47a",
+      "raw_integrity_verified": true,
+      "raw_storage": "private temporary directory; not a durable Library receipt",
+      "replayed_events": 20,
+      "rpo_lost_synthetic_events": 0,
+      "rpo_product_claim": null,
+      "rto_product_claim": null,
+      "rto_seconds_local_restore_only": 1.597373807,
+      "run_id": "screen-v1-20261209T1910Z-b71e",
+      "runtime": "LIBSQL_LOCAL_EMBEDDED_NOT_TURSO",
+      "runtime_version": {
+        "engine": "embedded file runtime; not Turso Cloud",
+        "libsql_client": "0.15.15",
+        "node": "v24.22.3"
+      },
+      "sampled_process_peak_rss_bytes": 225726464,
+      "scale": "L",
+      "scenario": "recovery",
+      "scenario_started_utc": "2026-12-09T19:15:01.662400Z",
+      "seed": 21011,
+      "series_id": "screen-v1-20261209T1910Z-b71e-libsqllocal-recovery",
+      "setup_cpu_seconds": 0.09648441699999921,
+      "setup_elapsed_seconds": 5.316408296,
+      "setup_statement_count": 79307,
+      "source_receipts": "synthetic only",
+      "start_utc": "2026-12-09T19:15:01.662400Z",
+      "state_after_restore_sha256": "81e66973d4ed4d5fae0a87d9bd0210c1895f12d35d0e9abb84ccdf299f6ad3c2",
+      "state_before_backup_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "status": "PASS_LOCAL_SCREEN",
+      "storage_bytes_local_files": 17346560
+    }
+  ],
+  "series_attempts": [
+    {
+      "adapter_statement_amplification": 79300.0,
+      "adapter_statement_count": 79300,
+      "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+      "canonical_record_count": 79300,
+      "canonical_state_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "classification": "local technical screen only; never a cloud-provider result",
+      "elapsed_seconds": 1.094333489,
+      "end_utc": "2026-12-09T19:07:36.396105Z",
+      "error_count": 0,
+      "expected_records": 79300,
+      "fixture_records": 79300,
+      "fixture_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "integrity_check": "oracle count/state checks only; vendor constraints unmeasured",
+      "latency_ns": {
+        "n": 1,
+        "p50": 522661869,
+        "p95": null,
+        "p99": null
+      },
+      "measurement_series": true,
+      "network_bytes": null,
+      "operation_count": 1,
+      "physical_rows_read": null,
+      "physical_rows_written": null,
+      "plan": "MAD-02.1.3-B-INFRA-SCREEN-v1",
+      "plan_sha256": "7ccf102ed553b0630d28ce2a99e1b8439bdd0c1cda9a356ef118ef5b4e4748a1",
+      "process_cpu_seconds": 1.093780026,
+      "quota_units": null,
+      "raw_csv_bytes": 609,
+      "raw_csv_sha256": "e3f53150a6e183b778f5db8aed6803c2439b3f2f69cfe7f859ac6cbe9d010090",
+      "raw_storage": "private temporary directory; not a durable Library receipt",
+      "rpo_product_claim": null,
+      "rto_product_claim": null,
+      "run_id": "screen-v1-20261209T1910Z-b71e",
+      "runtime": "D1_LOCAL_EMULATION",
+      "runtime_version": {
+        "engine": "Python sqlite3; not Cloudflare D1/Workers",
+        "python": "3.12.14",
+        "sqlite": "3.53.1"
+      },
+      "sampled_process_peak_rss_bytes": 146567168,
+      "scale": "L",
+      "scenario": "load_l",
+      "scenario_started_utc": "2026-12-09T19:07:34.606821Z",
+      "seed": 21011,
+      "series_id": "screen-v1-20261209T1910Z-b71e-d1localemulation-load_l",
+      "setup_cpu_seconds": 0.0031322620000000523,
+      "setup_elapsed_seconds": 0.014961306,
+      "setup_statement_count": 5,
+      "source_receipts": "synthetic only",
+      "start_utc": "2026-12-09T19:07:34.606821Z",
+      "state_match": true,
+      "status": "PASS_LOCAL_SCREEN",
+      "storage_bytes_local_files": 18444288
+    },
+    {
+      "adapter_statement_amplification": 79300.0,
+      "adapter_statement_count": 79300,
+      "attempt_number": 2,
+      "authority_vector_pass": {
+        "internal": true,
+        "moderator": true,
+        "public": true,
+        "revoked": true,
+        "technical": true
+      },
+      "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+      "canonical_record_count": 79300,
+      "canonical_state_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "classification": "local technical screen only; never a cloud-provider result",
+      "elapsed_seconds": 1.06604912,
+      "end_utc": "2026-12-09T19:11:54.870431Z",
+      "error_count": 0,
+      "expected_records": 79300,
+      "fixture_records": 79300,
+      "fixture_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "integrity_check": "oracle count/state checks only; vendor constraints unmeasured",
+      "latency_ns": {
+        "n": 1,
+        "p50": 494335312,
+        "p95": null,
+        "p99": null
+      },
+      "measurement_series": true,
+      "measurement_series_completed": true,
+      "network_bytes": null,
+      "operation_count": 1,
+      "physical_rows_read": null,
+      "physical_rows_written": null,
+      "plan": "MAD-02.1.3-B-INFRA-SCREEN-v1",
+      "plan_sha256": "7ccf102ed553b0630d28ce2a99e1b8439bdd0c1cda9a356ef118ef5b4e4748a1",
+      "process_cpu_seconds": 1.0615686370000001,
+      "quota_units": null,
+      "raw_csv_bytes": 618,
+      "raw_csv_sha256": "17be1e1d0664fcb8855de62796efd75b2fc8063ccc6db9d82b3af058cc32ebb6",
+      "raw_storage": "private temporary directory; not a durable Library receipt",
+      "rpo_product_claim": null,
+      "rto_product_claim": null,
+      "run_id": "screen-v1-20261209T1910Z-b71e",
+      "runtime": "D1_LOCAL_EMULATION",
+      "runtime_version": {
+        "engine": "Python sqlite3; not Cloudflare D1/Workers",
+        "python": "3.12.14",
+        "sqlite": "3.53.1"
+      },
+      "sampled_process_peak_rss_bytes": 136716288,
+      "scale": "L",
+      "scenario": "load_l",
+      "scenario_started_utc": "2026-12-09T19:11:53.140017Z",
+      "seed": 21011,
+      "series_id": "screen-v1-20261209T1910Z-b71e-d1localemulation-load_l-attempt2",
+      "setup_cpu_seconds": 0.002295013999999984,
+      "setup_elapsed_seconds": 0.011761502,
+      "setup_statement_count": 5,
+      "source_receipts": "synthetic only",
+      "start_utc": "2026-12-09T19:11:53.140017Z",
+      "state_match": true,
+      "status": "PASS_LOCAL_SCREEN",
+      "storage_bytes_local_files": 18444288
+    },
+    {
+      "attempt_number": 1,
+      "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+      "measurement_series_completed": false,
+      "plan": "MAD-02.1.3-B-INFRA-SCREEN-v1",
+      "raw_csv_bytes": 426613,
+      "raw_csv_sha256": "7e61c6352dae06d78890ada03820800a3458bf3b65f8a27918629623f6c9321f",
+      "raw_storage": "private temporary directory; not a durable Library receipt",
+      "reason_code": "ValueError",
+      "resume_policy": "preserve this failed attempt; use a new unique attempt ID",
+      "run_id": "screen-v1-20261209T1910Z-b71e",
+      "runtime": "d1-local-emulation",
+      "scale": "L",
+      "scenario": "accelerated_day_replay",
+      "seed": 21011,
+      "series_id": "screen-v1-20261209T1910Z-b71e-d1localemulation-accelerated_day_replay",
+      "status": "INCONCLUSIVE"
+    },
+    {
+      "adapter_statement_amplification": 1.2492314448836188,
+      "adapter_statement_count": 11378,
+      "attempt_number": 2,
+      "authority_vector_pass": {
+        "internal": true,
+        "moderator": true,
+        "public": true,
+        "revoked": true,
+        "technical": true
+      },
+      "background_attempts": 854,
+      "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+      "canonical_record_count": 79897,
+      "canonical_state_sha256": "830ad5b460d58557ad41167488a4817453ac09f09644e1685e35f6c6fa0a0084",
+      "classification": "local technical screen only; never a cloud-provider result",
+      "commands": 9108,
+      "deadline_met": true,
+      "elapsed_seconds": 60.852506128,
+      "end_utc": "2026-12-09T19:12:57.052938Z",
+      "error_count": 0,
+      "fixture_records": 79300,
+      "fixture_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "integrity_check": "oracle count/state checks only; vendor constraints unmeasured",
+      "interactive_counts": {
+        "A_nested_in_R": 2270,
+        "R": 7440,
+        "U": 473,
+        "W": 341
+      },
+      "interpretation": "accelerated synthetic replay; not a 24-hour operation test",
+      "latency_ns": {
+        "n": 9108,
+        "p50": 141501,
+        "p95": 3762208,
+        "p99": 6220759
+      },
+      "measurement_series": true,
+      "measurement_series_completed": true,
+      "network_bytes": null,
+      "operation_count": 9108,
+      "oracle_state_match": true,
+      "physical_rows_read": null,
+      "physical_rows_written": null,
+      "plan": "MAD-02.1.3-B-INFRA-SCREEN-v1",
+      "plan_sha256": "7ccf102ed553b0630d28ce2a99e1b8439bdd0c1cda9a356ef118ef5b4e4748a1",
+      "process_cpu_seconds": 10.990296279999999,
+      "quota_units": null,
+      "raw_csv_bytes": 4450649,
+      "raw_csv_sha256": "c90fc016a122e4055bf5d91535d6716ee01b490417357ae6c6554c9f012cdfaa",
+      "raw_storage": "private temporary directory; not a durable Library receipt",
+      "rpo_product_claim": null,
+      "rto_product_claim": null,
+      "run_id": "screen-v1-20261209T1910Z-b71e",
+      "runtime": "D1_LOCAL_EMULATION",
+      "runtime_version": {
+        "engine": "Python sqlite3; not Cloudflare D1/Workers",
+        "python": "3.12.14",
+        "sqlite": "3.53.1"
+      },
+      "sampled_process_peak_rss_bytes": 140861440,
+      "scale": "L",
+      "scenario": "accelerated_day_replay",
+      "scenario_started_utc": "2026-12-09T19:11:55.636948Z",
+      "seed": 21011,
+      "series_id": "screen-v1-20261209T1910Z-b71e-d1localemulation-accelerated_day_replay-attempt2",
+      "setup_cpu_seconds": 0.46342554000000025,
+      "setup_elapsed_seconds": 0.480527164,
+      "setup_statement_count": 79305,
+      "source_receipts": "synthetic only",
+      "start_utc": "2026-12-09T19:11:55.636948Z",
+      "status": "PASS_LOCAL_SCREEN",
+      "storage_bytes_local_files": 18571264,
+      "target_wall_seconds": 60,
+      "virtual_day_seconds": 86400,
+      "wall_seconds": 59.993705609
+    },
+    {
+      "adapter_statement_amplification": 63.21313672922252,
+      "adapter_statement_count": 282942,
+      "attempt_number": 1,
+      "authority_vector_pass": {
+        "internal": true,
+        "moderator": true,
+        "public": true,
+        "revoked": true,
+        "technical": true
+      },
+      "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+      "canonical_record_count": 79740,
+      "canonical_state_sha256": "fdc5a978a3954dbf942b1c13a53f7f8e3c7672f3c3f06a656cec2bac5d3c2faf",
+      "classification": "local technical screen only; never a cloud-provider result",
+      "commands": 4476,
+      "completion_elapsed_seconds": 3.972097501,
+      "concurrency": 50,
+      "elapsed_seconds": 4.702591196,
+      "end_utc": "2026-12-09T19:13:03.148700Z",
+      "error_count": 0,
+      "fixture_records": 79300,
+      "fixture_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "integrity_check": "oracle count/state checks only; vendor constraints unmeasured",
+      "latency_ns": {
+        "n": 4476,
+        "p50": 34161194,
+        "p95": 113695498,
+        "p99": 164019413
+      },
+      "measurement_series": true,
+      "measurement_series_completed": true,
+      "network_bytes": null,
+      "operation_count": 4476,
+      "oracle_state_match": true,
+      "physical_rows_read": null,
+      "physical_rows_written": null,
+      "plan": "MAD-02.1.3-B-INFRA-SCREEN-v1",
+      "plan_sha256": "7ccf102ed553b0630d28ce2a99e1b8439bdd0c1cda9a356ef118ef5b4e4748a1",
+      "poll_attempts": 6,
+      "process_cpu_seconds": 3.711629237000002,
+      "quota_units": null,
+      "raw_csv_bytes": 2019798,
+      "raw_csv_sha256": "0d7e927d144df5fa3efd468cbd67165fa6c4680a084a5d9c55744e0ebdc2dc61",
+      "raw_storage": "private temporary directory; not a durable Library receipt",
+      "results_ordered_by_input": true,
+      "rpo_product_claim": null,
+      "rto_product_claim": null,
+      "run_id": "screen-v1-20261209T1910Z-b71e",
+      "runtime": "D1_LOCAL_EMULATION",
+      "runtime_version": {
+        "engine": "Python sqlite3; not Cloudflare D1/Workers",
+        "python": "3.12.14",
+        "sqlite": "3.53.1"
+      },
+      "sampled_process_peak_rss_bytes": 150114304,
+      "scale": "L",
+      "scenario": "peak_concurrency",
+      "scenario_started_utc": "2026-12-09T19:12:57.886136Z",
+      "seed": 21011,
+      "series_id": "screen-v1-20261209T1910Z-b71e-d1localemulation-peak_concurrency",
+      "setup_cpu_seconds": 0.49435626900000074,
+      "setup_elapsed_seconds": 0.533912536,
+      "setup_statement_count": 79305,
+      "source_receipts": "synthetic only",
+      "start_utc": "2026-12-09T19:12:57.886136Z",
+      "status": "PASS_LOCAL_SCREEN",
+      "storage_bytes_local_files": 18530304,
+      "trace_profile": "uniform local preview only",
+      "trace_sha256": "a9038bcfb42a8c3fb479bb758ba3403289fd29c81cb81ab0f4665982148368ec"
+    },
+    {
+      "adapter_statement_amplification": 0.0,
+      "adapter_statement_count": 0,
+      "attempt_number": 1,
+      "authority_vector_pass": {
+        "internal": true,
+        "moderator": true,
+        "public": true,
+        "revoked": true,
+        "technical": true
+      },
+      "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+      "canonical_record_count": 79400,
+      "canonical_state_sha256": "438f0050755c1728debede914ad3c436fba3972020975ff59aab9eac672f3fd4",
+      "classification": "local technical screen only; never a cloud-provider result",
+      "counts_match": true,
+      "deliveries": 121,
+      "elapsed_seconds": 0.841086109,
+      "end_utc": "2026-12-09T19:13:05.378903Z",
+      "error_count": 0,
+      "fixture_records": 79300,
+      "fixture_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "integrity_check": "oracle count/state checks only; vendor constraints unmeasured",
+      "latency_ns": {
+        "n": 121,
+        "p50": 10995,
+        "p95": 18276,
+        "p99": 91270
+      },
+      "measurement_series": true,
+      "measurement_series_completed": true,
+      "metadata": {
+        "authority": [
+          [
+            "internal",
+            {
+              "read_internal": true,
+              "read_public": true,
+              "write": false
+            }
+          ],
+          [
+            "moderator",
+            {
+              "read_internal": true,
+              "read_public": true,
+              "write": "moderation_only"
+            }
+          ],
+          [
+            "public",
+            {
+              "read_internal": false,
+              "read_public": true,
+              "write": false
+            }
+          ],
+          [
+            "revoked",
+            {
+              "active_session": false,
+              "read_internal": false,
+              "write": false
+            }
+          ],
+          [
+            "technical",
+            {
+              "read_internal": true,
+              "read_public": true,
+              "write": "technical_only"
+            }
+          ]
+        ],
+        "conflicts": [
+          [
+            "d2-events/d2-event-000",
+            {
+              "_collection": "d2-events",
+              "conflict_version": 2,
+              "id": "d2-event-000",
+              "idempotency_key": "d2-key-000",
+              "kind": "synthetic-d2-event",
+              "outcome": "quarantined",
+              "payload": "conflicting-payload-21011-d2-event-000",
+              "provenance": [
+                "synthetic-d2-fixture"
+              ],
+              "sequence": 0
+            }
+          ]
+        ]
+      },
+      "network_bytes": null,
+      "operation_count": 121,
+      "oracle_metadata_match": true,
+      "oracle_state_match": true,
+      "outcomes": {
+        "conflict": 1,
+        "duplicate": 20,
+        "inserted": 100
+      },
+      "physical_rows_read": null,
+      "physical_rows_written": null,
+      "plan": "MAD-02.1.3-B-INFRA-SCREEN-v1",
+      "plan_sha256": "7ccf102ed553b0630d28ce2a99e1b8439bdd0c1cda9a356ef118ef5b4e4748a1",
+      "planned_retries": 10,
+      "process_cpu_seconds": 0.6281862019999984,
+      "quota_units": null,
+      "raw_csv_bytes": 55059,
+      "raw_csv_sha256": "e7b4356adc1f7b4cecf0f1e767fac2ee111307e3e128dac65645df202952d3e6",
+      "raw_storage": "private temporary directory; not a durable Library receipt",
+      "retry_offsets_after_first_s": [
+        5,
+        30
+      ],
+      "retry_timing": "virtual schedule replayed without wall-clock delay",
+      "rpo_product_claim": null,
+      "rto_product_claim": null,
+      "run_id": "screen-v1-20261209T1910Z-b71e",
+      "runtime": "D1_LOCAL_EMULATION",
+      "runtime_version": {
+        "engine": "Python sqlite3; not Cloudflare D1/Workers",
+        "python": "3.12.14",
+        "sqlite": "3.53.1"
+      },
+      "sampled_process_peak_rss_bytes": 138768384,
+      "scale": "L",
+      "scenario": "dedupe_conflict",
+      "scenario_started_utc": "2026-12-09T19:13:03.999633Z",
+      "seed": 21011,
+      "series_id": "screen-v1-20261209T1910Z-b71e-d1localemulation-dedupe_conflict",
+      "setup_cpu_seconds": 0.4642677329999998,
+      "setup_elapsed_seconds": 0.486404587,
+      "setup_statement_count": 79305,
+      "source_receipts": "synthetic only",
+      "start_utc": "2026-12-09T19:13:03.999633Z",
+      "status": "PASS_LOCAL_SCREEN",
+      "storage_bytes_local_files": 18472960,
+      "transactional_atomicity": null
+    },
+    {
+      "adapter_statement_amplification": 1.0,
+      "adapter_statement_count": 950,
+      "aggregates": 30,
+      "archive_reads": 600,
+      "attempt_number": 1,
+      "authority_vector_pass": {
+        "internal": true,
+        "moderator": true,
+        "public": true,
+        "revoked": true,
+        "technical": true
+      },
+      "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+      "canonical_record_count": 79600,
+      "canonical_state_sha256": "d00f82ab155b5d9ebd28590df94ade0748b088988ee61a3d8ac272d6e852f722",
+      "classification": "local technical screen only; never a cloud-provider result",
+      "corrections": 10,
+      "counts_match": true,
+      "elapsed_seconds": 1.696451847,
+      "end_utc": "2026-12-09T19:13:08.412286Z",
+      "error_count": 0,
+      "fixture_records": 79300,
+      "fixture_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "integrity_check": "oracle count/state checks only; vendor constraints unmeasured",
+      "latency_ns": {
+        "n": 950,
+        "p50": 17972,
+        "p95": 3828994,
+        "p99": 5594793
+      },
+      "measurement_series": true,
+      "measurement_series_completed": true,
+      "network_bytes": null,
+      "operation_count": 950,
+      "oracle_state_match": true,
+      "participants_per_correction": 10,
+      "permission_checks": 20,
+      "physical_rows_read": null,
+      "physical_rows_written": null,
+      "plan": "MAD-02.1.3-B-INFRA-SCREEN-v1",
+      "plan_sha256": "7ccf102ed553b0630d28ce2a99e1b8439bdd0c1cda9a356ef118ef5b4e4748a1",
+      "process_cpu_seconds": 1.0221226890000032,
+      "quota_units": null,
+      "raw_csv_bytes": 395005,
+      "raw_csv_sha256": "6d62a4fa50034940900ad55d4fa37ba84d3a30f456c43ce63765e02aa82475d0",
+      "raw_storage": "private temporary directory; not a durable Library receipt",
+      "recalculation_jobs": 300,
+      "representations_per_participant": 3,
+      "rpo_product_claim": null,
+      "rto_product_claim": null,
+      "run_id": "screen-v1-20261209T1910Z-b71e",
+      "runtime": "D1_LOCAL_EMULATION",
+      "runtime_version": {
+        "engine": "Python sqlite3; not Cloudflare D1/Workers",
+        "python": "3.12.14",
+        "sqlite": "3.53.1"
+      },
+      "sampled_process_peak_rss_bytes": 139354112,
+      "scale": "L",
+      "scenario": "recompute",
+      "scenario_started_utc": "2026-12-09T19:13:06.184749Z",
+      "seed": 21011,
+      "series_id": "screen-v1-20261209T1910Z-b71e-d1localemulation-recompute",
+      "setup_cpu_seconds": 0.4627781589999991,
+      "setup_elapsed_seconds": 0.486123127,
+      "setup_statement_count": 79305,
+      "source_receipts": "synthetic only",
+      "start_utc": "2026-12-09T19:13:06.184749Z",
+      "status": "PASS_LOCAL_SCREEN",
+      "storage_bytes_local_files": 18509824
+    },
+    {
+      "adapter_statement_amplification": 1.0,
+      "adapter_statement_count": 20,
+      "attempt_number": 1,
+      "authority_vector_pass": {
+        "internal": true,
+        "moderator": true,
+        "public": true,
+        "revoked": true,
+        "technical": true
+      },
+      "backup_medium": "same local runtime filesystem; not independent",
+      "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+      "canonical_record_count": 79320,
+      "canonical_state_sha256": "81e66973d4ed4d5fae0a87d9bd0210c1895f12d35d0e9abb84ccdf299f6ad3c2",
+      "classification": "local technical screen only; never a cloud-provider result",
+      "elapsed_seconds": 2.461051948,
+      "end_utc": "2026-12-09T19:13:12.320508Z",
+      "error_count": 0,
+      "fixture_records": 79300,
+      "fixture_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "independent_backup_gate": "INCONCLUSIVE",
+      "integrity_check": "oracle count/state checks only; vendor constraints unmeasured",
+      "latency_ns": {
+        "n": 20,
+        "p50": 3199124,
+        "p95": null,
+        "p99": null
+      },
+      "measurement_series": true,
+      "measurement_series_completed": true,
+      "metadata_after_restore": {
+        "authority": [
+          [
+            "internal",
+            {
+              "read_internal": true,
+              "read_public": true,
+              "write": false
+            }
+          ],
+          [
+            "moderator",
+            {
+              "read_internal": true,
+              "read_public": true,
+              "write": "moderation_only"
+            }
+          ],
+          [
+            "public",
+            {
+              "read_internal": false,
+              "read_public": true,
+              "write": false
+            }
+          ],
+          [
+            "revoked",
+            {
+              "active_session": false,
+              "read_internal": false,
+              "write": false
+            }
+          ],
+          [
+            "technical",
+            {
+              "read_internal": true,
+              "read_public": true,
+              "write": "technical_only"
+            }
+          ]
+        ],
+        "conflicts": []
+      },
+      "network_bytes": null,
+      "operation_count": 20,
+      "oracle_match": true,
+      "physical_rows_read": null,
+      "physical_rows_written": null,
+      "plan": "MAD-02.1.3-B-INFRA-SCREEN-v1",
+      "plan_sha256": "7ccf102ed553b0630d28ce2a99e1b8439bdd0c1cda9a356ef118ef5b4e4748a1",
+      "process_cpu_seconds": 2.337926821,
+      "quota_units": null,
+      "raw_csv_bytes": 7845,
+      "raw_csv_sha256": "8f8bac7409379440e35574d1e51af6844c18251aa359874db0a38120379f7dbf",
+      "raw_storage": "private temporary directory; not a durable Library receipt",
+      "replayed_events": 20,
+      "rpo_lost_synthetic_events": 0,
+      "rpo_product_claim": null,
+      "rto_product_claim": null,
+      "rto_seconds_local_restore_only": 1.078784162,
+      "run_id": "screen-v1-20261209T1910Z-b71e",
+      "runtime": "D1_LOCAL_EMULATION",
+      "runtime_version": {
+        "engine": "Python sqlite3; not Cloudflare D1/Workers",
+        "python": "3.12.14",
+        "sqlite": "3.53.1"
+      },
+      "sampled_process_peak_rss_bytes": 248041472,
+      "scale": "L",
+      "scenario": "recovery",
+      "scenario_started_utc": "2026-12-09T19:13:09.227970Z",
+      "seed": 21011,
+      "series_id": "screen-v1-20261209T1910Z-b71e-d1localemulation-recovery",
+      "setup_cpu_seconds": 0.4628494759999988,
+      "setup_elapsed_seconds": 0.485369923,
+      "setup_statement_count": 79305,
+      "source_receipts": "synthetic only",
+      "start_utc": "2026-12-09T19:13:09.227970Z",
+      "state_after_restore_sha256": "81e66973d4ed4d5fae0a87d9bd0210c1895f12d35d0e9abb84ccdf299f6ad3c2",
+      "state_before_backup_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "status": "PASS_LOCAL_SCREEN",
+      "storage_bytes_local_files": 18452480
+    },
+    {
+      "adapter_statement_amplification": 79302.0,
+      "adapter_statement_count": 79302,
+      "attempt_number": 1,
+      "authority_vector_pass": {
+        "internal": true,
+        "moderator": true,
+        "public": true,
+        "revoked": true,
+        "technical": true
+      },
+      "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+      "canonical_record_count": 79300,
+      "canonical_state_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "classification": "local technical screen only; never a cloud-provider result",
+      "elapsed_seconds": 4.532394462,
+      "end_utc": "2026-12-09T19:13:18.440734Z",
+      "error_count": 0,
+      "expected_records": 79300,
+      "fixture_records": 79300,
+      "fixture_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "integrity_check": "oracle count/state checks only; vendor constraints unmeasured",
+      "latency_ns": {
+        "n": 1,
+        "p50": 3386898008,
+        "p95": null,
+        "p99": null
+      },
+      "measurement_series": true,
+      "measurement_series_completed": true,
+      "network_bytes": null,
+      "operation_count": 1,
+      "physical_rows_read": null,
+      "physical_rows_written": null,
+      "plan": "MAD-02.1.3-B-INFRA-SCREEN-v1",
+      "plan_sha256": "7ccf102ed553b0630d28ce2a99e1b8439bdd0c1cda9a356ef118ef5b4e4748a1",
+      "process_cpu_seconds": 0.627652212000001,
+      "quota_units": null,
+      "raw_csv_bytes": 618,
+      "raw_csv_sha256": "09be9256193cc96d103e9551498d20daed5dfb1fd1b28665e3d2b67b7d02fd94",
+      "raw_storage": "private temporary directory; not a durable Library receipt",
+      "rpo_product_claim": null,
+      "rto_product_claim": null,
+      "run_id": "screen-v1-20261209T1910Z-b71e",
+      "runtime": "LIBSQL_LOCAL_EMBEDDED_NOT_TURSO",
+      "runtime_version": {
+        "engine": "embedded file runtime; not Turso Cloud",
+        "libsql_client": "0.15.15",
+        "node": "v24.22.3"
+      },
+      "sampled_process_peak_rss_bytes": 191258624,
+      "scale": "L",
+      "scenario": "load_l",
+      "scenario_started_utc": "2026-12-09T19:13:13.010225Z",
+      "seed": 21011,
+      "series_id": "screen-v1-20261209T1910Z-b71e-libsqllocal-load_l",
+      "setup_cpu_seconds": 0.0005120769999997776,
+      "setup_elapsed_seconds": 0.018446301,
+      "setup_statement_count": 5,
+      "source_receipts": "synthetic only",
+      "start_utc": "2026-12-09T19:13:13.010225Z",
+      "state_match": true,
+      "status": "PASS_LOCAL_SCREEN",
+      "storage_bytes_local_files": 17338368
+    },
+    {
+      "adapter_statement_amplification": 1.2492314448836188,
+      "adapter_statement_count": 11378,
+      "attempt_number": 1,
+      "authority_vector_pass": {
+        "internal": true,
+        "moderator": true,
+        "public": true,
+        "revoked": true,
+        "technical": true
+      },
+      "background_attempts": 854,
+      "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+      "canonical_record_count": 79897,
+      "canonical_state_sha256": "830ad5b460d58557ad41167488a4817453ac09f09644e1685e35f6c6fa0a0084",
+      "classification": "local technical screen only; never a cloud-provider result",
+      "commands": 9108,
+      "deadline_met": true,
+      "elapsed_seconds": 61.192930402,
+      "end_utc": "2026-12-09T19:14:25.850721Z",
+      "error_count": 0,
+      "fixture_records": 79300,
+      "fixture_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "integrity_check": "oracle count/state checks only; vendor constraints unmeasured",
+      "interactive_counts": {
+        "A_nested_in_R": 2270,
+        "R": 7440,
+        "U": 473,
+        "W": 341
+      },
+      "interpretation": "accelerated synthetic replay; not a 24-hour operation test",
+      "latency_ns": {
+        "n": 9108,
+        "p50": 701121,
+        "p95": 4674116,
+        "p99": 7688988
+      },
+      "measurement_series": true,
+      "measurement_series_completed": true,
+      "network_bytes": null,
+      "operation_count": 9108,
+      "oracle_state_match": true,
+      "physical_rows_read": null,
+      "physical_rows_written": null,
+      "plan": "MAD-02.1.3-B-INFRA-SCREEN-v1",
+      "plan_sha256": "7ccf102ed553b0630d28ce2a99e1b8439bdd0c1cda9a356ef118ef5b4e4748a1",
+      "process_cpu_seconds": 4.887065344999996,
+      "quota_units": null,
+      "raw_csv_bytes": 4445406,
+      "raw_csv_sha256": "9b7cc3619e0e15248a831df7975f5ea8715eff673ad72bae37f47ba1a44b05bc",
+      "raw_storage": "private temporary directory; not a durable Library receipt",
+      "rpo_product_claim": null,
+      "rto_product_claim": null,
+      "run_id": "screen-v1-20261209T1910Z-b71e",
+      "runtime": "LIBSQL_LOCAL_EMBEDDED_NOT_TURSO",
+      "runtime_version": {
+        "engine": "embedded file runtime; not Turso Cloud",
+        "libsql_client": "0.15.15",
+        "node": "v24.22.3"
+      },
+      "sampled_process_peak_rss_bytes": 191635456,
+      "scale": "L",
+      "scenario": "accelerated_day_replay",
+      "scenario_started_utc": "2026-12-09T19:13:23.913725Z",
+      "seed": 21011,
+      "series_id": "screen-v1-20261209T1910Z-b71e-libsqllocal-accelerated_day_replay",
+      "setup_cpu_seconds": 0.0760680210000011,
+      "setup_elapsed_seconds": 4.89567966,
+      "setup_statement_count": 79307,
+      "source_receipts": "synthetic only",
+      "start_utc": "2026-12-09T19:13:23.913725Z",
+      "status": "PASS_LOCAL_SCREEN",
+      "storage_bytes_local_files": 17465344,
+      "target_wall_seconds": 60,
+      "virtual_day_seconds": 86400,
+      "wall_seconds": 59.993936792
+    },
+    {
+      "adapter_statement_amplification": 63.3777926720286,
+      "adapter_statement_count": 283679,
+      "attempt_number": 1,
+      "authority_vector_pass": {
+        "internal": true,
+        "moderator": true,
+        "public": true,
+        "revoked": true,
+        "technical": true
+      },
+      "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+      "canonical_record_count": 79740,
+      "canonical_state_sha256": "fdc5a978a3954dbf942b1c13a53f7f8e3c7672f3c3f06a656cec2bac5d3c2faf",
+      "classification": "local technical screen only; never a cloud-provider result",
+      "commands": 4476,
+      "completion_elapsed_seconds": 5.960212677,
+      "concurrency": 50,
+      "elapsed_seconds": 6.889845412,
+      "end_utc": "2026-12-09T19:14:39.681982Z",
+      "error_count": 0,
+      "fixture_records": 79300,
+      "fixture_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "integrity_check": "oracle count/state checks only; vendor constraints unmeasured",
+      "latency_ns": {
+        "n": 4476,
+        "p50": 51335215,
+        "p95": 178789948,
+        "p99": 258525883
+      },
+      "measurement_series": true,
+      "measurement_series_completed": true,
+      "network_bytes": null,
+      "operation_count": 4476,
+      "oracle_state_match": true,
+      "physical_rows_read": null,
+      "physical_rows_written": null,
+      "plan": "MAD-02.1.3-B-INFRA-SCREEN-v1",
+      "plan_sha256": "7ccf102ed553b0630d28ce2a99e1b8439bdd0c1cda9a356ef118ef5b4e4748a1",
+      "poll_attempts": 6,
+      "process_cpu_seconds": 2.0821249150000014,
+      "quota_units": null,
+      "raw_csv_bytes": 2056151,
+      "raw_csv_sha256": "528a9f9a21d70141c8078b5a6e63974dafc9ff61038047af4162ec0b2136c827",
+      "raw_storage": "private temporary directory; not a durable Library receipt",
+      "results_ordered_by_input": true,
+      "rpo_product_claim": null,
+      "rto_product_claim": null,
+      "run_id": "screen-v1-20261209T1910Z-b71e",
+      "runtime": "LIBSQL_LOCAL_EMBEDDED_NOT_TURSO",
+      "runtime_version": {
+        "engine": "embedded file runtime; not Turso Cloud",
+        "libsql_client": "0.15.15",
+        "node": "v24.22.3"
+      },
+      "sampled_process_peak_rss_bytes": 180088832,
+      "scale": "L",
+      "scenario": "peak_concurrency",
+      "scenario_started_utc": "2026-12-09T19:14:32.135319Z",
+      "seed": 21011,
+      "series_id": "screen-v1-20261209T1910Z-b71e-libsqllocal-peak_concurrency",
+      "setup_cpu_seconds": 0.07516541900000107,
+      "setup_elapsed_seconds": 5.755918136,
+      "setup_statement_count": 79307,
+      "source_receipts": "synthetic only",
+      "start_utc": "2026-12-09T19:14:32.135319Z",
+      "status": "PASS_LOCAL_SCREEN",
+      "storage_bytes_local_files": 17420288,
+      "trace_profile": "uniform local preview only",
+      "trace_sha256": "a9038bcfb42a8c3fb479bb758ba3403289fd29c81cb81ab0f4665982148368ec"
+    },
+    {
+      "adapter_statement_amplification": 0.0,
+      "adapter_statement_count": 0,
+      "attempt_number": 1,
+      "authority_vector_pass": {
+        "internal": true,
+        "moderator": true,
+        "public": true,
+        "revoked": true,
+        "technical": true
+      },
+      "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+      "canonical_record_count": 79400,
+      "canonical_state_sha256": "438f0050755c1728debede914ad3c436fba3972020975ff59aab9eac672f3fd4",
+      "classification": "local technical screen only; never a cloud-provider result",
+      "counts_match": true,
+      "deliveries": 121,
+      "elapsed_seconds": 1.238936375,
+      "end_utc": "2026-12-09T19:14:46.373693Z",
+      "error_count": 0,
+      "fixture_records": 79300,
+      "fixture_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "integrity_check": "oracle count/state checks only; vendor constraints unmeasured",
+      "latency_ns": {
+        "n": 121,
+        "p50": 11595,
+        "p95": 19884,
+        "p99": 40040
+      },
+      "measurement_series": true,
+      "measurement_series_completed": true,
+      "metadata": {
+        "authority": [
+          [
+            "internal",
+            {
+              "read_internal": true,
+              "read_public": true,
+              "write": false
+            }
+          ],
+          [
+            "moderator",
+            {
+              "read_internal": true,
+              "read_public": true,
+              "write": "moderation_only"
+            }
+          ],
+          [
+            "public",
+            {
+              "read_internal": false,
+              "read_public": true,
+              "write": false
+            }
+          ],
+          [
+            "revoked",
+            {
+              "active_session": false,
+              "read_internal": false,
+              "write": false
+            }
+          ],
+          [
+            "technical",
+            {
+              "read_internal": true,
+              "read_public": true,
+              "write": "technical_only"
+            }
+          ]
+        ],
+        "conflicts": [
+          [
+            "d2-events/d2-event-000",
+            {
+              "_collection": "d2-events",
+              "conflict_version": 2,
+              "id": "d2-event-000",
+              "idempotency_key": "d2-key-000",
+              "kind": "synthetic-d2-event",
+              "outcome": "quarantined",
+              "payload": "conflicting-payload-21011-d2-event-000",
+              "provenance": [
+                "synthetic-d2-fixture"
+              ],
+              "sequence": 0
+            }
+          ]
+        ]
+      },
+      "network_bytes": null,
+      "operation_count": 121,
+      "oracle_metadata_match": true,
+      "oracle_state_match": true,
+      "outcomes": {
+        "conflict": 1,
+        "duplicate": 20,
+        "inserted": 100
+      },
+      "physical_rows_read": null,
+      "physical_rows_written": null,
+      "plan": "MAD-02.1.3-B-INFRA-SCREEN-v1",
+      "plan_sha256": "7ccf102ed553b0630d28ce2a99e1b8439bdd0c1cda9a356ef118ef5b4e4748a1",
+      "planned_retries": 10,
+      "process_cpu_seconds": 0.454331916000001,
+      "quota_units": null,
+      "raw_csv_bytes": 56029,
+      "raw_csv_sha256": "0a4ba02f0726203725314e3021c739cc86cae0261db5e05204cca49eea24b042",
+      "raw_storage": "private temporary directory; not a durable Library receipt",
+      "retry_offsets_after_first_s": [
+        5,
+        30
+      ],
+      "retry_timing": "virtual schedule replayed without wall-clock delay",
+      "rpo_product_claim": null,
+      "rto_product_claim": null,
+      "run_id": "screen-v1-20261209T1910Z-b71e",
+      "runtime": "LIBSQL_LOCAL_EMBEDDED_NOT_TURSO",
+      "runtime_version": {
+        "engine": "embedded file runtime; not Turso Cloud",
+        "libsql_client": "0.15.15",
+        "node": "v24.22.3"
+      },
+      "sampled_process_peak_rss_bytes": 160313344,
+      "scale": "L",
+      "scenario": "dedupe_conflict",
+      "scenario_started_utc": "2026-12-09T19:14:44.104355Z",
+      "seed": 21011,
+      "series_id": "screen-v1-20261209T1910Z-b71e-libsqllocal-dedupe_conflict",
+      "setup_cpu_seconds": 0.07221845899999835,
+      "setup_elapsed_seconds": 3.939754721,
+      "setup_statement_count": 79307,
+      "source_receipts": "synthetic only",
+      "start_utc": "2026-12-09T19:14:44.104355Z",
+      "status": "PASS_LOCAL_SCREEN",
+      "storage_bytes_local_files": 17362944,
+      "transactional_atomicity": null
+    },
+    {
+      "adapter_statement_amplification": 1.0,
+      "adapter_statement_count": 950,
+      "aggregates": 30,
+      "archive_reads": 600,
+      "attempt_number": 1,
+      "authority_vector_pass": {
+        "internal": true,
+        "moderator": true,
+        "public": true,
+        "revoked": true,
+        "technical": true
+      },
+      "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+      "canonical_record_count": 79600,
+      "canonical_state_sha256": "d00f82ab155b5d9ebd28590df94ade0748b088988ee61a3d8ac272d6e852f722",
+      "classification": "local technical screen only; never a cloud-provider result",
+      "corrections": 10,
+      "counts_match": true,
+      "elapsed_seconds": 2.63727811,
+      "end_utc": "2026-12-09T19:14:55.816328Z",
+      "error_count": 0,
+      "fixture_records": 79300,
+      "fixture_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "integrity_check": "oracle count/state checks only; vendor constraints unmeasured",
+      "latency_ns": {
+        "n": 950,
+        "p50": 426656,
+        "p95": 5922664,
+        "p99": 10056524
+      },
+      "measurement_series": true,
+      "measurement_series_completed": true,
+      "network_bytes": null,
+      "operation_count": 950,
+      "oracle_state_match": true,
+      "participants_per_correction": 10,
+      "permission_checks": 20,
+      "physical_rows_read": null,
+      "physical_rows_written": null,
+      "plan": "MAD-02.1.3-B-INFRA-SCREEN-v1",
+      "plan_sha256": "7ccf102ed553b0630d28ce2a99e1b8439bdd0c1cda9a356ef118ef5b4e4748a1",
+      "process_cpu_seconds": 0.7231870800000024,
+      "quota_units": null,
+      "raw_csv_bytes": 403260,
+      "raw_csv_sha256": "8ffdb25492ad6601f8a1b7f8aa19d03f7f1137d524540e0faf5b817d38763fd0",
+      "raw_storage": "private temporary directory; not a durable Library receipt",
+      "recalculation_jobs": 300,
+      "representations_per_participant": 3,
+      "rpo_product_claim": null,
+      "rto_product_claim": null,
+      "run_id": "screen-v1-20261209T1910Z-b71e",
+      "runtime": "LIBSQL_LOCAL_EMBEDDED_NOT_TURSO",
+      "runtime_version": {
+        "engine": "embedded file runtime; not Turso Cloud",
+        "libsql_client": "0.15.15",
+        "node": "v24.22.3"
+      },
+      "sampled_process_peak_rss_bytes": 156078080,
+      "scale": "L",
+      "scenario": "recompute",
+      "scenario_started_utc": "2026-12-09T19:14:52.276392Z",
+      "seed": 21011,
+      "series_id": "screen-v1-20261209T1910Z-b71e-libsqllocal-recompute",
+      "setup_cpu_seconds": 0.11016384199999862,
+      "setup_elapsed_seconds": 5.027757959,
+      "setup_statement_count": 79307,
+      "source_receipts": "synthetic only",
+      "start_utc": "2026-12-09T19:14:52.276392Z",
+      "status": "PASS_LOCAL_SCREEN",
+      "storage_bytes_local_files": 17399808
+    },
+    {
+      "adapter_statement_amplification": 1.0,
+      "adapter_statement_count": 20,
+      "attempt_number": 1,
+      "authority_vector_pass": {
+        "internal": true,
+        "moderator": true,
+        "public": true,
+        "revoked": true,
+        "technical": true
+      },
+      "backup_medium": "same local runtime filesystem; not independent",
+      "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+      "canonical_record_count": 79320,
+      "canonical_state_sha256": "81e66973d4ed4d5fae0a87d9bd0210c1895f12d35d0e9abb84ccdf299f6ad3c2",
+      "classification": "local technical screen only; never a cloud-provider result",
+      "elapsed_seconds": 3.826317534,
+      "end_utc": "2026-12-09T19:15:06.427915Z",
+      "error_count": 0,
+      "fixture_records": 79300,
+      "fixture_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "independent_backup_gate": "INCONCLUSIVE",
+      "integrity_check": "oracle count/state checks only; vendor constraints unmeasured",
+      "latency_ns": {
+        "n": 20,
+        "p50": 4065508,
+        "p95": null,
+        "p99": null
+      },
+      "measurement_series": true,
+      "measurement_series_completed": true,
+      "metadata_after_restore": {
+        "authority": [
+          [
+            "internal",
+            {
+              "read_internal": true,
+              "read_public": true,
+              "write": false
+            }
+          ],
+          [
+            "moderator",
+            {
+              "read_internal": true,
+              "read_public": true,
+              "write": "moderation_only"
+            }
+          ],
+          [
+            "public",
+            {
+              "read_internal": false,
+              "read_public": true,
+              "write": false
+            }
+          ],
+          [
+            "revoked",
+            {
+              "active_session": false,
+              "read_internal": false,
+              "write": false
+            }
+          ],
+          [
+            "technical",
+            {
+              "read_internal": true,
+              "read_public": true,
+              "write": "technical_only"
+            }
+          ]
+        ],
+        "conflicts": []
+      },
+      "network_bytes": null,
+      "operation_count": 20,
+      "oracle_match": true,
+      "physical_rows_read": null,
+      "physical_rows_written": null,
+      "plan": "MAD-02.1.3-B-INFRA-SCREEN-v1",
+      "plan_sha256": "7ccf102ed553b0630d28ce2a99e1b8439bdd0c1cda9a356ef118ef5b4e4748a1",
+      "process_cpu_seconds": 1.5433146399999984,
+      "quota_units": null,
+      "raw_csv_bytes": 8006,
+      "raw_csv_sha256": "26d7a9d0cdcad78108d833be364dc10997f49158cc15bc986ed40696d995d47a",
+      "raw_storage": "private temporary directory; not a durable Library receipt",
+      "replayed_events": 20,
+      "rpo_lost_synthetic_events": 0,
+      "rpo_product_claim": null,
+      "rto_product_claim": null,
+      "rto_seconds_local_restore_only": 1.597373807,
+      "run_id": "screen-v1-20261209T1910Z-b71e",
+      "runtime": "LIBSQL_LOCAL_EMBEDDED_NOT_TURSO",
+      "runtime_version": {
+        "engine": "embedded file runtime; not Turso Cloud",
+        "libsql_client": "0.15.15",
+        "node": "v24.22.3"
+      },
+      "sampled_process_peak_rss_bytes": 225726464,
+      "scale": "L",
+      "scenario": "recovery",
+      "scenario_started_utc": "2026-12-09T19:15:01.662400Z",
+      "seed": 21011,
+      "series_id": "screen-v1-20261209T1910Z-b71e-libsqllocal-recovery",
+      "setup_cpu_seconds": 0.09648441699999921,
+      "setup_elapsed_seconds": 5.316408296,
+      "setup_statement_count": 79307,
+      "source_receipts": "synthetic only",
+      "start_utc": "2026-12-09T19:15:01.662400Z",
+      "state_after_restore_sha256": "81e66973d4ed4d5fae0a87d9bd0210c1895f12d35d0e9abb84ccdf299f6ad3c2",
+      "state_before_backup_sha256": "fba0af3defff6305a48f61fed8ed8c739bb33613df003d03b4640ade5539b33d",
+      "status": "PASS_LOCAL_SCREEN",
+      "storage_bytes_local_files": 17346560
+    }
+  ],
+  "series_count_completed": 12,
+  "series_count_expected": 12,
+  "series_count_inconclusive_attempts": 1,
+  "series_count_passed_local_screen": 12
+}

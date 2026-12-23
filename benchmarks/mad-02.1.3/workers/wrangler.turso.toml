@@ -1,0 +1,8 @@
+name = "mad213-turso-synthetic-p-s"
+main = "worker.mjs"
+compatibility_date = "2026-12-09"
+workers_dev = true
+
+[vars]
+MAD213_PROVIDER = "TURSO"
+MAD213_CLOUD_MEASUREMENT_ENABLED = "0"

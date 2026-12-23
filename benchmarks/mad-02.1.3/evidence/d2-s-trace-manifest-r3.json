@@ -1,0 +1,1570 @@
+{
+  "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+  "commands_sha256": "46e0711387d9376c46c0ca6300eea4def8596e2a3c3d7705830e0bde52ff63a6",
+  "conflict_actions": [
+    {
+      "category": "conflict",
+      "command_id": "d2-delivery-conflict-000",
+      "kind": "delivery",
+      "offset_s": 240,
+      "target": 0
+    }
+  ],
+  "conflict_input_sha256": "ae7063d82d3111d0c545ca71360461c070a8a14f7b35b5302a380e11f4fbe789",
+  "conflict_offset_s": 240,
+  "deliveries": {
+    "additional_retries": 10,
+    "conflicts": 1,
+    "duplicates": 10,
+    "total": 121,
+    "unique": 100
+  },
+  "duplicate_actions": [
+    {
+      "category": "duplicate",
+      "command_id": "d2-delivery-duplicate-000",
+      "kind": "delivery",
+      "offset_s": 120,
+      "target": 0
+    },
+    {
+      "category": "duplicate",
+      "command_id": "d2-delivery-duplicate-001",
+      "kind": "delivery",
+      "offset_s": 123,
+      "target": 1
+    },
+    {
+      "category": "duplicate",
+      "command_id": "d2-delivery-duplicate-002",
+      "kind": "delivery",
+      "offset_s": 126,
+      "target": 2
+    },
+    {
+      "category": "duplicate",
+      "command_id": "d2-delivery-duplicate-003",
+      "kind": "delivery",
+      "offset_s": 129,
+      "target": 3
+    },
+    {
+      "category": "duplicate",
+      "command_id": "d2-delivery-duplicate-004",
+      "kind": "delivery",
+      "offset_s": 132,
+      "target": 4
+    },
+    {
+      "category": "duplicate",
+      "command_id": "d2-delivery-duplicate-005",
+      "kind": "delivery",
+      "offset_s": 135,
+      "target": 5
+    },
+    {
+      "category": "duplicate",
+      "command_id": "d2-delivery-duplicate-006",
+      "kind": "delivery",
+      "offset_s": 138,
+      "target": 6
+    },
+    {
+      "category": "duplicate",
+      "command_id": "d2-delivery-duplicate-007",
+      "kind": "delivery",
+      "offset_s": 141,
+      "target": 7
+    },
+    {
+      "category": "duplicate",
+      "command_id": "d2-delivery-duplicate-008",
+      "kind": "delivery",
+      "offset_s": 144,
+      "target": 8
+    },
+    {
+      "category": "duplicate",
+      "command_id": "d2-delivery-duplicate-009",
+      "kind": "delivery",
+      "offset_s": 147,
+      "target": 9
+    }
+  ],
+  "duplicate_schedule": {
+    "first_offset_s": 120,
+    "step_s": 3
+  },
+  "duration_s": 1200,
+  "events_sha256": "2fec7e63555fda8680a45857296577abf8a6b9992828c08f12ae7338f96ff270",
+  "fault_window_s": {
+    "end_exclusive": 360,
+    "mode": "local SQLite operation fault injector",
+    "start_inclusive": 300
+  },
+  "initial_delivery_schedule": {
+    "first_offset_s": 0,
+    "last_offset_s": 297,
+    "step_s": 3
+  },
+  "permission_actions": [
+    {
+      "command_id": "d2-permission-check-000",
+      "kind": "permission",
+      "offset_s": 900,
+      "role": "public"
+    },
+    {
+      "command_id": "d2-permission-check-001",
+      "kind": "permission",
+      "offset_s": 905,
+      "role": "internal"
+    },
+    {
+      "command_id": "d2-permission-check-002",
+      "kind": "permission",
+      "offset_s": 910,
+      "role": "moderator"
+    },
+    {
+      "command_id": "d2-permission-check-003",
+      "kind": "permission",
+      "offset_s": 915,
+      "role": "technical"
+    },
+    {
+      "command_id": "d2-permission-check-004",
+      "kind": "permission",
+      "offset_s": 920,
+      "role": "revoked"
+    },
+    {
+      "command_id": "d2-permission-check-005",
+      "kind": "permission",
+      "offset_s": 925,
+      "role": "public"
+    },
+    {
+      "command_id": "d2-permission-check-006",
+      "kind": "permission",
+      "offset_s": 930,
+      "role": "internal"
+    },
+    {
+      "command_id": "d2-permission-check-007",
+      "kind": "permission",
+      "offset_s": 935,
+      "role": "moderator"
+    },
+    {
+      "command_id": "d2-permission-check-008",
+      "kind": "permission",
+      "offset_s": 940,
+      "role": "technical"
+    },
+    {
+      "command_id": "d2-permission-check-009",
+      "kind": "permission",
+      "offset_s": 945,
+      "role": "revoked"
+    },
+    {
+      "command_id": "d2-permission-check-010",
+      "kind": "permission",
+      "offset_s": 950,
+      "role": "public"
+    },
+    {
+      "command_id": "d2-permission-check-011",
+      "kind": "permission",
+      "offset_s": 955,
+      "role": "internal"
+    },
+    {
+      "command_id": "d2-permission-check-012",
+      "kind": "permission",
+      "offset_s": 960,
+      "role": "moderator"
+    },
+    {
+      "command_id": "d2-permission-check-013",
+      "kind": "permission",
+      "offset_s": 965,
+      "role": "technical"
+    },
+    {
+      "command_id": "d2-permission-check-014",
+      "kind": "permission",
+      "offset_s": 970,
+      "role": "revoked"
+    },
+    {
+      "command_id": "d2-permission-check-015",
+      "kind": "permission",
+      "offset_s": 975,
+      "role": "public"
+    },
+    {
+      "command_id": "d2-permission-check-016",
+      "kind": "permission",
+      "offset_s": 980,
+      "role": "internal"
+    },
+    {
+      "command_id": "d2-permission-check-017",
+      "kind": "permission",
+      "offset_s": 985,
+      "role": "moderator"
+    },
+    {
+      "command_id": "d2-permission-check-018",
+      "kind": "permission",
+      "offset_s": 990,
+      "role": "technical"
+    },
+    {
+      "command_id": "d2-permission-check-019",
+      "kind": "permission",
+      "offset_s": 995,
+      "role": "revoked"
+    }
+  ],
+  "permission_checks": {
+    "count": 20,
+    "first_offset_s": 900,
+    "role_cycle": [
+      "public",
+      "internal",
+      "moderator",
+      "technical",
+      "revoked"
+    ],
+    "step_s": 5
+  },
+  "read_actions": [
+    {
+      "command_id": "d2-result-read-000",
+      "kind": "read",
+      "offset_s": 360,
+      "target": 0
+    },
+    {
+      "command_id": "d2-result-read-001",
+      "kind": "read",
+      "offset_s": 363,
+      "target": 1
+    },
+    {
+      "command_id": "d2-result-read-002",
+      "kind": "read",
+      "offset_s": 366,
+      "target": 2
+    },
+    {
+      "command_id": "d2-result-read-003",
+      "kind": "read",
+      "offset_s": 369,
+      "target": 3
+    },
+    {
+      "command_id": "d2-result-read-004",
+      "kind": "read",
+      "offset_s": 372,
+      "target": 4
+    },
+    {
+      "command_id": "d2-result-read-005",
+      "kind": "read",
+      "offset_s": 375,
+      "target": 5
+    },
+    {
+      "command_id": "d2-result-read-006",
+      "kind": "read",
+      "offset_s": 378,
+      "target": 6
+    },
+    {
+      "command_id": "d2-result-read-007",
+      "kind": "read",
+      "offset_s": 381,
+      "target": 7
+    },
+    {
+      "command_id": "d2-result-read-008",
+      "kind": "read",
+      "offset_s": 384,
+      "target": 8
+    },
+    {
+      "command_id": "d2-result-read-009",
+      "kind": "read",
+      "offset_s": 387,
+      "target": 9
+    },
+    {
+      "command_id": "d2-result-read-010",
+      "kind": "read",
+      "offset_s": 390,
+      "target": 10
+    },
+    {
+      "command_id": "d2-result-read-011",
+      "kind": "read",
+      "offset_s": 393,
+      "target": 11
+    },
+    {
+      "command_id": "d2-result-read-012",
+      "kind": "read",
+      "offset_s": 396,
+      "target": 12
+    },
+    {
+      "command_id": "d2-result-read-013",
+      "kind": "read",
+      "offset_s": 399,
+      "target": 13
+    },
+    {
+      "command_id": "d2-result-read-014",
+      "kind": "read",
+      "offset_s": 402,
+      "target": 14
+    },
+    {
+      "command_id": "d2-result-read-015",
+      "kind": "read",
+      "offset_s": 405,
+      "target": 15
+    },
+    {
+      "command_id": "d2-result-read-016",
+      "kind": "read",
+      "offset_s": 408,
+      "target": 16
+    },
+    {
+      "command_id": "d2-result-read-017",
+      "kind": "read",
+      "offset_s": 411,
+      "target": 17
+    },
+    {
+      "command_id": "d2-result-read-018",
+      "kind": "read",
+      "offset_s": 414,
+      "target": 18
+    },
+    {
+      "command_id": "d2-result-read-019",
+      "kind": "read",
+      "offset_s": 417,
+      "target": 19
+    },
+    {
+      "command_id": "d2-result-read-020",
+      "kind": "read",
+      "offset_s": 420,
+      "target": 20
+    },
+    {
+      "command_id": "d2-result-read-021",
+      "kind": "read",
+      "offset_s": 423,
+      "target": 21
+    },
+    {
+      "command_id": "d2-result-read-022",
+      "kind": "read",
+      "offset_s": 426,
+      "target": 22
+    },
+    {
+      "command_id": "d2-result-read-023",
+      "kind": "read",
+      "offset_s": 429,
+      "target": 23
+    },
+    {
+      "command_id": "d2-result-read-024",
+      "kind": "read",
+      "offset_s": 432,
+      "target": 24
+    },
+    {
+      "command_id": "d2-result-read-025",
+      "kind": "read",
+      "offset_s": 435,
+      "target": 25
+    },
+    {
+      "command_id": "d2-result-read-026",
+      "kind": "read",
+      "offset_s": 438,
+      "target": 26
+    },
+    {
+      "command_id": "d2-result-read-027",
+      "kind": "read",
+      "offset_s": 441,
+      "target": 27
+    },
+    {
+      "command_id": "d2-result-read-028",
+      "kind": "read",
+      "offset_s": 444,
+      "target": 28
+    },
+    {
+      "command_id": "d2-result-read-029",
+      "kind": "read",
+      "offset_s": 447,
+      "target": 29
+    },
+    {
+      "command_id": "d2-result-read-030",
+      "kind": "read",
+      "offset_s": 450,
+      "target": 30
+    },
+    {
+      "command_id": "d2-result-read-031",
+      "kind": "read",
+      "offset_s": 453,
+      "target": 31
+    },
+    {
+      "command_id": "d2-result-read-032",
+      "kind": "read",
+      "offset_s": 456,
+      "target": 32
+    },
+    {
+      "command_id": "d2-result-read-033",
+      "kind": "read",
+      "offset_s": 459,
+      "target": 33
+    },
+    {
+      "command_id": "d2-result-read-034",
+      "kind": "read",
+      "offset_s": 462,
+      "target": 34
+    },
+    {
+      "command_id": "d2-result-read-035",
+      "kind": "read",
+      "offset_s": 465,
+      "target": 35
+    },
+    {
+      "command_id": "d2-result-read-036",
+      "kind": "read",
+      "offset_s": 468,
+      "target": 36
+    },
+    {
+      "command_id": "d2-result-read-037",
+      "kind": "read",
+      "offset_s": 471,
+      "target": 37
+    },
+    {
+      "command_id": "d2-result-read-038",
+      "kind": "read",
+      "offset_s": 474,
+      "target": 38
+    },
+    {
+      "command_id": "d2-result-read-039",
+      "kind": "read",
+      "offset_s": 477,
+      "target": 39
+    },
+    {
+      "command_id": "d2-result-read-040",
+      "kind": "read",
+      "offset_s": 480,
+      "target": 40
+    },
+    {
+      "command_id": "d2-result-read-041",
+      "kind": "read",
+      "offset_s": 483,
+      "target": 41
+    },
+    {
+      "command_id": "d2-result-read-042",
+      "kind": "read",
+      "offset_s": 486,
+      "target": 42
+    },
+    {
+      "command_id": "d2-result-read-043",
+      "kind": "read",
+      "offset_s": 489,
+      "target": 43
+    },
+    {
+      "command_id": "d2-result-read-044",
+      "kind": "read",
+      "offset_s": 492,
+      "target": 44
+    },
+    {
+      "command_id": "d2-result-read-045",
+      "kind": "read",
+      "offset_s": 495,
+      "target": 45
+    },
+    {
+      "command_id": "d2-result-read-046",
+      "kind": "read",
+      "offset_s": 498,
+      "target": 46
+    },
+    {
+      "command_id": "d2-result-read-047",
+      "kind": "read",
+      "offset_s": 501,
+      "target": 47
+    },
+    {
+      "command_id": "d2-result-read-048",
+      "kind": "read",
+      "offset_s": 504,
+      "target": 48
+    },
+    {
+      "command_id": "d2-result-read-049",
+      "kind": "read",
+      "offset_s": 507,
+      "target": 49
+    },
+    {
+      "command_id": "d2-result-read-050",
+      "kind": "read",
+      "offset_s": 510,
+      "target": 50
+    },
+    {
+      "command_id": "d2-result-read-051",
+      "kind": "read",
+      "offset_s": 513,
+      "target": 51
+    },
+    {
+      "command_id": "d2-result-read-052",
+      "kind": "read",
+      "offset_s": 516,
+      "target": 52
+    },
+    {
+      "command_id": "d2-result-read-053",
+      "kind": "read",
+      "offset_s": 519,
+      "target": 53
+    },
+    {
+      "command_id": "d2-result-read-054",
+      "kind": "read",
+      "offset_s": 522,
+      "target": 54
+    },
+    {
+      "command_id": "d2-result-read-055",
+      "kind": "read",
+      "offset_s": 525,
+      "target": 55
+    },
+    {
+      "command_id": "d2-result-read-056",
+      "kind": "read",
+      "offset_s": 528,
+      "target": 56
+    },
+    {
+      "command_id": "d2-result-read-057",
+      "kind": "read",
+      "offset_s": 531,
+      "target": 57
+    },
+    {
+      "command_id": "d2-result-read-058",
+      "kind": "read",
+      "offset_s": 534,
+      "target": 58
+    },
+    {
+      "command_id": "d2-result-read-059",
+      "kind": "read",
+      "offset_s": 537,
+      "target": 59
+    },
+    {
+      "command_id": "d2-result-read-060",
+      "kind": "read",
+      "offset_s": 540,
+      "target": 60
+    },
+    {
+      "command_id": "d2-result-read-061",
+      "kind": "read",
+      "offset_s": 543,
+      "target": 61
+    },
+    {
+      "command_id": "d2-result-read-062",
+      "kind": "read",
+      "offset_s": 546,
+      "target": 62
+    },
+    {
+      "command_id": "d2-result-read-063",
+      "kind": "read",
+      "offset_s": 549,
+      "target": 63
+    },
+    {
+      "command_id": "d2-result-read-064",
+      "kind": "read",
+      "offset_s": 552,
+      "target": 64
+    },
+    {
+      "command_id": "d2-result-read-065",
+      "kind": "read",
+      "offset_s": 555,
+      "target": 65
+    },
+    {
+      "command_id": "d2-result-read-066",
+      "kind": "read",
+      "offset_s": 558,
+      "target": 66
+    },
+    {
+      "command_id": "d2-result-read-067",
+      "kind": "read",
+      "offset_s": 561,
+      "target": 67
+    },
+    {
+      "command_id": "d2-result-read-068",
+      "kind": "read",
+      "offset_s": 564,
+      "target": 68
+    },
+    {
+      "command_id": "d2-result-read-069",
+      "kind": "read",
+      "offset_s": 567,
+      "target": 69
+    },
+    {
+      "command_id": "d2-result-read-070",
+      "kind": "read",
+      "offset_s": 570,
+      "target": 70
+    },
+    {
+      "command_id": "d2-result-read-071",
+      "kind": "read",
+      "offset_s": 573,
+      "target": 71
+    },
+    {
+      "command_id": "d2-result-read-072",
+      "kind": "read",
+      "offset_s": 576,
+      "target": 72
+    },
+    {
+      "command_id": "d2-result-read-073",
+      "kind": "read",
+      "offset_s": 579,
+      "target": 73
+    },
+    {
+      "command_id": "d2-result-read-074",
+      "kind": "read",
+      "offset_s": 582,
+      "target": 74
+    },
+    {
+      "command_id": "d2-result-read-075",
+      "kind": "read",
+      "offset_s": 585,
+      "target": 75
+    },
+    {
+      "command_id": "d2-result-read-076",
+      "kind": "read",
+      "offset_s": 588,
+      "target": 76
+    },
+    {
+      "command_id": "d2-result-read-077",
+      "kind": "read",
+      "offset_s": 591,
+      "target": 77
+    },
+    {
+      "command_id": "d2-result-read-078",
+      "kind": "read",
+      "offset_s": 594,
+      "target": 78
+    },
+    {
+      "command_id": "d2-result-read-079",
+      "kind": "read",
+      "offset_s": 597,
+      "target": 79
+    },
+    {
+      "command_id": "d2-result-read-080",
+      "kind": "read",
+      "offset_s": 600,
+      "target": 80
+    },
+    {
+      "command_id": "d2-result-read-081",
+      "kind": "read",
+      "offset_s": 603,
+      "target": 81
+    },
+    {
+      "command_id": "d2-result-read-082",
+      "kind": "read",
+      "offset_s": 606,
+      "target": 82
+    },
+    {
+      "command_id": "d2-result-read-083",
+      "kind": "read",
+      "offset_s": 609,
+      "target": 83
+    },
+    {
+      "command_id": "d2-result-read-084",
+      "kind": "read",
+      "offset_s": 612,
+      "target": 84
+    },
+    {
+      "command_id": "d2-result-read-085",
+      "kind": "read",
+      "offset_s": 615,
+      "target": 85
+    },
+    {
+      "command_id": "d2-result-read-086",
+      "kind": "read",
+      "offset_s": 618,
+      "target": 86
+    },
+    {
+      "command_id": "d2-result-read-087",
+      "kind": "read",
+      "offset_s": 621,
+      "target": 87
+    },
+    {
+      "command_id": "d2-result-read-088",
+      "kind": "read",
+      "offset_s": 624,
+      "target": 88
+    },
+    {
+      "command_id": "d2-result-read-089",
+      "kind": "read",
+      "offset_s": 627,
+      "target": 89
+    },
+    {
+      "command_id": "d2-result-read-090",
+      "kind": "read",
+      "offset_s": 630,
+      "target": 90
+    },
+    {
+      "command_id": "d2-result-read-091",
+      "kind": "read",
+      "offset_s": 633,
+      "target": 91
+    },
+    {
+      "command_id": "d2-result-read-092",
+      "kind": "read",
+      "offset_s": 636,
+      "target": 92
+    },
+    {
+      "command_id": "d2-result-read-093",
+      "kind": "read",
+      "offset_s": 639,
+      "target": 93
+    },
+    {
+      "command_id": "d2-result-read-094",
+      "kind": "read",
+      "offset_s": 642,
+      "target": 94
+    },
+    {
+      "command_id": "d2-result-read-095",
+      "kind": "read",
+      "offset_s": 645,
+      "target": 95
+    },
+    {
+      "command_id": "d2-result-read-096",
+      "kind": "read",
+      "offset_s": 648,
+      "target": 96
+    },
+    {
+      "command_id": "d2-result-read-097",
+      "kind": "read",
+      "offset_s": 651,
+      "target": 97
+    },
+    {
+      "command_id": "d2-result-read-098",
+      "kind": "read",
+      "offset_s": 654,
+      "target": 98
+    },
+    {
+      "command_id": "d2-result-read-099",
+      "kind": "read",
+      "offset_s": 657,
+      "target": 99
+    }
+  ],
+  "repetition": 3,
+  "result_reads": {
+    "count": 100,
+    "first_offset_s": 360,
+    "step_s": 3
+  },
+  "retry_policy": {
+    "offsets_after_first_actual_attempt_s": [
+      5,
+      30
+    ],
+    "selected_event_indexes": [
+      95,
+      96,
+      97,
+      98,
+      99
+    ]
+  },
+  "scale": "S",
+  "scenario": "D2",
+  "seed": 21011,
+  "unique_actions": [
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-000",
+      "kind": "delivery",
+      "offset_s": 0,
+      "target": 0
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-001",
+      "kind": "delivery",
+      "offset_s": 3,
+      "target": 1
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-002",
+      "kind": "delivery",
+      "offset_s": 6,
+      "target": 2
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-003",
+      "kind": "delivery",
+      "offset_s": 9,
+      "target": 3
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-004",
+      "kind": "delivery",
+      "offset_s": 12,
+      "target": 4
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-005",
+      "kind": "delivery",
+      "offset_s": 15,
+      "target": 5
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-006",
+      "kind": "delivery",
+      "offset_s": 18,
+      "target": 6
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-007",
+      "kind": "delivery",
+      "offset_s": 21,
+      "target": 7
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-008",
+      "kind": "delivery",
+      "offset_s": 24,
+      "target": 8
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-009",
+      "kind": "delivery",
+      "offset_s": 27,
+      "target": 9
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-010",
+      "kind": "delivery",
+      "offset_s": 30,
+      "target": 10
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-011",
+      "kind": "delivery",
+      "offset_s": 33,
+      "target": 11
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-012",
+      "kind": "delivery",
+      "offset_s": 36,
+      "target": 12
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-013",
+      "kind": "delivery",
+      "offset_s": 39,
+      "target": 13
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-014",
+      "kind": "delivery",
+      "offset_s": 42,
+      "target": 14
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-015",
+      "kind": "delivery",
+      "offset_s": 45,
+      "target": 15
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-016",
+      "kind": "delivery",
+      "offset_s": 48,
+      "target": 16
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-017",
+      "kind": "delivery",
+      "offset_s": 51,
+      "target": 17
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-018",
+      "kind": "delivery",
+      "offset_s": 54,
+      "target": 18
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-019",
+      "kind": "delivery",
+      "offset_s": 57,
+      "target": 19
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-020",
+      "kind": "delivery",
+      "offset_s": 60,
+      "target": 20
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-021",
+      "kind": "delivery",
+      "offset_s": 63,
+      "target": 21
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-022",
+      "kind": "delivery",
+      "offset_s": 66,
+      "target": 22
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-023",
+      "kind": "delivery",
+      "offset_s": 69,
+      "target": 23
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-024",
+      "kind": "delivery",
+      "offset_s": 72,
+      "target": 24
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-025",
+      "kind": "delivery",
+      "offset_s": 75,
+      "target": 25
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-026",
+      "kind": "delivery",
+      "offset_s": 78,
+      "target": 26
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-027",
+      "kind": "delivery",
+      "offset_s": 81,
+      "target": 27
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-028",
+      "kind": "delivery",
+      "offset_s": 84,
+      "target": 28
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-029",
+      "kind": "delivery",
+      "offset_s": 87,
+      "target": 29
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-030",
+      "kind": "delivery",
+      "offset_s": 90,
+      "target": 30
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-031",
+      "kind": "delivery",
+      "offset_s": 93,
+      "target": 31
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-032",
+      "kind": "delivery",
+      "offset_s": 96,
+      "target": 32
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-033",
+      "kind": "delivery",
+      "offset_s": 99,
+      "target": 33
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-034",
+      "kind": "delivery",
+      "offset_s": 102,
+      "target": 34
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-035",
+      "kind": "delivery",
+      "offset_s": 105,
+      "target": 35
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-036",
+      "kind": "delivery",
+      "offset_s": 108,
+      "target": 36
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-037",
+      "kind": "delivery",
+      "offset_s": 111,
+      "target": 37
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-038",
+      "kind": "delivery",
+      "offset_s": 114,
+      "target": 38
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-039",
+      "kind": "delivery",
+      "offset_s": 117,
+      "target": 39
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-040",
+      "kind": "delivery",
+      "offset_s": 120,
+      "target": 40
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-041",
+      "kind": "delivery",
+      "offset_s": 123,
+      "target": 41
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-042",
+      "kind": "delivery",
+      "offset_s": 126,
+      "target": 42
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-043",
+      "kind": "delivery",
+      "offset_s": 129,
+      "target": 43
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-044",
+      "kind": "delivery",
+      "offset_s": 132,
+      "target": 44
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-045",
+      "kind": "delivery",
+      "offset_s": 135,
+      "target": 45
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-046",
+      "kind": "delivery",
+      "offset_s": 138,
+      "target": 46
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-047",
+      "kind": "delivery",
+      "offset_s": 141,
+      "target": 47
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-048",
+      "kind": "delivery",
+      "offset_s": 144,
+      "target": 48
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-049",
+      "kind": "delivery",
+      "offset_s": 147,
+      "target": 49
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-050",
+      "kind": "delivery",
+      "offset_s": 150,
+      "target": 50
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-051",
+      "kind": "delivery",
+      "offset_s": 153,
+      "target": 51
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-052",
+      "kind": "delivery",
+      "offset_s": 156,
+      "target": 52
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-053",
+      "kind": "delivery",
+      "offset_s": 159,
+      "target": 53
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-054",
+      "kind": "delivery",
+      "offset_s": 162,
+      "target": 54
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-055",
+      "kind": "delivery",
+      "offset_s": 165,
+      "target": 55
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-056",
+      "kind": "delivery",
+      "offset_s": 168,
+      "target": 56
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-057",
+      "kind": "delivery",
+      "offset_s": 171,
+      "target": 57
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-058",
+      "kind": "delivery",
+      "offset_s": 174,
+      "target": 58
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-059",
+      "kind": "delivery",
+      "offset_s": 177,
+      "target": 59
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-060",
+      "kind": "delivery",
+      "offset_s": 180,
+      "target": 60
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-061",
+      "kind": "delivery",
+      "offset_s": 183,
+      "target": 61
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-062",
+      "kind": "delivery",
+      "offset_s": 186,
+      "target": 62
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-063",
+      "kind": "delivery",
+      "offset_s": 189,
+      "target": 63
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-064",
+      "kind": "delivery",
+      "offset_s": 192,
+      "target": 64
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-065",
+      "kind": "delivery",
+      "offset_s": 195,
+      "target": 65
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-066",
+      "kind": "delivery",
+      "offset_s": 198,
+      "target": 66
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-067",
+      "kind": "delivery",
+      "offset_s": 201,
+      "target": 67
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-068",
+      "kind": "delivery",
+      "offset_s": 204,
+      "target": 68
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-069",
+      "kind": "delivery",
+      "offset_s": 207,
+      "target": 69
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-070",
+      "kind": "delivery",
+      "offset_s": 210,
+      "target": 70
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-071",
+      "kind": "delivery",
+      "offset_s": 213,
+      "target": 71
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-072",
+      "kind": "delivery",
+      "offset_s": 216,
+      "target": 72
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-073",
+      "kind": "delivery",
+      "offset_s": 219,
+      "target": 73
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-074",
+      "kind": "delivery",
+      "offset_s": 222,
+      "target": 74
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-075",
+      "kind": "delivery",
+      "offset_s": 225,
+      "target": 75
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-076",
+      "kind": "delivery",
+      "offset_s": 228,
+      "target": 76
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-077",
+      "kind": "delivery",
+      "offset_s": 231,
+      "target": 77
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-078",
+      "kind": "delivery",
+      "offset_s": 234,
+      "target": 78
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-079",
+      "kind": "delivery",
+      "offset_s": 237,
+      "target": 79
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-080",
+      "kind": "delivery",
+      "offset_s": 240,
+      "target": 80
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-081",
+      "kind": "delivery",
+      "offset_s": 243,
+      "target": 81
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-082",
+      "kind": "delivery",
+      "offset_s": 246,
+      "target": 82
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-083",
+      "kind": "delivery",
+      "offset_s": 249,
+      "target": 83
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-084",
+      "kind": "delivery",
+      "offset_s": 252,
+      "target": 84
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-085",
+      "kind": "delivery",
+      "offset_s": 255,
+      "target": 85
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-086",
+      "kind": "delivery",
+      "offset_s": 258,
+      "target": 86
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-087",
+      "kind": "delivery",
+      "offset_s": 261,
+      "target": 87
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-088",
+      "kind": "delivery",
+      "offset_s": 264,
+      "target": 88
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-089",
+      "kind": "delivery",
+      "offset_s": 267,
+      "target": 89
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-090",
+      "kind": "delivery",
+      "offset_s": 270,
+      "target": 90
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-091",
+      "kind": "delivery",
+      "offset_s": 273,
+      "target": 91
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-092",
+      "kind": "delivery",
+      "offset_s": 276,
+      "target": 92
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-093",
+      "kind": "delivery",
+      "offset_s": 279,
+      "target": 93
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-094",
+      "kind": "delivery",
+      "offset_s": 282,
+      "target": 94
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-095",
+      "kind": "delivery",
+      "offset_s": 285,
+      "target": 95
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-096",
+      "kind": "delivery",
+      "offset_s": 288,
+      "target": 96
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-097",
+      "kind": "delivery",
+      "offset_s": 291,
+      "target": 97
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-098",
+      "kind": "delivery",
+      "offset_s": 294,
+      "target": 98
+    },
+    {
+      "category": "unique",
+      "command_id": "d2-delivery-unique-099",
+      "kind": "delivery",
+      "offset_s": 297,
+      "target": 99
+    }
+  ]
+}

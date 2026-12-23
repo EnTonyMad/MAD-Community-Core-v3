@@ -1,0 +1,38 @@
+{
+  "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+  "candidate_verdict": "INCONCLUSIVE",
+  "completed_counts": {
+    "deliveries": 121,
+    "expected_simulated_db_errors": 6,
+    "permissions": 0,
+    "reads": 100
+  },
+  "d2_window_start_utc": "2026-12-08T21:17:47.777531+00:00",
+  "private_library": {
+    "byte_size": 154471,
+    "file_name": "D2-S-D1local-r1c-20261208T2107Z-6a03e774cb0c4f5fa91d6280cfa07ce1.csv",
+    "reference": "library-file:fde1_bGliZmlsZV8wM0FuOVdaNS1UUlRESWVOcDRYQlh3_FileDrive_f3cc6f70dc808191b2547c68ebe198b6",
+    "sha256": "385c8df6001c8e2f55a10dd323b634b3d98e39e36d83c656bc42e9e56a898606"
+  },
+  "provider_requests": 0,
+  "raw_bytes": 154471,
+  "raw_sha256": "385c8df6001c8e2f55a10dd323b634b3d98e39e36d83c656bc42e9e56a898606",
+  "reason": "permission action has a role field and no target field; dispatcher raised KeyError before the 20 permission checks, after 100 reads and 121 deliveries. Full 1,200-second window incomplete; not a completed repeat.",
+  "resource_gate": {
+    "disk_free_bytes": 5434572800,
+    "effective_cpus": 3,
+    "estimated_scratch_bytes_for_P_S": 268435456,
+    "memory_gate_bytes": 8589934592,
+    "memory_limit_bytes": 8589934592,
+    "minimum_free_reserve_bytes": 268435456,
+    "pass": true,
+    "scratch_limit_bytes": 10737418240
+  },
+  "resume": "fix permission action dispatch and preflight shape gate, then start a new full series ID",
+  "runner_commit": "a10b7d4878a7e8e485b55e4e367bc2f055d969d1",
+  "runtime": "D1_LOCAL_EMULATION (Python SQLite)",
+  "seed": 21011,
+  "series_id": "D2-S-D1local-r1c-20261208T2107Z",
+  "status": "INCONCLUSIVE",
+  "stop_utc": "2026-12-08T21:32:47.778128Z"
+}

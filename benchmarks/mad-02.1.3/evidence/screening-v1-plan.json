@@ -1,0 +1,118 @@
+{
+  "accelerated_day": {
+    "interpretation": "synthetic accelerated replay; not long-duration operation",
+    "simulated_seconds": 86400,
+    "speedup": 1440.0,
+    "wall_clock_seconds": 60
+  },
+  "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+  "full_acceptance_criteria_unchanged": [
+    "$0",
+    "RPO<=24h",
+    "RTO<=4h",
+    "30-day autonomy",
+    "recovery witness",
+    "FG-01..FG-07"
+  ],
+  "long_protocol_repeats_required_after_preselection": 3,
+  "peak_concurrency": 50,
+  "plan": "MAD-02.1.3-B-INFRA-SCREEN-v1",
+  "provider_candidates": [
+    "D1",
+    "TURSO",
+    "NEON"
+  ],
+  "provider_series_count": 0,
+  "purpose": "local-emulator harness validation only; not cloud-candidate evidence",
+  "seed": 21011,
+  "series": [
+    {
+      "repetition": 1,
+      "runtime": "d1-local-emulation",
+      "scale": "L",
+      "scenario": "load_l"
+    },
+    {
+      "repetition": 1,
+      "runtime": "d1-local-emulation",
+      "scale": "L",
+      "scenario": "accelerated_day_replay"
+    },
+    {
+      "repetition": 1,
+      "runtime": "d1-local-emulation",
+      "scale": "L",
+      "scenario": "peak_concurrency"
+    },
+    {
+      "repetition": 1,
+      "runtime": "d1-local-emulation",
+      "scale": "L",
+      "scenario": "dedupe_conflict"
+    },
+    {
+      "repetition": 1,
+      "runtime": "d1-local-emulation",
+      "scale": "L",
+      "scenario": "recompute"
+    },
+    {
+      "repetition": 1,
+      "runtime": "d1-local-emulation",
+      "scale": "L",
+      "scenario": "recovery"
+    },
+    {
+      "repetition": 1,
+      "runtime": "libsql-local",
+      "scale": "L",
+      "scenario": "load_l"
+    },
+    {
+      "repetition": 1,
+      "runtime": "libsql-local",
+      "scale": "L",
+      "scenario": "accelerated_day_replay"
+    },
+    {
+      "repetition": 1,
+      "runtime": "libsql-local",
+      "scale": "L",
+      "scenario": "peak_concurrency"
+    },
+    {
+      "repetition": 1,
+      "runtime": "libsql-local",
+      "scale": "L",
+      "scenario": "dedupe_conflict"
+    },
+    {
+      "repetition": 1,
+      "runtime": "libsql-local",
+      "scale": "L",
+      "scenario": "recompute"
+    },
+    {
+      "repetition": 1,
+      "runtime": "libsql-local",
+      "scale": "L",
+      "scenario": "recovery"
+    }
+  ],
+  "series_count": 12,
+  "series_metrics": [
+    "process_cpu_seconds",
+    "sampled_process_peak_rss_bytes",
+    "latency_ns",
+    "adapter_statement_amplification",
+    "local_storage_bytes",
+    "canonical_state_sha256",
+    "recovery_rto_seconds",
+    "replayed_event_count",
+    "quota_units",
+    "network_bytes",
+    "physical_rows_read",
+    "physical_rows_written"
+  ],
+  "unavailable_local_metrics_are_null": true
+}

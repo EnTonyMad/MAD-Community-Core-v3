@@ -1,0 +1,100 @@
+{
+  "evidence_kind": "safe_synthetic_summary",
+  "series_id": "P-S-D1local-r1-20261208T1420Z",
+  "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+  "runtime": "D1_LOCAL_EMULATION (Python SQLite; not D1/Workers)",
+  "seed": 21011,
+  "repetition": 1,
+  "status": "SERIES_COMPLETE",
+  "overall_candidate_verdict": "INCONCLUSIVE; only one complete series, required repeats outstanding",
+  "provider_requests": 0,
+  "reproduction_command": ["python3", "benchmarks/mad-02.1.3/harness.py", "run-p", "--scale", "S", "--adapter", "d1-local-emulation", "--series-id", "P-S-D1local-r1-20261208T1420Z", "--repetition", "1", "--out", "/tmp/mad213-private"],
+  "manifest_sha256": "8e0f4a6c39c29997753e86823d391a0a33bfcbd3d36004d1ed5d24e932ad8b08",
+  "trace_sha256": "a9038bcfb42a8c3fb479bb758ba3403289fd29c81cb81ab0f4665982148368ec",
+  "raw_csv_sha256_private": "413e21b6f2db310b5cad4cd86b3e84ed4e8f4990ee829065433d1553d28c08ce",
+  "raw_location_local_ephemeral": "/tmp/mad213-private/private/P-S-D1local-r1-20261208T1420Z.csv",
+  "raw_copied_to_existing_owner_only_space_library": true,
+  "resource_gate": {
+    "pass": true,
+    "effective_cpus": 3,
+    "memory_limit_bytes": 8589934592,
+    "disk_free_bytes": 5472051200,
+    "minimum_free_reserve_bytes": 268435456,
+    "estimated_scratch_bytes": 268435456,
+    "scratch_limit_bytes": 10737418240
+  },
+  "phases": {
+    "warmup": {
+      "window_s": 600,
+      "actual_s": 600.000757212,
+      "start_utc": "2026-12-08T14:21:06.076428+00:00",
+      "end_utc": "2026-12-08T14:31:06.077188+00:00",
+      "start_monotonic_ns": 2994935081217,
+      "end_monotonic_ns": 3594935872164,
+      "submitted": 90,
+      "planned": 90,
+      "failures": 0,
+      "finished_inside_window": true
+    },
+    "P-10x": {
+      "window_s": 300,
+      "actual_s": 300.001812912,
+      "start_utc": "2026-12-08T14:31:06.090986+00:00",
+      "end_utc": "2026-12-08T14:36:06.092803+00:00",
+      "start_monotonic_ns": 3594949639666,
+      "end_monotonic_ns": 3894951478537,
+      "submitted": 3437,
+      "planned": 3437,
+      "failures": 0,
+      "poll_counts": {"F08": 2, "F12": 2, "F18": 2},
+      "finished_inside_window": true
+    },
+    "P-30x": {
+      "window_s": 30,
+      "actual_s": 30.006158082,
+      "start_utc": "2026-12-08T14:36:06.092916+00:00",
+      "end_utc": "2026-12-08T14:36:36.099079+00:00",
+      "start_monotonic_ns": 3894951572373,
+      "end_monotonic_ns": 3924957752617,
+      "submitted": 1033,
+      "planned": 1033,
+      "failures": 0,
+      "finished_inside_window": true
+    }
+  },
+  "counts": {
+    "classifications": {"R": 4030, "W": 184, "U": 256, "A": 1229},
+    "unique_interactive_commands": 4470,
+    "p95_packet_count": 202,
+    "p95_payload_multiplier": 2,
+    "cold_probe": {"list": 2, "card": 2, "profile": 2, "aggregate": 2, "permission": 2},
+    "warm_probe": {"list": 2, "card": 2, "profile": 2, "aggregate": 2, "permission": 2}
+  },
+  "state_verification": {
+    "expected_sha256": "3e2eaff1ec680eb77b8b9b44162eaa876bae0abb68811774180793c3cef3d308",
+    "actual_sha256": "3e2eaff1ec680eb77b8b9b44162eaa876bae0abb68811774180793c3cef3d308",
+    "restored_copy_sha256": "3e2eaff1ec680eb77b8b9b44162eaa876bae0abb68811774180793c3cef3d308",
+    "match": true
+  },
+  "instrumented_adapter_counters": {
+    "P-10x": {"R": 3100, "A": 926, "W": 141, "U": 196, "unique_commands": 3437, "errors": 0},
+    "P-30x": {"R": 930, "A": 303, "W": 43, "U": 60, "unique_commands": 1033, "errors": 0}
+  },
+  "latency_ns": {
+    "P-10x:R": {"n": 3100, "p50": 205653, "p95": 676464, "p99": 2104837},
+    "P-10x:A": {"n": 926, "p50": 45288, "p95": 190690, "p99": 572311},
+    "P-10x:W": {"n": 141, "p50": 3899250, "p95": 10532850, "p99": 16373826},
+    "P-10x:U": {"n": 196, "p50": 3885699, "p95": 8529046, "p99": 28204609},
+    "P-10x:POLL": {"n": 6, "p50": 122985, "p95": null, "p99": null},
+    "P-30x:R": {"n": 930, "p50": 180959, "p95": 575384, "p99": 1941218},
+    "P-30x:A": {"n": 303, "p50": 41132, "p95": 199484, "p99": 438773},
+    "P-30x:W": {"n": 43, "p50": 3735633, "p95": null, "p99": null},
+    "P-30x:U": {"n": 60, "p50": 3691607, "p95": null, "p99": null}
+  },
+  "inconclusive_metrics": [
+    "D1 Worker/provider characteristics and physical metrics not measured by local SQLite emulation",
+    "Cloud cold path unconfirmed",
+    "P-30x W/U and poll p95/p99 have insufficient sample counts",
+    "Overall candidate verdict pending required repetitions"
+  ]
+}

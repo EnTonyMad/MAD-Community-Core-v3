@@ -1,0 +1,62 @@
+{
+  "actual_classifications": {
+    "A": 1229,
+    "R": 4030,
+    "U": 256,
+    "W": 184
+  },
+  "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+  "classifications": {
+    "A": 1229,
+    "R": 4030,
+    "U": 256,
+    "W": 184
+  },
+  "commands_sha256": "a9038bcfb42a8c3fb479bb758ba3403289fd29c81cb81ab0f4665982148368ec",
+  "nested_aggregations": 1229,
+  "p95_packet_count": 202,
+  "p95_payload_multiplier": 2,
+  "p95_selection_rule": "lowest SHA-256 ranks of seed:index; ceil(5% of 4030 R commands)=202",
+  "polls": [
+    {
+      "at_s": 0,
+      "provider": "F08"
+    },
+    {
+      "at_s": 0,
+      "provider": "F12"
+    },
+    {
+      "at_s": 60,
+      "provider": "F18"
+    },
+    {
+      "at_s": 120,
+      "provider": "F08"
+    },
+    {
+      "at_s": 150,
+      "provider": "F12"
+    },
+    {
+      "at_s": 180,
+      "provider": "F18"
+    }
+  ],
+  "protocol_window_seconds": {
+    "10x": 300,
+    "30x": 30
+  },
+  "repetition": 1,
+  "runtime_adapter_independent": true,
+  "scale": "S",
+  "scenario": "P",
+  "seed": 21011,
+  "series_id_independent": true,
+  "trace_version": 1,
+  "unique_by_speed_phase": {
+    "10x": 3437,
+    "30x": 1033
+  },
+  "unique_interactive_commands": 4470
+}

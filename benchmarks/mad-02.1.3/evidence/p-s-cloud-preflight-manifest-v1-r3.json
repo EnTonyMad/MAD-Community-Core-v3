@@ -1,0 +1,148 @@
+{
+  "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+  "format": "MAD-02.1.3-P-S-cloud-preflight-manifest",
+  "manifest_version": 1,
+  "repetition": 3,
+  "scale": "S",
+  "scenario": "P",
+  "source_historical_manifest": "p-s-trace-manifest-r3-skew.json",
+  "source_historical_manifest_sha256": "f4d818f2fcb5e5a481f9d96091df6b5ea235af12d97d7f9e18bae9f1b5d3296d",
+  "trace_manifest": {
+    "actual_classifications": {
+      "A": 1229,
+      "R": 4030,
+      "U": 256,
+      "W": 184
+    },
+    "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+    "classifications": {
+      "A": 1229,
+      "R": 4030,
+      "U": 256,
+      "W": 184
+    },
+    "commands_sha256": "dae851e44c8b76a182087e744624b55842ab6f1720e6b419186e8efcbafd3d4e",
+    "nested_aggregations": 1229,
+    "p95_packet_count": 202,
+    "p95_payload_multiplier": 2,
+    "p95_selection_rule": "lowest SHA-256 ranks of seed:index; ceil(5% of 4030 R commands)=202",
+    "polls": [
+      {
+        "at_s": 0,
+        "provider": "F08"
+      },
+      {
+        "at_s": 0,
+        "provider": "F12"
+      },
+      {
+        "at_s": 60,
+        "provider": "F18"
+      },
+      {
+        "at_s": 120,
+        "provider": "F08"
+      },
+      {
+        "at_s": 150,
+        "provider": "F12"
+      },
+      {
+        "at_s": 180,
+        "provider": "F18"
+      }
+    ],
+    "protocol_window_seconds": {
+      "10x": 300,
+      "30x": 30
+    },
+    "read_profile": {
+      "cold_object_count": 240,
+      "cold_object_counts_max": 4,
+      "cold_object_counts_min": 3,
+      "cold_read_commands": 806,
+      "hot_object_count": 60,
+      "hot_object_counts_max": 54,
+      "hot_object_counts_min": 53,
+      "hot_object_indices": [
+        6,
+        13,
+        20,
+        35,
+        41,
+        42,
+        60,
+        64,
+        65,
+        72,
+        80,
+        82,
+        85,
+        93,
+        98,
+        101,
+        104,
+        108,
+        112,
+        114,
+        115,
+        116,
+        118,
+        124,
+        128,
+        134,
+        137,
+        152,
+        153,
+        158,
+        159,
+        162,
+        163,
+        172,
+        181,
+        187,
+        195,
+        200,
+        202,
+        210,
+        213,
+        215,
+        227,
+        228,
+        238,
+        242,
+        247,
+        250,
+        254,
+        258,
+        260,
+        264,
+        271,
+        275,
+        280,
+        283,
+        284,
+        292,
+        293,
+        297
+      ],
+      "hot_object_share": 0.2,
+      "hot_read_commands": 3224,
+      "hot_read_share": 0.8,
+      "profile": "skew-80pct-20pct-objects",
+      "read_commands": 4030
+    },
+    "repetition": 3,
+    "runtime_adapter_independent": true,
+    "scale": "S",
+    "scenario": "P",
+    "seed": 21011,
+    "series_id_independent": true,
+    "trace_version": 1,
+    "unique_by_speed_phase": {
+      "10x": 3437,
+      "30x": 1033
+    },
+    "unique_interactive_commands": 4470
+  }
+}

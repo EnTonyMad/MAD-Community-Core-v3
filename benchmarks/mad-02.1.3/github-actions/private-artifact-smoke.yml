@@ -1,0 +1,71 @@
+name: Private benchmark artifact smoke
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  produce:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      sha256: ${{ steps.make.outputs.sha256 }}
+      size_bytes: ${{ steps.make.outputs.size_bytes }}
+    steps:
+      - id: make
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+
+          payload = b"MAD-02.1.3 private artifact smoke v1\n" * 128
+          sha = hashlib.sha256(payload).hexdigest()
+          Path("payload.bin").write_bytes(payload)
+          Path("manifest.json").write_text(json.dumps({
+              "size_bytes": len(payload), "sha256": sha,
+          }, sort_keys=True) + "\n")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"sha256={sha}\nsize_bytes={len(payload)}\n")
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mad-benchmark-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            payload.bin
+            manifest.json
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  read-back:
+    needs: produce
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: mad-benchmark-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+          path: read-back
+      - name: Verify independently downloaded bytes
+        shell: bash
+        env:
+          EXPECTED_SHA256: ${{ needs.produce.outputs.sha256 }}
+          EXPECTED_SIZE_BYTES: ${{ needs.produce.outputs.size_bytes }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+
+          payload = Path("read-back/payload.bin").read_bytes()
+          manifest = json.loads(Path("read-back/manifest.json").read_text())
+          actual_sha = hashlib.sha256(payload).hexdigest()
+          actual_size = len(payload)
+          expected_sha = os.environ["EXPECTED_SHA256"]
+          expected_size = int(os.environ["EXPECTED_SIZE_BYTES"])
+          if (actual_sha != expected_sha or actual_size != expected_size
+                  or manifest != {"sha256": expected_sha, "size_bytes": expected_size}):
+              raise SystemExit("artifact read-back SHA-256/size mismatch")
+          print(f"artifact read-back OK: size_bytes={actual_size} sha256={actual_sha}")
+          PY

@@ -1,0 +1,127 @@
+{
+  "actual_state_sha256": "9972be3d79672fac06f3d793766d0f775f6c39d5cc9b1f7c984f05789e862a8c",
+  "authority_revoke_vector": true,
+  "baseline": "ca8959c112b356a60b83f644268b470789654e09",
+  "cold_path_status": "INCONCLUSIVE for provider/Worker cold path",
+  "conflicts_quarantined": 1,
+  "counts": {
+    "conflicts": 1,
+    "deliveries": 121,
+    "duplicate_deliveries": 10,
+    "expected_simulated_db_errors": 6,
+    "permission_checks": 20,
+    "result_reads": 100,
+    "retry_completions": 10,
+    "retry_deliveries": 10,
+    "unexpected_errors_or_mismatches": 0,
+    "unique_input_events": 100
+  },
+  "latency_percentiles": {
+    "DELIVERY": {
+      "n": 121,
+      "p50_ns": 3885486,
+      "p95_ns": 7964269,
+      "p99_ns": 12761123
+    },
+    "PERMISSION": {
+      "n": 20,
+      "p50_ns": 168488,
+      "p95_ns": null,
+      "p99_ns": null
+    },
+    "READ": {
+      "n": 100,
+      "p50_ns": 239309,
+      "p95_ns": 1189663,
+      "p99_ns": 1689243
+    }
+  },
+  "manifest_sha256": "f554bd298d5f8aad5ccb81d424a065b9397edba19637567cf10caaf5dc179462",
+  "measurement_id": "D2-S-D1local-r3-20261209T0133Z-ef20",
+  "metadata_match": true,
+  "operation_rows_in_window": {
+    "DELIVERY": 121,
+    "PERMISSION": 20,
+    "READ": 100
+  },
+  "oracle_state_sha256": "9972be3d79672fac06f3d793766d0f775f6c39d5cc9b1f7c984f05789e862a8c",
+  "phase_rows": {
+    "D2-20m": 241,
+    "cold-probe": 10,
+    "warm-probe": 10,
+    "warmup-10m": 120
+  },
+  "physical_statement_counts": null,
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "preparation": {
+    "cold_probe_count": 10,
+    "warm_probe_count": 10,
+    "warmup_actual_seconds": 600.0002351340008,
+    "warmup_end_utc": "2026-12-09T01:43:55.255420+00:00",
+    "warmup_operations": {
+      "A": 30,
+      "R": 90,
+      "unique_commands": 90
+    },
+    "warmup_start_utc": "2026-12-09T01:33:55.255218+00:00"
+  },
+  "provider_requests": 0,
+  "python": "3.12.14",
+  "raw": {
+    "byte_size": 191221,
+    "library_scope": "owner-only existing MAD Community Core Space Library",
+    "private_library_receipt_verified": true,
+    "rows": 381,
+    "sha256": "c2ddc00fa90c4b9af36eb3e3d0698c325555b54de715528ee45f4ff21c87197a"
+  },
+  "record_type": "safe_synthetic_series_summary",
+  "repetition": 3,
+  "reproduction_command": [
+    "python3",
+    "benchmarks/mad-02.1.3/d2_runner.py",
+    "run",
+    "--series-id",
+    "D2-S-D1local-r3-20261209T0133Z-ef20",
+    "--repetition",
+    "3",
+    "--out",
+    "<private-output-directory>"
+  ],
+  "resource_gate": {
+    "disk_free_bytes": 5423677440,
+    "effective_cpus": 3,
+    "estimated_scratch_bytes_for_P_S": 268435456,
+    "memory_gate_bytes": 8589934592,
+    "memory_limit_bytes": 8589934592,
+    "minimum_free_reserve_bytes": 268435456,
+    "pass": true,
+    "scratch_limit_bytes": 10737418240
+  },
+  "resource_observations": {
+    "all_pass": true,
+    "count": 19,
+    "maximum_scratch_bytes": 45051974,
+    "minimum_free_disk_bytes": 5422469120,
+    "peak_rss_bytes": 23093248
+  },
+  "restored_state_sha256": "9972be3d79672fac06f3d793766d0f775f6c39d5cc9b1f7c984f05789e862a8c",
+  "runner_commit": "f64024c601c148ac1517a87a9571685fab824e6d",
+  "runtime": "D1_LOCAL_EMULATION",
+  "runtime_note": "Python sqlite3 emulation; not a cloud provider runtime",
+  "scale": "S",
+  "scenario": "D2",
+  "scheduler": "heap-dispatch-v1",
+  "seed": 21011,
+  "series_id": "D2-S-D1local-r3-20261209T0133Z-ef20",
+  "sqlite_module": "2.6.0",
+  "sqlite_runtime": "3.53.1",
+  "status": "SERIES_COMPLETE",
+  "trace_sha256": "46e0711387d9376c46c0ca6300eea4def8596e2a3c3d7705830e0bde52ff63a6",
+  "window": {
+    "actual_s": 1200.0001468749979,
+    "end_utc": "2026-12-09T02:03:55.354238+00:00",
+    "planned_s": 1200,
+    "start_monotonic_ns": 43964119523218,
+    "start_utc": "2026-12-09T01:43:55.260873+00:00"
+  }
+}
