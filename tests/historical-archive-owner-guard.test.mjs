@@ -6,6 +6,7 @@ import { fetchAndStorePinnedSnapshot } from '../tools/download-pinned-historical
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { buildOwnerApprovedHistoricalAliasCrosswalk } from '../tools/approved-historical-alias-crosswalk.mjs';
 
 function dispatchContext() {
   return {
@@ -128,6 +129,51 @@ test('suppression precedes linkage and a participant Steam mismatch is excluded 
   assert.deepEqual(result.safeParticipants, [participants[0]]);
   assert.equal(result.suppressedCount, 1);
   assert.equal(result.conflicts, 1);
+});
+
+test('owner-approved alias crosswalk accepts only whole exact groups and fixed commitments', () => {
+  const digest = value => createHash('sha256').update(value, 'utf8').digest('hex');
+  const sortPairs = pairs => [...pairs].sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
+  const direct = ['direct-member', 'person-direct'];
+  const alias = ['historical-alias', 'person-alias'];
+  const approved = {
+    directPairCount: 1, aliasPairCount: 1, totalPairCount: 2, aliasParticipantRows: 2,
+    aliasDigest: digest(JSON.stringify(sortPairs([alias]))),
+    totalDigest: digest(JSON.stringify(sortPairs([direct, alias]))),
+    counts: { linked: 3, unresolved: 1, suppressed: 1, conflicts: 0 },
+  };
+  const base = { crosswalk: [
+    { legacyMemberId: direct[0], currentPersonRef: direct[1], basis: 'synthetic', legacyIdAlsoMatches: false },
+    { legacyMemberId: 'roster-member', currentPersonRef: alias[1], basis: 'synthetic', legacyIdAlsoMatches: false },
+  ], suppression: [] };
+  const suppressions = [{ digestKind: 'legacy-source-id', subjectDigest: digest('suppressed-member') }];
+  const participants = [
+    { match_id: 'm1', member_id: direct[0], steam_id64: 'steam-direct' },
+    { match_id: 'm2', member_id: alias[0], steam_id64: 'steam-alias' },
+    { match_id: 'm3', member_id: alias[0], steam_id64: 'steam-alias' },
+    { match_id: 'm4', member_id: 'unresolved-member', steam_id64: null },
+    { match_id: 'm5', member_id: 'suppressed-member', steam_id64: null },
+  ];
+  const input = {
+    base, baseCounts: { linked: 1, unresolved: 3, suppressed: 1, conflicts: 0 },
+    roster: [{ member_id: 'roster-member', steam_id64: 'steam-alias' }],
+    participants,
+    confirmedTargetLinks: [{ subject: 'steam-alias', personRef: alias[1], evidenceRef: 'synthetic-target-readback' }],
+    suppressions,
+  };
+  const result = buildOwnerApprovedHistoricalAliasCrosswalk(input, approved);
+  assert.equal(result.crosswalk.crosswalk.find(row => row.legacyMemberId === alias[0])?.currentPersonRef, alias[1]);
+  assert.deepEqual(result.counts, approved.counts);
+  assert.throws(() => buildOwnerApprovedHistoricalAliasCrosswalk({ ...input,
+    participants: [...participants, { match_id: 'm6', member_id: alias[0], steam_id64: null }],
+  }, approved));
+  assert.throws(() => buildOwnerApprovedHistoricalAliasCrosswalk({ ...input,
+    confirmedTargetLinks: [{ subject: 'steam-alias', personRef: 'different-person', evidenceRef: 'synthetic-conflict' }],
+  }, approved));
+  assert.throws(() => buildOwnerApprovedHistoricalAliasCrosswalk({ ...input,
+    suppressions: [...suppressions, { digestKind: 'legacy-source-id', subjectDigest: digest(alias[0]) }],
+  }, approved));
+  assert.throws(() => buildOwnerApprovedHistoricalAliasCrosswalk(input, { ...approved, aliasDigest: '0'.repeat(64) }));
 });
 
 test('preflight verifies exact bundle bytes and imports the runner entrypoint without credentials', async () => {

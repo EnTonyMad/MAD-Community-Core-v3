@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createOwnerLabelEventFromVerifiedDispatch, fetchPinnedPullRequest, filterHistoricalParticipants, formatHistoricalOperatorFailure, hasSuccessfulPinnedCi, hasValidPinnedSnapshotIntegrity, isAuthorizedDispatchContext, isPinnedOpenDraftPullRequest, OPERATOR_PIN, verifyPinnedSourceBytes, verifyTrustedRunnerBundle } from './historical-archive-owner-guard.mjs';
+import { buildOwnerApprovedHistoricalAliasCrosswalk } from './approved-historical-alias-crosswalk.mjs';
 
 const fail = () => { throw new Error('historical archive operator preflight failed'); };
 const sha256 = value => createHash('sha256').update(value).digest('hex');
@@ -218,7 +219,7 @@ async function runOperator() {
     const filteredParticipants = filterHistoricalParticipants(tables.match_participants, roster, suppressions);
     const { safeParticipants } = filteredParticipants;
     operatorStage = 'canonical_crosswalk';
-    const crosswalk = await crosswalkOps.deriveTargetConfirmedCrosswalk({
+    const baseCrosswalk = await crosswalkOps.deriveTargetConfirmedCrosswalk({
       sourceSha256: OPERATOR_PIN.sourceSha256,
       roster,
       participants: tables.match_participants.map(row => ({ match_id: row.match_id, member_id: row.member_id, steam_id64: row.steam_id64 })),
@@ -226,9 +227,18 @@ async function runOperator() {
       suppressions,
     });
     ensure(conflictedTargetLinks === 0 && filteredParticipants.conflicts === 0
-      && crosswalkOps.matchesApprovedHistoricalAggregates(crosswalk.counts)
-      && crosswalk.crosswalk.suppression.length === 6
-      && filteredParticipants.suppressedCount === crosswalk.counts.suppressed);
+      && baseCrosswalk.crosswalk.suppression.length === 6
+      && filteredParticipants.suppressedCount === baseCrosswalk.counts.suppressed);
+    const crosswalk = buildOwnerApprovedHistoricalAliasCrosswalk({
+      base: baseCrosswalk.crosswalk,
+      baseCounts: baseCrosswalk.counts,
+      roster,
+      participants: tables.match_participants,
+      confirmedTargetLinks: confirmedLinks,
+      suppressions,
+    });
+    ensure(crosswalkOps.matchesApprovedHistoricalAggregates(crosswalk.counts)
+      && crosswalk.crosswalk.suppression.length === 6);
     operatorChecks.canonical_crosswalk_valid = true;
 
     const preflight = {
