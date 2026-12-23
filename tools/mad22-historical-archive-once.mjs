@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createOwnerLabelEventFromVerifiedDispatch, fetchPinnedPullRequest, filterHistoricalParticipants, formatHistoricalOperatorFailure, hasSuccessfulPinnedCi, isAuthorizedDispatchContext, isPinnedOpenDraftPullRequest, OPERATOR_PIN, verifyPinnedSourceBytes, verifyTrustedRunnerBundle } from './historical-archive-owner-guard.mjs';
+import { createOwnerLabelEventFromVerifiedDispatch, fetchPinnedPullRequest, filterHistoricalParticipants, formatHistoricalOperatorFailure, hasSuccessfulPinnedCi, hasValidPinnedSnapshotIntegrity, isAuthorizedDispatchContext, isPinnedOpenDraftPullRequest, OPERATOR_PIN, verifyPinnedSourceBytes, verifyTrustedRunnerBundle } from './historical-archive-owner-guard.mjs';
 
 const fail = () => { throw new Error('historical archive operator preflight failed'); };
 const sha256 = value => createHash('sha256').update(value).digest('hex');
@@ -51,10 +51,7 @@ async function fetchPinnedSnapshot(filePath, onPinnedBytesVerified = () => {}, o
   let snapshot;
   try { snapshot = JSON.parse(bytes.toString('utf8')); } catch { fail(); }
   const tables = snapshot?.tables;
-  ensure(snapshot?.integrity?.table_allowlist_exact === true
-    && snapshot.integrity.sqlite_integrity_check === 'ok'
-    && Array.isArray(snapshot.integrity.foreign_key_violations)
-    && snapshot.integrity.foreign_key_violations.length === 0
+  ensure(hasValidPinnedSnapshotIntegrity(snapshot)
     && tables && Array.isArray(tables.mad_roster) && Array.isArray(tables.matches)
     && Array.isArray(tables.match_participants) && Array.isArray(tables.match_source_refs)
     && Array.isArray(tables.match_provenance));

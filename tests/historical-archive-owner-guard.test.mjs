@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
-import { createOwnerLabelEventFromVerifiedDispatch, filterHistoricalParticipants, formatHistoricalOperatorFailure, formatPreflightChecks, isAuthorizedDispatchContext, isPinnedOpenDraftPullRequest, OPERATOR_PIN, verifyTrustedRunnerBundle } from '../tools/historical-archive-owner-guard.mjs';
+import { createOwnerLabelEventFromVerifiedDispatch, filterHistoricalParticipants, formatHistoricalOperatorFailure, formatPreflightChecks, hasValidPinnedSnapshotIntegrity, isAuthorizedDispatchContext, isPinnedOpenDraftPullRequest, OPERATOR_PIN, verifyTrustedRunnerBundle } from '../tools/historical-archive-owner-guard.mjs';
 import { fetchAndStorePinnedSnapshot } from '../tools/download-pinned-historical-snapshot.mjs';
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -68,6 +68,17 @@ test('operator failure diagnostics redact values and accept only fixed stage and
   assert.equal(diagnostic.includes('must not be logged'), false);
   assert.equal(diagnostic.includes('privateId'), false);
   assert.equal(formatHistoricalOperatorFailure('untrusted value', {}).includes('stage=unknown'), true);
+});
+
+test('pinned snapshot integrity accepts only numeric zero foreign-key violations', () => {
+  const snapshot = {
+    format: 'mad-dev-d1-sanitized-match-snapshot-v1',
+    integrity: { table_allowlist_exact: true, sqlite_integrity_check: 'ok', foreign_key_violations: 0 },
+  };
+  assert.equal(hasValidPinnedSnapshotIntegrity(snapshot), true);
+  assert.equal(hasValidPinnedSnapshotIntegrity({ ...snapshot, integrity: { ...snapshot.integrity, foreign_key_violations: 1 } }), false);
+  assert.equal(hasValidPinnedSnapshotIntegrity({ ...snapshot, integrity: { ...snapshot.integrity, foreign_key_violations: undefined } }), false);
+  assert.equal(hasValidPinnedSnapshotIntegrity({ ...snapshot, integrity: { ...snapshot.integrity, foreign_key_violations: [] } }), false);
 });
 
 test('raw Contents API reads verify a synthetic source larger than 1 MB and reject changed bytes', async () => {

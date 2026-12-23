@@ -106,6 +106,13 @@ export const OPERATOR_PIN = Object.freeze({
   targetId: '50d2ebda-2d58-4552-96c6-2dd7442fca1d',
 });
 
+export function hasValidPinnedSnapshotIntegrity(snapshot) {
+  return snapshot?.format === 'mad-dev-d1-sanitized-match-snapshot-v1'
+    && snapshot?.integrity?.table_allowlist_exact === true
+    && snapshot.integrity.sqlite_integrity_check === 'ok'
+    && snapshot.integrity.foreign_key_violations === 0;
+}
+
 export function isAuthorizedDispatchContext(context) {
   return context?.actorId === String(OPERATOR_PIN.ownerId)
     && context?.actor === OPERATOR_PIN.ownerLogin
