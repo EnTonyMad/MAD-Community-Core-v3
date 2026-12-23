@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createOwnerLabelEventFromVerifiedDispatch, fetchPinnedPullRequest, filterHistoricalParticipants, formatHistoricalOperatorFailure, hasSuccessfulPinnedCi, hasValidPinnedSnapshotIntegrity, isAuthorizedDispatchContext, isPinnedOpenDraftPullRequest, OPERATOR_PIN, verifyPinnedSourceBytes, verifyTrustedRunnerBundle } from './historical-archive-owner-guard.mjs';
+import { createOwnerLabelEventFromVerifiedDispatch, fetchPinnedPullRequest, filterHistoricalParticipants, formatGitHubReadDiagnostics, formatHistoricalOperatorFailure, hasSuccessfulPinnedCi, hasValidPinnedSnapshotIntegrity, isAuthorizedDispatchContext, isPinnedOpenDraftPullRequest, OPERATOR_PIN, verifyPinnedSourceBytes, verifyTrustedRunnerBundle } from './historical-archive-owner-guard.mjs';
 import { buildOwnerApprovedHistoricalAliasCrosswalk } from './approved-historical-alias-crosswalk.mjs';
 
 const fail = () => { throw new Error('historical archive operator preflight failed'); };
@@ -156,6 +156,7 @@ async function runOperator() {
   operatorChecks.pinned_pr_verified = true;
   ensure(await hasSuccessfulPinnedCi(verifiedPr.head.sha));
   operatorChecks.exact_ci_verified = true;
+  delete process.env.MAD22_GITHUB_READ_TOKEN;
   // Adapt only independently verified dispatch and public PR facts to the existing admission contract.
   const event = createOwnerLabelEventFromVerifiedDispatch(dispatchContext, verifiedPr);
   ensure(event);
@@ -384,6 +385,7 @@ catch (error) {
       .map(name => [name, checkpoint[name]]));
     report.push(`historical_archive_alias_checkpoint=${JSON.stringify({ code: checkpoint.code, ...counts })}`);
   }
+  report.push(`github_reads=${formatGitHubReadDiagnostics()}`);
   process.stderr.write(`${report.join('\n')}\n`);
   process.exitCode = 1;
 }

@@ -59,6 +59,78 @@ export async function verifyTrustedRunnerBundle(root) {
 }
 
 const sha256 = value => createHash('sha256').update(value).digest('hex');
+const GITHUB_API_ORIGIN = 'https://api.github.com';
+const githubReadDiagnostics = [];
+
+function pinnedEndpoint(urlText) {
+  let url;
+  try { url = new URL(urlText); } catch { return null; }
+  if (url.origin !== GITHUB_API_ORIGIN || url.username || url.password || url.hash) return null;
+  const pullPath = `/repos/${OPERATOR_PIN.repository}/pulls/${OPERATOR_PIN.pullRequest}`;
+  if (url.pathname === pullPath && url.search === '') return 'pull_request';
+  if (url.pathname !== `/repos/${OPERATOR_PIN.repository}/actions/runs`) return null;
+  const entries = [...url.searchParams.entries()];
+  if (entries.length !== 3 || url.searchParams.getAll('head_sha').length !== 1
+    || url.searchParams.getAll('event').length !== 1 || url.searchParams.getAll('per_page').length !== 1
+    || url.searchParams.get('head_sha') !== OPERATOR_PIN.headSha
+    || url.searchParams.get('event') !== 'pull_request' || url.searchParams.get('per_page') !== '100') return null;
+  return 'actions_runs';
+}
+
+function recordGitHubRead(endpoint, outcome, status) {
+  const row = { endpoint, outcome };
+  if (Number.isInteger(status) && status >= 100 && status <= 599) row.status = status;
+  const previous = githubReadDiagnostics.findIndex(item => item.endpoint === endpoint);
+  if (previous >= 0) githubReadDiagnostics[previous] = row;
+  else githubReadDiagnostics.push(row);
+}
+
+function recordGitHubShape(endpoint, valid) {
+  const previous = githubReadDiagnostics.findIndex(item => item.endpoint === endpoint);
+  if (previous >= 0) {
+    const status = githubReadDiagnostics[previous].status;
+    githubReadDiagnostics[previous] = { endpoint, outcome: valid ? 'shape_valid' : 'shape_invalid',
+      ...(Number.isInteger(status) ? { status } : {}) };
+  }
+}
+
+export function getGitHubReadDiagnostics() {
+  return Object.freeze(githubReadDiagnostics.map(row => Object.freeze({ ...row })));
+}
+
+/** Read only two pinned GitHub REST resources; never forward the ephemeral token elsewhere. */
+export async function fetchPinnedGitHubJson(urlText, token = process.env.MAD22_GITHUB_READ_TOKEN, fetchImpl = globalThis.fetch) {
+  const endpoint = pinnedEndpoint(urlText);
+  if (!endpoint) {
+    recordGitHubRead('request', 'blocked_endpoint');
+    return null;
+  }
+  if (typeof token !== 'string' || token.length === 0) {
+    recordGitHubRead(endpoint, 'missing_token');
+    return null;
+  }
+  try {
+    const response = await fetchImpl(urlText, {
+      redirect: 'error',
+      headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' },
+      signal: AbortSignal.timeout(12_000),
+    });
+    if (!response?.ok) {
+      recordGitHubRead(endpoint, 'http_error', response?.status);
+      return null;
+    }
+    let body;
+    try { body = await response.json(); } catch {
+      recordGitHubRead(endpoint, 'invalid_json', response.status);
+      return null;
+    }
+    recordGitHubRead(endpoint, 'json_received', response.status);
+    return body;
+  } catch (error) {
+    recordGitHubRead(endpoint, error?.name === 'TimeoutError' || error?.name === 'AbortError' ? 'timeout' : 'network_error');
+    return null;
+  }
+}
 
 /** Apply privacy suppression before linkage; participant Steam is only a consistency check. */
 export function filterHistoricalParticipants(participants, roster, suppressions) {
@@ -123,27 +195,21 @@ export function isAuthorizedDispatchContext(context) {
 }
 
 export function isPinnedOpenDraftPullRequest(pr) {
-  return pr?.number === OPERATOR_PIN.pullRequest && pr.state === 'open' && pr.draft === true
-    && pr.base?.ref === OPERATOR_PIN.baseRef && pr.base.repo?.id === OPERATOR_PIN.repositoryId
-    && pr.base.repo.full_name === OPERATOR_PIN.repository
-    && pr.head?.ref === OPERATOR_PIN.headRef && pr.head.repo?.id === OPERATOR_PIN.repositoryId
-    && pr.head.repo.full_name === OPERATOR_PIN.repository && pr.head.sha === OPERATOR_PIN.headSha
+  return pr?.number === OPERATOR_PIN.pullRequest && pr?.state === 'open' && pr?.draft === true
+    && pr.base?.ref === OPERATOR_PIN.baseRef && pr.base?.repo?.id === OPERATOR_PIN.repositoryId
+    && pr.base?.repo?.full_name === OPERATOR_PIN.repository
+    && pr.head?.ref === OPERATOR_PIN.headRef && pr.head?.repo?.id === OPERATOR_PIN.repositoryId
+    && pr.head?.repo?.full_name === OPERATOR_PIN.repository && pr.head?.sha === OPERATOR_PIN.headSha
     && Array.isArray(pr.labels) && pr.labels.some(label => label?.name === 'mad-historical-import-once');
 }
 
-async function fetchPublicJson(url) {
-  const response = await fetch(url, {
-    headers: { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' },
-    signal: AbortSignal.timeout(12_000),
-  });
-  if (!response.ok) return null;
-  return response.json();
-}
-
-export async function fetchPinnedPullRequest(fetchJson = fetchPublicJson) {
+export async function fetchPinnedPullRequest(fetchJson = fetchPinnedGitHubJson) {
   try {
     const pr = await fetchJson(`https://api.github.com/repos/${OPERATOR_PIN.repository}/pulls/${OPERATOR_PIN.pullRequest}`);
-    return isPinnedOpenDraftPullRequest(pr) ? pr : null;
+    if (!pr) return null;
+    const valid = isPinnedOpenDraftPullRequest(pr);
+    recordGitHubShape('pull_request', valid);
+    return valid ? pr : null;
   } catch { return null; }
 }
 
@@ -158,12 +224,17 @@ export function createOwnerLabelEventFromVerifiedDispatch(context, pr) {
   });
 }
 
-export async function hasSuccessfulPinnedCi(headSha = OPERATOR_PIN.headSha) {
+export async function hasSuccessfulPinnedCi(headSha = OPERATOR_PIN.headSha, fetchJson = fetchPinnedGitHubJson) {
   if (headSha !== OPERATOR_PIN.headSha) return false;
   try {
-    const body = await fetchPublicJson(`https://api.github.com/repos/${OPERATOR_PIN.repository}/actions/runs?head_sha=${headSha}&event=pull_request&per_page=100`);
+    const body = await fetchJson(`https://api.github.com/repos/${OPERATOR_PIN.repository}/actions/runs?head_sha=${headSha}&event=pull_request&per_page=100`);
     if (!body) return false;
-    return Array.isArray(body.workflow_runs) && body.workflow_runs.some(run => run.name === 'CI'
+    const valid = Array.isArray(body.workflow_runs) && body.workflow_runs.every(run => !!run && typeof run === 'object'
+      && typeof run.name === 'string' && typeof run.head_sha === 'string'
+      && typeof run.status === 'string' && typeof run.conclusion === 'string');
+    recordGitHubShape('actions_runs', valid);
+    if (!valid) return false;
+    return body.workflow_runs.some(run => run.name === 'CI'
       && run.head_sha === headSha && run.status === 'completed' && run.conclusion === 'success');
   } catch { return false; }
 }
@@ -207,6 +278,15 @@ export function formatHistoricalOperatorFailure(stage, checks) {
   return `historical_archive_operator=blocked stage=${safeStage} checks=${JSON.stringify(safeChecks)}`;
 }
 
+export function formatGitHubReadDiagnostics() {
+  const allowedEndpoints = new Set(['pull_request', 'actions_runs', 'request']);
+  const allowedOutcomes = new Set(['blocked_endpoint', 'missing_token', 'http_error', 'invalid_json', 'json_received',
+    'timeout', 'network_error', 'shape_valid', 'shape_invalid']);
+  return JSON.stringify(githubReadDiagnostics.filter(row => allowedEndpoints.has(row.endpoint)
+    && allowedOutcomes.has(row.outcome)).map(row => ({ endpoint: row.endpoint, outcome: row.outcome,
+      ...(Number.isInteger(row.status) ? { status: row.status } : {}) })));
+}
+
 if (process.argv[1] && new URL(import.meta.url).pathname === process.argv[1]) {
   const context = {
     actorId: process.env.MAD22_CONTEXT_ACTOR_ID,
@@ -220,11 +300,13 @@ if (process.argv[1] && new URL(import.meta.url).pathname === process.argv[1]) {
   const checks = {
     dispatch_context: isAuthorizedDispatchContext(context),
     pinned_pr: isPinnedOpenDraftPullRequest(pr),
-    exact_head_ci: await hasSuccessfulPinnedCi(OPERATOR_PIN.headSha),
+    exact_head_ci: false,
     trusted_bundle: await verifyTrustedRunnerBundle(process.cwd()),
   };
+  checks.exact_head_ci = await hasSuccessfulPinnedCi(OPERATOR_PIN.headSha);
+  delete process.env.MAD22_GITHUB_READ_TOKEN;
   if (Object.values(checks).some(value => value !== true)) {
-    process.stderr.write(`historical_archive_preflight_checks=${formatPreflightChecks(checks)}\n`);
+    process.stderr.write(`historical_archive_preflight_checks=${formatPreflightChecks(checks)} github_reads=${formatGitHubReadDiagnostics()}\n`);
     throw new Error('historical archive dispatch preflight failed');
   }
   if (process.env.GITHUB_OUTPUT) await (await import('node:fs/promises')).appendFile(process.env.GITHUB_OUTPUT, 'ready=true\n');
