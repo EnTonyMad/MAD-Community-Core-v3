@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
-import { filterHistoricalParticipants, hasTrustedRunnerBundle, isAuthorizedLabelEvent, OPERATOR_PIN, TRUSTED_RUNNER_FILES } from '../tools/historical-archive-owner-guard.mjs';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { filterHistoricalParticipants, isAuthorizedLabelEvent, OPERATOR_PIN, verifyTrustedRunnerBundle } from '../tools/historical-archive-owner-guard.mjs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 
 function event() {
   return {
@@ -50,15 +50,10 @@ test('suppression precedes linkage and a participant Steam mismatch is excluded 
   assert.equal(result.conflicts, 1);
 });
 
-test('preflight stays closed until the runner bundle is in the trusted default-branch checkout', () => {
+test('preflight verifies exact bundle bytes and imports the runner entrypoint without credentials', async () => {
+  assert.equal(await verifyTrustedRunnerBundle(process.cwd()), true);
   const root = mkdtempSync(join(tmpdir(), 'trusted-runner-bundle-'));
   try {
-    assert.equal(hasTrustedRunnerBundle(root), false);
-    for (const path of TRUSTED_RUNNER_FILES) {
-      const file = join(root, path);
-      mkdirSync(dirname(file), { recursive: true });
-      writeFileSync(file, 'synthetic placeholder\n');
-    }
-    assert.equal(hasTrustedRunnerBundle(root), true);
+    assert.equal(await verifyTrustedRunnerBundle(root), false);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

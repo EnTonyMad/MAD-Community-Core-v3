@@ -4,14 +4,14 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { filterHistoricalParticipants, hasSuccessfulPinnedCi, hasTrustedRunnerBundle, isAuthorizedLabelEvent, OPERATOR_PIN, verifyPinnedSourceBytes } from './historical-archive-owner-guard.mjs';
+import { filterHistoricalParticipants, hasSuccessfulPinnedCi, isAuthorizedLabelEvent, OPERATOR_PIN, verifyPinnedSourceBytes, verifyTrustedRunnerBundle } from './historical-archive-owner-guard.mjs';
 
 const fail = () => { throw new Error('historical archive operator preflight failed'); };
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const confirmed = (value, evidenceRef) => ({ status: 'confirmed', value, evidenceRef });
 const unknown = Object.freeze({ status: 'unknown' });
 const sourceId = `EnTonyMad/MAD-Community-Core@${OPERATOR_PIN.sourceCommit}/${OPERATOR_PIN.sourcePath}`;
-const runnerRoot = resolve(process.cwd());
+const runnerRoot = resolve(process.cwd(), 'tools/trusted-historical-runner/bundle');
 
 function ensure(condition) { if (!condition) fail(); }
 
@@ -51,8 +51,8 @@ async function verifyCloudflareTarget() {
   return accountId;
 }
 
-function assertTrustedRunnerBundle() {
-  ensure(hasTrustedRunnerBundle(runnerRoot));
+async function assertTrustedRunnerBundle() {
+  ensure(await verifyTrustedRunnerBundle(process.cwd()));
 }
 
 function buildWranglerConfig(directory, accountId) {
@@ -111,7 +111,7 @@ function createImportInput(row, canonicalMatchId, personRefs, associationStatus,
 }
 
 async function runOperator() {
-  assertTrustedRunnerBundle();
+  await assertTrustedRunnerBundle();
   const eventPath = process.env.GITHUB_EVENT_PATH;
   ensure(typeof eventPath === 'string');
   const event = JSON.parse(await (await import('node:fs/promises')).readFile(eventPath, 'utf8'));
