@@ -161,10 +161,10 @@ export async function hasSuccessfulPinnedCi(headSha = OPERATOR_PIN.headSha) {
   } catch { return false; }
 }
 
-export async function verifyPinnedSourceBytes(bytes) {
+export async function verifyPinnedSourceBytes(bytes, pin = OPERATOR_PIN) {
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   const gitBlob = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
-  return sha256 === OPERATOR_PIN.sourceSha256 && gitBlob === OPERATOR_PIN.sourceBlob;
+  return bytes.length === pin.sourceSize && sha256 === pin.sourceSha256 && gitBlob === pin.sourceBlob;
 }
 
 /** Verifies trusted workflow context and independently re-reads the PR from GitHub's public API. */

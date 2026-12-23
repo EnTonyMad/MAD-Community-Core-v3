@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
 import { createOwnerLabelEventFromVerifiedDispatch, filterHistoricalParticipants, formatPreflightChecks, isAuthorizedDispatchContext, isPinnedOpenDraftPullRequest, OPERATOR_PIN, verifyTrustedRunnerBundle } from '../tools/historical-archive-owner-guard.mjs';
-import { isPinnedSnapshotApiMetadata } from '../tools/download-pinned-historical-snapshot.mjs';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { fetchAndStorePinnedSnapshot } from '../tools/download-pinned-historical-snapshot.mjs';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -58,18 +58,34 @@ test('failed preflight diagnostics contain only named boolean checks', () => {
   assert.equal(diagnostic.includes('must not be logged'), false);
 });
 
-test('private snapshot API response must match the pinned path, blob, size, and encoding', () => {
-  const metadata = {
-    path: OPERATOR_PIN.sourcePath,
-    sha: OPERATOR_PIN.sourceBlob,
-    size: OPERATOR_PIN.sourceSize,
-    encoding: 'base64',
-    content: 'synthetic-only',
+test('raw Contents API reads verify a synthetic source larger than 1 MB and reject changed bytes', async () => {
+  const bytes = Buffer.alloc(1_100_123, 0x41);
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  const blob = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+  const pin = {
+    sourceRepository: 'synthetic/source', sourcePath: 'snapshots/test.json', sourceCommit: 'a'.repeat(40),
+    sourceSize: bytes.length, sourceBlob: blob, sourceSha256: sha256,
   };
-  assert.equal(isPinnedSnapshotApiMetadata(metadata), true);
-  assert.equal(isPinnedSnapshotApiMetadata({ ...metadata, sha: '0'.repeat(40) }), false);
-  assert.equal(isPinnedSnapshotApiMetadata({ ...metadata, path: 'other.json' }), false);
-  assert.equal(isPinnedSnapshotApiMetadata({ ...metadata, size: metadata.size + 1 }), false);
+  const root = mkdtempSync(join(tmpdir(), 'pinned-source-test-'));
+  const outputFile = join(root, 'output');
+  writeFileSync(outputFile, '');
+  const fakeFetch = async (url, init) => {
+    assert.equal(url, `https://api.github.com/repos/synthetic/source/contents/snapshots/test.json?ref=${'a'.repeat(40)}`);
+    assert.equal(init.headers.accept, 'application/vnd.github.raw+json');
+    assert.equal(init.headers.authorization, 'Bearer synthetic-token');
+    assert.equal(init.redirect, 'error');
+    return new Response(bytes, { status: 200 });
+  };
+  try {
+    const storedPath = await fetchAndStorePinnedSnapshot('synthetic-token', outputFile, fakeFetch, pin);
+    assert.equal(statSync(storedPath).size, bytes.length);
+    assert.equal(statSync(storedPath).mode & 0o777, 0o600);
+    assert.deepEqual(readFileSync(storedPath), bytes);
+    assert.equal(readFileSync(outputFile, 'utf8'), `snapshot_path=${storedPath}\n`);
+    const changed = Buffer.from(bytes);
+    changed[0] ^= 0xff;
+    await assert.rejects(fetchAndStorePinnedSnapshot('synthetic-token', outputFile, async () => new Response(changed), pin));
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('suppression precedes linkage and a participant Steam mismatch is excluded as conflict', () => {

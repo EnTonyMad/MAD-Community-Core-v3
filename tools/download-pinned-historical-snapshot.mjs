@@ -3,33 +3,23 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { OPERATOR_PIN, verifyPinnedSourceBytes } from './historical-archive-owner-guard.mjs';
 
-export function isPinnedSnapshotApiMetadata(body) {
-  return body?.path === OPERATOR_PIN.sourcePath
-    && body?.sha === OPERATOR_PIN.sourceBlob
-    && body?.size === OPERATOR_PIN.sourceSize
-    && body?.encoding === 'base64'
-    && typeof body?.content === 'string';
-}
-
-export async function fetchAndStorePinnedSnapshot(token, outputFile, fetchImpl = fetch) {
+export async function fetchAndStorePinnedSnapshot(token, outputFile, fetchImpl = fetch, pin = OPERATOR_PIN) {
   if (typeof token !== 'string' || token.length === 0) throw new Error('source read unavailable');
   if (typeof outputFile !== 'string' || outputFile.length === 0) throw new Error('output unavailable');
-  const encodedPath = OPERATOR_PIN.sourcePath.split('/').map(encodeURIComponent).join('/');
-  const url = `https://api.github.com/repos/${OPERATOR_PIN.sourceRepository}/contents/${encodedPath}?ref=${OPERATOR_PIN.sourceCommit}`;
+  const encodedPath = pin.sourcePath.split('/').map(encodeURIComponent).join('/');
+  const url = `https://api.github.com/repos/${pin.sourceRepository}/contents/${encodedPath}?ref=${pin.sourceCommit}`;
   const response = await fetchImpl(url, {
     headers: {
-      accept: 'application/vnd.github+json',
+      accept: 'application/vnd.github.raw+json',
       authorization: `Bearer ${token}`,
       'x-github-api-version': '2022-11-28',
     },
+    redirect: 'error',
     signal: AbortSignal.timeout(20_000),
   });
   if (!response.ok) throw new Error('source read unavailable');
-  const body = await response.json();
-  if (!isPinnedSnapshotApiMetadata(body)) throw new Error('source pin mismatch');
-  const content = body.content.replace(/\s/g, '');
-  const bytes = Buffer.from(content, 'base64');
-  if (bytes.toString('base64') !== content || !(await verifyPinnedSourceBytes(bytes))) {
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (!(await verifyPinnedSourceBytes(bytes, pin))) {
     throw new Error('source bytes mismatch');
   }
 
