@@ -5,6 +5,7 @@ import type { RosterMemberDto } from '../../../packages/contracts/src/roster-htt
 import { AnalyticsMetricGrid } from './analytics-primitives';
 import { InfoCell, InfoGrid } from './info-cell';
 import { ArchiveSummaryPanel } from './archive-summary';
+import { ArchiveCoveragePanel } from './archive-coverage';
 import './cs2-analytics.css';
 
 type Locale = 'ru' | 'uk' | 'en';
@@ -379,7 +380,7 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
     <div className="analytics-topline"><div><p className="eyebrow">{text.eyebrow}</p><h1>{text.title}</h1></div><div className="analytics-topline-right"><span className="demo-badge"><span className="demo-dot" />{document.getElementById('root')?.dataset.roster === 'public'
       ? (locale === 'en' ? 'D1 data · read-only (incomplete summary)' : locale === 'uk' ? 'Дані D1 · read-only (зведення неповне)' : 'Данные D1 · read-only (сводка неполная)')
       : text.mock}</span>{!embedded && <div className="locale-switch" aria-label="Language">{(['ru', 'uk', 'en'] as const).map(lang => <button key={lang} className={`locale-button${locale === lang ? ' is-selected' : ''}`} aria-pressed={locale === lang} onClick={() => setStandaloneLocale(lang)}>{lang.toUpperCase()}</button>)}</div>}</div></div>
-    <div className="content"><p className="analytics-intro">{text.intro}</p><ArchiveSummaryPanel locale={locale} {...(periodState ? { periodState } : {})} />
+    <div className="content"><p className="analytics-intro">{text.intro}</p><ArchiveCoveragePanel locale={locale} /><ArchiveSummaryPanel locale={locale} {...(periodState ? { periodState } : {})} />
       <section className="matches-panel" aria-labelledby="analytics-heading"><div className="panel-head"><div><h2 id="analytics-heading">{text.compare}</h2><span className="panel-note">{listState === 'loading' ? text.loading : listState === 'ready' || listState === 'empty' ? members.length : null}</span></div><button className="button quiet" type="button" onClick={() => void loadRoster()} disabled={listState === 'loading'}>{text.refresh}</button></div>
         <form className="analytics-form" onSubmit={event => { event.preventDefault(); void readStatistics(); }}>
           <div className="analytics-control"><label htmlFor="analytics-player-a">{text.selectA}</label><select id="analytics-player-a" value={firstRef} disabled={listState !== 'ready'} onChange={event => { const value = event.target.value; setFirstRef(value); rememberAnalyticsSelection(value, secondRef); clearCompare(); }}><option value="">{text.choose}</option>{members.map((member, index) => <option key={member.profileRef} value={member.profileRef}>{member.nickname ?? `${text.selectA} ${index + 1}`}</option>)}</select></div>

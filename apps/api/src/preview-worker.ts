@@ -647,6 +647,48 @@ async function publicMatchesSummaryApi(request: Request, env: PreviewEnvironment
   }
 }
 
+async function publicMatchesCoverageApi(env: PreviewEnvironment): Promise<Response> {
+  try {
+    if (!env.DB) throw new Error('unavailable');
+    await assertRecoveryGateOpen(env.DB);
+    const canonical = await env.DB.prepare(`
+      SELECT
+        COUNT(*) AS canonicalMatches,
+        SUM(CASE WHEN json_extract(record_json, '$.completeness') = 'incomplete' THEN 1 ELSE 0 END) AS canonicalIncompleteMatches,
+        SUM(CASE WHEN json_extract(record_json, '$.statisticalScope') = 'eligible' THEN 1 ELSE 0 END) AS eligibleMatches,
+        SUM(CASE WHEN json_extract(record_json, '$.statisticalScope') = 'unknown' THEN 1 ELSE 0 END) AS unknownScopeMatches
+      FROM match_canonical_records
+    `).first<{
+      canonicalMatches: number | null;
+      canonicalIncompleteMatches: number | null;
+      eligibleMatches: number | null;
+      unknownScopeMatches: number | null;
+    }>();
+    const quarantined = await env.DB.prepare(`
+      SELECT COUNT(*) AS quarantinedMatches
+      FROM match_import_receipts
+      WHERE disposition = 'quarantined'
+    `).first<{ quarantinedMatches: number | null }>();
+    const canonicalMatches = Number(canonical?.canonicalMatches ?? 0);
+    const canonicalIncompleteMatches = Number(canonical?.canonicalIncompleteMatches ?? 0);
+    const eligibleMatches = Number(canonical?.eligibleMatches ?? 0);
+    const unknownScopeMatches = Number(canonical?.unknownScopeMatches ?? 0);
+    const quarantinedMatches = Number(quarantined?.quarantinedMatches ?? 0);
+    return privateJson({
+      canonicalMatches,
+      canonicalIncompleteMatches,
+      quarantinedMatches,
+      eligibleMatches,
+      unknownScopeMatches,
+      coverage: canonicalIncompleteMatches > 0 || unknownScopeMatches > 0 || quarantinedMatches > 0
+        ? 'incomplete'
+        : canonicalMatches > 0 ? 'complete' : 'unknown',
+    }, 200);
+  } catch {
+    return privateJson({ error: 'unavailable' }, 503);
+  }
+}
+
 // Resolve only public profile images, never return account identifiers or upstream pages.
 function steamAvatarUrl(raw: string): URL | null {
   try {
@@ -765,6 +807,7 @@ async function fetchApi(request: Request, env: PreviewEnvironment): Promise<Resp
     return publicRosterApi(request, path, env);
   }
   if (request.method === 'GET' && path === '/api/matches') return publicMatchesListApi(request, env);
+  if (request.method === 'GET' && path === '/api/matches/coverage') return publicMatchesCoverageApi(env);
   if (request.method === 'GET' && path === '/api/matches/summary') return publicMatchesSummaryApi(request, env);
   const matchProfileRef = /^\/api\/matches\/profiles\/(preview-[0-9a-f]{64})$/.exec(path)?.[1];
   if (request.method === 'GET' && matchProfileRef) {

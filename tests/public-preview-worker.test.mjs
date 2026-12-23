@@ -163,6 +163,8 @@ test('public Preview serves real D1 matches, card detail, summary, and profile h
         async first() {
           if (sql.includes('community_recovery_gate')) return { state: gateState };
           if (sql.includes('match_read_state')) return { revision: 42 };
+          if (sql.includes('canonicalIncompleteMatches')) return { canonicalMatches: 2036, canonicalIncompleteMatches: 2036, eligibleMatches: 0, unknownScopeMatches: 2036 };
+          if (sql.includes('quarantinedMatches')) return { quarantinedMatches: 397 };
           if (sql.includes('WHERE match_id = ?')) return rows.find(r => r.match_id === args[0]) ?? null;
           return null;
         },
@@ -236,11 +238,24 @@ test('public Preview serves real D1 matches, card detail, summary, and profile h
   assert.equal(profile.statistics.kills, 21);
   assert.equal(profile.statistics.wrapped.unknownOutcomeMatches, 1);
 
+  const coverageRes = await fetchPublicPreview(new Request('https://preview.invalid/api/matches/coverage'), env);
+  assert.equal(coverageRes.status, 200);
+  assert.deepEqual(await coverageRes.json(), {
+    canonicalMatches: 2036,
+    canonicalIncompleteMatches: 2036,
+    quarantinedMatches: 397,
+    eligibleMatches: 0,
+    unknownScopeMatches: 2036,
+    coverage: 'incomplete',
+  });
+
   gateState = 'closed';
   const blocked = await fetchPublicPreview(new Request('https://preview.invalid/api/matches?limit=1'), env);
   assert.equal(blocked.status, 503);
   const blockedSummary = await fetchPublicPreview(new Request('https://preview.invalid/api/matches/summary?period=all'), env);
   assert.equal(blockedSummary.status, 503);
+  const blockedCoverage = await fetchPublicPreview(new Request('https://preview.invalid/api/matches/coverage'), env);
+  assert.equal(blockedCoverage.status, 503);
 });
 
 

@@ -11,6 +11,7 @@ import { RosterView } from "./roster-view";
 import { HomeView, RadioControl } from "./home";
 import { Cs2AnalyticsView } from "./cs2-analytics-view";
 import { ArchiveSummaryPanel } from "./archive-summary";
+import { ArchiveCoveragePanel } from "./archive-coverage";
 import { CommunityLifeHomeWidgets, type CommunityLifeHomeFeed } from "./community-life/community-life";
 import { CharterView } from "./community-life/charter-view";
 import { MediaView } from "./community-life/media-view";
@@ -1090,6 +1091,7 @@ function App() {
               ? (locale === "en" ? "D1 data · read-only (incomplete archive)" : locale === "uk" ? "Дані D1 · read-only (архів неповний)" : "Данные D1 · read-only (архив неполный)")
               : text("mock")}</span>
           </div>
+          <ArchiveCoveragePanel locale={locale} />
           {!rosterUnavailable() && document.getElementById("root")?.dataset.roster !== "public" && <SteamJourneyEntry locale={locale} state={steamJourneyState} onLogoutUncertain={async () => {
             discardProtectedData("error");
             await loadList(null);
