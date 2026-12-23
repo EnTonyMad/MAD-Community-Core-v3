@@ -640,7 +640,33 @@ function smoke(baseUrl, expectedIdentity = null, { candidateStableUrl, stage = '
       const profile = JSON.parse(get('/api/roster/profiles/' + roster.items[0].profileRef + '?period=all').body);
       if (profile.nickname !== roster.items[0].nickname || profile.role !== roster.items[0].role) throw new Error('Public roster profile mismatch.');
     }
-    for (const route of ['/api/matches?limit=2', '/api/community-life/home', ...(!publicRoster ? ['/api/roster'] : []), '/api/matches/profiles/preview-profile-disabled?period=all']) {
+    const matchesProbe = request(`${baseUrl}/api/matches?limit=2`, null, [], 20_000, stage);
+    if (!/no-store/i.test(matchesProbe.headers.get('cache-control') ?? '')) throw new Error('No-store is missing from /api/matches?limit=2.');
+    if (matchesProbe.status === 200) {
+      const matches = JSON.parse(matchesProbe.body);
+      if (!Array.isArray(matches.items) || matches.items.length === 0
+        || matches.items.some(item => !/^preview-match-[0-9a-f]{64}$/.test(String(item.cardRef)) || 'participants' in item)) {
+        throw new Error('Public matches projection returned an unexpected payload.');
+      }
+      const cardResponse = get(`/api/matches/${encodeURIComponent(matches.items[0].cardRef)}`);
+      if (!/no-store/i.test(cardResponse.headers.get('cache-control') ?? '')) throw new Error('No-store is missing from match card projection.');
+      const card = JSON.parse(cardResponse.body);
+      if (card.projectionContext !== matches.projectionContext || typeof card.revision !== 'string') {
+        throw new Error('Match card projection is inconsistent with the match list.');
+      }
+      const summaryResponse = get('/api/matches/summary?period=all');
+      if (!/no-store/i.test(summaryResponse.headers.get('cache-control') ?? '')) throw new Error('No-store is missing from /api/matches/summary.');
+      const summary = JSON.parse(summaryResponse.body);
+      if (summary.coverage !== 'unknown' || !Number.isSafeInteger(summary.eligibleMatches)
+        || summary.eligibleMatches !== summary.knownOutcomeMatches + summary.unknownOutcomeMatches) {
+        throw new Error('Public matches summary projection returned an unexpected payload.');
+      }
+    } else if (!expectedIdentity && matchesProbe.status === 503 && /unavailable/i.test(matchesProbe.body)) {
+      // Allow the immediate pre-matches predecessor baseline (7804ec34) during promotion smoke.
+    } else {
+      throw new Error(`Public API returned an unexpected status (${matchesProbe.status}) for /api/matches?limit=2.`);
+    }
+    for (const route of ['/api/community-life/home', ...(!publicRoster ? ['/api/roster'] : []), '/api/matches/profiles/preview-profile-disabled?period=all']) {
       const response = request(`${baseUrl}${route}`, 503, [], 20_000, stage);
       if (!/no-store/i.test(response.headers.get('cache-control') ?? '')) throw new Error(`No-store is missing from ${route}.`);
       if (!/unavailable/i.test(response.body)) throw new Error(`Unavailable data route returned an unexpected body for ${route}.`);

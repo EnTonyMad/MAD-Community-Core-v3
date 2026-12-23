@@ -1,3 +1,7 @@
+import type { CanonicalMatchReadRecord, MatchOutcome, MatchProfilePeriod } from '../../../modules/matches/src/application.ts';
+import { aggregateMatchStatistics, kyivCalendarBounds, kyivCalendarRangeBounds, type MatchDateFact, type PlayerMatchStatistics } from '../../../modules/matches/src/domain.ts';
+import type { MatchArchiveSummaryDto, MatchCardResponseDto, MatchListItemDto, MatchListResponseDto, MatchProjectionDto, RosterProfileResponseDto } from '../../../packages/contracts/src/index.ts';
+
 interface PreviewEnvironment { ASSETS: Fetcher; DB?: D1Database }
 
 function privateJson(body: unknown, status: number): Response {
@@ -10,13 +14,46 @@ function privateJson(body: unknown, status: number): Response {
 
 const robots = 'User-agent: *\nDisallow: /\n';
 const crawlerPolicy = 'noindex, nofollow, noarchive';
+const MATCH_VIEW_ID = 'canonical-match-list-v1';
+
+async function sha256Hex(input: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
+  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function opaqueProfileRef(personRef: string): Promise<string> {
+  return 'preview-' + await sha256Hex('mad-preview-roster:' + personRef);
+}
+
+async function opaqueMatchRef(matchId: string): Promise<string> {
+  return 'preview-match-' + await sha256Hex('mad-preview-match:' + matchId);
+}
+
+// Deterministic UUIDv4 derived from the canonical D1 read-view revision so
+// pagination, card expansion, and cross-route navigation stay consistent without D1 writes.
+async function opaqueProjectionContext(viewRevision: number): Promise<string> {
+  const hex = await sha256Hex(`mad-preview-projection:r${viewRevision}`);
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+async function assertRecoveryGateOpen(db: D1Database): Promise<void> {
+  const gate = await db.prepare("SELECT state FROM community_recovery_gate WHERE gate_id = 'primary'").first<{ state: string }>();
+  if (gate?.state !== 'open') throw new Error('unavailable');
+}
+
+async function readViewRevision(db: D1Database): Promise<number> {
+  const row = await db.prepare('SELECT revision FROM match_read_state WHERE view_id = ?').bind(MATCH_VIEW_ID).first<{ revision: number }>();
+  if (!row || !Number.isSafeInteger(row.revision) || row.revision < 0) return 0;
+  return row.revision;
+}
+
+type PublicMember = { personRef: string; profileRef: string; nickname: string; role: string; steamId?: string | null };
 
 // Owner-approved public Preview roster: only active display fields, not Steam IDs,
 // internal person references, source evidence, or either account's credentials.
-async function readPublicRoster(env: PreviewEnvironment, forAvatar = false) {
+async function readPublicRoster(env: PreviewEnvironment, forAvatar = false): Promise<PublicMember[]> {
   if (!env.DB) throw new Error('unavailable');
-  const gate = await env.DB.prepare("SELECT state FROM community_recovery_gate WHERE gate_id = 'primary'").first<{state: string}>();
-  if (gate?.state !== 'open') throw new Error('unavailable');
+  await assertRecoveryGateOpen(env.DB);
   const { results } = await env.DB.prepare(`
     SELECT m.person_ref AS personRef, m.role_value AS role,
       (SELECT n.nickname FROM community_nickname_periods n
@@ -37,27 +74,578 @@ async function readPublicRoster(env: PreviewEnvironment, forAvatar = false) {
       WHEN 'Vice-President' THEN 2 WHEN 'Main Warden' THEN 3 WHEN 'Warden' THEN 4
       WHEN 'Ancient' THEN 5 WHEN 'Legend' THEN 6 ELSE 7 END, nickname COLLATE NOCASE
   `).all<{ personRef: string; role: string; nickname: string | null; steamId?: string | null }>();
-  return Promise.all(results.filter(row => row.nickname).map(async row => {
-    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('mad-preview-roster:' + row.personRef));
-    const profileRef = 'preview-' + Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
-    return { profileRef, nickname: row.nickname, role: row.role, ...(forAvatar ? { steamId: row.steamId } : {}) };
-  }));
+  return Promise.all(results.filter(row => row.nickname).map(async row => ({
+    personRef: row.personRef,
+    profileRef: await opaqueProfileRef(row.personRef),
+    nickname: row.nickname!,
+    role: row.role,
+    ...(forAvatar ? { steamId: row.steamId } : {}),
+  })));
 }
 
-async function publicRosterApi(path: string, env: PreviewEnvironment): Promise<Response> {
+function projectDate(record: CanonicalMatchReadRecord): MatchProjectionDto['matchDate'] | undefined {
+  const fact: MatchDateFact | undefined = record.matchDate
+    ?? (record.playedAt?.status === 'confirmed'
+      ? { status: 'confirmed', precision: 'date-time', instant: record.playedAt.value.instant, evidenceRef: record.playedAt.evidenceRef }
+      : record.playedAt?.status === 'unknown' ? { status: 'unknown' } : undefined);
+  if (!fact) return undefined;
+  if (fact.status === 'unknown') return { status: 'unknown' };
+  if (fact.status !== 'confirmed') return undefined;
+  if (fact.precision === 'date-time') return { status: 'confirmed', precision: 'date-time', instant: fact.instant };
+  if (fact.precision === 'day') return { status: 'confirmed', precision: 'day', day: fact.day };
+  if (fact.precision === 'month') return { status: 'confirmed', precision: 'month', month: fact.month };
+  return { status: 'confirmed', precision: 'year', year: fact.year };
+}
+
+function validCalendarDay(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+type DateWindow = { from: number; to: number; point: boolean };
+
+function dateWindow(record: CanonicalMatchReadRecord): DateWindow | null {
+  const fact: MatchDateFact | undefined = record.matchDate
+    ?? (record.playedAt?.status === 'confirmed'
+      ? { status: 'confirmed', precision: 'date-time', instant: record.playedAt.value.instant, evidenceRef: record.playedAt.evidenceRef }
+      : undefined);
+  if (!fact || fact.status !== 'confirmed') return null;
+  if (fact.precision === 'date-time') {
+    const from = Date.parse(fact.instant);
+    return Number.isFinite(from) ? { from, to: from, point: true } : null;
+  }
+  if (fact.precision === 'day') {
+    if (!validCalendarDay(fact.day)) return null;
+    const next = new Date(`${fact.day}T00:00:00Z`);
+    next.setUTCDate(next.getUTCDate() + 1);
+    const bounds = kyivCalendarRangeBounds(fact.day, next.toISOString().slice(0, 10));
+    return bounds ? { from: Date.parse(bounds.from), to: Date.parse(bounds.to), point: false } : null;
+  }
+  if (fact.precision === 'month') {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(fact.month)) return null;
+    const [year, month] = fact.month.split('-').map(Number);
+    const nextYear = month === 12 ? year! + 1 : year!;
+    const nextMonth = month === 12 ? 1 : month! + 1;
+    const bounds = kyivCalendarRangeBounds(`${fact.month}-01`, `${String(nextYear).padStart(4, '0')}-${String(nextMonth).padStart(2, '0')}-01`);
+    return bounds ? { from: Date.parse(bounds.from), to: Date.parse(bounds.to), point: false } : null;
+  }
+  const bounds = kyivCalendarRangeBounds(`${String(fact.year).padStart(4, '0')}-01-01`, `${String(fact.year + 1).padStart(4, '0')}-01-01`);
+  return bounds ? { from: Date.parse(bounds.from), to: Date.parse(bounds.to), point: false } : null;
+}
+
+function resolvePeriodRange(period: MatchProfilePeriod, from?: string, to?: string): { from: number; to: number } | null | 'invalid' {
+  if (period === 'all') return null;
+  if (period === 'custom') {
+    if (!from || !to) return 'invalid';
+    const bounds = kyivCalendarRangeBounds(from, to);
+    return bounds ? { from: Date.parse(bounds.from), to: Date.parse(bounds.to) } : 'invalid';
+  }
+  const bounds = kyivCalendarBounds(new Date().toISOString(), period);
+  return { from: Date.parse(bounds.from), to: Date.parse(bounds.to) };
+}
+
+function classifyDateInRange(record: CanonicalMatchReadRecord, range: { from: number; to: number } | null): 'in' | 'out' | 'uncertain' {
+  if (!range) return 'in';
+  const window = dateWindow(record);
+  if (!window) return 'uncertain';
+  if (window.point) return window.from >= range.from && window.from < range.to ? 'in' : 'out';
+  if (window.from >= range.from && window.to <= range.to) return 'in';
+  if (window.to <= range.from || window.from >= range.to) return 'out';
+  return 'uncertain';
+}
+
+function projectPlayerStats(stats: PlayerMatchStatistics) {
+  const hasKills = typeof stats.kills === 'number' && Number.isFinite(stats.kills);
+  const hasDeaths = typeof stats.deaths === 'number' && Number.isFinite(stats.deaths);
+  return {
+    kills: hasKills ? stats.kills! : null,
+    deaths: hasDeaths ? stats.deaths! : null,
+    assists: typeof stats.assists === 'number' && Number.isFinite(stats.assists) ? stats.assists : null,
+    damage: typeof stats.damage === 'number' && Number.isFinite(stats.damage) ? stats.damage : null,
+    roundsPlayed: typeof stats.roundsPlayed === 'number' && Number.isFinite(stats.roundsPlayed) ? stats.roundsPlayed : null,
+    headshotKills: typeof stats.headshotKills === 'number' && Number.isFinite(stats.headshotKills) ? stats.headshotKills : null,
+    plusMinus: hasKills && hasDeaths ? stats.kills! - stats.deaths! : null,
+    kast: stats.kast && stats.kast.denominator > 0
+      ? { status: 'confirmed' as const, numerator: stats.kast.numerator, denominator: stats.kast.denominator, coverage: 'incomplete' as const }
+      : { status: 'unknown' as const },
+    rating: stats.rating && Number.isFinite(stats.rating.value)
+      ? { status: 'confirmed' as const, value: stats.rating.value, coverage: 'incomplete' as const }
+      : { status: 'unknown' as const },
+    accuracy: stats.accuracy && stats.accuracy.denominator > 0
+      ? { status: 'confirmed' as const, numerator: stats.accuracy.numerator, denominator: stats.accuracy.denominator, coverage: 'incomplete' as const }
+      : { status: 'unknown' as const },
+  };
+}
+
+function projectMatchFields(
+  record: CanonicalMatchReadRecord,
+  membersByPersonRef: ReadonlyMap<string, PublicMember>,
+  includeParticipants: boolean,
+): MatchProjectionDto {
+  const output: MatchProjectionDto = {};
+  const outcome: MatchOutcome = record.outcome;
+  if (outcome === 'win' || outcome === 'draw' || outcome === 'loss' || outcome === 'unknown') output.result = outcome;
+  if (record.completeness === 'complete' || record.completeness === 'incomplete') output.completeness = record.completeness;
+  if (record.map?.status === 'confirmed' && typeof record.map.value === 'string' && record.map.value.length > 0 && record.map.value.length <= 80) {
+    output.map = { status: 'confirmed', name: record.map.value };
+  } else if (record.map?.status === 'unknown') {
+    output.map = { status: 'unknown' };
+  }
+  const date = projectDate(record);
+  if (date) output.matchDate = date;
+  if (record.format?.status === 'confirmed' && typeof record.format.value === 'string' && record.format.value.length <= 40) {
+    output.matchFormat = record.format.value;
+  }
+  const teamSideIndex = new Map<string, 0 | 1>();
+  if (record.teams?.status === 'confirmed' && record.teams.value.length === 2) {
+    const [a, b] = record.teams.value;
+    if (a && b) {
+      teamSideIndex.set(a.teamId, 0);
+      teamSideIndex.set(b.teamId, 1);
+      output.composition = {
+        status: 'confirmed',
+        sides: [{ participantCount: a.rosterSize }, { participantCount: b.rosterSize }],
+      };
+      output.teams = {
+        status: 'confirmed',
+        sides: [
+          { name: a.displayName?.status === 'confirmed' ? a.displayName.value : null },
+          { name: b.displayName?.status === 'confirmed' ? b.displayName.value : null },
+        ],
+      };
+    }
+  } else if (record.teams?.status === 'unknown') {
+    output.composition = { status: 'unknown' };
+    output.teams = { status: 'unknown' };
+  }
+  if (record.score?.status === 'confirmed' && record.score.sides.length === 2) {
+    const [s0, s1] = record.score.sides;
+    if (s0 && s1) {
+      const madSide = record.concession?.status === 'confirmed' ? teamSideIndex.get(record.concession.teamId) : undefined;
+      output.score = {
+        status: 'confirmed',
+        sides: [{ score: s0.score }, { score: s1.score }],
+        ...(madSide === 0 || madSide === 1 ? { madSide } : {}),
+      };
+    }
+  } else if (record.score?.status === 'unknown') {
+    output.score = { status: 'unknown' };
+  }
+  if (record.concession?.status === 'confirmed') output.concession = 'confirmed';
+  if (includeParticipants && Array.isArray(record.participants)) {
+    output.participants = record.participants.map(participant => {
+      const member = participant.identityStatus === 'confirmed' && participant.personId
+        ? membersByPersonRef.get(participant.personId)
+        : undefined;
+      const side = participant.teamAssignment === 'confirmed' && participant.teamId
+        ? (teamSideIndex.get(participant.teamId) ?? null)
+        : null;
+      const kind: 'member' | 'external' | 'unknown' = participant.membershipAtMatch === 'confirmed'
+        ? 'member'
+        : participant.membershipAtMatch === 'not_member' ? 'external' : 'unknown';
+      const row: NonNullable<MatchProjectionDto['participants']>[number] = { side, kind };
+      // Only expose nickname/profileRef for active, non-restricted MAD roster members.
+      if (member) {
+        row.profileRef = member.profileRef;
+        row.currentMadNickname = member.nickname;
+        row.organizationRole = member.role;
+      }
+      if (participant.matchNickname?.status === 'confirmed' && (member || kind === 'external')) {
+        row.matchNickname = participant.matchNickname.value;
+      }
+      if (participant.statistics && (member || kind === 'external')) {
+        row.statistics = projectPlayerStats(participant.statistics);
+      }
+      return row;
+    });
+  }
+  return output;
+}
+
+function decodeCanonicalRow(recordJson: string | null): CanonicalMatchReadRecord | null {
+  if (!recordJson) return null;
   try {
-    const items = await readPublicRoster(env);
-    const projectionContext = crypto.randomUUID();
-    if (path === '/api/roster') return privateJson({ projectionContext, items }, 200);
+    const parsed: unknown = JSON.parse(recordJson);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const record = parsed as CanonicalMatchReadRecord;
+    return record.matchId && record.revision ? record : null;
+  } catch {
+    return null;
+  }
+}
+
+function encodePreviewCursor(payload: { v: number; f: string; o: number }): string {
+  const bytes = new TextEncoder().encode(JSON.stringify(payload));
+  let binary = '';
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return 'pcur-' + btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+}
+
+function decodePreviewCursor(token: string): { v: number; f: string; o: number } | null {
+  if (!token.startsWith('pcur-') || token.length > 512) return null;
+  try {
+    const padded = token.slice(5).replaceAll('-', '+').replaceAll('_', '/');
+    const binary = atob(padded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    const parsed = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
+    if (!Number.isSafeInteger(parsed.v) || Number(parsed.v) < 0) return null;
+    if (typeof parsed.f !== 'string') return null;
+    if (!Number.isSafeInteger(parsed.o) || Number(parsed.o) < 0) return null;
+    return { v: Number(parsed.v), f: parsed.f, o: Number(parsed.o) };
+  } catch {
+    return null;
+  }
+}
+
+function parseListQuery(url: URL): { limit: number; cursor: string | null; map?: string; outcome?: string; from?: string; to?: string } | { error: 'invalid_query' | 'invalid_cursor' } {
+  const allowed = new Set(['limit', 'cursor', 'map', 'outcome', 'from', 'to']);
+  for (const key of url.searchParams.keys()) if (!allowed.has(key)) return { error: 'invalid_query' };
+  const limits = url.searchParams.getAll('limit');
+  const cursors = url.searchParams.getAll('cursor');
+  const maps = url.searchParams.getAll('map');
+  const outcomes = url.searchParams.getAll('outcome');
+  const froms = url.searchParams.getAll('from');
+  const tos = url.searchParams.getAll('to');
+  if (limits.length !== 1 || !/^[1-9][0-9]*$/.test(limits[0]!)) return { error: 'invalid_query' };
+  const limit = Number(limits[0]);
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) return { error: 'invalid_query' };
+  if (cursors.length > 1 || (cursors.length === 1 && (cursors[0]!.length === 0 || cursors[0]!.length > 512))) return { error: 'invalid_cursor' };
+  if (maps.length > 1 || outcomes.length > 1 || froms.length > 1 || tos.length > 1) return { error: 'invalid_query' };
+  const map = maps[0]?.trim().toLowerCase();
+  const outcome = outcomes[0];
+  const from = froms[0];
+  const to = tos[0];
+  if ((map && map.length > 80) || (outcome !== undefined && !['all', 'win', 'draw', 'loss', 'unknown'].includes(outcome))) return { error: 'invalid_query' };
+  if ((from === undefined) !== (to === undefined)
+    || (from !== undefined && (!validCalendarDay(from) || !validCalendarDay(to!) || from >= to!))) return { error: 'invalid_query' };
+  return {
+    limit,
+    cursor: cursors.length === 1 ? cursors[0]! : null,
+    ...(map ? { map } : {}),
+    ...(outcome && outcome !== 'all' ? { outcome } : {}),
+    ...(from === undefined ? {} : { from, to }),
+  };
+}
+
+function parsePeriodQuery(url: URL): { period: MatchProfilePeriod; from?: string; to?: string } | null {
+  const allowed = new Set(['period', 'from', 'to']);
+  for (const key of url.searchParams.keys()) if (!allowed.has(key)) return null;
+  const periods = url.searchParams.getAll('period');
+  const froms = url.searchParams.getAll('from');
+  const tos = url.searchParams.getAll('to');
+  if (periods.length > 1 || froms.length > 1 || tos.length > 1) return null;
+  const period = periods[0] ?? 'all';
+  const from = froms[0];
+  const to = tos[0];
+  if (!['all', 'current-month', 'current-year', 'custom'].includes(period)
+    || (from !== undefined && !validCalendarDay(from))
+    || (to !== undefined && !validCalendarDay(to))
+    || (period === 'custom' ? from === undefined || to === undefined || from >= to : from !== undefined || to !== undefined)) return null;
+  return { period: period as MatchProfilePeriod, ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }) };
+}
+
+function buildFilterClause(query: { map?: string; outcome?: string; from?: string; to?: string }): { sql: string; values: unknown[]; key: string } {
+  const conditions: string[] = [];
+  const values: unknown[] = [];
+  if (query.map !== undefined) {
+    conditions.push(`json_extract(m.record_json, '$.map.status') = 'confirmed' AND instr(lower(json_extract(m.record_json, '$.map.value')), ?) > 0`);
+    values.push(query.map);
+  }
+  if (query.outcome !== undefined) {
+    conditions.push(`json_extract(m.record_json, '$.outcome') = ?`);
+    values.push(query.outcome);
+  }
+  if (query.from !== undefined && query.to !== undefined) {
+    const bounds = kyivCalendarRangeBounds(query.from, query.to);
+    if (!bounds) throw new Error('invalid_query');
+    const dateStatus = `COALESCE(json_extract(m.record_json, '$.matchDate.status'), json_extract(m.record_json, '$.playedAt.status'))`;
+    const datePrecision = `COALESCE(json_extract(m.record_json, '$.matchDate.precision'), CASE WHEN json_extract(m.record_json, '$.playedAt.status') = 'confirmed' THEN 'date-time' END)`;
+    const dateTime = `(${datePrecision} = 'date-time' AND m.date_sort_key >= ? AND m.date_sort_key < ?)`;
+    const day = `((${datePrecision} = 'day') AND json_extract(m.record_json, '$.matchDate.day') >= ? AND date(json_extract(m.record_json, '$.matchDate.day'), '+1 day') <= ?)`;
+    const monthStart = `date(json_extract(m.record_json, '$.matchDate.month') || '-01')`;
+    const month = `((${datePrecision} = 'month') AND ${monthStart} >= ? AND date(${monthStart}, '+1 month') <= ?)`;
+    const yearStart = `date(printf('%04d-01-01', json_extract(m.record_json, '$.matchDate.year')))`;
+    const year = `((${datePrecision} = 'year') AND ${yearStart} >= ? AND date(${yearStart}, '+1 year') <= ?)`;
+    conditions.push(`(${dateStatus} = 'confirmed' AND (${dateTime} OR ${day} OR ${month} OR ${year}))`);
+    values.push(Date.parse(bounds.from), Date.parse(bounds.to), query.from, query.to, query.from, query.to, query.from, query.to);
+  }
+  const key = JSON.stringify([query.map ?? null, query.outcome ?? null, query.from ?? null, query.to ?? null]);
+  return { sql: conditions.length ? `WHERE ${conditions.join(' AND ')}` : '', values, key };
+}
+
+async function buildProfileResponse(
+  env: PreviewEnvironment,
+  profileRef: string,
+  rangeQuery: { period: MatchProfilePeriod; from?: string; to?: string },
+): Promise<Response> {
+  if (!env.DB) return privateJson({ error: 'unavailable' }, 503);
+  const members = await readPublicRoster(env);
+  const member = members.find(item => item.profileRef === profileRef);
+  if (!member) return privateJson({ error: 'not_found' }, 404);
+  const range = resolvePeriodRange(rangeQuery.period, rangeQuery.from, rangeQuery.to);
+  if (range === 'invalid') return privateJson({ error: 'invalid_query' }, 400);
+  const viewRevision = await readViewRevision(env.DB);
+  const projectionContext = await opaqueProjectionContext(viewRevision);
+
+  const { results } = await env.DB.prepare(`
+    SELECT m.record_json
+    FROM match_participations AS p
+    JOIN match_canonical_records AS m ON m.match_id = p.match_id
+    WHERE p.person_id = ?
+    ORDER BY m.date_sort_key DESC, m.match_id COLLATE BINARY ASC
+  `).bind(member.personRef).all<{ record_json: string | null }>();
+
+  const history: NonNullable<RosterProfileResponseDto['history']>[number][] = [];
+  const statInputs: Parameters<typeof aggregateMatchStatistics>[0][number][] = [];
+  let eligibleMatches = 0;
+  let wins = 0;
+  let draws = 0;
+  let losses = 0;
+  let unknownOutcomes = 0;
+
+  for (const row of results) {
+    const record = decodeCanonicalRow(row.record_json);
+    if (!record) continue;
+    if (classifyDateInRange(record, range) !== 'in') continue;
+    const date = projectDate(record);
+    const result = record.outcome === 'conflicted' ? null : record.outcome;
+    const map = record.map?.status === 'confirmed'
+      ? { status: 'confirmed' as const, name: record.map.value }
+      : record.map?.status === 'unknown' ? { status: 'unknown' as const } : undefined;
+    history.push({
+      ...(date ? { date } : {}),
+      ...(result !== undefined ? { result } : {}),
+      ...(map ? { map } : {}),
+    });
+    const participant = record.participants.find(item => item.identityStatus === 'confirmed' && item.personId === member.personRef);
+    const eligible = record.statisticalScope === 'eligible';
+    if (eligible) {
+      eligibleMatches += 1;
+      if (record.outcome === 'win') wins += 1;
+      else if (record.outcome === 'draw') draws += 1;
+      else if (record.outcome === 'loss') losses += 1;
+      else unknownOutcomes += 1;
+    }
+    statInputs.push({
+      canonicalMatchId: record.matchId,
+      revision: record.revision,
+      outcome: record.outcome,
+      eligible,
+      completeness: record.completeness,
+      statistics: participant?.statistics ?? {},
+    });
+  }
+
+  const aggregated = aggregateMatchStatistics(statInputs);
+  const knownOutcomeMatches = wins + draws + losses;
+  const body: RosterProfileResponseDto = {
+    projectionContext,
+    nickname: member.nickname,
+    role: member.role,
+    history,
+    statistics: {
+      matches: aggregated.matches,
+      wins: aggregated.wins,
+      draws: aggregated.draws,
+      losses: aggregated.losses,
+      kills: aggregated.kills,
+      deaths: aggregated.deaths,
+      assists: aggregated.assists,
+      plusMinus: aggregated.plusMinus,
+      plusMinusCoverage: aggregated.plusMinusCoverage,
+      kd: aggregated.kd,
+      adr: aggregated.adr,
+      headshotPercent: aggregated.headshotPercent,
+      winPercent: aggregated.winPercent,
+      kast: aggregated.kast,
+      rating: aggregated.rating.status === 'confirmed'
+        ? { status: 'confirmed', value: aggregated.rating.value, coverage: aggregated.rating.coverage }
+        : { status: 'unknown' },
+      accuracy: aggregated.accuracy,
+      completeness: aggregated.completeness,
+      wrapped: {
+        eligibleMatches,
+        knownOutcomeMatches,
+        unknownOutcomeMatches: unknownOutcomes,
+        confirmedOutcomes: { wins, draws, losses },
+        winPercent: knownOutcomeMatches > 0 ? (100 * wins) / knownOutcomeMatches : null,
+        coverage: 'unknown',
+      },
+    },
+  };
+  return privateJson(body, 200);
+}
+
+async function publicRosterApi(request: Request, path: string, env: PreviewEnvironment): Promise<Response> {
+  try {
+    if (path === '/api/roster') {
+      if (!env.DB) throw new Error('unavailable');
+      const items = (await readPublicRoster(env)).map(({ profileRef, nickname, role }) => ({ profileRef, nickname, role }));
+      const projectionContext = await opaqueProjectionContext(await readViewRevision(env.DB));
+      return privateJson({ projectionContext, items }, 200);
+    }
+    const url = new URL(request.url);
+    const range = parsePeriodQuery(url);
+    if (!range) return privateJson({ error: 'invalid_query' }, 400);
     const profileRef = path.slice('/api/roster/profiles/'.length);
-    const member = items.find(item => item.profileRef === profileRef);
-    if (!member) return privateJson({ error: 'not_found' }, 404);
-    return privateJson({ projectionContext, nickname: member.nickname, role: member.role }, 200);
+    return await buildProfileResponse(env, profileRef, range);
   } catch {
     return privateJson({ error: 'unavailable' }, 503);
   }
 }
 
+async function publicMatchesListApi(request: Request, env: PreviewEnvironment): Promise<Response> {
+  try {
+    if (!env.DB) throw new Error('unavailable');
+    await assertRecoveryGateOpen(env.DB);
+    const query = parseListQuery(new URL(request.url));
+    if ('error' in query) return privateJson({ error: query.error }, 400);
+    const viewRevision = await readViewRevision(env.DB);
+    const filter = buildFilterClause(query);
+    let offset = 0;
+    if (query.cursor !== null) {
+      const decoded = decodePreviewCursor(query.cursor);
+      if (!decoded) return privateJson({ error: 'invalid_cursor' }, 400);
+      if (decoded.v !== viewRevision || decoded.f !== filter.key) return privateJson({ error: 'stale_cursor' }, 409);
+      offset = decoded.o;
+    }
+    const members = await readPublicRoster(env);
+    const membersByPersonRef = new Map(members.map(m => [m.personRef, m]));
+    const { results } = await env.DB.prepare(`
+      SELECT m.match_id, m.revision, m.record_json
+      FROM match_canonical_records AS m
+      ${filter.sql}
+      ORDER BY m.date_sort_key DESC, m.match_id COLLATE BINARY ASC
+      LIMIT ? OFFSET ?
+    `).bind(...filter.values, query.limit + 1, offset).all<{ match_id: string; revision: string; record_json: string | null }>();
+    const hasMore = results.length > query.limit;
+    const pageRows = results.slice(0, query.limit);
+    const items: MatchListItemDto[] = [];
+    for (const row of pageRows) {
+      const record = decodeCanonicalRow(row.record_json);
+      if (!record) continue;
+      items.push({
+        cardRef: await opaqueMatchRef(row.match_id),
+        revision: row.revision,
+        ...projectMatchFields(record, membersByPersonRef, false),
+      });
+    }
+    const projectionContext = await opaqueProjectionContext(viewRevision);
+    const nextCursor = hasMore ? encodePreviewCursor({ v: viewRevision, f: filter.key, o: offset + pageRows.length }) : null;
+    const body: MatchListResponseDto = { projectionContext, items, nextCursor };
+    return privateJson(body, 200);
+  } catch {
+    return privateJson({ error: 'unavailable' }, 503);
+  }
+}
+
+async function publicMatchCardApi(cardRef: string, env: PreviewEnvironment): Promise<Response> {
+  try {
+    if (!env.DB) throw new Error('unavailable');
+    await assertRecoveryGateOpen(env.DB);
+    const idRows = await env.DB.prepare('SELECT match_id FROM match_canonical_records').all<{ match_id: string }>();
+    let matchedId: string | null = null;
+    for (const row of idRows.results) {
+      if (await opaqueMatchRef(row.match_id) === cardRef) {
+        matchedId = row.match_id;
+        break;
+      }
+    }
+    if (!matchedId) return privateJson({ error: 'not_found' }, 404);
+    const row = await env.DB.prepare('SELECT match_id, revision, record_json FROM match_canonical_records WHERE match_id = ?')
+      .bind(matchedId).first<{ match_id: string; revision: string; record_json: string | null }>();
+    const record = row ? decodeCanonicalRow(row.record_json) : null;
+    if (!row || !record) return privateJson({ error: 'not_found' }, 404);
+    const members = await readPublicRoster(env);
+    const membersByPersonRef = new Map(members.map(m => [m.personRef, m]));
+    const projectionContext = await opaqueProjectionContext(await readViewRevision(env.DB));
+    const body: MatchCardResponseDto = {
+      projectionContext,
+      revision: row.revision,
+      ...projectMatchFields(record, membersByPersonRef, true),
+    };
+    return privateJson(body, 200);
+  } catch {
+    return privateJson({ error: 'unavailable' }, 503);
+  }
+}
+
+async function publicMatchesSummaryApi(request: Request, env: PreviewEnvironment): Promise<Response> {
+  try {
+    if (!env.DB) throw new Error('unavailable');
+    await assertRecoveryGateOpen(env.DB);
+    const query = parsePeriodQuery(new URL(request.url));
+    if (!query) return privateJson({ error: 'invalid_query' }, 400);
+    const range = resolvePeriodRange(query.period, query.from, query.to);
+    if (range === 'invalid') return privateJson({ error: 'invalid_query' }, 400);
+    const members = await readPublicRoster(env);
+    const membersByPersonRef = new Map(members.map(m => [m.personRef, m]));
+    const { results } = await env.DB.prepare('SELECT record_json FROM match_canonical_records').all<{ record_json: string | null }>();
+
+    let eligibleMatches = 0;
+    let dateUncertainMatches = 0;
+    let wins = 0;
+    let draws = 0;
+    let losses = 0;
+    let unknownOutcomeMatches = 0;
+    let maxKills = -1;
+    const maxHolders = new Set<string>();
+
+    for (const row of results) {
+      const record = decodeCanonicalRow(row.record_json);
+      if (!record || record.statisticalScope !== 'eligible') continue;
+      const placement = classifyDateInRange(record, range);
+      if (placement === 'out') continue;
+      if (placement === 'uncertain') {
+        dateUncertainMatches += 1;
+        continue;
+      }
+      eligibleMatches += 1;
+      if (record.outcome === 'win') wins += 1;
+      else if (record.outcome === 'draw') draws += 1;
+      else if (record.outcome === 'loss') losses += 1;
+      else unknownOutcomeMatches += 1;
+
+      for (const participant of record.participants) {
+        const kills = participant.statistics?.kills;
+        if (typeof kills !== 'number' || !Number.isSafeInteger(kills) || kills < 0) continue;
+        const member = participant.identityStatus === 'confirmed' && participant.personId
+          ? membersByPersonRef.get(participant.personId)
+          : undefined;
+        if (!member) continue;
+        if (kills > maxKills) {
+          maxKills = kills;
+          maxHolders.clear();
+          maxHolders.add(member.nickname);
+        } else if (kills === maxKills) {
+          maxHolders.add(member.nickname);
+        }
+      }
+    }
+
+    const knownOutcomeMatches = wins + draws + losses;
+    const body: MatchArchiveSummaryDto = {
+      period: query.period,
+      ...(query.period === 'custom' ? { from: query.from!, to: query.to! } : {}),
+      dateUncertainMatches,
+      eligibleMatches,
+      knownOutcomeMatches,
+      unknownOutcomeMatches,
+      confirmedOutcomes: { wins, draws, losses },
+      winPercent: knownOutcomeMatches > 0 ? (100 * wins) / knownOutcomeMatches : null,
+      metrics: { kd: 'unknown', adr: 'unknown', headshotPercent: 'unknown', rating: 'unknown' },
+      coverage: 'unknown',
+      maximumKills: maxKills >= 0 && maxHolders.size > 0
+        ? { status: 'confirmed', kills: maxKills, holders: [...maxHolders].sort(), coverage: 'unknown' }
+        : { status: 'unknown' },
+    };
+    return privateJson(body, 200);
+  } catch {
+    return privateJson({ error: 'unavailable' }, 503);
+  }
+}
 
 // Resolve only public profile images, never return account identifiers or upstream pages.
 function steamAvatarUrl(raw: string): URL | null {
@@ -149,8 +737,8 @@ async function publicAvatarApi(request: Request, env: PreviewEnvironment, profil
     const members = await readPublicRoster(env, true);
     const member = members.find(row => row.profileRef === profileRef);
     if (!member?.steamId || !/^[0-9]{17}$/.test(member.steamId)) return privateJson({ error: 'not_found' }, 404);
-    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(profileRef + ':' + member.steamId));
-    const key = new Request(new URL('/__avatar-cache-v3/' + Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join(''), request.url));
+    const hash = await sha256Hex(profileRef + ':' + member.steamId);
+    const key = new Request(new URL('/__avatar-cache-v3/' + hash, request.url));
     const cache = await caches.open('mad-preview-avatars-v3').catch(() => null);
     const cached = await cache?.match(key).catch(() => undefined);
     if (cached) return cached;
@@ -169,10 +757,27 @@ async function publicAvatarApi(request: Request, env: PreviewEnvironment, profil
 }
 
 async function fetchApi(request: Request, env: PreviewEnvironment): Promise<Response> {
-  const path = new URL(request.url).pathname;
+  const url = new URL(request.url);
+  const path = url.pathname;
   const avatarRef = /^\/api\/roster\/avatars\/(preview-[0-9a-f]{64})$/.exec(path)?.[1];
   if (request.method === 'GET' && avatarRef) return publicAvatarApi(request, env, avatarRef);
-  if (request.method === 'GET' && (path === '/api/roster' || /^\/api\/roster\/profiles\/preview-[0-9a-f]{64}$/.test(path))) return publicRosterApi(path, env);
+  if (request.method === 'GET' && (path === '/api/roster' || /^\/api\/roster\/profiles\/preview-[0-9a-f]{64}$/.test(path))) {
+    return publicRosterApi(request, path, env);
+  }
+  if (request.method === 'GET' && path === '/api/matches') return publicMatchesListApi(request, env);
+  if (request.method === 'GET' && path === '/api/matches/summary') return publicMatchesSummaryApi(request, env);
+  const matchProfileRef = /^\/api\/matches\/profiles\/(preview-[0-9a-f]{64})$/.exec(path)?.[1];
+  if (request.method === 'GET' && matchProfileRef) {
+    try {
+      const range = parsePeriodQuery(url);
+      if (!range) return privateJson({ error: 'invalid_query' }, 400);
+      return await buildProfileResponse(env, matchProfileRef, range);
+    } catch {
+      return privateJson({ error: 'unavailable' }, 503);
+    }
+  }
+  const matchCardRef = /^\/api\/matches\/(preview-match-[0-9a-f]{64})$/.exec(path)?.[1];
+  if (request.method === 'GET' && matchCardRef) return publicMatchCardApi(matchCardRef, env);
   if (path === '/api/preview/status' && request.method === 'GET') {
     try {
       if (!env.DB) throw new Error('unavailable');

@@ -99,6 +99,8 @@ test('owner-approved roster returns only public display fields from D1', async (
   const personRef = 'person:private-canonical-reference';
   const DB = { prepare(sql) {
     if (sql.startsWith('SELECT state')) return { async first() { return { state: 'open' }; } };
+    if (sql.includes('match_read_state')) return { bind() { return { async first() { return { revision: 1 }; } }; } };
+    if (sql.includes('match_participations')) return { bind() { return { async all() { return { results: [] }; } }; } };
     assert.match(sql, /community_processing_restrictions/);
     return { async all() { return { results: [{ personRef, nickname: 'Example', role: 'Member' }] }; } };
   } };
@@ -111,7 +113,134 @@ test('owner-approved roster returns only public display fields from D1', async (
   assert.ok(!JSON.stringify(payload).includes(personRef));
   const profile = await fetchPublicPreview(new Request('https://preview.invalid/api/roster/profiles/' + payload.items[0].profileRef), env);
   assert.equal(profile.status, 200);
-  assert.equal((await profile.json()).nickname, 'Example');
+  const profileBody = await profile.json();
+  assert.equal(profileBody.nickname, 'Example');
+  assert.equal(profileBody.projectionContext, payload.projectionContext);
+});
+
+test('public Preview serves real D1 matches, card detail, summary, and profile history without leaking internal IDs', async () => {
+  const memberRef = 'person:active-member-1';
+  const restrictedRef = 'person:restricted-member-2';
+  const record1 = {
+    matchId: 'match-internal-001',
+    revision: 'rev-1',
+    statisticalScope: 'eligible',
+    playedAt: { status: 'confirmed', value: { instant: '2026-11-15T18:00:00Z', precision: 'date-time' }, evidenceRef: 'ev:secret-1' },
+    format: { status: 'unknown' },
+    map: { status: 'confirmed', value: 'Mirage', evidenceRef: 'ev:secret-map' },
+    outcome: 'unknown',
+    completeness: 'incomplete',
+    statistics: 'unknown',
+    teams: { status: 'unknown' },
+    participants: [
+      { personId: memberRef, identityStatus: 'confirmed', teamId: null, teamAssignment: 'unknown', membershipAtMatch: 'confirmed', matchNickname: { status: 'confirmed', value: 'OldNick', evidenceRef: 'ev:nick' }, statistics: { kills: 21, deaths: 14, assists: 5 } },
+      { personId: restrictedRef, identityStatus: 'confirmed', teamId: null, teamAssignment: 'unknown', membershipAtMatch: 'confirmed', matchNickname: { status: 'confirmed', value: 'HiddenNick', evidenceRef: 'ev:hidden' }, statistics: { kills: 99 } },
+    ],
+    sourceAssociations: [{ sourceId: 'mad22', sourceRecordId: 'src-1', sourceRecordVersion: null, payloadDigest: 'sha256:' + '0'.repeat(64) }],
+  };
+  const record2 = {
+    matchId: 'match-internal-002',
+    revision: 'rev-1',
+    statisticalScope: 'eligible',
+    playedAt: { status: 'unknown' },
+    format: { status: 'unknown' },
+    map: { status: 'unknown' },
+    outcome: 'win',
+    completeness: 'incomplete',
+    statistics: 'unknown',
+    teams: { status: 'unknown' },
+    participants: [],
+    sourceAssociations: [],
+  };
+  const rows = [
+    { match_id: record1.matchId, revision: record1.revision, record_json: JSON.stringify(record1) },
+    { match_id: record2.matchId, revision: record2.revision, record_json: JSON.stringify(record2) },
+  ];
+  let gateState = 'open';
+  const DB = {
+    prepare(sql) {
+      const execute = (args = []) => ({
+        async first() {
+          if (sql.includes('community_recovery_gate')) return { state: gateState };
+          if (sql.includes('match_read_state')) return { revision: 42 };
+          if (sql.includes('WHERE match_id = ?')) return rows.find(r => r.match_id === args[0]) ?? null;
+          return null;
+        },
+        async all() {
+          if (sql.includes('community_roster_members')) return { results: [{ personRef: memberRef, role: 'MAD DAD', nickname: 'En_Tony' }] };
+          if (sql.includes('SELECT match_id FROM match_canonical_records')) return { results: rows.map(r => ({ match_id: r.match_id })) };
+          if (sql.includes('SELECT record_json FROM match_canonical_records')) return { results: rows.map(r => ({ record_json: r.record_json })) };
+          if (sql.includes('match_participations')) return { results: [{ record_json: rows[0].record_json }] };
+          if (sql.includes('FROM match_canonical_records AS m')) {
+            const limit = Number(args.at(-2));
+            const offset = Number(args.at(-1));
+            return { results: rows.slice(offset, offset + limit) };
+          }
+          return { results: [] };
+        },
+      });
+      return { ...execute(), bind: (...args) => execute(args) };
+    },
+  };
+  const env = { ASSETS: fixtureAssets(), DB };
+
+  const listRes = await fetchPublicPreview(new Request('https://preview.invalid/api/matches?limit=1'), env);
+  assert.equal(listRes.status, 200);
+  const list = await listRes.json();
+  assert.equal(list.items.length, 1);
+  assert.match(list.items[0].cardRef, /^preview-match-[0-9a-f]{64}$/);
+  assert.equal(list.items[0].result, 'unknown');
+  assert.equal(list.items[0].completeness, 'incomplete');
+  assert.equal('participants' in list.items[0], false);
+  assert.ok(list.nextCursor?.startsWith('pcur-'));
+  const listRaw = JSON.stringify(list);
+  for (const secret of [memberRef, restrictedRef, 'match-internal-001', 'ev:secret-1', 'HiddenNick', 'mad22']) {
+    assert.equal(listRaw.includes(secret), false, `leaked ${secret}`);
+  }
+
+  const page2Res = await fetchPublicPreview(new Request(`https://preview.invalid/api/matches?limit=1&cursor=${encodeURIComponent(list.nextCursor)}`), env);
+  assert.equal(page2Res.status, 200);
+  const page2 = await page2Res.json();
+  assert.equal(page2.projectionContext, list.projectionContext);
+  assert.equal(page2.items.length, 1);
+  assert.equal(page2.items[0].result, 'win');
+  assert.equal(page2.nextCursor, null);
+
+  const cardRes = await fetchPublicPreview(new Request(`https://preview.invalid/api/matches/${list.items[0].cardRef}`), env);
+  assert.equal(cardRes.status, 200);
+  const card = await cardRes.json();
+  assert.equal(card.projectionContext, list.projectionContext);
+  assert.equal(card.participants.length, 2);
+  assert.equal(card.participants[0].currentMadNickname, 'En_Tony');
+  assert.equal(card.participants[1].currentMadNickname, undefined);
+  assert.equal(card.participants[1].matchNickname, undefined);
+  assert.equal(JSON.stringify(card).includes('HiddenNick'), false);
+  assert.equal(JSON.stringify(card).includes('ev:secret'), false);
+
+  const summaryRes = await fetchPublicPreview(new Request('https://preview.invalid/api/matches/summary?period=all'), env);
+  assert.equal(summaryRes.status, 200);
+  const summary = await summaryRes.json();
+  assert.equal(summary.eligibleMatches, 2);
+  assert.equal(summary.knownOutcomeMatches, 1);
+  assert.equal(summary.unknownOutcomeMatches, 1);
+  assert.deepEqual(summary.confirmedOutcomes, { wins: 1, draws: 0, losses: 0 });
+  assert.equal(summary.winPercent, 100);
+  assert.equal(summary.coverage, 'unknown');
+  assert.deepEqual(summary.maximumKills, { status: 'confirmed', kills: 21, holders: ['En_Tony'], coverage: 'unknown' });
+
+  const profileRes = await fetchPublicPreview(new Request(`https://preview.invalid/api/roster/profiles/${card.participants[0].profileRef}?period=all`), env);
+  assert.equal(profileRes.status, 200);
+  const profile = await profileRes.json();
+  assert.equal(profile.history.length, 1);
+  assert.equal(profile.statistics.matches, 1);
+  assert.equal(profile.statistics.kills, 21);
+  assert.equal(profile.statistics.wrapped.unknownOutcomeMatches, 1);
+
+  gateState = 'closed';
+  const blocked = await fetchPublicPreview(new Request('https://preview.invalid/api/matches?limit=1'), env);
+  assert.equal(blocked.status, 503);
+  const blockedSummary = await fetchPublicPreview(new Request('https://preview.invalid/api/matches/summary?period=all'), env);
+  assert.equal(blockedSummary.status, 503);
 });
 
 
@@ -135,6 +264,7 @@ test('Steam avatar reads public XML and allows only the Steam image origin', asy
 test('Preview roster avatar without a confirmed Steam link remains a fallback', async () => {
   const env = { ASSETS: fixtureAssets(), DB: { prepare(sql) {
     if (sql.startsWith('SELECT state')) return { async first() { return { state: 'open' }; } };
+    if (sql.includes('match_read_state')) return { bind() { return { async first() { return { revision: 1 }; } }; } };
     return { async all() { return { results: [{ personRef: 'person:example', nickname: 'Example', role: 'Member' }] }; } };
   } } };
   const roster = await fetchPublicPreview(new Request('https://preview.invalid/api/roster'), env);
