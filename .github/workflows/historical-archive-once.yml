@@ -20,6 +20,10 @@ jobs:
       github.repository == 'EnTonyMad/MAD-Community-Core-v3' &&
       github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
     outputs:
       ready: ${{ steps.preflight.outputs.ready }}
     steps:
@@ -38,6 +42,7 @@ jobs:
           MAD22_CONTEXT_REPOSITORY_ID: ${{ github.repository_id }}
           MAD22_CONTEXT_REPOSITORY: ${{ github.repository }}
           MAD22_CONTEXT_REF: ${{ github.ref }}
+          MAD22_GITHUB_READ_TOKEN: ${{ github.token }}
         run: node tools/historical-archive-owner-guard.mjs
 
   run-historical-archive:
@@ -49,6 +54,8 @@ jobs:
       name: mad-30-preview
     permissions:
       contents: read
+      pull-requests: read
+      actions: read
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -72,6 +79,7 @@ jobs:
           MAD22_CONTEXT_REPOSITORY_ID: ${{ github.repository_id }}
           MAD22_CONTEXT_REPOSITORY: ${{ github.repository }}
           MAD22_CONTEXT_REF: ${{ github.ref }}
+          MAD22_GITHUB_READ_TOKEN: ${{ github.token }}
           MAD22_SNAPSHOT_FILE: ${{ steps.pinned-source.outputs.snapshot_path }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

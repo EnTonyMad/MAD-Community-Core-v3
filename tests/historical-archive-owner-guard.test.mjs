@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
-import { createOwnerLabelEventFromVerifiedDispatch, filterHistoricalParticipants, formatHistoricalOperatorFailure, formatPreflightChecks, hasValidPinnedSnapshotIntegrity, isAuthorizedDispatchContext, isPinnedOpenDraftPullRequest, OPERATOR_PIN, verifyTrustedRunnerBundle } from '../tools/historical-archive-owner-guard.mjs';
+import { createOwnerLabelEventFromVerifiedDispatch, fetchPinnedGitHubJson, fetchPinnedPullRequest, filterHistoricalParticipants, formatGitHubReadDiagnostics, formatHistoricalOperatorFailure, formatPreflightChecks, hasValidPinnedSnapshotIntegrity, isAuthorizedDispatchContext, isPinnedOpenDraftPullRequest, OPERATOR_PIN, verifyTrustedRunnerBundle } from '../tools/historical-archive-owner-guard.mjs';
 import { fetchAndStorePinnedSnapshot } from '../tools/download-pinned-historical-snapshot.mjs';
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -69,6 +69,40 @@ test('operator failure diagnostics redact values and accept only fixed stage and
   assert.equal(diagnostic.includes('must not be logged'), false);
   assert.equal(diagnostic.includes('privateId'), false);
   assert.equal(formatHistoricalOperatorFailure('untrusted value', {}).includes('stage=unknown'), true);
+});
+
+test('owner GitHub reads authenticate only the two pinned endpoints and log safe outcomes', async () => {
+  const token = 'synthetic-token-do-not-print';
+  const calls = [];
+  const fetchImpl = async (url, options) => {
+    calls.push({ url: String(url), options });
+    return new Response(JSON.stringify({ privateValue: 'synthetic-private-body' }), { status: 403 });
+  };
+  const prUrl = `https://api.github.com/repos/${OPERATOR_PIN.repository}/pulls/${OPERATOR_PIN.pullRequest}`;
+  const runsUrl = `https://api.github.com/repos/${OPERATOR_PIN.repository}/actions/runs?head_sha=${OPERATOR_PIN.headSha}&event=pull_request&per_page=100`;
+  assert.equal(await fetchPinnedGitHubJson(prUrl, token, fetchImpl), null);
+  assert.equal(await fetchPinnedGitHubJson(runsUrl, token, fetchImpl), null);
+  assert.equal(await fetchPinnedGitHubJson('https://api.github.com/repos/other/repo/issues', token, fetchImpl), null);
+  assert.equal(calls.length, 2, 'unapproved GitHub endpoints are blocked before fetch');
+  for (const call of calls) {
+    assert.equal(call.options.redirect, 'error');
+    assert.equal(call.options.headers.authorization, `Bearer ${token}`);
+  }
+  const diagnostic = formatGitHubReadDiagnostics();
+  assert.equal(diagnostic.includes(token), false);
+  assert.equal(diagnostic.includes('synthetic-private-body'), false);
+  assert.match(diagnostic, /"endpoint":"pull_request","outcome":"http_error","status":403/);
+  assert.match(diagnostic, /"endpoint":"actions_runs","outcome":"http_error","status":403/);
+  assert.match(diagnostic, /"endpoint":"request","outcome":"blocked_endpoint"/);
+  await fetchPinnedGitHubJson(runsUrl, token, async () => { throw new TypeError('synthetic token and response text'); });
+  const networkDiagnostic = formatGitHubReadDiagnostics();
+  assert.match(networkDiagnostic, /"endpoint":"actions_runs","outcome":"network_error"/);
+  assert.equal(networkDiagnostic.includes('synthetic token and response text'), false);
+  assert.equal(networkDiagnostic.includes(token), false);
+  await fetchPinnedGitHubJson(prUrl, token, async () => new Response('not-json', { status: 200 }));
+  assert.match(formatGitHubReadDiagnostics(), /"endpoint":"pull_request","outcome":"invalid_json","status":200/);
+  assert.equal(await fetchPinnedPullRequest(async () => ({})), null);
+  assert.match(formatGitHubReadDiagnostics(), /"endpoint":"pull_request","outcome":"shape_invalid","status":200/);
 });
 
 test('pinned snapshot integrity accepts only numeric zero foreign-key violations', () => {
