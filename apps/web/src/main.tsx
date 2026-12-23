@@ -1086,7 +1086,9 @@ function App() {
         {section === "matches" && <>
           <div className="page-heading">
             <h1>{text("title")}</h1>
-            <span className="demo-badge"><span className="demo-dot" />{text("mock")}</span>
+            <span className="demo-badge"><span className="demo-dot" />{document.getElementById("root")?.dataset.roster === "public"
+              ? (locale === "en" ? "D1 data · read-only (incomplete archive)" : locale === "uk" ? "Дані D1 · read-only (архів неповний)" : "Данные D1 · read-only (архив неполный)")
+              : text("mock")}</span>
           </div>
           {!rosterUnavailable() && document.getElementById("root")?.dataset.roster !== "public" && <SteamJourneyEntry locale={locale} state={steamJourneyState} onLogoutUncertain={async () => {
             discardProtectedData("error");
