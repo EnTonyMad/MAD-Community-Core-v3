@@ -182,6 +182,24 @@ export function formatPreflightChecks(checks) {
   return JSON.stringify(Object.fromEntries(PREFLIGHT_CHECK_NAMES.map(name => [name, checks[name] === true])));
 }
 
+const OPERATOR_STAGE_CODES = Object.freeze([
+  'trusted_bundle', 'dispatch_context', 'public_pr_ci', 'snapshot_structure', 'cloudflare_target',
+  'remote_binding', 'recovery_gate', 'suppression', 'canonical_crosswalk', 'receipts_preflight', 'admission',
+  'import', 'receipt_readback', 'position_readback',
+]);
+const OPERATOR_CHECK_NAMES = Object.freeze([
+  'dispatch_context_verified', 'pinned_pr_verified', 'exact_ci_verified', 'trusted_bundle_verified',
+  'pinned_snapshot_verified', 'snapshot_structure_valid', 'cloudflare_target_verified',
+  'remote_binding_initialized', 'recovery_gate_open', 'suppression_valid', 'canonical_crosswalk_valid',
+  'receipts_preflight_valid', 'admission_verified', 'import_complete', 'receipt_readback_valid', 'position_readback_valid',
+]);
+
+export function formatHistoricalOperatorFailure(stage, checks) {
+  const safeStage = OPERATOR_STAGE_CODES.includes(stage) ? stage : 'unknown';
+  const safeChecks = Object.fromEntries(OPERATOR_CHECK_NAMES.map(name => [name, checks[name] === true]));
+  return `historical_archive_operator=blocked stage=${safeStage} checks=${JSON.stringify(safeChecks)}`;
+}
+
 if (process.argv[1] && new URL(import.meta.url).pathname === process.argv[1]) {
   const context = {
     actorId: process.env.MAD22_CONTEXT_ACTOR_ID,
