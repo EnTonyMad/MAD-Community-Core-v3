@@ -1,0 +1,67 @@
+name: MAD historical archive one-shot
+
+on:
+  pull_request_target:
+    types: [labeled]
+    branches: [feat/mad-03-3-connected-matches]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mad-historical-archive-once-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  validate-owner-event:
+    if: >-
+      github.event.action == 'labeled' &&
+      github.event.label.name == 'mad-historical-import-once' &&
+      github.event.sender.id == 171423972 &&
+      github.event.sender.login == 'EnTonyMad' &&
+      github.event.repository.id == 1484819914 &&
+      github.repository == 'EnTonyMad/MAD-Community-Core-v3' &&
+      github.event.pull_request.number == 44 &&
+      github.event.pull_request.state == 'open' &&
+      github.event.pull_request.draft == true &&
+      github.event.pull_request.base.ref == 'feat/mad-03-3-connected-matches' &&
+      github.event.pull_request.base.repo.id == 1484819914 &&
+      github.event.pull_request.base.repo.full_name == 'EnTonyMad/MAD-Community-Core-v3' &&
+      github.event.pull_request.head.ref == 'feat/mad-unified-application-a' &&
+      github.event.pull_request.head.repo.id == 1484819914 &&
+      github.event.pull_request.head.repo.full_name == 'EnTonyMad/MAD-Community-Core-v3' &&
+      github.event.pull_request.head.sha == '7804ec3430c6fa70a692e3a6bbe5bd9f72d4fbf9'
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.preflight.outputs.ready }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 22
+      - name: Verify owner event, exact-head CI, and pinned snapshot
+        id: preflight
+        run: node tools/historical-archive-owner-guard.mjs
+
+  run-historical-archive:
+    needs: validate-owner-event
+    if: needs.validate-owner-event.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: mad-30-preview
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install trusted default-branch dependencies without credentials
+        run: npm ci --no-audit --no-fund
+      - name: Run pinned one-shot archive operator with local remote D1 binding
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node tools/mad22-historical-archive-once.mjs
