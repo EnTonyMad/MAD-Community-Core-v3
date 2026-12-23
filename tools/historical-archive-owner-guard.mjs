@@ -132,12 +132,25 @@ export function isPinnedOpenDraftPullRequest(pr) {
 }
 
 async function fetchPublicJson(url) {
-  const response = await fetch(url, {
-    headers: { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' },
-    signal: AbortSignal.timeout(12_000),
-  });
-  if (!response.ok) return null;
-  return response.json();
+  const headers = {
+    accept: 'application/vnd.github+json',
+    'x-github-api-version': '2022-11-28',
+  };
+  if (process.env.GITHUB_TOKEN) headers.authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+  try {
+    const response = await fetch(url, {
+      headers,
+      signal: AbortSignal.timeout(12_000),
+    });
+    if (!response.ok) {
+      process.stderr.write(`historical_archive_github_api_status=${response.status}\\n`);
+      return null;
+    }
+    return response.json();
+  } catch {
+    process.stderr.write('historical_archive_github_api_status=network_error\\n');
+    return null;
+  }
 }
 
 export async function fetchPinnedPullRequest(fetchJson = fetchPublicJson) {
