@@ -343,7 +343,23 @@ async function runOperator() {
 
     const runner = runnerOps.createD1HistoricalArchiveRunner(database, admissions);
     operatorStage = 'import';
-    const runs = await runner.run([source]);
+    operatorImportProgress.startingPosition = startingPosition;
+    operatorImportProgress.totalRecords = tables.matches.length;
+    let runs;
+    try {
+      runs = await runner.run([source]);
+    } catch (importError) {
+      operatorImportProgress.errorName = typeof importError?.name === 'string' && /^[A-Za-z0-9_]{1,40}$/.test(importError.name)
+        ? importError.name
+        : 'Error';
+      const msg = typeof importError?.message === 'string' ? importError.message : '';
+      const matched = msg.match(/\b(SQLITE_[A-Z_]+|D1_[A-Z_]+|timeout|aborted|conflict|quarantine|position|receipt|budget|limit|network|fetch|HTTP\s+[1-5][0-9]{2}|429|500|502|503|504|401|403)\b/i);
+      if (matched) operatorImportProgress.errorTag = matched[1].replace(/\s+/g, '_').toLowerCase();
+      try {
+        operatorImportProgress.afterPosition = await positions.readContiguousPosition(admission.sourceId);
+      } catch { /* ignore secondary diagnostic read failure */ }
+      throw importError;
+    }
     ensure(Array.isArray(runs) && runs.length === 1 && runs[0].status === 'complete');
     operatorChecks.import_complete = true;
     operatorStage = 'receipt_readback';
@@ -371,6 +387,8 @@ async function runOperator() {
   }
 }
 
+const operatorImportProgress = {};
+
 try { await runOperator(); }
 catch (error) {
   const report = [formatHistoricalOperatorFailure(operatorStage, operatorChecks)];
@@ -384,6 +402,9 @@ catch (error) {
     const counts = Object.fromEntries(countNames.filter(name => Number.isSafeInteger(checkpoint[name]) && checkpoint[name] >= 0)
       .map(name => [name, checkpoint[name]]));
     report.push(`historical_archive_alias_checkpoint=${JSON.stringify({ code: checkpoint.code, ...counts })}`);
+  }
+  if (Object.keys(operatorImportProgress).length > 0) {
+    report.push(`historical_archive_import_progress=${JSON.stringify(operatorImportProgress)}`);
   }
   report.push(`github_reads=${formatGitHubReadDiagnostics()}`);
   process.stderr.write(`${report.join('\n')}\n`);
