@@ -60,13 +60,6 @@ jobs:
           cache: npm
       - name: Install trusted default-branch dependencies without credentials
         run: npm ci --no-audit --no-fund
-      - name: Fetch only the reviewed runner commit
-        uses: actions/checkout@v7.0.1
-        with:
-          repository: EnTonyMad/MAD-Community-Core-v3
-          ref: 7804ec3430c6fa70a692e3a6bbe5bd9f72d4fbf9
-          path: runner-source
-          persist-credentials: false
       - name: Run pinned one-shot archive operator with local remote D1 binding
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

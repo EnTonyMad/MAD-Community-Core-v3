@@ -1,5 +1,61 @@
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { readFile } from 'node:fs/promises';
+
+export const TRUSTED_RUNNER_FILES = Object.freeze([
+  'apps/api/src/ops/d1-historical-archive-runner.ts',
+  'apps/api/src/ops/legacy-target-crosswalk.ts',
+  'apps/api/src/ops/legacy-snapshot-source-normalizer.ts',
+  'apps/api/src/ops/owner-label-historical-admission.ts',
+  'modules/integrations/src/collector.ts',
+  'modules/matches/src/application.ts',
+  'modules/matches/src/domain.ts',
+  'modules/matches/src/persistence/historical-import-repository.ts',
+  'modules/matches/src/persistence/d1-historical-import-position-reader.ts',
+  'modules/matches/src/persistence/d1-historical-import-transaction.ts',
+  'modules/community/src/domain.ts',
+  'modules/community/src/nickname-confirmation.ts',
+  'modules/community/src/nickname-history.ts',
+  'modules/community/src/persistence/d1-nickname-history.ts',
+  'modules/community/src/roster-application.ts',
+  'modules/community/src/persistence/d1-steam-readers.ts',
+  'packages/contracts/src/matches-http.ts',
+  'packages/contracts/src/roster-http.ts',
+]);
+
+export function hasTrustedRunnerBundle(root) {
+  return TRUSTED_RUNNER_FILES.every(path => existsSync(join(root, path)));
+}
+
+const sha256 = value => createHash('sha256').update(value).digest('hex');
+
+/** Apply privacy suppression before linkage; participant Steam is only a consistency check. */
+export function filterHistoricalParticipants(participants, roster, suppressions) {
+  const suppressedKeys = new Set(suppressions.map(row => `${row.digestKind}:${row.subjectDigest}`));
+  const isSuppressed = (kind, value) => typeof value === 'string' && value.length > 0
+    && suppressedKeys.has(`${kind}:${sha256(value)}`);
+  const rosterByMember = new Map(roster.filter(row => typeof row.member_id === 'string' && row.member_id.length > 0)
+    .map(row => [row.member_id, row]));
+  const safeParticipants = [];
+  let suppressedCount = 0;
+  let conflicts = 0;
+  for (const participant of participants) {
+    const memberId = typeof participant.member_id === 'string' ? participant.member_id : '';
+    const rosterRow = memberId ? rosterByMember.get(memberId) : undefined;
+    if (isSuppressed('legacy-source-id', memberId) || isSuppressed('steam-id64', participant.steam_id64)
+      || isSuppressed('steam-id64', rosterRow?.steam_id64)) {
+      suppressedCount += 1;
+      continue;
+    }
+    if (participant.steam_id64 && rosterRow?.steam_id64 && participant.steam_id64 !== rosterRow.steam_id64) {
+      conflicts += 1;
+      continue;
+    }
+    safeParticipants.push(participant);
+  }
+  return Object.freeze({ safeParticipants, suppressedCount, conflicts });
+}
 
 export const OPERATOR_PIN = Object.freeze({
   repositoryId: 1484819914,
@@ -70,7 +126,7 @@ export async function verifyPinnedSourceAtGitHub() {
 
 if (process.argv[1] && new URL(import.meta.url).pathname === process.argv[1]) {
   const valid = await verifyCurrentEventAndCi(process.env.GITHUB_EVENT_PATH)
-    && await verifyPinnedSourceAtGitHub();
+    && await verifyPinnedSourceAtGitHub() && hasTrustedRunnerBundle(process.cwd());
   if (!valid) throw new Error('historical archive owner-event preflight failed');
   if (process.env.GITHUB_OUTPUT) await (await import('node:fs/promises')).appendFile(process.env.GITHUB_OUTPUT, 'ready=true\n');
   process.stdout.write('owner_event_ci_source=verified\n');

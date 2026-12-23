@@ -2,17 +2,16 @@ import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { execFileSync } from 'node:child_process';
-import { hasSuccessfulPinnedCi, isAuthorizedLabelEvent, OPERATOR_PIN, verifyPinnedSourceBytes } from './historical-archive-owner-guard.mjs';
+import { filterHistoricalParticipants, hasSuccessfulPinnedCi, hasTrustedRunnerBundle, isAuthorizedLabelEvent, OPERATOR_PIN, verifyPinnedSourceBytes } from './historical-archive-owner-guard.mjs';
 
 const fail = () => { throw new Error('historical archive operator preflight failed'); };
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const confirmed = (value, evidenceRef) => ({ status: 'confirmed', value, evidenceRef });
 const unknown = Object.freeze({ status: 'unknown' });
 const sourceId = `EnTonyMad/MAD-Community-Core@${OPERATOR_PIN.sourceCommit}/${OPERATOR_PIN.sourcePath}`;
-const runnerRoot = resolve(process.cwd(), 'runner-source');
+const runnerRoot = resolve(process.cwd());
 
 function ensure(condition) { if (!condition) fail(); }
 
@@ -52,21 +51,22 @@ async function verifyCloudflareTarget() {
   return accountId;
 }
 
-function assertPinnedRunnerCheckout() {
-  const actual = execFileSync('git', ['-C', runnerRoot, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-  ensure(actual === OPERATOR_PIN.headSha);
+function assertTrustedRunnerBundle() {
+  ensure(hasTrustedRunnerBundle(runnerRoot));
 }
 
 function buildWranglerConfig(directory, accountId) {
-  const entry = relative(directory, join(runnerRoot, 'apps/api/src/index.ts')).replaceAll('\\', '/');
-  const text = `name = "mad-historical-archive-once-local"\nmain = "${entry}"\ncompatibility_date = "2026-12-01"\naccount_id = "${accountId}"\n\n[[d1_databases]]\nbinding = "DB"\ndatabase_name = "${OPERATOR_PIN.targetName}"\ndatabase_id = "${OPERATOR_PIN.targetId}"\nremote = true\n`;
-  return writeFile(join(directory, 'wrangler.toml'), text, { mode: 0o600 });
+  const text = `name = "mad-historical-archive-once-local"\nmain = "operator-stub.mjs"\ncompatibility_date = "2026-12-01"\naccount_id = "${accountId}"\n\n[[d1_databases]]\nbinding = "DB"\ndatabase_name = "${OPERATOR_PIN.targetName}"\ndatabase_id = "${OPERATOR_PIN.targetId}"\nremote = true\n`;
+  return Promise.all([
+    writeFile(join(directory, 'operator-stub.mjs'), "export default { fetch() { return new Response('local operator only'); } };\n", { mode: 0o600 }),
+    writeFile(join(directory, 'wrangler.toml'), text, { mode: 0o600 }),
+  ]);
 }
 
-function snapshotTables(tables) {
+function snapshotTables(tables, participants = tables.match_participants) {
   return {
     matches: tables.matches,
-    match_participants: tables.match_participants,
+    match_participants: participants,
     match_source_refs: tables.match_source_refs,
     match_provenance: tables.match_provenance,
   };
@@ -90,8 +90,8 @@ function createImportInput(row, canonicalMatchId, personRefs, associationStatus,
     ? { status: 'accepted', canonicalMatchId, expectedRevision: null, evidenceRef: `${evidence}:canonical-key` }
     : { status: 'quarantine', reason: associationStatus === 'conflict' ? 'source-association-conflict' : 'insufficient-match-evidence' };
   return {
-    admission: { sourceId, descriptorRevision: `sha256:${OPERATOR_PIN.sourceSha256}`, allowed: true,
-      archiveRights: 'confirmed', purpose: 'owner-labeled historical archive', retentionClass: 'permitted-match-archive' },
+    admission: { sourceId, descriptorRevision: `sha256:${OPERATOR_PIN.sourceSha256}`, allowed: false,
+      archiveRights: 'unknown', purpose: 'preflight-only; operator admission pending', retentionClass: 'other-source' },
     identity: { sourceId, sourceRecordId: row.sourceRecordId, sourceRecordVersion: row.payloadDigest,
       reliableVersion: true, payloadDigest: row.payloadDigest },
     versions,
@@ -106,12 +106,12 @@ function createImportInput(row, canonicalMatchId, personRefs, associationStatus,
     canonicalRevision: row.payloadDigest,
     archiveReference: JSON.stringify({ sourceId, sourceRecordId: row.sourceRecordId,
       sourceRefs: row.sourceRefs ?? [], provenanceRefs: row.provenanceRefs ?? [] }),
-    archiveDigest: row.payloadDigest,
+    archiveDigest: `sha256:${OPERATOR_PIN.sourceSha256}`,
   };
 }
 
 async function runOperator() {
-  assertPinnedRunnerCheckout();
+  assertTrustedRunnerBundle();
   const eventPath = process.env.GITHUB_EVENT_PATH;
   ensure(typeof eventPath === 'string');
   const event = JSON.parse(await (await import('node:fs/promises')).readFile(eventPath, 'utf8'));
@@ -129,10 +129,11 @@ async function runOperator() {
     ensure(database && typeof database.prepare === 'function' && typeof database.batch === 'function');
 
     const importURL = path => pathToFileURL(join(runnerRoot, path)).href;
-    const [crosswalkOps, communityReaders, runnerOps, normalizerOps, admissionOps] = await Promise.all([
+    const [crosswalkOps, communityReaders, runnerOps, positionOps, normalizerOps, admissionOps] = await Promise.all([
       import(importURL('apps/api/src/ops/legacy-target-crosswalk.ts')),
       import(importURL('modules/community/src/persistence/d1-steam-readers.ts')),
       import(importURL('apps/api/src/ops/d1-historical-archive-runner.ts')),
+      import(importURL('modules/matches/src/persistence/d1-historical-import-position-reader.ts')),
       import(importURL('apps/api/src/ops/legacy-snapshot-source-normalizer.ts')),
       import(importURL('apps/api/src/ops/owner-label-historical-admission.ts')),
     ]);
@@ -140,23 +141,38 @@ async function runOperator() {
     const recoveryGateState = await crosswalkOps.readD1HistoricalRecoveryGate(database);
     ensure(recoveryGateState === 'open');
     const confirmed = communityReaders.createD1SteamCommunityReaders(database);
-    const crosswalk = await crosswalkOps.deriveTargetConfirmedCrosswalkFromReadPorts({
+    const suppressions = await crosswalkOps.readD1HistoricalSuppressionDigests(database);
+    ensure(suppressions.length === 6);
+    const roster = tables.mad_roster.filter(row => row?.status === 'active')
+      .map(row => ({ member_id: row.member_id, steam_id64: row.steam_id64 }));
+    const steamSubjects = new Set();
+    for (const row of roster) {
+      if (!row.member_id || !row.steam_id64) continue;
+      const suppression = suppressions.some(item => (item.digestKind === 'legacy-source-id' && item.subjectDigest === sha256(row.member_id))
+        || (item.digestKind === 'steam-id64' && item.subjectDigest === sha256(row.steam_id64)));
+      if (suppression) continue;
+      steamSubjects.add(row.steam_id64);
+    }
+    const confirmedLinks = [];
+    let conflictedTargetLinks = 0;
+    for (const subject of steamSubjects) {
+      const link = await confirmed.accountLinks.resolveConfirmed({ provider: 'steam', subject, at: Date.now() });
+      if (link.status === 'confirmed') confirmedLinks.push({ subject, personRef: link.personRef, evidenceRef: link.evidenceRef });
+      else if (link.status === 'conflicted') conflictedTargetLinks += 1;
+    }
+    const filteredParticipants = filterHistoricalParticipants(tables.match_participants, roster, suppressions);
+    const { safeParticipants } = filteredParticipants;
+    const crosswalk = await crosswalkOps.deriveTargetConfirmedCrosswalk({
       sourceSha256: OPERATOR_PIN.sourceSha256,
-      roster: tables.mad_roster.filter(row => row?.status === 'active').map(row => ({ member_id: row.member_id, steam_id64: row.steam_id64 })),
+      roster,
       participants: tables.match_participants.map(row => ({ match_id: row.match_id, member_id: row.member_id, steam_id64: row.steam_id64 })),
-      readSuppressions: () => crosswalkOps.readD1HistoricalSuppressionDigests(database),
-      accountLinks: confirmed.accountLinks,
-      at: Date.now(),
+      confirmedTargetLinks: confirmedLinks,
+      suppressions,
     });
-    ensure(crosswalkOps.matchesApprovedHistoricalAggregates(crosswalk.counts)
-      && crosswalk.crosswalk.suppression.length === 6);
-
-    // The owner label is a one-shot trigger. Refuse a second invocation before admission;
-    // the existing importer still provides atomic receipts and replay safety for delivery.
-    const existingReceipts = await database.prepare(`
-      SELECT COUNT(*) AS count FROM match_import_receipts WHERE source_id = ?
-    `).bind(sourceId).first();
-    ensure(Number(existingReceipts?.count) === 0);
+    ensure(conflictedTargetLinks === 0 && filteredParticipants.conflicts === 0
+      && crosswalkOps.matchesApprovedHistoricalAggregates(crosswalk.counts)
+      && crosswalk.crosswalk.suppression.length === 6
+      && filteredParticipants.suppressedCount === crosswalk.counts.suppressed);
 
     const preflight = {
       sourceSha256: OPERATOR_PIN.sourceSha256,
@@ -167,22 +183,20 @@ async function runOperator() {
       suppressionRecordCount: crosswalk.crosswalk.suppression.length,
       crosswalk,
     };
-    const admissions = admissionOps.createOwnerLabelHistoricalAdmissionPort(event, async () => preflight);
-    const admission = await admissions.readAdmission(admissionOps.PINNED_HISTORICAL_SOURCE.sourceId);
-    ensure(admission?.allowed === true);
+    const positions = new positionOps.D1HistoricalImportPositionReader(database);
+    const startingPosition = await positions.readContiguousPosition(admissionOps.PINNED_HISTORICAL_SOURCE.sourceId);
+    ensure(startingPosition <= tables.matches.length);
 
-    const projected = await normalizerOps.projectPinnedLegacySnapshot(snapshotTables(tables), crosswalk.crosswalk,
+    const normalizedBase = await normalizerOps.projectPinnedLegacySnapshot(snapshotTables(tables, safeParticipants), crosswalk.crosswalk,
       OPERATOR_PIN.sourceSha256, admissionOps.PINNED_HISTORICAL_SOURCE.sourceId);
-    ensure(projected.quarantine.length === 0);
+    ensure(normalizedBase.quarantine.length === 0
+      && normalizedBase.suppressedParticipants === 0
+      && normalizedBase.unresolvedParticipants === crosswalk.counts.unresolved);
+
     const personRefs = new Map(crosswalk.crosswalk.crosswalk.map(row => [row.legacyMemberId, row.currentPersonRef]));
-    const suppressionKeys = new Set(crosswalk.crosswalk.suppression.map(row => `${row.digestKind}:${row.subjectDigest}`));
-    const suppressed = (kind, value) => !!value && suppressionKeys.has(`${kind}:${sha256(value)}`);
     const unresolvedMatchIds = new Set();
-    for (const part of tables.match_participants) {
+    for (const part of safeParticipants) {
       const memberId = typeof part.member_id === 'string' ? part.member_id : '';
-      const rosterMember = memberId ? tables.mad_roster.find(row => row?.status === 'active' && row.member_id === memberId) : undefined;
-      if (suppressed('legacy-source-id', memberId) || suppressed('steam-id64', part.steam_id64)
-        || (rosterMember && suppressed('steam-id64', rosterMember.steam_id64))) continue;
       if (!memberId || !personRefs.has(memberId)) unresolvedMatchIds.add(part.match_id);
     }
 
@@ -195,7 +209,7 @@ async function runOperator() {
     const versions = Object.freeze({ formatVersion: 'mad22-snapshot-v1', schemaVersion: 'mad3-historical-archive-v1',
       parserVersion: `pinned-${OPERATOR_PIN.sourceCommit}`, normalizerVersion: 'target-confirmed-steam-crosswalk-v1',
       semanticInputsVersion: 'archive-only-unknown-eligibility-v1' });
-    const normalized = normalizerOps.normalizeLegacySnapshotSource({ sourceSha256: OPERATOR_PIN.sourceSha256, matches: projected.matches },
+    const normalized = normalizerOps.normalizeLegacySnapshotSource({ sourceSha256: OPERATOR_PIN.sourceSha256, matches: normalizedBase.matches },
       { sourceSha256: OPERATOR_PIN.sourceSha256, people: personRefs, suppressedPeople: new Set() },
       (row, people) => {
         const key = canonicalBySourceRecord.get(row.sourceRecordId);
@@ -207,7 +221,7 @@ async function runOperator() {
     if (normalized.source) {
       for (const delivery of await normalized.source.readAfter(null)) acceptedInputs.set(delivery.input.identity.sourceRecordId, delivery.input);
     }
-    const byRecord = new Map(projected.matches.map(row => [row.sourceRecordId, row]));
+    const byRecord = new Map(normalizedBase.matches.map(row => [row.sourceRecordId, row]));
     const inputs = tables.matches.map((sourceMatch, index) => {
       const acceptedInput = acceptedInputs.get(sourceMatch.id);
       if (acceptedInput) return acceptedInput;
@@ -219,6 +233,35 @@ async function runOperator() {
         conflict ? 'conflict' : 'quarantine', versions);
     });
     ensure(inputs.length === tables.matches.length);
+    const expectedPayloads = new Map(inputs.map(input => [input.identity.sourceRecordId, input.identity.payloadDigest]));
+    ensure(expectedPayloads.size === inputs.length);
+
+    // Resume only from exact receipts for this immutable snapshot. This allows recovery
+    // after an interrupted run without accepting a mismatched receipt or writing a conflict.
+    const existingReceipts = await database.prepare(`
+      SELECT source_record_id AS sourceRecordId, payload_digest AS payloadDigest
+        FROM match_import_receipts WHERE source_id = ?
+       ORDER BY source_record_id
+    `).bind(sourceId).all();
+    ensure(existingReceipts?.success === true && Array.isArray(existingReceipts.results)
+      && existingReceipts.results.length === startingPosition);
+    const seenExistingRecords = new Set();
+    for (const row of existingReceipts.results) {
+      ensure(typeof row?.sourceRecordId === 'string' && typeof row?.payloadDigest === 'string'
+        && expectedPayloads.get(row.sourceRecordId) === row.payloadDigest && !seenExistingRecords.has(row.sourceRecordId));
+      seenExistingRecords.add(row.sourceRecordId);
+    }
+    const positionState = await database.prepare(`
+      SELECT COUNT(*) AS count, MAX(sequence) AS maximum
+        FROM match_source_positions WHERE source_id = ?
+    `).bind(sourceId).first();
+    ensure(Number(positionState?.count ?? 0) === startingPosition
+      && Number(positionState?.maximum ?? 0) === startingPosition);
+
+    const admissions = admissionOps.createOwnerLabelHistoricalAdmissionPort(event, async () => preflight);
+    const admission = await admissions.readAdmission(admissionOps.PINNED_HISTORICAL_SOURCE.sourceId);
+    ensure(admission?.allowed === true);
+
     const records = inputs.map((input, index) => ({ cursor: String(index + 1), input }));
     const source = Object.freeze({ id: admission.sourceId, async readAfter(cursor) {
       const after = Number(cursor ?? 0);
@@ -238,13 +281,13 @@ async function runOperator() {
     `).bind(admission.sourceId).all();
     ensure(receipts?.success === true && Array.isArray(receipts.results));
     const receiptCounts = Object.fromEntries(receipts.results.map(row => [row.disposition, row.count]));
-    const positions = new runnerOps.D1HistoricalImportPositionReader(database);
     const contiguousPosition = await positions.readContiguousPosition(admission.sourceId);
     ensure(contiguousPosition === tables.matches.length
       && Object.values(receiptCounts).reduce((sum, count) => sum + count, 0) === tables.matches.length);
     process.stdout.write(`${JSON.stringify({ status: 'complete', sourceRecords: tables.matches.length,
       receipts: receiptCounts, contiguousPosition, linked: crosswalk.counts.linked,
-      unresolved: crosswalk.counts.unresolved, suppressed: crosswalk.counts.suppressed, conflicts: crosswalk.counts.conflicts })}\n`);
+      unresolved: crosswalk.counts.unresolved, suppressed: crosswalk.counts.suppressed,
+      conflicts: crosswalk.counts.conflicts + conflictedTargetLinks + filteredParticipants.conflicts })}\n`);
   } finally {
     try { await platform?.dispose(); } finally { await rm(directory, { recursive: true, force: true }); }
   }
