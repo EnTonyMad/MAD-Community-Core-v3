@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createOwnerLabelEventFromVerifiedDispatch, fetchPinnedPullRequest, filterHistoricalParticipants, hasSuccessfulPinnedCi, isAuthorizedDispatchContext, isPinnedOpenDraftPullRequest, OPERATOR_PIN, verifyPinnedSourceBytes, verifyTrustedRunnerBundle } from './historical-archive-owner-guard.mjs';
 
@@ -15,11 +15,17 @@ const runnerRoot = resolve(process.cwd(), 'tools/trusted-historical-runner/bundl
 
 function ensure(condition) { if (!condition) fail(); }
 
-async function fetchPinnedSnapshot() {
-  const url = `https://raw.githubusercontent.com/${OPERATOR_PIN.sourceRepository}/${OPERATOR_PIN.sourceCommit}/${OPERATOR_PIN.sourcePath}`;
-  const response = await fetch(url, { signal: AbortSignal.timeout(20_000) });
-  ensure(response.ok);
-  const bytes = Buffer.from(await response.arrayBuffer());
+async function fetchPinnedSnapshot(filePath) {
+  ensure(typeof filePath === 'string' && basename(filePath) === 'snapshot.json');
+  const resolvedFilePath = resolve(filePath);
+  const tempRoot = resolve(process.env.RUNNER_TEMP || tmpdir());
+  const relativePath = relative(tempRoot, resolvedFilePath);
+  const relativeDirectory = dirname(relativePath);
+  ensure(relativeDirectory.startsWith('mad22-pinned-source-') && !relativeDirectory.includes(sep)
+    && basename(relativePath) === 'snapshot.json' && !relativePath.startsWith('..') && !isAbsolute(relativePath));
+  const fileInfo = await stat(resolvedFilePath);
+  ensure(fileInfo.isFile() && (fileInfo.mode & 0o077) === 0);
+  const bytes = await readFile(resolvedFilePath);
   ensure(await verifyPinnedSourceBytes(bytes));
   let snapshot;
   try { snapshot = JSON.parse(bytes.toString('utf8')); } catch { fail(); }
@@ -113,11 +119,12 @@ function createImportInput(row, canonicalMatchId, personRefs, associationStatus,
 async function runOperator() {
   await assertTrustedRunnerBundle();
   const dispatchContext = {
-    actorId: process.env.GITHUB_ACTOR_ID,
-    actor: process.env.GITHUB_ACTOR,
-    repositoryId: process.env.GITHUB_REPOSITORY_ID,
-    repository: process.env.GITHUB_REPOSITORY,
-    ref: process.env.GITHUB_REF,
+    actorId: process.env.MAD22_CONTEXT_ACTOR_ID,
+    actor: process.env.MAD22_CONTEXT_ACTOR,
+    repositoryId: process.env.MAD22_CONTEXT_REPOSITORY_ID,
+    repository: process.env.MAD22_CONTEXT_REPOSITORY,
+    ref: process.env.MAD22_CONTEXT_REF,
+    triggeringActor: process.env.MAD22_CONTEXT_TRIGGERING_ACTOR,
   };
   ensure(isAuthorizedDispatchContext(dispatchContext));
   const verifiedPr = await fetchPinnedPullRequest();
@@ -125,7 +132,7 @@ async function runOperator() {
   // Adapt only independently verified dispatch and public PR facts to the existing admission contract.
   const event = createOwnerLabelEventFromVerifiedDispatch(dispatchContext, verifiedPr);
   ensure(event);
-  const { tables } = await fetchPinnedSnapshot();
+  const { tables } = await fetchPinnedSnapshot(process.env.MAD22_SNAPSHOT_FILE);
   const accountId = await verifyCloudflareTarget();
   const directory = await mkdtemp(join(tmpdir(), 'mad-historical-archive-once-'));
   let platform;
