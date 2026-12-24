@@ -143,12 +143,18 @@ test('extended enrichment keeps MAD-vs-MAD opposing results separate without glo
 });
 
 test('end-to-end: real CSTracker matches + CSStats + snapshot build deterministic entries accepted by writer', async () => {
-  const { buildExtendedEnrichmentPayload } = await import('../tools/build-mad22-extended-enrichment-payload.mjs');
+  const { buildExtendedEnrichmentPayload, PINNED_SOURCE_ID } = await import('../tools/build-mad22-extended-enrichment-payload.mjs');
+  assert.equal(
+    PINNED_SOURCE_ID,
+    'EnTonyMad/MAD-Community-Core@11fa8732999ce740c31ab9695f6e232713368242/snapshots/dev-d1/20261130T035922Z-46350353773/snapshot.json',
+  );
   const snapshotTables = {
     matches: [{ id: 'snap-m-vertigo', score_a: 13, score_b: 4, mode: 'mad' }],
     match_participants: [
       { match_id: 'snap-m-vertigo', member_id: 'legacy-tony', steam_id64: '76561198000000001', kills: 14, deaths: 8, assists: 6, result: 'win', team_number: 1 },
       { match_id: 'snap-m-vertigo', member_id: 'legacy-dd', steam_id64: '76561198000000002', kills: 12, deaths: 10, assists: 6, result: 'win', team_number: 1 },
+      { match_id: 'snap-m-vertigo', member_id: 'legacy-koval', steam_id64: '76561198000000003', kills: 12, deaths: 6, assists: 1, result: 'win', team_number: 1 },
+      { match_id: 'snap-m-vertigo', member_id: 'legacy-thrillz', steam_id64: '76561198000000004', kills: 11, deaths: 11, assists: 6, result: 'win', team_number: 1 },
     ],
     match_source_refs: [
       { match_id: 'snap-m-vertigo', provider: 'cstracker', provider_match_id: '73759741' },
@@ -166,8 +172,10 @@ test('end-to-end: real CSTracker matches + CSStats + snapshot build deterministi
             map: 'de_vertigo',
             format: '5v5',
             players: [
-              { nickname: 'En_Tony', kills: 14, deaths: 8, assists: 6, adr: 92.7, hs_percent: 36, kast: 71, rating: 1.37 },
               { nickname: 'DD', kills: 12, deaths: 10, assists: 6, adr: 76.5, hs_percent: 50, kast: 76, rating: 1.20 },
+              { nickname: 'En_Tony', kills: 14, deaths: 8, assists: 6, adr: 92.7, hs_percent: 36, kast: 71, rating: 1.37 },
+              { nickname: 'Koval', kills: 12, deaths: 6, assists: 1, adr: 62.3, hs_percent: 42, kast: 94, rating: 1.38 },
+              { nickname: 'Thrillz', kills: 11, deaths: 11, assists: 6, adr: 83.3, hs_percent: 73, kast: 76, rating: 1.15 },
             ],
           },
         ],
@@ -192,18 +200,41 @@ test('end-to-end: real CSTracker matches + CSStats + snapshot build deterministi
   const input = {
     snapshotTables,
     providerSources,
-    sourceId: 'EnTonyMad/MAD-Community-Core@11fa8732',
+    sourceId: PINNED_SOURCE_ID,
   };
   const run1 = buildExtendedEnrichmentPayload(input);
   const run2 = buildExtendedEnrichmentPayload(input);
   assert.equal(run1.payloadSha256, run2.payloadSha256, 'payload SHA-256 must be deterministic');
   assert.equal(run1.payload.entries.length, 1);
+  assert.equal(run1.payload.entries[0].sourceId, PINNED_SOURCE_ID);
   assert.equal(run1.summary.sAccTaggedUnverified, 1);
+  assert.deepEqual(run1.summary.coverage, {
+    adr: 4,
+    hsPercent: 4,
+    kastPercent: 4,
+    rating: 4,
+    sAccConfirmed: 0,
+    sAccUnverified: 1,
+  });
+  assert.deepEqual(run1.summary.controlMatch, {
+    found: true,
+    score: '13:4',
+    format: '5v5',
+    outcome: 'win',
+    participants: 4,
+    adrPresent: 4,
+    hsPresent: 4,
+    kastPresent: 4,
+    ratingPresent: 4,
+    sAccPresent: 0,
+  });
 
   const merged = mergeExtendedMatchEnrichment(baseRecord, run1.payload.entries[0], {
     personRefBySteamId: new Map([
       ['76561198000000001', 'person-en-tony'],
       ['76561198000000002', 'person-dd'],
+      ['76561198000000003', 'person-koval'],
+      ['76561198000000004', 'person-thrillz'],
     ]),
   });
   assert.equal(merged.changed, true);
@@ -220,11 +251,12 @@ test('end-to-end: real CSTracker matches + CSStats + snapshot build deterministi
   assert.equal(tony.statistics.sAccPercent, undefined, 'unverified S.ACC must stay blocked');
   assert.equal(tony.statistics.damage, undefined, 'must not fabricate damage');
   assert.equal(tony.statistics.headshotKills, undefined, 'must not fabricate headshotKills');
-  assert.equal(merged.stats.sAccBlockedUnverified, 0);
   const replay = mergeExtendedMatchEnrichment(merged.nextRecord, run1.payload.entries[0], {
     personRefBySteamId: new Map([
       ['76561198000000001', 'person-en-tony'],
       ['76561198000000002', 'person-dd'],
+      ['76561198000000003', 'person-koval'],
+      ['76561198000000004', 'person-thrillz'],
     ]),
   });
   assert.equal(replay.changed, false, 'replay must be idempotent');

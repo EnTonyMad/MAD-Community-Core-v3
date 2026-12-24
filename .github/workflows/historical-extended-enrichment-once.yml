@@ -62,12 +62,15 @@ jobs:
           SOURCE_REF: ${{ inputs.source_ref }}
         run: |
           node --input-type=module -e '
+            import { createHash } from "node:crypto";
             import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
             import { dirname, join } from "node:path";
             const token = process.env.MAD22_SOURCE_READ_TOKEN;
             const ref = (process.env.SOURCE_REF || "").trim();
             if (!token) throw new Error("missing_token");
             if (!/^[a-f0-9]{40}$/i.test(ref)) throw new Error("invalid_source_ref");
+            const PINNED_SNAPSHOT_PATH = "snapshots/dev-d1/20261130T035922Z-46350353773/snapshot.json";
+            const PINNED_SNAPSHOT_SHA256 = "282763eb15429e99c5f8ffd5639515580b1ebe1c20c426dda54023f7dd7a512e";
             const headers = {
               accept: "application/vnd.github+json",
               authorization: `Bearer ${token}`,
@@ -86,37 +89,41 @@ jobs:
               const buf = Buffer.from(await res.arrayBuffer());
               await mkdir(dirname(dest), { recursive: true, mode: 0o700 });
               await writeFile(dest, buf, { flag: "wx", mode: 0o600 });
-              return buf.length;
+              return { size: buf.length, sha256: createHash("sha256").update(buf).digest("hex") };
             };
             try {
+              const snapshotPath = join(baseDir, "snapshot.json");
+              const snapMeta = await fetchRaw(PINNED_SNAPSHOT_PATH, snapshotPath);
+              if (snapMeta.sha256 !== PINNED_SNAPSHOT_SHA256) {
+                throw new Error("pinned_snapshot_sha256_mismatch");
+              }
               const treeRes = await fetch(`https://api.github.com/repos/EnTonyMad/MAD-Community-Core/git/trees/${ref}?recursive=1`, {
                 headers, redirect: "error", signal: AbortSignal.timeout(25_000),
               });
               if (!treeRes.ok) throw new Error(`tree_http_${treeRes.status}`);
               const tree = await treeRes.json();
               const allBlobs = (tree.tree || []).filter(t => t.type === "blob" && typeof t.path === "string");
-              const snapshotEntry = allBlobs.find(t => t.path.endsWith("snapshot.json") && t.path.startsWith("data/"))
-                || allBlobs.find(t => t.path.endsWith("snapshot.json"));
-              if (!snapshotEntry) throw new Error("snapshot_not_found_in_private_repo");
-              const snapshotPath = join(baseDir, "snapshot.json");
-              await fetchRaw(snapshotEntry.path, snapshotPath);
-
               const providerPaths = allBlobs
                 .map(t => t.path)
-                .filter(p => p.startsWith("data/") && p.endsWith(".json") && p !== snapshotEntry.path)
+                .filter(p => p.startsWith("data/") && p.endsWith(".json") && p !== PINNED_SNAPSHOT_PATH)
                 .filter(p => /\/(cstracker|csstats|faceit|scope|leetify)\//i.test(p) && /(normalized|history|matches|assets|inbox)/i.test(p))
                 .sort();
-              let fetched = 0;
+              const sourceInventory = [];
               for (const p of providerPaths) {
                 try {
-                  await fetchRaw(p, join(sourcesDir, p));
-                  fetched += 1;
+                  const meta = await fetchRaw(p, join(sourcesDir, p));
+                  sourceInventory.push({ path: p, size: meta.size, sha256: meta.sha256 });
                 } catch {
                   // Continue if an individual optional file is unavailable
                 }
               }
               await appendFile(process.env.GITHUB_OUTPUT, `base_dir=${baseDir}\nsnapshot=${snapshotPath}\nsources_dir=${sourcesDir}\n`);
-              process.stdout.write(`private_sources_ready=true snapshot_found=true provider_files=${fetched}/${providerPaths.length}\n`);
+              process.stdout.write(`${JSON.stringify({
+                privateSourcesReady: true,
+                snapshot: { path: PINNED_SNAPSHOT_PATH, ...snapMeta },
+                providerFiles: `${sourceInventory.length}/${providerPaths.length}`,
+                sources: sourceInventory,
+              }, null, 2)}\n`);
             } catch (err) {
               await rm(baseDir, { recursive: true, force: true });
               throw err;

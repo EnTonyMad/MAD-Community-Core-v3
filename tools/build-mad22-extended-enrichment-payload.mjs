@@ -4,6 +4,11 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+export const PINNED_SNAPSHOT_COMMIT = '11fa8732999ce740c31ab9695f6e232713368242';
+export const PINNED_SNAPSHOT_PATH = 'snapshots/dev-d1/20261130T035922Z-46350353773/snapshot.json';
+export const PINNED_SNAPSHOT_SHA256 = '282763eb15429e99c5f8ffd5639515580b1ebe1c20c426dda54023f7dd7a512e';
+export const PINNED_SOURCE_ID = `EnTonyMad/MAD-Community-Core@${PINNED_SNAPSHOT_COMMIT}/${PINNED_SNAPSHOT_PATH}`;
+
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 
 function isPlainObject(value) {
@@ -506,18 +511,63 @@ export function buildExtendedEnrichmentPayload({
   const jsonBytes = Buffer.from(JSON.stringify(payload), 'utf8');
   const payloadSha256 = sha256(jsonBytes);
 
+  let adrCount = 0;
+  let hsCount = 0;
+  let kastCount = 0;
+  let ratingCount = 0;
+  let sAccConfirmedCount = 0;
+  for (const e of entries) {
+    for (const p of e.participants ?? []) {
+      const s = p.statistics;
+      if (!s) continue;
+      if (typeof s.adr === 'number') adrCount += 1;
+      if (typeof s.hsPercent === 'number') hsCount += 1;
+      if (typeof s.kastPercent === 'number') kastCount += 1;
+      if (s.rating && typeof s.rating.value === 'number') ratingCount += 1;
+      if (typeof s.sAccPercent === 'number') sAccConfirmedCount += 1;
+    }
+  }
+
+  const controlSnapMatchId = snapshotMatchByProviderRef.get('cstracker\u000073759741') ?? null;
+  const controlEntry = controlSnapMatchId ? entries.find(e => e.sourceRecordId === controlSnapMatchId) ?? null : null;
+  const controlParts = controlEntry?.participants ?? [];
+  const controlMatch = controlEntry
+    ? {
+        found: true,
+        score: controlEntry.score ? `${controlEntry.score.sides[0].score}:${controlEntry.score.sides[1].score}` : null,
+        format: controlEntry.matchFormat ?? null,
+        outcome: controlEntry.outcome ?? null,
+        participants: controlParts.length,
+        adrPresent: controlParts.filter(p => typeof p.statistics?.adr === 'number').length,
+        hsPresent: controlParts.filter(p => typeof p.statistics?.hsPercent === 'number').length,
+        kastPresent: controlParts.filter(p => typeof p.statistics?.kastPercent === 'number').length,
+        ratingPresent: controlParts.filter(p => typeof p.statistics?.rating?.value === 'number').length,
+        sAccPresent: controlParts.filter(p => typeof p.statistics?.sAccPercent === 'number').length,
+      }
+    : { found: false };
+
   return {
     payload,
     jsonBytes,
     payloadSha256,
     summary: {
       ...sourceStats,
+      sourceId,
       snapshotMatches: matches.length,
       entriesBuilt: entries.length,
       matchesWithScore,
       matchesWithExtendedMetrics,
       opposingMatches,
+      coverage: {
+        adr: adrCount,
+        hsPercent: hsCount,
+        kastPercent: kastCount,
+        rating: ratingCount,
+        sAccConfirmed: sAccConfirmedCount,
+        sAccUnverified: sAccTaggedUnverified,
+      },
       sAccTaggedUnverified,
+      controlMatch,
       payloadSha256,
     },
   };
@@ -542,10 +592,15 @@ async function main() {
   const snapshotPath = process.env.MAD22_SNAPSHOT_FILE;
   const sourcesDir = process.env.MAD22_SOURCES_DIR;
   const outputDir = process.env.RUNNER_TEMP || tmpdir();
-  const sourceId = process.env.MAD22_SOURCE_ID || 'EnTonyMad/MAD-Community-Core@11fa8732999ce740c31ab9695f6e232713368242/snapshot';
+  const sourceId = process.env.MAD22_SOURCE_ID || PINNED_SOURCE_ID;
   if (!snapshotPath) throw new Error('MAD22_SNAPSHOT_FILE missing');
 
   const snapshotBytes = await readFile(snapshotPath);
+  const snapshotSha = sha256(snapshotBytes);
+  const enforceSnapshotPin = process.env.MAD22_SKIP_SNAPSHOT_PIN !== '1';
+  if (enforceSnapshotPin && snapshotSha !== PINNED_SNAPSHOT_SHA256) {
+    throw new Error(`snapshot_sha256_mismatch`);
+  }
   const snapshotDoc = JSON.parse(snapshotBytes.toString('utf8'));
   const snapshotTables = snapshotDoc?.tables;
   if (!snapshotTables || !Array.isArray(snapshotTables.matches) || !Array.isArray(snapshotTables.match_participants)) {
