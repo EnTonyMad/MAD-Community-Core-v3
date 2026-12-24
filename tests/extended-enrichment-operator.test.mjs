@@ -141,3 +141,91 @@ test('extended enrichment keeps MAD-vs-MAD opposing results separate without glo
   assert.equal(merged.nextRecord.participants[0].result, 'win');
   assert.equal(merged.nextRecord.participants[1].result, 'loss');
 });
+
+test('end-to-end: real CSTracker matches + CSStats + snapshot build deterministic entries accepted by writer', async () => {
+  const { buildExtendedEnrichmentPayload } = await import('../tools/build-mad22-extended-enrichment-payload.mjs');
+  const snapshotTables = {
+    matches: [{ id: 'snap-m-vertigo', score_a: 13, score_b: 4, mode: 'mad' }],
+    match_participants: [
+      { match_id: 'snap-m-vertigo', member_id: 'legacy-tony', steam_id64: '76561198000000001', kills: 14, deaths: 8, assists: 6, result: 'win', team_number: 1 },
+      { match_id: 'snap-m-vertigo', member_id: 'legacy-dd', steam_id64: '76561198000000002', kills: 12, deaths: 10, assists: 6, result: 'win', team_number: 1 },
+    ],
+    match_source_refs: [
+      { match_id: 'snap-m-vertigo', provider: 'cstracker', provider_match_id: '73759741' },
+      { match_id: 'snap-m-vertigo', provider: 'csstats', provider_match_id: 'cs-999' },
+    ],
+  };
+  const providerSources = [
+    {
+      path: 'data/cstracker/2026-11-26/normalized.json',
+      data: {
+        provider: 'cstracker',
+        matches: [
+          {
+            provider_match_id: '73759741',
+            map: 'de_vertigo',
+            format: '5v5',
+            players: [
+              { nickname: 'En_Tony', kills: 14, deaths: 8, assists: 6, adr: 92.7, hs_percent: 36, kast: 71, rating: 1.37 },
+              { nickname: 'DD', kills: 12, deaths: 10, assists: 6, adr: 76.5, hs_percent: 50, kast: 76, rating: 1.20 },
+            ],
+          },
+        ],
+      },
+    },
+    {
+      path: 'data/csstats/history.json',
+      data: {
+        provider: 'csstats',
+        matches: [
+          {
+            provider_match_id: 'cs-999',
+            players: [
+              // No SteamID64 -> matched by K/D/A only, so S.ACC MUST be tagged unverified and blocked
+              { nickname: 'En_Tony', kills: 14, deaths: 8, assists: 6, s_acc: 21.5 },
+            ],
+          },
+        ],
+      },
+    },
+  ];
+  const input = {
+    snapshotTables,
+    providerSources,
+    sourceId: 'EnTonyMad/MAD-Community-Core@11fa8732',
+  };
+  const run1 = buildExtendedEnrichmentPayload(input);
+  const run2 = buildExtendedEnrichmentPayload(input);
+  assert.equal(run1.payloadSha256, run2.payloadSha256, 'payload SHA-256 must be deterministic');
+  assert.equal(run1.payload.entries.length, 1);
+  assert.equal(run1.summary.sAccTaggedUnverified, 1);
+
+  const merged = mergeExtendedMatchEnrichment(baseRecord, run1.payload.entries[0], {
+    personRefBySteamId: new Map([
+      ['76561198000000001', 'person-en-tony'],
+      ['76561198000000002', 'person-dd'],
+    ]),
+  });
+  assert.equal(merged.changed, true);
+  assert.deepEqual(merged.nextRecord.score, { status: 'confirmed', sides: [{ score: 13 }, { score: 4 }] });
+  assert.equal(merged.nextRecord.outcome, 'win');
+  assert.equal(merged.nextRecord.matchFormat, '5v5');
+  assert.equal(merged.nextRecord.historicalEligibility, 'eligible');
+  const tony = merged.nextRecord.participants.find(p => p.personId === 'person-en-tony');
+  assert.equal(tony.statistics.kills, 14);
+  assert.equal(tony.statistics.adr, 92.7);
+  assert.equal(tony.statistics.hsPercent, 36);
+  assert.equal(tony.statistics.kastPercent, 71);
+  assert.equal(tony.statistics.rating.value, 1.37);
+  assert.equal(tony.statistics.sAccPercent, undefined, 'unverified S.ACC must stay blocked');
+  assert.equal(tony.statistics.damage, undefined, 'must not fabricate damage');
+  assert.equal(tony.statistics.headshotKills, undefined, 'must not fabricate headshotKills');
+  assert.equal(merged.stats.sAccBlockedUnverified, 0);
+  const replay = mergeExtendedMatchEnrichment(merged.nextRecord, run1.payload.entries[0], {
+    personRefBySteamId: new Map([
+      ['76561198000000001', 'person-en-tony'],
+      ['76561198000000002', 'person-dd'],
+    ]),
+  });
+  assert.equal(replay.changed, false, 'replay must be idempotent');
+});

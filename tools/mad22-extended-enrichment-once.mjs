@@ -85,7 +85,7 @@ function sanitizeMetricProvenance(input) {
  * primary numerators/denominators from rounded percentages, never admits unverified S.ACC,
  * and never collapses MAD-vs-MAD opposing results into a single global win/loss.
  */
-export function mergeExtendedMatchEnrichment(existingRecord, entry) {
+export function mergeExtendedMatchEnrichment(existingRecord, entry, options = {}) {
   ensure(isPlainObject(existingRecord), 'existing canonical record invalid');
   ensure(isPlainObject(entry), 'enrichment entry invalid');
 
@@ -163,17 +163,43 @@ export function mergeExtendedMatchEnrichment(existingRecord, entry) {
     changed = true;
   }
 
-  // Participant-level enrichment matched ONLY by existing confirmed personId
+  // Participant-level enrichment matched ONLY against existing confirmed personIds on this match
   const byPerson = new Map();
+  const bySteamFallback = [];
   if (Array.isArray(entry.participants)) {
     for (const p of entry.participants) {
-      if (!isPlainObject(p) || typeof p.personId !== 'string' || !p.personId) continue;
-      if (byPerson.has(p.personId)) {
-        // Ambiguous duplicate entry for same person in one match: fail closed.
-        byPerson.set(p.personId, null);
-        continue;
+      if (!isPlainObject(p)) continue;
+      if (typeof p.personId === 'string' && p.personId) {
+        if (byPerson.has(p.personId)) {
+          // Ambiguous duplicate entry for same person in one match: fail closed.
+          byPerson.set(p.personId, null);
+          continue;
+        }
+        byPerson.set(p.personId, p);
+      } else if (typeof p.steamId === 'string' || isPlainObject(p.matchKda)) {
+        bySteamFallback.push(p);
       }
-      byPerson.set(p.personId, p);
+    }
+  }
+
+  const steamMap = options?.personRefBySteamId instanceof Map ? options.personRefBySteamId : new Map();
+  for (const p of bySteamFallback) {
+    let resolved = typeof p.steamId === 'string' ? steamMap.get(p.steamId) ?? null : null;
+    if (!resolved && isPlainObject(p.matchKda)) {
+      const matchesKda = (existingRecord.participants ?? []).filter(ep =>
+        ep?.identityStatus === 'confirmed'
+        && typeof ep?.personId === 'string'
+        && ep?.statistics?.kills === p.matchKda.kills
+        && ep?.statistics?.deaths === p.matchKda.deaths
+        && ep?.statistics?.assists === p.matchKda.assists,
+      );
+      if (matchesKda.length === 1) resolved = matchesKda[0].personId;
+    }
+    if (!resolved) continue;
+    if (byPerson.has(resolved)) {
+      byPerson.set(resolved, null);
+    } else {
+      byPerson.set(resolved, p);
     }
   }
 
@@ -476,6 +502,24 @@ async function main() {
       matchBySourceKey.set(`${r.source_id}\u0000${r.source_record_id}`, r.match_id);
     }
 
+    // Read-only lookup of confirmed Steam links for entries without offline personId crosswalk
+    const linkRes = await db.prepare(
+      "SELECT subject, person_ref FROM community_external_account_links WHERE provider = 'steam' AND status = 'confirmed'",
+    ).all();
+    const personRefBySteamId = new Map();
+    const steamConflicts = new Set();
+    for (const r of linkRes?.results ?? []) {
+      if (!r?.subject || !r?.person_ref) continue;
+      if (steamConflicts.has(r.subject)) continue;
+      const prev = personRefBySteamId.get(r.subject);
+      if (prev && prev !== r.person_ref) {
+        personRefBySteamId.delete(r.subject);
+        steamConflicts.add(r.subject);
+        continue;
+      }
+      personRefBySteamId.set(r.subject, r.person_ref);
+    }
+
     const summary = {
       mode,
       payloadSha256: payload.payloadSha256,
@@ -529,7 +573,7 @@ async function main() {
         continue;
       }
       const existing = JSON.parse(row.record_json);
-      const merged = mergeExtendedMatchEnrichment(existing, entry);
+      const merged = mergeExtendedMatchEnrichment(existing, entry, { personRefBySteamId });
       summary.kdaPreserved += merged.stats.kdaPreserved;
       summary.sAccBlockedUnverified += merged.stats.sAccBlockedUnverified;
 
