@@ -1,0 +1,109 @@
+name: MAD historical extended enrichment one-shot
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Execution mode (dry-run performs zero D1 writes)
+        required: true
+        type: choice
+        options:
+          - dry-run
+          - apply
+        default: dry-run
+      payload_artifact_name:
+        description: GitHub Actions artifact name containing the private enrichment JSON (not committed to Git)
+        required: true
+        type: string
+      payload_sha256:
+        description: Expected SHA-256 hex digest (64 chars) of the enrichment payload file
+        required: true
+        type: string
+      payload_run_id:
+        description: Optional workflow run ID owning the artifact (leave empty for current run)
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: mad-historical-extended-enrichment-once
+  cancel-in-progress: false
+
+jobs:
+  enrich-extended:
+    if: >-
+      github.actor_id == '171423972' &&
+      github.actor == 'EnTonyMad' &&
+      github.triggering_actor == 'EnTonyMad' &&
+      github.repository_id == '1484819914' &&
+      github.repository == 'EnTonyMad/MAD-Community-Core-v3' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: mad-30-preview
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout exact approved writer SHA from PR #44 (without merging PR #44)
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: 40f07a1394d865de79b1ec03e30c69c3cadbb58f
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies without credentials
+        run: npm ci --no-audit --no-fund
+      - name: Prepare private RUNNER_TEMP directory
+        id: payload
+        run: |
+          PAYLOAD_DIR="$(mktemp -d "$RUNNER_TEMP/mad-ext-payload-XXXXXX")"
+          chmod 700 "$PAYLOAD_DIR"
+          echo "dir=$PAYLOAD_DIR" >> "$GITHUB_OUTPUT"
+      - name: Download private payload artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.payload_artifact_name }}
+          path: ${{ steps.payload.outputs.dir }}
+          run-id: ${{ inputs.payload_run_id || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Restrict payload permissions and verify SHA-256
+        id: payload-file
+        env:
+          PAYLOAD_DIR: ${{ steps.payload.outputs.dir }}
+          EXPECTED_SHA: ${{ inputs.payload_sha256 }}
+        run: |
+          PAYLOAD_FILE="$(find "$PAYLOAD_DIR" -maxdepth 2 -type f -name '*.json' | head -n 1)"
+          if [[ -z "$PAYLOAD_FILE" ]]; then
+            echo 'No JSON payload file found in artifact' >&2
+            exit 1
+          fi
+          chmod 600 "$PAYLOAD_FILE"
+          ACTUAL_SHA="$(sha256sum "$PAYLOAD_FILE" | awk '{print $1}')"
+          if [[ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]]; then
+            echo 'Payload SHA-256 mismatch' >&2
+            exit 1
+          fi
+          echo "path=$PAYLOAD_FILE" >> "$GITHUB_OUTPUT"
+      - name: Run protected extended historical enrichment operator
+        env:
+          MAD_ENRICHMENT_MODE: ${{ inputs.mode }}
+          MAD_ENRICHMENT_PAYLOAD_FILE: ${{ steps.payload-file.outputs.path }}
+          MAD_ENRICHMENT_PAYLOAD_SHA256: ${{ inputs.payload_sha256 }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node tools/mad22-extended-enrichment-once.mjs
+      - name: Remove private payload from runner temp
+        if: always()
+        env:
+          PAYLOAD_DIR: ${{ steps.payload.outputs.dir }}
+        run: |
+          if [[ -n "${PAYLOAD_DIR:-}" && "$PAYLOAD_DIR" == "$RUNNER_TEMP"/mad-ext-payload-* ]]; then
+            rm -rf -- "$PAYLOAD_DIR"
+          fi
