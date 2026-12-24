@@ -1,6 +1,52 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mergeExtendedMatchEnrichment } from '../tools/mad22-extended-enrichment-once.mjs';
+import { DEFAULT_TARGET_ID, DEFAULT_TARGET_NAME, mergeExtendedMatchEnrichment } from '../tools/mad22-extended-enrichment-once.mjs';
+
+test('writer pins exact authorized isolated D1 database target', () => {
+  assert.equal(DEFAULT_TARGET_NAME, 'mad-30-data-isolated');
+  assert.equal(DEFAULT_TARGET_ID, '50d2ebda-2d58-4552-96c6-2dd7442fca1d');
+});
+
+test('extended enrichment preserves confirmed primary components and team identity/evidence without fabricating missing values', () => {
+  const entry = {
+    sourceId: 'mad22',
+    sourceRecordId: 'm-primary-1',
+    participants: [
+      {
+        personId: 'person-en-tony',
+        teamNumber: 1,
+        teamAssignment: 'confirmed',
+        teamId: 'team-mad-1',
+        teamEvidenceRef: 'ev-team-1',
+        statistics: {
+          damage: 1576,
+          roundsPlayed: 17,
+          headshotKills: 5,
+          shotsFired: 210,
+          shotsHit: 48,
+          kast: { numerator: 12, denominator: 17, method: 'exact' },
+          accuracy: { numerator: 48, denominator: 210, method: 'provider-shots' },
+        },
+      },
+    ],
+  };
+  const first = mergeExtendedMatchEnrichment(baseRecord, entry);
+  assert.equal(first.changed, true);
+  const p = first.nextRecord.participants[0];
+  assert.equal(p.teamAssignment, 'confirmed');
+  assert.equal(p.teamId, 'team-mad-1');
+  assert.equal(p.teamEvidenceRef, 'ev-team-1');
+  assert.equal(p.statistics.damage, 1576);
+  assert.equal(p.statistics.roundsPlayed, 17);
+  assert.equal(p.statistics.headshotKills, 5);
+  assert.equal(p.statistics.shotsFired, 210);
+  assert.equal(p.statistics.shotsHit, 48);
+  assert.deepEqual(p.statistics.kast, { numerator: 12, denominator: 17, method: 'exact' });
+  assert.deepEqual(p.statistics.accuracy, { numerator: 48, denominator: 210, method: 'provider-shots' });
+  // S.ACC remains strictly absent unless explicitly verified
+  assert.equal(p.statistics.sAccPercent, undefined);
+  assert.equal(mergeExtendedMatchEnrichment(first.nextRecord, entry).changed, false);
+});
 
 const baseRecord = {
   matchId: 'match-vertigo-1',

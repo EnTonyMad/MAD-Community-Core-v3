@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const DEFAULT_TARGET_NAME = 'mad-30-data-isolated';
-const DEFAULT_TARGET_ID = 'aa631954-c899-4d42-81c9-4e13df273c3f';
+export const DEFAULT_TARGET_NAME = 'mad-30-data-isolated';
+export const DEFAULT_TARGET_ID = '50d2ebda-2d58-4552-96c6-2dd7442fca1d';
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 
 function ensure(condition, message) {
@@ -206,6 +206,21 @@ export function mergeExtendedMatchEnrichment(existingRecord, entry) {
       partChanged = true;
     }
 
+    if ((patch.teamAssignment === 'confirmed' || patch.teamAssignment === 'unknown') && patch.teamAssignment !== out.teamAssignment) {
+      out.teamAssignment = patch.teamAssignment;
+      partChanged = true;
+    }
+
+    if (typeof patch.teamId === 'string' && patch.teamId.length > 0 && patch.teamId !== out.teamId) {
+      out.teamId = patch.teamId;
+      partChanged = true;
+    }
+
+    if (typeof patch.teamEvidenceRef === 'string' && patch.teamEvidenceRef.length > 0 && patch.teamEvidenceRef !== out.teamEvidenceRef) {
+      out.teamEvidenceRef = patch.teamEvidenceRef;
+      partChanged = true;
+    }
+
     if (isPlainObject(patch.statistics)) {
       const currentStats = isPlainObject(out.statistics) ? out.statistics : {};
       const nextStats = { ...currentStats };
@@ -216,6 +231,47 @@ export function mergeExtendedMatchEnrichment(existingRecord, entry) {
       for (const kdaField of ['kills', 'deaths', 'assists']) {
         if (nonNegInt(currentStats[kdaField]) !== undefined) {
           kdaPreserved += 1;
+        }
+      }
+
+      // Preserve explicitly provided confirmed primary components (never fabricated from percentages).
+      for (const intField of ['damage', 'roundsPlayed', 'headshotKills', 'shotsFired', 'shotsHit']) {
+        const val = nonNegInt(incoming[intField]);
+        if (val !== undefined && nextStats[intField] !== val) {
+          nextStats[intField] = val;
+          partChanged = true;
+        }
+      }
+
+      if (isPlainObject(incoming.kast)) {
+        const num = nonNegInt(incoming.kast.numerator);
+        const den = nonNegInt(incoming.kast.denominator);
+        if (num !== undefined && den !== undefined && den > 0) {
+          const nextKast = {
+            numerator: num,
+            denominator: den,
+            ...(typeof incoming.kast.method === 'string' && incoming.kast.method.length > 0 ? { method: incoming.kast.method } : {}),
+          };
+          if (JSON.stringify(nextStats.kast) !== JSON.stringify(nextKast)) {
+            nextStats.kast = nextKast;
+            partChanged = true;
+          }
+        }
+      }
+
+      if (isPlainObject(incoming.accuracy)) {
+        const num = nonNegInt(incoming.accuracy.numerator);
+        const den = nonNegInt(incoming.accuracy.denominator);
+        if (num !== undefined && den !== undefined && den > 0) {
+          const nextAcc = {
+            numerator: num,
+            denominator: den,
+            ...(typeof incoming.accuracy.method === 'string' && incoming.accuracy.method.length > 0 ? { method: incoming.accuracy.method } : {}),
+          };
+          if (JSON.stringify(nextStats.accuracy) !== JSON.stringify(nextAcc)) {
+            nextStats.accuracy = nextAcc;
+            partChanged = true;
+          }
         }
       }
 
@@ -320,6 +376,16 @@ export function mergeExtendedMatchEnrichment(existingRecord, entry) {
         matchNickname: p.matchNickname ?? null,
         result: p.result ?? null,
         teamNumber: p.teamNumber ?? null,
+        teamAssignment: p.teamAssignment ?? null,
+        teamId: p.teamId ?? null,
+        teamEvidenceRef: p.teamEvidenceRef ?? null,
+        damage: p.statistics?.damage ?? null,
+        roundsPlayed: p.statistics?.roundsPlayed ?? null,
+        headshotKills: p.statistics?.headshotKills ?? null,
+        shotsFired: p.statistics?.shotsFired ?? null,
+        shotsHit: p.statistics?.shotsHit ?? null,
+        kast: p.statistics?.kast ?? null,
+        accuracy: p.statistics?.accuracy ?? null,
         adr: p.statistics?.adr ?? null,
         hsPercent: p.statistics?.hsPercent ?? null,
         kastPercent: p.statistics?.kastPercent ?? null,

@@ -11,14 +11,21 @@ on:
           - dry-run
           - apply
         default: dry-run
-      payload_artifact_name:
-        description: GitHub Actions artifact name containing the private enrichment JSON (not committed to Git)
+      source_path:
+        description: Path inside private EnTonyMad/MAD-Community-Core (no public artifacts)
         required: true
         type: string
-      payload_sha256:
-        description: Expected SHA-256 hex digest (64 chars) of the enrichment payload file
+        default: data/cstracker/2026-11-26/normalized.json
+      source_ref:
+        description: Pinned commit SHA in private EnTonyMad/MAD-Community-Core
         required: true
         type: string
+        default: 11fa8732999ce740c31ab9695f6e232713368242
+      expected_payload_sha256:
+        description: Optional 64-hex SHA-256 to pin apply to the exact dry-run payload digest
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -34,7 +41,8 @@ jobs:
       github.actor == 'EnTonyMad' &&
       github.triggering_actor == 'EnTonyMad' &&
       github.repository_id == '1484819914' &&
-      github.repository == 'EnTonyMad/MAD-Community-Core-v3'
+      github.repository == 'EnTonyMad/MAD-Community-Core-v3' &&
+      github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment:
@@ -42,52 +50,75 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7.0.1
+      - name: Checkout exact approved writer SHA from PR #44 (without merging PR #44)
+        uses: actions/checkout@v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: __PINNED_WRITER_SHA__
       - uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
           cache: npm
       - name: Install dependencies without credentials
         run: npm ci --no-audit --no-fund
-      - name: Download private payload artifact to RUNNER_TEMP with 0600 permissions
-        id: payload
+      - name: Fetch private source directly into RUNNER_TEMP (0600, no GitHub artifacts)
+        id: private-source
         env:
-          ARTIFACT_NAME: ${{ inputs.payload_artifact_name }}
+          MAD22_SOURCE_READ_TOKEN: ${{ secrets.MAD22_SOURCE_READ_TOKEN }}
+          SOURCE_PATH: ${{ inputs.source_path }}
+          SOURCE_REF: ${{ inputs.source_ref }}
+          EXPECTED_SHA: ${{ inputs.expected_payload_sha256 }}
         run: |
-          PAYLOAD_DIR="$(mktemp -d "$RUNNER_TEMP/mad-ext-payload-XXXXXX")"
-          chmod 700 "$PAYLOAD_DIR"
-          echo "dir=$PAYLOAD_DIR" >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@v4
-        with:
-          name: ${{ inputs.payload_artifact_name }}
-          path: ${{ steps.payload.outputs.dir }}
-      - name: Restrict payload file permissions and verify path
-        id: payload-file
-        env:
-          PAYLOAD_DIR: ${{ steps.payload.outputs.dir }}
-        run: |
-          PAYLOAD_FILE="$(find "$PAYLOAD_DIR" -maxdepth 2 -type f -name '*.json' | head -n 1)"
-          if [[ -z "$PAYLOAD_FILE" ]]; then
-            echo "No JSON payload file found in artifact" >&2
-            exit 1
-          fi
-          chmod 600 "$PAYLOAD_FILE"
-          echo "path=$PAYLOAD_FILE" >> "$GITHUB_OUTPUT"
+          node --input-type=module -e '
+            import { createHash } from "node:crypto";
+            import { appendFile, mkdtemp, rm, writeFile } from "node:fs/promises";
+            import { join } from "node:path";
+            const token = process.env.MAD22_SOURCE_READ_TOKEN;
+            const sourcePath = (process.env.SOURCE_PATH || "").replace(/^\/+/, "");
+            const sourceRef = (process.env.SOURCE_REF || "").trim();
+            const expectedSha = (process.env.EXPECTED_SHA || "").trim().toLowerCase();
+            if (!token) throw new Error("missing_token");
+            if (!sourcePath || sourcePath.includes("..")) throw new Error("invalid_source_path");
+            if (!/^[a-f0-9]{40}$/i.test(sourceRef)) throw new Error("invalid_source_ref");
+            if (expectedSha && !/^[a-f0-9]{64}$/.test(expectedSha)) throw new Error("invalid_expected_sha");
+            const encoded = sourcePath.split("/").map(encodeURIComponent).join("/");
+            const url = `https://api.github.com/repos/EnTonyMad/MAD-Community-Core/contents/${encoded}?ref=${sourceRef}`;
+            const res = await fetch(url, {
+              headers: {
+                accept: "application/vnd.github.raw+json",
+                authorization: `Bearer ${token}`,
+                "x-github-api-version": "2022-11-28",
+              },
+              redirect: "error",
+              signal: AbortSignal.timeout(20_000),
+            });
+            if (!res.ok) throw new Error(`private_source_http_${res.status}`);
+            const bytes = Buffer.from(await res.arrayBuffer());
+            const actualSha = createHash("sha256").update(bytes).digest("hex");
+            if (expectedSha && actualSha !== expectedSha) throw new Error("payload_sha256_mismatch");
+            const dir = await mkdtemp(join(process.env.RUNNER_TEMP, "mad-ext-private-"));
+            const file = join(dir, "payload.json");
+            try {
+              await writeFile(file, bytes, { flag: "wx", mode: 0o600 });
+              await appendFile(process.env.GITHUB_OUTPUT, `dir=${dir}\nfile=${file}\nsha256=${actualSha}\n`);
+              process.stdout.write(`private_source_verified=true sha256=${actualSha}\n`);
+            } catch (err) {
+              await rm(dir, { recursive: true, force: true });
+              throw err;
+            }
+          '
       - name: Run protected extended historical enrichment operator
         env:
           MAD_ENRICHMENT_MODE: ${{ inputs.mode }}
-          MAD_ENRICHMENT_PAYLOAD_FILE: ${{ steps.payload-file.outputs.path }}
-          MAD_ENRICHMENT_PAYLOAD_SHA256: ${{ inputs.payload_sha256 }}
+          MAD_ENRICHMENT_PAYLOAD_FILE: ${{ steps.private-source.outputs.file }}
+          MAD_ENRICHMENT_PAYLOAD_SHA256: ${{ steps.private-source.outputs.sha256 }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: node tools/mad22-extended-enrichment-once.mjs
       - name: Remove private payload from runner temp
         if: always()
         env:
-          PAYLOAD_DIR: ${{ steps.payload.outputs.dir }}
+          PRIVATE_DIR: ${{ steps.private-source.outputs.dir }}
         run: |
-          if [[ -n "${PAYLOAD_DIR:-}" && "$PAYLOAD_DIR" == "$RUNNER_TEMP"/mad-ext-payload-* ]]; then
-            rm -rf -- "$PAYLOAD_DIR"
+          if [[ -n "${PRIVATE_DIR:-}" && "$PRIVATE_DIR" == "$RUNNER_TEMP"/mad-ext-private-* ]]; then
+            rm -rf -- "$PRIVATE_DIR"
           fi
