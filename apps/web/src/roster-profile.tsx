@@ -30,40 +30,98 @@ export function MatchParticipantTable({ participants, labels, onOpenProfile, tri
   triggerCardRef?: string;
 }) {
   const hasStats = participants.some(participant => participant.statistics !== undefined);
+  const showSide = participants.some(participant => participant.side !== null);
+  const showAdr = participants.some(participant => {
+    const stats = participant.statistics;
+    return stats?.damage !== null && stats?.damage !== undefined && stats.roundsPlayed !== null && stats.roundsPlayed !== undefined && stats.roundsPlayed > 0;
+  });
+  const showHs = participants.some(participant => {
+    const stats = participant.statistics;
+    return stats?.headshotKills !== null && stats?.headshotKills !== undefined && stats.kills !== null && stats.kills !== undefined && stats.kills > 0;
+  });
+  const showKast = participants.some(participant => participant.statistics?.kast.status === "confirmed");
+  const showRating = participants.some(participant => participant.statistics?.rating.status === "confirmed");
+  const showAccuracy = participants.some(participant => participant.statistics?.accuracy.status === "confirmed");
+  const missingMetrics = hasStats ? [
+    !showAdr ? "ADR" : null,
+    !showHs ? "HS%" : null,
+    !showKast ? "KAST" : null,
+    !showRating ? "Rating" : null,
+    !showAccuracy ? "S.ACC" : null,
+  ].filter((name): name is string => name !== null) : [];
+  const hasWideColumns = showSide || showAdr || showHs || showKast || showRating || showAccuracy;
   const number = (value: number | null | undefined) => value === null || value === undefined ? "—" : new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(value);
+  const signedNumber = (value: number | null | undefined) => value === null || value === undefined ? "—" : `${value > 0 ? "+" : ""}${number(value)}`;
   const ratio = (numerator: number | null | undefined, denominator: number | null | undefined, scale = 1, digits = 1) => {
     if (numerator === null || numerator === undefined || denominator === null || denominator === undefined || denominator <= 0) return "—";
     return `${((numerator / denominator) * scale).toFixed(digits)}${scale === 100 ? "%" : ""}`;
   };
   const metricRatio = (value: NonNullable<MatchParticipantDto["statistics"]>["kast"]) => value.status === "confirmed"
     ? `${ratio(value.numerator, value.denominator, 100, 1)}${value.coverage === "incomplete" ? ` · ${labels.incomplete}` : ""}` : "—";
-  return <div className="player-table-scroll">
-    <table className="player-stats-table">
-      <caption className="sr-only">{labels.participant} · {labels.side} · {labels.actions}</caption>
-      <thead><tr><th scope="col">{labels.participant}</th><th scope="col">{labels.side}</th>{hasStats && <><th scope="col">K / D / A</th><th scope="col">+/-</th><th scope="col">K/D</th><th scope="col">ADR</th><th scope="col">HS%</th><th scope="col">KAST</th><th scope="col">Rating</th><th scope="col">S.ACC</th></>}</tr></thead>
-      <tbody>{participants.map((participant, index) => {
-        const stats = participant.statistics;
-        return <tr key={index}>
-          <th scope="row"><span>{participant.matchNickname ?? "—"}</span>
-            {participant.currentMadNickname && <small>{labels.currentNickname}: {participant.currentMadNickname}</small>}
-            {participant.organizationRole && <small>{labels.role}: {participant.organizationRole}</small>}
-            {participant.profileRef && onOpenProfile && <button className="button quiet" type="button" data-profile-trigger={index} data-profile-trigger-card={triggerCardRef} onClick={() => onOpenProfile(participant.profileRef!, index)}>{labels.openProfile}</button>}
-          </th>
-          <td>{participant.side === null ? "—" : `${labels.side} ${participant.side + 1}`}</td>
-          {hasStats && <>
-            <td>{stats ? `${number(stats.kills)} / ${number(stats.deaths)} / ${number(stats.assists)}` : "—"}</td>
-            <td>{number(stats?.plusMinus)}</td>
-            <td>{stats ? ratio(stats.kills, stats.deaths, 1, 2) : "—"}</td>
-            <td>{stats ? ratio(stats.damage, stats.roundsPlayed) : "—"}</td>
-            <td>{stats ? ratio(stats.headshotKills, stats.kills, 100) : "—"}</td>
-            <td>{stats ? metricRatio(stats.kast) : "—"}</td>
-            <td>{stats?.rating.status === "confirmed" ? `${stats.rating.value.toFixed(2)}${stats.rating.coverage === "incomplete" ? ` · ${labels.incomplete}` : ""}` : "—"}</td>
-            <td>{stats ? metricRatio(stats.accuracy) : "—"}</td>
-          </>}
-        </tr>;
-      })}</tbody>
-    </table>
-  </div>;
+  return <>
+    <div className="player-table-scroll">
+      <table className={`player-stats-table${hasWideColumns ? " player-stats-table--wide" : " player-stats-table--compact"}`}>
+        <caption className="sr-only">{labels.participant} · {labels.side} · {labels.actions}</caption>
+        <thead>
+          <tr>
+            <th scope="col">{labels.participant}</th>
+            {showSide && <th scope="col">{labels.side}</th>}
+            {hasStats && <>
+              <th scope="col" className="player-stats-num">K/D/A</th>
+              <th scope="col" className="player-stats-num">+/-</th>
+              <th scope="col" className="player-stats-num">K/D</th>
+              {showAdr && <th scope="col" className="player-stats-num">ADR</th>}
+              {showHs && <th scope="col" className="player-stats-num">HS%</th>}
+              {showKast && <th scope="col" className="player-stats-num">KAST</th>}
+              {showRating && <th scope="col" className="player-stats-num">Rating</th>}
+              {showAccuracy && <th scope="col" className="player-stats-num">S.ACC</th>}
+            </>}
+          </tr>
+        </thead>
+        <tbody>{participants.map((participant, index) => {
+          const stats = participant.statistics;
+          const primaryName = participant.matchNickname ?? participant.currentMadNickname ?? "—";
+          const showCurrentNickname = Boolean(
+            participant.matchNickname
+            && participant.currentMadNickname
+            && participant.matchNickname !== participant.currentMadNickname,
+          );
+          const plusMinusClass = stats?.plusMinus === null || stats?.plusMinus === undefined
+            ? "player-stats-num"
+            : stats.plusMinus > 0
+              ? "player-stats-num player-stats-num--pos"
+              : stats.plusMinus < 0
+                ? "player-stats-num player-stats-num--neg"
+                : "player-stats-num";
+          return <tr key={participant.profileRef ?? index}>
+            <th scope="row">
+              <div className="player-identity">
+                <RosterAvatar profileRef={participant.profileRef} compact />
+                <div className="player-identity__text">
+                  <span className="player-identity__name">{primaryName}</span>
+                  {showCurrentNickname && <small className="player-identity__meta">{labels.currentNickname}: {participant.currentMadNickname}</small>}
+                  {participant.organizationRole && <small className="player-identity__meta">{participant.organizationRole}</small>}
+                  {participant.profileRef && onOpenProfile && <button className="button quiet player-profile-button" type="button" data-profile-trigger={index} data-profile-trigger-card={triggerCardRef} onClick={() => onOpenProfile(participant.profileRef!, index)}>{labels.openProfile}</button>}
+                </div>
+              </div>
+            </th>
+            {showSide && <td>{participant.side === null ? "—" : `${labels.side} ${participant.side + 1}`}</td>}
+            {hasStats && <>
+              <td className="player-stats-num">{stats ? `${number(stats.kills)}/${number(stats.deaths)}/${number(stats.assists)}` : "—"}</td>
+              <td className={plusMinusClass}>{signedNumber(stats?.plusMinus)}</td>
+              <td className="player-stats-num">{stats ? ratio(stats.kills, stats.deaths, 1, 2) : "—"}</td>
+              {showAdr && <td className="player-stats-num">{stats ? ratio(stats.damage, stats.roundsPlayed) : "—"}</td>}
+              {showHs && <td className="player-stats-num">{stats ? ratio(stats.headshotKills, stats.kills, 100) : "—"}</td>}
+              {showKast && <td className="player-stats-num">{stats ? metricRatio(stats.kast) : "—"}</td>}
+              {showRating && <td className="player-stats-num">{stats?.rating.status === "confirmed" ? `${stats.rating.value.toFixed(2)}${stats.rating.coverage === "incomplete" ? ` · ${labels.incomplete}` : ""}` : "—"}</td>}
+              {showAccuracy && <td className="player-stats-num">{stats ? metricRatio(stats.accuracy) : "—"}</td>}
+            </>}
+          </tr>;
+        })}</tbody>
+      </table>
+    </div>
+    {missingMetrics.length > 0 && <p className="player-stats-note">{missingMetrics.join(" · ")}: — ({labels.noData})</p>}
+  </>;
 }
 
 export function MatchProfileDisplay({ profile, locale, period, periodRange, labels }: { profile: MatchProfileResponseDto; locale: "ru" | "uk" | "en"; period: "all" | "current-month" | "current-year" | "previous-month" | "previous-year" | "custom"; periodRange?: { from: string; to: string }; labels: { noData: string; incomplete: string; matches: string; wins: string; draws: string; losses: string; kills: string; deaths: string; assists: string; plusMinus: string; kd: string; adr: string; hs: string; winRate: string; kast: string; rating: string; accuracy: string; history: string; membershipHistory: string; present: string; win: string; draw: string; loss: string; unknownOutcome: string } }) {
@@ -126,7 +184,7 @@ export function MatchProfileDisplay({ profile, locale, period, periodRange, labe
       <p className="archive-summary__note">{wrappedText.scope}</p>
     </section>}
     <h3>{labels.history}</h3>
-    {profile.history?.length ? <ul>{profile.history.map((row, index) => <li key={index}>{row.date ? formatMatchDate(row.date, locale) : "—"} · {row.result === "win" ? labels.win : row.result === "draw" ? labels.draw : row.result === "loss" ? labels.loss : row.result === "unknown" ? labels.unknownOutcome : "—"} · {row.map?.status === "confirmed" ? row.map.name : "—"}</li>)}</ul> : <p>— · {labels.noData}</p>}
+    {profile.history?.length ? <ul className="profile-history-list">{profile.history.map((row, index) => <li key={index}>{row.date ? formatMatchDate(row.date, locale) : "—"} · {row.result === "win" ? labels.win : row.result === "draw" ? labels.draw : row.result === "loss" ? labels.loss : row.result === "unknown" ? labels.unknownOutcome : "—"} · {row.map?.status === "confirmed" ? row.map.name : "—"}</li>)}</ul> : <p>— · {labels.noData}</p>}
     <h3>{labels.membershipHistory}</h3>
     {profile.membershipHistory === "unknown" || profile.membershipHistory === undefined ? <p>— · {labels.noData}</p> : <ul>{profile.membershipHistory.map((period, index) => <li key={index}>{formatMatchDate(period.from, locale)} — {period.to ? formatMatchDate(period.to, locale) : labels.present}</li>)}</ul>}
   </section>;
@@ -177,14 +235,15 @@ const previewAvatarSnapshot: Readonly<Record<string, string>> = {
   "9a511a7b6fdca4ba636efb1cbd56301974f43cdb7c100139ec18a7b605b7f0bc": "94f68bfe1f96436be743f66697da9c2696c8720d",
 };
 
-export function RosterAvatar({ profileRef, large = false }: { profileRef: string | undefined; large?: boolean }) {
+export function RosterAvatar({ profileRef, large = false, compact = false }: { profileRef: string | undefined; large?: boolean; compact?: boolean }) {
   const [failedRef, setFailedRef] = useState<string>();
   const [failedSnapshotRef, setFailedSnapshotRef] = useState<string>();
   if (!profileRef || !/^preview-[0-9a-f]{64}$/.test(profileRef)) return null;
   const cachedHash = previewAvatarSnapshot[profileRef.slice(8)];
   const cachedSrc = cachedHash ? `https://avatars.steamstatic.com/${cachedHash}_full.jpg` : undefined;
   const src = failedRef === profileRef ? (failedSnapshotRef === profileRef ? undefined : cachedSrc) : `/api/roster/avatars/${profileRef}`;
-  return <span className={large ? "roster-avatar roster-avatar--large" : "roster-avatar"} aria-hidden="true">
+  const className = large ? "roster-avatar roster-avatar--large" : compact ? "roster-avatar roster-avatar--compact" : "roster-avatar";
+  return <span className={className} aria-hidden="true">
     <span className="roster-avatar-fallback">MAD</span>
     {src && <img key={src} className="roster-avatar-image" src={src} alt="" referrerPolicy="no-referrer" loading={large ? "eager" : "lazy"} decoding="async" onError={() => failedRef === profileRef ? setFailedSnapshotRef(profileRef) : setFailedRef(profileRef)} />}
   </span>;

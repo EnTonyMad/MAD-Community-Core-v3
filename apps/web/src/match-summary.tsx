@@ -21,14 +21,15 @@ export function MatchSummary({ id, match, locale, compact = false }: {
   const unknown = <><span aria-hidden="true">—</span><span className="sr-only">{t.unknown}</span></>;
   const name = (side: 0 | 1) => teams?.status === "confirmed" && teams.sides[side].name
     ? <bdi>{teams.sides[side].name}</bdi> : unknown;
+  const useMapHeading = teams?.status !== "confirmed" && map?.status === "confirmed";
   return <div id={id} className={`match-summary${compact ? " match-summary--compact" : ""}`}>
     <div className="match-identity">
-      <h3>{!teams ? t.match : <>
+      <h3>{useMapHeading ? <><span className="sr-only">{t.map} </span>{map.name}</> : !teams ? t.match : <>
         <span className="sr-only">{t.teams} </span>
         {teams.status === "confirmed" ? <>{name(first)} <span className="match-versus"> / </span> {name(second)}</> : unknown}
       </>}</h3>
       <div className="match-meta">
-        {map && <span><span className="sr-only">{t.map} </span>{map.status === "confirmed" ? map.name : unknown}</span>}
+        {map && !useMapHeading && <span><span className="sr-only">{t.map} </span>{map.status === "confirmed" ? map.name : unknown}</span>}
         {date && <span><span className="sr-only">{t.date} </span>{date.status === "confirmed"
           ? <time dateTime={date.precision === "date-time" ? date.instant : date.precision === "day" ? date.day : date.precision === "month" ? date.month : String(date.year)}
               title={formatMatchDate(date, locale)} aria-label={formatMatchDate(date, locale)}>{formatMatchDate(date, locale, true)}</time>
