@@ -1,6 +1,14 @@
 import type { CollectorSource } from '../../../../modules/integrations/src/collector.ts';
 import type { ImportCommitInput } from '../../../../modules/matches/src/persistence/historical-import-repository.ts';
 
+export type HistoricalOutcome = 'win' | 'draw' | 'loss';
+export type HistoricalEligibility =
+  | 'eligible-historical'
+  | 'mixed-sides-conflict'
+  | 'non-mad-mode'
+  | 'fewer-than-two-members'
+  | 'outcome-unknown';
+
 export type LegacySnapshotMatch = Readonly<{
   sourceId: string;
   sourceRecordId: string;
@@ -8,9 +16,15 @@ export type LegacySnapshotMatch = Readonly<{
   participants: readonly Readonly<{
     legacyPersonRef: string;
     nickname?: string | null;
+    result?: HistoricalOutcome;
+    teamNumber?: 1 | 2;
     statistics?: Readonly<{ kills?: number; deaths?: number; assists?: number }>;
   }>[];
-  outcome: 'win' | 'draw' | 'loss' | 'unknown';
+  outcome: HistoricalOutcome | 'unknown';
+  opposingResults?: boolean;
+  score?: Readonly<{ sides: readonly [number, number] }>;
+  mode?: string;
+  historicalEligibility?: HistoricalEligibility;
   playedAt: string | null;
   map: string | null;
   provenanceRefs?: readonly string[];
@@ -76,6 +90,55 @@ function extractConfirmedKda(row: PinnedLegacySnapshotTables['match_participants
   };
 }
 
+/** Exact MAD 2.2 per-participant result values (app.js:669-691); unknown values stay undefined. */
+function extractConfirmedResult(value: unknown): HistoricalOutcome | undefined {
+  return value === 'win' || value === 'loss' || value === 'draw' ? value : undefined;
+}
+
+/** Exact MAD 2.2 team_number values (scripts/csstats-match-detail-normalize.mjs). */
+function extractConfirmedTeamNumber(value: unknown): 1 | 2 | undefined {
+  return value === 1 || value === 2 ? value : undefined;
+}
+
+/** Unoriented two-side score; madSide is NEVER inferred without source-verified team orientation. */
+function extractConfirmedScore(row: PinnedLegacySnapshotTables['matches'][number]): Readonly<{ sides: readonly [number, number] }> | undefined {
+  const a = nonNegativeInt(row.score_a);
+  const b = nonNegativeInt(row.score_b);
+  return a !== undefined && b !== undefined ? { sides: [a, b] as const } : undefined;
+}
+
+/**
+ * Derives a global match outcome ONLY when all confirmed participants with a result agree.
+ * When MAD members appear on opposing sides (win vs loss), outcome stays 'unknown' and
+ * opposingResults is flagged true so individual results are never collapsed into one outcome.
+ */
+function deriveMatchOutcome(people: LegacySnapshotMatch['participants']): { outcome: HistoricalOutcome | 'unknown'; opposingResults: boolean } {
+  const distinct = new Set<HistoricalOutcome>();
+  for (const person of people) {
+    if (person.result) distinct.add(person.result);
+  }
+  if (distinct.size === 0) return { outcome: 'unknown', opposingResults: false };
+  if (distinct.size === 1) return { outcome: [...distinct][0]!, opposingResults: false };
+  return { outcome: 'unknown', opposingResults: true };
+}
+
+/**
+ * MAD 2.2 historical eligibility classification (app.js:669-691), kept strictly separate from
+ * strict CS2 5x5 statisticalScope in modules/matches/src/domain.ts.
+ */
+export function classifyHistoricalScope(input: {
+  participantCount: number;
+  mode?: string | undefined;
+  outcome: HistoricalOutcome | 'unknown';
+  opposingResults: boolean;
+}): HistoricalEligibility {
+  if (input.opposingResults) return 'mixed-sides-conflict';
+  if (input.participantCount < 2) return 'fewer-than-two-members';
+  if (input.mode !== 'mad') return 'non-mad-mode';
+  if (input.outcome === 'unknown') return 'outcome-unknown';
+  return 'eligible-historical';
+}
+
 /** Projects the pinned legacy table shape in memory only; all returned references stay private pointers. */
 export async function projectPinnedLegacySnapshot(
   tables: PinnedLegacySnapshotTables,
@@ -115,7 +178,14 @@ export async function projectPinnedLegacySnapshot(
     void steamId;
     const list = participants.get(row.match_id) ?? [];
     const statistics = extractConfirmedKda(row);
-    list.push({ legacyPersonRef: memberId, ...(statistics ? { statistics } : {}) });
+    const result = extractConfirmedResult(row.result);
+    const teamNumber = extractConfirmedTeamNumber(row.team_number);
+    list.push({
+      legacyPersonRef: memberId,
+      ...(result !== undefined ? { result } : {}),
+      ...(teamNumber !== undefined ? { teamNumber } : {}),
+      ...(statistics ? { statistics } : {}),
+    });
     participants.set(row.match_id, list);
   }
   const sourceRefs = new Map<string, string[]>();
@@ -136,9 +206,30 @@ export async function projectPinnedLegacySnapshot(
     const provenance = [...(provenanceRefs.get(row.id) ?? [])].sort();
     const payload = JSON.stringify({ id: row.id, canonicalKey: row.canonical_key, startedAt: row.started_at,
       map: row.map_name, people: people.map(person => person.legacyPersonRef).sort(), refs, provenance });
-    return { sourceId, sourceRecordId: row.id, payloadDigest: `sha256:${await sha256(payload)}` as const,
-      participants: people, outcome: 'unknown' as const, playedAt: row.started_at, map: row.map_name,
-      sourceRefs: refs, provenanceRefs: provenance };
+    const { outcome, opposingResults } = deriveMatchOutcome(people);
+    const score = extractConfirmedScore(row);
+    const mode = typeof row.mode === 'string' && row.mode.trim() ? row.mode.trim() : undefined;
+    const historicalEligibility = classifyHistoricalScope({
+      participantCount: people.length,
+      mode,
+      outcome,
+      opposingResults,
+    });
+    return {
+      sourceId,
+      sourceRecordId: row.id,
+      payloadDigest: `sha256:${await sha256(payload)}` as const,
+      participants: people,
+      outcome,
+      ...(opposingResults ? { opposingResults: true } : {}),
+      ...(score ? { score } : {}),
+      ...(mode !== undefined ? { mode } : {}),
+      historicalEligibility,
+      playedAt: row.started_at,
+      map: row.map_name,
+      sourceRefs: refs,
+      provenanceRefs: provenance,
+    };
   }));
   return { matches, quarantine: [...quarantineMatches].map(sourceRecordId => ({ sourceRecordId, reason: 'crosswalk-conflict' as const })), suppressedParticipants, unresolvedParticipants };
 }
@@ -208,11 +299,36 @@ export function normalizeLegacySnapshotSource(
   return { source, pending, counts: { input: snapshot.matches.length, normalized: ready.length, suppressed, unresolved, pendingReadback } };
 }
 
-/** Anonymized read-only dry-run summary of unambiguous legacy field recovery (zero writes). */
+/**
+ * Counts successful D1 batch UPDATE statements accounting for AFTER UPDATE triggers
+ * (e.g. match_read_state_update makes meta.changes === 2 instead of 1).
+ */
+export function countD1BatchUpdates(results: readonly { success?: unknown; meta?: { changes?: unknown } }[], startIndex = 1, step = 2): number {
+  let updated = 0;
+  for (let i = startIndex; i < results.length; i += step) {
+    const entry = results[i];
+    if (entry?.success === true && Number(entry?.meta?.changes ?? 0) >= 1) updated += 1;
+  }
+  return updated;
+}
+
+/** Anonymized read-only dry-run summary of MAD 2.2-compatible legacy field recovery (zero writes). */
 export function summarizeLegacyFieldRecoveryDryRun(matches: readonly LegacySnapshotMatch[]) {
   let matchesWithKda = 0;
   let participantsWithKda = 0;
+  let participantsWithResult = 0;
+  let participantsWithTeamNumber = 0;
+  let matchesWithScore = 0;
+  let matchesWithOpposingResults = 0;
   let matchesRetainingUnknownOutcome = 0;
+  const confirmedOutcomes = { win: 0, draw: 0, loss: 0 };
+  const historicalEligibility = {
+    eligibleHistorical: 0,
+    mixedSidesConflict: 0,
+    nonMadMode: 0,
+    fewerThanTwoMembers: 0,
+    outcomeUnknown: 0,
+  };
   for (const match of matches) {
     let hasKda = false;
     for (const participant of match.participants) {
@@ -220,17 +336,39 @@ export function summarizeLegacyFieldRecoveryDryRun(matches: readonly LegacySnaps
         participantsWithKda += 1;
         hasKda = true;
       }
+      if (participant.result) participantsWithResult += 1;
+      if (participant.teamNumber !== undefined) participantsWithTeamNumber += 1;
     }
     if (hasKda) matchesWithKda += 1;
+    if (match.score) matchesWithScore += 1;
+    if (match.opposingResults) matchesWithOpposingResults += 1;
     if (match.outcome === 'unknown') matchesRetainingUnknownOutcome += 1;
+    else confirmedOutcomes[match.outcome] += 1;
+    const scope = match.historicalEligibility ?? classifyHistoricalScope({
+      participantCount: match.participants.length,
+      mode: match.mode,
+      outcome: match.outcome,
+      opposingResults: !!match.opposingResults,
+    });
+    if (scope === 'eligible-historical') historicalEligibility.eligibleHistorical += 1;
+    else if (scope === 'mixed-sides-conflict') historicalEligibility.mixedSidesConflict += 1;
+    else if (scope === 'non-mad-mode') historicalEligibility.nonMadMode += 1;
+    else if (scope === 'fewer-than-two-members') historicalEligibility.fewerThanTwoMembers += 1;
+    else historicalEligibility.outcomeUnknown += 1;
   }
   return {
     totalMatches: matches.length,
     matchesWithKda,
     participantsWithKda,
+    participantsWithResult,
+    participantsWithTeamNumber,
+    matchesWithScore,
+    confirmedOutcomes,
+    matchesWithOpposingResults,
     matchesRetainingUnknownOutcome,
-    matchesRetainingUnknownScope: matches.length,
-    matchesRetainingIncomplete: matches.length,
+    historicalEligibility,
+    // Strict CS2 5x5 statisticalScope stays unknown until separately proven.
+    strictCs2ScopeEligible: 0,
     writes: 0 as const,
   };
 }
