@@ -48,7 +48,7 @@ jobs:
       - name: Checkout exact approved writer SHA from PR #44 (without merging PR #44)
         uses: actions/checkout@v7.0.1
         with:
-          ref: d232e63212722746b8caa161b21dd7e10032d11e
+          ref: e916c5cbea8b209353fe2fc230d0d5396eaf7f4e
       - uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
@@ -71,6 +71,12 @@ jobs:
             if (!/^[a-f0-9]{40}$/i.test(ref)) throw new Error("invalid_source_ref");
             const PINNED_SNAPSHOT_PATH = "snapshots/dev-d1/20261130T035922Z-46350353773/snapshot.json";
             const PINNED_SNAPSHOT_SHA256 = "282763eb15429e99c5f8ffd5639515580b1ebe1c20c426dda54023f7dd7a512e";
+            const MANDATORY_SOURCES = [
+              {
+                path: "data/cstracker/2026-11-26/normalized.json",
+                sha256: "9a0d52825f1140ff5444f9bd40cd08a9a437d132e1537d58249a7bc244c9cddc",
+              },
+            ];
             const headers = {
               accept: "application/vnd.github+json",
               authorization: `Bearer ${token}`,
@@ -97,6 +103,16 @@ jobs:
               if (snapMeta.sha256 !== PINNED_SNAPSHOT_SHA256) {
                 throw new Error("pinned_snapshot_sha256_mismatch");
               }
+              const fetchedPaths = new Set();
+              const sourceInventory = [];
+              for (const req of MANDATORY_SOURCES) {
+                const meta = await fetchRaw(req.path, join(sourcesDir, req.path));
+                if (req.sha256 && meta.sha256 !== req.sha256) {
+                  throw new Error(`mandatory_source_sha256_mismatch:${req.path}`);
+                }
+                fetchedPaths.add(req.path);
+                sourceInventory.push({ path: req.path, required: true, size: meta.size, sha256: meta.sha256 });
+              }
               const treeRes = await fetch(`https://api.github.com/repos/EnTonyMad/MAD-Community-Core/git/trees/${ref}?recursive=1`, {
                 headers, redirect: "error", signal: AbortSignal.timeout(25_000),
               });
@@ -105,23 +121,26 @@ jobs:
               const allBlobs = (tree.tree || []).filter(t => t.type === "blob" && typeof t.path === "string");
               const providerPaths = allBlobs
                 .map(t => t.path)
-                .filter(p => p.startsWith("data/") && p.endsWith(".json") && p !== PINNED_SNAPSHOT_PATH)
-                .filter(p => /\/(cstracker|csstats|faceit|scope|leetify)\//i.test(p) && /(normalized|history|matches|assets|inbox)/i.test(p))
+                .filter(p => !fetchedPaths.has(p) && p !== PINNED_SNAPSHOT_PATH)
+                .filter(p => /^(data|assets)\//i.test(p) && /\.(json|jsonl|ndjson)$/i.test(p))
+                .filter(p => /(cstracker|csstats|faceit|scope|leetify|scoreboard|match|history|backup|inbox|recovery)/i.test(p))
                 .sort();
-              const sourceInventory = [];
+              const skippedPaths = [];
               for (const p of providerPaths) {
                 try {
                   const meta = await fetchRaw(p, join(sourcesDir, p));
-                  sourceInventory.push({ path: p, size: meta.size, sha256: meta.sha256 });
+                  sourceInventory.push({ path: p, required: false, size: meta.size, sha256: meta.sha256 });
                 } catch {
-                  // Continue if an individual optional file is unavailable
+                  skippedPaths.push(p);
                 }
               }
               await appendFile(process.env.GITHUB_OUTPUT, `base_dir=${baseDir}\nsnapshot=${snapshotPath}\nsources_dir=${sourcesDir}\n`);
               process.stdout.write(`${JSON.stringify({
                 privateSourcesReady: true,
                 snapshot: { path: PINNED_SNAPSHOT_PATH, ...snapMeta },
-                providerFiles: `${sourceInventory.length}/${providerPaths.length}`,
+                mandatorySources: `${MANDATORY_SOURCES.length}/${MANDATORY_SOURCES.length}`,
+                supplementaryFiles: `${sourceInventory.length - MANDATORY_SOURCES.length}/${providerPaths.length}`,
+                skippedSupplementaryCount: skippedPaths.length,
                 sources: sourceInventory,
               }, null, 2)}\n`);
             } catch (err) {
@@ -129,6 +148,15 @@ jobs:
               throw err;
             }
           '
+      - name: Require nonempty expected_payload_sha256 on apply
+        if: inputs.mode == 'apply'
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_payload_sha256 }}
+        run: |
+          if [[ ! "$EXPECTED_SHA" =~ ^[a-fA-F0-9]{64}$ ]]; then
+            echo "apply requires exact 64-hex expected_payload_sha256 from dry-run" >&2
+            exit 1
+          fi
       - name: Build deterministic entries payload inside RUNNER_TEMP (0600, no artifacts)
         id: build-payload
         env:
