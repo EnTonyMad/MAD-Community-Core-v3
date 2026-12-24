@@ -33,15 +33,25 @@ export function MatchParticipantTable({ participants, labels, onOpenProfile, tri
   const showSide = participants.some(participant => participant.side !== null);
   const showAdr = participants.some(participant => {
     const stats = participant.statistics;
-    return stats?.damage !== null && stats?.damage !== undefined && stats.roundsPlayed !== null && stats.roundsPlayed !== undefined && stats.roundsPlayed > 0;
+    return (typeof stats?.adr === "number" && Number.isFinite(stats.adr))
+      || (stats?.damage !== null && stats?.damage !== undefined && stats.roundsPlayed !== null && stats.roundsPlayed !== undefined && stats.roundsPlayed > 0);
   });
   const showHs = participants.some(participant => {
     const stats = participant.statistics;
-    return stats?.headshotKills !== null && stats?.headshotKills !== undefined && stats.kills !== null && stats.kills !== undefined && stats.kills > 0;
+    return (typeof stats?.hsPercent === "number" && Number.isFinite(stats.hsPercent))
+      || (stats?.headshotKills !== null && stats?.headshotKills !== undefined && stats.kills !== null && stats.kills !== undefined && stats.kills > 0);
   });
-  const showKast = participants.some(participant => participant.statistics?.kast.status === "confirmed");
+  const showKast = participants.some(participant => {
+    const stats = participant.statistics;
+    return (typeof stats?.kastPercent === "number" && Number.isFinite(stats.kastPercent))
+      || stats?.kast.status === "confirmed";
+  });
   const showRating = participants.some(participant => participant.statistics?.rating.status === "confirmed");
-  const showAccuracy = participants.some(participant => participant.statistics?.accuracy.status === "confirmed");
+  const showAccuracy = participants.some(participant => {
+    const stats = participant.statistics;
+    return (typeof stats?.sAccPercent === "number" && Number.isFinite(stats.sAccPercent))
+      || stats?.accuracy.status === "confirmed";
+  });
   const missingMetrics = hasStats ? [
     !showAdr ? "ADR" : null,
     !showHs ? "HS%" : null,
@@ -58,6 +68,20 @@ export function MatchParticipantTable({ participants, labels, onOpenProfile, tri
   };
   const metricRatio = (value: NonNullable<MatchParticipantDto["statistics"]>["kast"]) => value.status === "confirmed"
     ? `${ratio(value.numerator, value.denominator, 100, 1)}${value.coverage === "incomplete" ? ` · ${labels.incomplete}` : ""}` : "—";
+  const formatAdr = (stats: NonNullable<MatchParticipantDto["statistics"]>) =>
+    typeof stats.adr === "number" && Number.isFinite(stats.adr) ? stats.adr.toFixed(1) : ratio(stats.damage, stats.roundsPlayed);
+  const formatHs = (stats: NonNullable<MatchParticipantDto["statistics"]>) =>
+    typeof stats.hsPercent === "number" && Number.isFinite(stats.hsPercent)
+      ? `${Number.isInteger(stats.hsPercent) ? stats.hsPercent : stats.hsPercent.toFixed(1)}%`
+      : ratio(stats.headshotKills, stats.kills, 100);
+  const formatKast = (stats: NonNullable<MatchParticipantDto["statistics"]>) =>
+    typeof stats.kastPercent === "number" && Number.isFinite(stats.kastPercent)
+      ? `${Number.isInteger(stats.kastPercent) ? stats.kastPercent : stats.kastPercent.toFixed(1)}%`
+      : metricRatio(stats.kast);
+  const formatAccuracy = (stats: NonNullable<MatchParticipantDto["statistics"]>) =>
+    typeof stats.sAccPercent === "number" && Number.isFinite(stats.sAccPercent)
+      ? `${Number.isInteger(stats.sAccPercent) ? stats.sAccPercent : stats.sAccPercent.toFixed(1)}%`
+      : metricRatio(stats.accuracy);
   return <>
     <div className="player-table-scroll">
       <table className={`player-stats-table${hasWideColumns ? " player-stats-table--wide" : " player-stats-table--compact"}`}>
@@ -110,11 +134,11 @@ export function MatchParticipantTable({ participants, labels, onOpenProfile, tri
               <td className="player-stats-num">{stats ? `${number(stats.kills)}/${number(stats.deaths)}/${number(stats.assists)}` : "—"}</td>
               <td className={plusMinusClass}>{signedNumber(stats?.plusMinus)}</td>
               <td className="player-stats-num">{stats ? ratio(stats.kills, stats.deaths, 1, 2) : "—"}</td>
-              {showAdr && <td className="player-stats-num">{stats ? ratio(stats.damage, stats.roundsPlayed) : "—"}</td>}
-              {showHs && <td className="player-stats-num">{stats ? ratio(stats.headshotKills, stats.kills, 100) : "—"}</td>}
-              {showKast && <td className="player-stats-num">{stats ? metricRatio(stats.kast) : "—"}</td>}
+              {showAdr && <td className="player-stats-num">{stats ? formatAdr(stats) : "—"}</td>}
+              {showHs && <td className="player-stats-num">{stats ? formatHs(stats) : "—"}</td>}
+              {showKast && <td className="player-stats-num">{stats ? formatKast(stats) : "—"}</td>}
               {showRating && <td className="player-stats-num">{stats?.rating.status === "confirmed" ? `${stats.rating.value.toFixed(2)}${stats.rating.coverage === "incomplete" ? ` · ${labels.incomplete}` : ""}` : "—"}</td>}
-              {showAccuracy && <td className="player-stats-num">{stats ? metricRatio(stats.accuracy) : "—"}</td>}
+              {showAccuracy && <td className="player-stats-num">{stats ? formatAccuracy(stats) : "—"}</td>}
             </>}
           </tr>;
         })}</tbody>

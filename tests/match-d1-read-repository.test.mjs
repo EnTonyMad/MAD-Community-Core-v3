@@ -873,6 +873,7 @@ test('D1 statistics outbox publishes current classified contributions once and r
     '0008_matches_statistics_contributions.sql',
     '0016_community_admin_controls.sql', '0017_community_lobby_invitations.sql',
     '0019_community_remediation_guards.sql', '0020_community_ag05_security_remediation.sql',
+    '0023_match_projection_typed_columns.sql',
   ];
   let opened = await openD1(path);
   miniflare = opened.miniflare;
@@ -933,19 +934,24 @@ test('D1 statistics outbox publishes current classified contributions once and r
 
   const firstPage = await consumer.drain(1);
   assert.deepEqual(firstPage, {
-    outcomes: [{ taskKey: 'statistics-rebuild:match-a-unknown-synthetic:unknown-r1', status: 'unconfirmed' }],
+    outcomes: [{ taskKey: 'statistics-rebuild:match-a-unknown-synthetic:unknown-r1', status: 'delivered' }],
     nextCursor: 'statistics-rebuild:match-a-unknown-synthetic:unknown-r1',
-  }, 'unconfirmed earliest task remains pending but yields a bounded continuation cursor');
-  assert.equal((await consumer.forPerson('person-match-c-incomplete-synthetic-mad-1')).length, 0);
-  assert.equal((await consumer.forPerson('person-match-d-surrender-synthetic-mad-1')).length, 0);
-  assert.equal((await consumer.forPerson('person-match-a-unknown-synthetic-mad-1')).length, 0);
-  assert.equal((await database.prepare('SELECT state FROM match_outbox WHERE task_key = ?').bind(firstPage.nextCursor).first()).state, 'pending', 'unconfirmed classification is refused without acknowledgement');
+  }, 'confirmed individual stats on unknown-scope matches are projected without strict eligibility');
+  const unknownRow = await database.prepare(
+    'SELECT strict_eligible, historical_eligible, outcome FROM (SELECT strict_eligible, historical_eligible, result AS outcome FROM match_statistics_contributions WHERE match_id = ?)',
+  ).bind('match-a-unknown-synthetic').first();
+  assert.deepEqual(unknownRow, { strict_eligible: 0, historical_eligible: 0, outcome: 'unknown' });
   const eligiblePage = await consumer.drain(1);
   assert.deepEqual(eligiblePage, {
     outcomes: [{ taskKey: 'statistics-rebuild:match-b-eligible-synthetic:eligible-r1', status: 'delivered' }],
     nextCursor: 'statistics-rebuild:match-b-eligible-synthetic:eligible-r1',
-  }, 'a subsequent bounded call advances past the still-pending unconfirmed task');
-  assert.equal((await consumer.forPerson('person-match-b-eligible-synthetic-mad-1')).length, 1);
+  }, 'a subsequent bounded call advances to the next task');
+  const eligibleRow = await database.prepare(
+    'SELECT strict_eligible, historical_eligible, kills FROM match_statistics_contributions WHERE match_id = ?',
+  ).bind('match-b-eligible-synthetic').first();
+  assert.equal(eligibleRow.strict_eligible, 1);
+  assert.equal(eligibleRow.historical_eligible, 1);
+  assert.ok(typeof eligibleRow.kills === 'number');
 
   // Simulate a worker restart between pages. The caller resumes from the returned keyset cursor;
   // no database claim/state is added, and the remaining bounded pages continue.
@@ -962,9 +968,9 @@ test('D1 statistics outbox publishes current classified contributions once and r
   assert.equal(page.outcomes[0].status, 'delivered');
   assert.equal(page.outcomes[0].taskKey, 'statistics-rebuild:match-d-surrender-synthetic:surrender-r1');
   assert.deepEqual(await consumer.drain(1, page.nextCursor), { outcomes: [], nextCursor: null }, 'end-of-sweep resets the next bounded pass');
-  assert.equal((await consumer.forPerson('person-match-c-incomplete-synthetic-mad-1')).length, 0);
-  assert.equal((await consumer.forPerson('person-match-d-surrender-synthetic-mad-1')).length, 0);
-  assert.equal((await database.prepare('SELECT state FROM match_outbox WHERE task_key = ?').bind(firstPage.nextCursor).first()).state, 'pending');
+  assert.equal((await database.prepare('SELECT strict_eligible FROM match_statistics_contributions WHERE match_id = ?')
+    .bind('match-c-incomplete-synthetic').first()).strict_eligible, 0);
+  assert.equal((await database.prepare('SELECT state FROM match_outbox WHERE task_key = ?').bind(firstPage.nextCursor).first()).state, 'delivered');
 
   const restored = await consumer.forPerson('person-match-statistics-synthetic-mad-1');
   assert.equal(restored.length, 1);
@@ -972,9 +978,9 @@ test('D1 statistics outbox publishes current classified contributions once and r
     { revision: 'stats-r2', matches: 1, kills: 25 }, 'restored current-revision projection remains single-counted');
   assert.equal((await importer.ingest(correction)).status, 'replay');
   assert.deepEqual(await consumer.drain(), {
-    outcomes: [{ taskKey: 'statistics-rebuild:match-a-unknown-synthetic:unknown-r1', status: 'unconfirmed' }],
+    outcomes: [],
     nextCursor: null,
-  }, 'restart/replay does not double-publish the current set or acknowledge unknown classification');
+  }, 'restart/replay does not re-enqueue or double-publish delivered tasks');
   assert.equal((await consumer.forPerson('person-match-statistics-synthetic-mad-1')).length, 1);
   await miniflare.dispose();
   miniflare = undefined;

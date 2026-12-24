@@ -155,9 +155,38 @@ function classifyDateInRange(record: CanonicalMatchReadRecord, range: { from: nu
   return 'uncertain';
 }
 
-function projectPlayerStats(stats: PlayerMatchStatistics) {
+function projectPlayerStats(stats: PlayerMatchStatistics & {
+  adr?: number | null;
+  hsPercent?: number | null;
+  kastPercent?: number | null;
+  ratingVersion?: string | null;
+  shotsFired?: number | null;
+  shotsHit?: number | null;
+  sAccPercent?: number | null;
+  metricProvenance?: Record<string, {
+    source?: string | null;
+    provider?: string | null;
+    sourceRecordId?: string | null;
+    evidenceRef?: string | null;
+    rawValue?: number | string | null;
+    kind: 'exact' | 'source-reported-rounded' | 'computed' | 'unknown' | 'excluded';
+    sourceReported?: boolean;
+    method?: string | null;
+    version?: string | null;
+    precision?: string | null;
+    confidence?: 'confirmed' | 'ambiguous' | 'unverified' | 'unknown';
+  }>;
+}) {
   const hasKills = typeof stats.kills === 'number' && Number.isFinite(stats.kills);
   const hasDeaths = typeof stats.deaths === 'number' && Number.isFinite(stats.deaths);
+  const sAccProv = stats.metricProvenance?.sAcc;
+  const sAccAllowed = !sAccProv || (sAccProv.confidence !== 'unverified' && sAccProv.confidence !== 'ambiguous' && sAccProv.kind !== 'excluded');
+  const ratingObj = stats.rating as { value?: number; version?: string | null } | undefined;
+  const ratingVersion = typeof ratingObj?.version === 'string' && ratingObj.version.length > 0
+    ? ratingObj.version
+    : typeof stats.ratingVersion === 'string' && stats.ratingVersion.length > 0
+      ? stats.ratingVersion
+      : null;
   return {
     kills: hasKills ? stats.kills! : null,
     deaths: hasDeaths ? stats.deaths! : null,
@@ -169,12 +198,19 @@ function projectPlayerStats(stats: PlayerMatchStatistics) {
     kast: stats.kast && stats.kast.denominator > 0
       ? { status: 'confirmed' as const, numerator: stats.kast.numerator, denominator: stats.kast.denominator, coverage: 'incomplete' as const }
       : { status: 'unknown' as const },
-    rating: stats.rating && Number.isFinite(stats.rating.value)
-      ? { status: 'confirmed' as const, value: stats.rating.value, coverage: 'incomplete' as const }
+    rating: ratingObj && typeof ratingObj.value === 'number' && Number.isFinite(ratingObj.value)
+      ? { status: 'confirmed' as const, value: ratingObj.value, ...(ratingVersion ? { version: ratingVersion } : {}), coverage: 'incomplete' as const }
       : { status: 'unknown' as const },
     accuracy: stats.accuracy && stats.accuracy.denominator > 0
       ? { status: 'confirmed' as const, numerator: stats.accuracy.numerator, denominator: stats.accuracy.denominator, coverage: 'incomplete' as const }
       : { status: 'unknown' as const },
+    ...(typeof stats.adr === 'number' && Number.isFinite(stats.adr) && stats.adr >= 0 ? { adr: stats.adr } : {}),
+    ...(typeof stats.hsPercent === 'number' && Number.isFinite(stats.hsPercent) && stats.hsPercent >= 0 && stats.hsPercent <= 100 ? { hsPercent: stats.hsPercent } : {}),
+    ...(typeof stats.kastPercent === 'number' && Number.isFinite(stats.kastPercent) && stats.kastPercent >= 0 && stats.kastPercent <= 100 ? { kastPercent: stats.kastPercent } : {}),
+    ...(typeof stats.shotsFired === 'number' && Number.isSafeInteger(stats.shotsFired) && stats.shotsFired >= 0 ? { shotsFired: stats.shotsFired } : {}),
+    ...(typeof stats.shotsHit === 'number' && Number.isSafeInteger(stats.shotsHit) && stats.shotsHit >= 0 ? { shotsHit: stats.shotsHit } : {}),
+    ...(sAccAllowed && typeof stats.sAccPercent === 'number' && Number.isFinite(stats.sAccPercent) && stats.sAccPercent >= 0 && stats.sAccPercent <= 100 ? { sAccPercent: stats.sAccPercent } : {}),
+    ...(stats.metricProvenance ? { metricProvenance: stats.metricProvenance } : {}),
   };
 }
 
@@ -576,12 +612,22 @@ async function publicMatchCardApi(cardRef: string, env: PreviewEnvironment): Pro
   try {
     if (!env.DB) throw new Error('unavailable');
     await assertRecoveryGateOpen(env.DB);
-    const idRows = await env.DB.prepare('SELECT match_id FROM match_canonical_records').all<{ match_id: string }>();
     let matchedId: string | null = null;
-    for (const row of idRows.results) {
-      if (await opaqueMatchRef(row.match_id) === cardRef) {
-        matchedId = row.match_id;
-        break;
+    try {
+      const refRow = await env.DB.prepare(
+        "SELECT entity_id FROM match_opaque_references WHERE reference_kind = 'match' AND reference = ?",
+      ).bind(cardRef).first<{ entity_id: string }>();
+      if (refRow?.entity_id) matchedId = refRow.entity_id;
+    } catch {
+      // Safe fallback when match_opaque_references is unavailable or empty before backfill.
+    }
+    if (!matchedId) {
+      const idRows = await env.DB.prepare('SELECT match_id FROM match_canonical_records').all<{ match_id: string }>();
+      for (const row of idRows.results) {
+        if (await opaqueMatchRef(row.match_id) === cardRef) {
+          matchedId = row.match_id;
+          break;
+        }
       }
     }
     if (!matchedId) return privateJson({ error: 'not_found' }, 404);
@@ -686,19 +732,31 @@ async function publicMatchesCoverageApi(env: PreviewEnvironment): Promise<Respon
   try {
     if (!env.DB) throw new Error('unavailable');
     await assertRecoveryGateOpen(env.DB);
-    const canonical = await env.DB.prepare(`
-      SELECT
-        COUNT(*) AS canonicalMatches,
-        SUM(CASE WHEN json_extract(record_json, '$.completeness') = 'incomplete' THEN 1 ELSE 0 END) AS canonicalIncompleteMatches,
-        SUM(CASE WHEN json_extract(record_json, '$.statisticalScope') = 'eligible' THEN 1 ELSE 0 END) AS eligibleMatches,
-        SUM(CASE WHEN json_extract(record_json, '$.statisticalScope') = 'unknown' THEN 1 ELSE 0 END) AS unknownScopeMatches
-      FROM match_canonical_records
-    `).first<{
+    let canonical: {
       canonicalMatches: number | null;
       canonicalIncompleteMatches: number | null;
       eligibleMatches: number | null;
       unknownScopeMatches: number | null;
-    }>();
+    } | null = null;
+    try {
+      canonical = await env.DB.prepare(`
+        SELECT
+          COUNT(*) AS canonicalMatches,
+          SUM(CASE WHEN completeness = 'incomplete' THEN 1 ELSE 0 END) AS canonicalIncompleteMatches,
+          SUM(CASE WHEN statistical_scope = 'eligible' THEN 1 ELSE 0 END) AS eligibleMatches,
+          SUM(CASE WHEN statistical_scope = 'unknown' THEN 1 ELSE 0 END) AS unknownScopeMatches
+        FROM match_canonical_records
+      `).first();
+    } catch {
+      canonical = await env.DB.prepare(`
+        SELECT
+          COUNT(*) AS canonicalMatches,
+          SUM(CASE WHEN json_extract(record_json, '$.completeness') = 'incomplete' THEN 1 ELSE 0 END) AS canonicalIncompleteMatches,
+          SUM(CASE WHEN json_extract(record_json, '$.statisticalScope') = 'eligible' THEN 1 ELSE 0 END) AS eligibleMatches,
+          SUM(CASE WHEN json_extract(record_json, '$.statisticalScope') = 'unknown' THEN 1 ELSE 0 END) AS unknownScopeMatches
+        FROM match_canonical_records
+      `).first();
+    }
     const quarantined = await env.DB.prepare(`
       SELECT COUNT(*) AS quarantinedMatches
       FROM match_import_receipts

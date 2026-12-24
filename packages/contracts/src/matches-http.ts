@@ -22,6 +22,22 @@ export type MetricRatioDto =
   | { status: "confirmed"; numerator: number; denominator: number; coverage: "complete" | "incomplete" }
   | { status: "unknown" };
 
+export type MetricProvenanceKindDto = "exact" | "source-reported-rounded" | "computed" | "unknown" | "excluded";
+export type MetricProvenanceEntryDto = {
+  source?: string | null;
+  provider?: string | null;
+  sourceRecordId?: string | null;
+  evidenceRef?: string | null;
+  rawValue?: number | string | null;
+  kind: MetricProvenanceKindDto;
+  sourceReported?: boolean;
+  method?: string | null;
+  version?: string | null;
+  precision?: string | null;
+  confidence?: "confirmed" | "ambiguous" | "unverified" | "unknown";
+  competingObservations?: readonly Omit<MetricProvenanceEntryDto, "competingObservations">[];
+};
+
 export type PlayerStatisticsDto = {
   kills: number | null;
   deaths: number | null;
@@ -31,8 +47,16 @@ export type PlayerStatisticsDto = {
   headshotKills: number | null;
   plusMinus: number | null;
   kast: MetricRatioDto;
-  rating: { status: "confirmed"; value: number; coverage: "complete" | "incomplete" } | { status: "unknown" };
+  rating: { status: "confirmed"; value: number; version?: string | null; coverage: "complete" | "incomplete" } | { status: "unknown" };
   accuracy: MetricRatioDto;
+  /** Direct source-reported values preserved when exact numerators/denominators are absent. */
+  adr?: number | null;
+  hsPercent?: number | null;
+  kastPercent?: number | null;
+  shotsFired?: number | null;
+  shotsHit?: number | null;
+  sAccPercent?: number | null;
+  metricProvenance?: Partial<Record<"kda" | "adr" | "hsPercent" | "kast" | "rating" | "accuracy" | "sAcc", MetricProvenanceEntryDto>>;
 };
 
 export type MatchParticipantDto = {
