@@ -258,6 +258,104 @@ test('public Preview serves real D1 matches, card detail, summary, and profile h
   assert.equal(blockedCoverage.status, 503);
 });
 
+test('public Preview supports all/historical/strict scope modes without double counting or collapsing MAD-vs-MAD results', async () => {
+  const memberRef = 'person:scope-member-1';
+  const rows = [
+    {
+      match_id: 'm-hist-win', revision: 'r1',
+      record_json: JSON.stringify({
+        matchId: 'm-hist-win', revision: 'r1', statisticalScope: 'unknown', historicalEligibility: 'eligible-historical',
+        playedAt: { status: 'confirmed', value: { instant: '2026-11-10T18:00:00Z', precision: 'date-time' }, evidenceRef: 'e1' },
+        format: { status: 'unknown' }, outcome: 'win', completeness: 'incomplete', statistics: 'unknown', teams: { status: 'unknown' },
+        participants: [{ personId: memberRef, identityStatus: 'confirmed', teamId: null, teamAssignment: 'unknown', membershipAtMatch: 'unknown', result: 'win', statistics: { kills: 20, deaths: 10, assists: 4 } }],
+        sourceAssociations: [],
+      }),
+    },
+    {
+      match_id: 'm-hist-draw', revision: 'r1',
+      record_json: JSON.stringify({
+        matchId: 'm-hist-draw', revision: 'r1', statisticalScope: 'unknown', historicalEligibility: 'eligible-historical',
+        playedAt: { status: 'confirmed', value: { instant: '2026-11-11T18:00:00Z', precision: 'date-time' }, evidenceRef: 'e2' },
+        format: { status: 'unknown' }, outcome: 'draw', completeness: 'incomplete', statistics: 'unknown', teams: { status: 'unknown' },
+        participants: [{ personId: memberRef, identityStatus: 'confirmed', teamId: null, teamAssignment: 'unknown', membershipAtMatch: 'unknown', result: 'draw', statistics: { kills: 10, deaths: 10, assists: 2 } }],
+        sourceAssociations: [],
+      }),
+    },
+    {
+      match_id: 'm-civil', revision: 'r1',
+      record_json: JSON.stringify({
+        matchId: 'm-civil', revision: 'r1', statisticalScope: 'unknown', historicalEligibility: 'mixed-sides-conflict', opposingResults: true,
+        playedAt: { status: 'confirmed', value: { instant: '2026-11-12T18:00:00Z', precision: 'date-time' }, evidenceRef: 'e3' },
+        format: { status: 'unknown' }, outcome: 'unknown', completeness: 'incomplete', statistics: 'unknown', teams: { status: 'unknown' },
+        participants: [{ personId: memberRef, identityStatus: 'confirmed', teamId: null, teamAssignment: 'unknown', membershipAtMatch: 'unknown', result: 'loss', statistics: { kills: 8, deaths: 12, assists: 1 } }],
+        sourceAssociations: [],
+      }),
+    },
+  ];
+  const DB = {
+    prepare(sql) {
+      const execute = () => ({
+        async first() {
+          if (sql.includes('community_recovery_gate')) return { state: 'open' };
+          if (sql.includes('match_read_state')) return { revision: 7 };
+          return null;
+        },
+        async all() {
+          if (sql.includes('community_roster_members')) return { results: [{ personRef: memberRef, role: 'Member', nickname: 'Player1' }] };
+          if (sql.includes('SELECT record_json FROM match_canonical_records')) return { results: [...rows, rows[0]] }; // duplicate row verifies dedup
+          if (sql.includes('match_participations')) return { results: [...rows, rows[0]].map(r => ({ record_json: r.record_json })) };
+          return { results: [] };
+        },
+      });
+      return { ...execute(), bind: () => execute() };
+    },
+  };
+  const env = { ASSETS: fixtureAssets(), DB };
+
+  // Default scope='all': includes all 3 unique matches (deduped), opposing civil-war stays unknown in summary.
+  const sumAll = await (await fetchPublicPreview(new Request('https://preview.invalid/api/matches/summary?period=all'), env)).json();
+  assert.equal(sumAll.eligibleMatches, 3);
+  assert.deepEqual(sumAll.confirmedOutcomes, { wins: 1, draws: 1, losses: 0 });
+  assert.equal(sumAll.unknownOutcomeMatches, 1);
+  assert.equal(sumAll.winPercent, 50); // W / (W + D + L) = 1 / 2 * 100
+
+  // scope='historical': only 2 eligible-historical matches.
+  const sumHist = await (await fetchPublicPreview(new Request('https://preview.invalid/api/matches/summary?period=all&scope=historical'), env)).json();
+  assert.equal(sumHist.eligibleMatches, 2);
+  assert.deepEqual(sumHist.confirmedOutcomes, { wins: 1, draws: 1, losses: 0 });
+  assert.equal(sumHist.unknownOutcomeMatches, 0);
+
+  // scope='strict': 0 strict CS2 5x5 matches.
+  const sumStrict = await (await fetchPublicPreview(new Request('https://preview.invalid/api/matches/summary?period=all&scope=strict'), env)).json();
+  assert.equal(sumStrict.eligibleMatches, 0);
+  assert.equal(sumStrict.winPercent, null);
+
+  // Invalid scope fails closed with 400.
+  const badScope = await fetchPublicPreview(new Request('https://preview.invalid/api/matches/summary?period=all&scope=bogus'), env);
+  assert.equal(badScope.status, 400);
+
+  // Profile default scope='all': preserves individual 'loss' in m-civil and sums real K/D/A across all 3 unique matches!
+  const roster = await (await fetchPublicPreview(new Request('https://preview.invalid/api/roster'), env)).json();
+  const ref = roster.items[0].profileRef;
+  const profAll = await (await fetchPublicPreview(new Request(`https://preview.invalid/api/roster/profiles/${ref}?period=all`), env)).json();
+  assert.equal(profAll.statistics.matches, 3);
+  assert.equal(profAll.statistics.wins, 1);
+  assert.equal(profAll.statistics.draws, 1);
+  assert.equal(profAll.statistics.losses, 1);
+  assert.equal(profAll.statistics.kills, 38);
+  assert.equal(profAll.statistics.deaths, 32);
+  assert.equal(profAll.statistics.assists, 7);
+  // WIN% = W / (W + D + L) = 1 / 3 * 100
+  assert.ok(Math.abs(profAll.statistics.wrapped.winPercent - (100 / 3)) < 1e-9);
+
+  const profHist = await (await fetchPublicPreview(new Request(`https://preview.invalid/api/roster/profiles/${ref}?period=all&scope=historical`), env)).json();
+  assert.equal(profHist.statistics.matches, 2);
+  assert.equal(profHist.statistics.kills, 30);
+
+  const profStrict = await (await fetchPublicPreview(new Request(`https://preview.invalid/api/roster/profiles/${ref}?period=all&scope=strict`), env)).json();
+  assert.equal(profStrict.statistics.matches, 0);
+});
+
 
 test('Steam avatar reads public XML and allows only the Steam image origin', async () => {
   const steamId = '76561197968575517';

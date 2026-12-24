@@ -329,21 +329,52 @@ function parseListQuery(url: URL): { limit: number; cursor: string | null; map?:
   };
 }
 
-function parsePeriodQuery(url: URL): { period: MatchProfilePeriod; from?: string; to?: string } | null {
-  const allowed = new Set(['period', 'from', 'to']);
+type StatsScopeMode = 'all' | 'historical' | 'strict';
+
+function recordMatchesScope(record: CanonicalMatchReadRecord, scope: StatsScopeMode): boolean {
+  if (scope === 'strict') return record.statisticalScope === 'eligible';
+  if (scope === 'historical') {
+    return (record as { historicalEligibility?: unknown }).historicalEligibility === 'eligible-historical';
+  }
+  return true;
+}
+
+function participantOutcome(
+  record: CanonicalMatchReadRecord,
+  participant: CanonicalMatchReadRecord['participants'][number] | undefined,
+): 'win' | 'draw' | 'loss' | 'unknown' {
+  const individual = (participant as { result?: unknown } | undefined)?.result;
+  if (individual === 'win' || individual === 'draw' || individual === 'loss') return individual;
+  const opposing = (record as { opposingResults?: unknown }).opposingResults === true;
+  if (!opposing && (record.outcome === 'win' || record.outcome === 'draw' || record.outcome === 'loss')) {
+    return record.outcome;
+  }
+  return 'unknown';
+}
+
+function parsePeriodQuery(url: URL): { period: MatchProfilePeriod; scope: StatsScopeMode; from?: string; to?: string } | null {
+  const allowed = new Set(['period', 'from', 'to', 'scope']);
   for (const key of url.searchParams.keys()) if (!allowed.has(key)) return null;
   const periods = url.searchParams.getAll('period');
   const froms = url.searchParams.getAll('from');
   const tos = url.searchParams.getAll('to');
-  if (periods.length > 1 || froms.length > 1 || tos.length > 1) return null;
+  const scopes = url.searchParams.getAll('scope');
+  if (periods.length > 1 || froms.length > 1 || tos.length > 1 || scopes.length > 1) return null;
   const period = periods[0] ?? 'all';
+  const scope = scopes[0] ?? 'all';
   const from = froms[0];
   const to = tos[0];
   if (!['all', 'current-month', 'current-year', 'custom'].includes(period)
+    || !['all', 'historical', 'strict'].includes(scope)
     || (from !== undefined && !validCalendarDay(from))
     || (to !== undefined && !validCalendarDay(to))
     || (period === 'custom' ? from === undefined || to === undefined || from >= to : from !== undefined || to !== undefined)) return null;
-  return { period: period as MatchProfilePeriod, ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }) };
+  return {
+    period: period as MatchProfilePeriod,
+    scope: scope as StatsScopeMode,
+    ...(from === undefined ? {} : { from }),
+    ...(to === undefined ? {} : { to }),
+  };
 }
 
 function buildFilterClause(query: { map?: string; outcome?: string; from?: string; to?: string }): { sql: string; values: unknown[]; key: string } {
@@ -378,7 +409,7 @@ function buildFilterClause(query: { map?: string; outcome?: string; from?: strin
 async function buildProfileResponse(
   env: PreviewEnvironment,
   profileRef: string,
-  rangeQuery: { period: MatchProfilePeriod; from?: string; to?: string },
+  rangeQuery: { period: MatchProfilePeriod; scope: StatsScopeMode; from?: string; to?: string },
 ): Promise<Response> {
   if (!env.DB) return privateJson({ error: 'unavailable' }, 503);
   const members = await readPublicRoster(env);
@@ -399,6 +430,7 @@ async function buildProfileResponse(
 
   const history: NonNullable<RosterProfileResponseDto['history']>[number][] = [];
   const statInputs: Parameters<typeof aggregateMatchStatistics>[0][number][] = [];
+  const seenMatches = new Set<string>();
   let eligibleMatches = 0;
   let wins = 0;
   let draws = 0;
@@ -407,32 +439,31 @@ async function buildProfileResponse(
 
   for (const row of results) {
     const record = decodeCanonicalRow(row.record_json);
-    if (!record) continue;
+    if (!record || seenMatches.has(record.matchId)) continue;
+    seenMatches.add(record.matchId);
     if (classifyDateInRange(record, range) !== 'in') continue;
+    if (!recordMatchesScope(record, rangeQuery.scope)) continue;
+    const participant = record.participants.find(item => item.identityStatus === 'confirmed' && item.personId === member.personRef);
+    const resolvedOutcome = participantOutcome(record, participant);
     const date = projectDate(record);
-    const result = record.outcome === 'conflicted' ? null : record.outcome;
     const map = record.map?.status === 'confirmed'
       ? { status: 'confirmed' as const, name: record.map.value }
       : record.map?.status === 'unknown' ? { status: 'unknown' as const } : undefined;
     history.push({
       ...(date ? { date } : {}),
-      ...(result !== undefined ? { result } : {}),
+      result: resolvedOutcome,
       ...(map ? { map } : {}),
     });
-    const participant = record.participants.find(item => item.identityStatus === 'confirmed' && item.personId === member.personRef);
-    const eligible = record.statisticalScope === 'eligible';
-    if (eligible) {
-      eligibleMatches += 1;
-      if (record.outcome === 'win') wins += 1;
-      else if (record.outcome === 'draw') draws += 1;
-      else if (record.outcome === 'loss') losses += 1;
-      else unknownOutcomes += 1;
-    }
+    eligibleMatches += 1;
+    if (resolvedOutcome === 'win') wins += 1;
+    else if (resolvedOutcome === 'draw') draws += 1;
+    else if (resolvedOutcome === 'loss') losses += 1;
+    else unknownOutcomes += 1;
     statInputs.push({
       canonicalMatchId: record.matchId,
       revision: record.revision,
-      outcome: record.outcome,
-      eligible,
+      outcome: resolvedOutcome,
+      eligible: true,
       completeness: record.completeness,
       statistics: participant?.statistics ?? {},
     });
@@ -593,9 +624,12 @@ async function publicMatchesSummaryApi(request: Request, env: PreviewEnvironment
     let maxKills = -1;
     const maxHolders = new Set<string>();
 
+    const seenMatches = new Set<string>();
     for (const row of results) {
       const record = decodeCanonicalRow(row.record_json);
-      if (!record || record.statisticalScope !== 'eligible') continue;
+      if (!record || seenMatches.has(record.matchId)) continue;
+      seenMatches.add(record.matchId);
+      if (!recordMatchesScope(record, query.scope)) continue;
       const placement = classifyDateInRange(record, range);
       if (placement === 'out') continue;
       if (placement === 'uncertain') {
@@ -603,9 +637,10 @@ async function publicMatchesSummaryApi(request: Request, env: PreviewEnvironment
         continue;
       }
       eligibleMatches += 1;
-      if (record.outcome === 'win') wins += 1;
-      else if (record.outcome === 'draw') draws += 1;
-      else if (record.outcome === 'loss') losses += 1;
+      const opposing = (record as { opposingResults?: unknown }).opposingResults === true;
+      if (!opposing && record.outcome === 'win') wins += 1;
+      else if (!opposing && record.outcome === 'draw') draws += 1;
+      else if (!opposing && record.outcome === 'loss') losses += 1;
       else unknownOutcomeMatches += 1;
 
       for (const participant of record.participants) {
