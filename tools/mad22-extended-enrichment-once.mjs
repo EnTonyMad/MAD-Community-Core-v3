@@ -1,0 +1,546 @@
+import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const DEFAULT_TARGET_NAME = 'mad-30-data-isolated';
+const DEFAULT_TARGET_ID = 'aa631954-c899-4d42-81c9-4e13df273c3f';
+const sha256 = value => createHash('sha256').update(value).digest('hex');
+
+function ensure(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function nonNegInt(value) {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+function nonNegReal(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function percentReal(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100 ? value : undefined;
+}
+
+function validOutcome(value) {
+  return value === 'win' || value === 'draw' || value === 'loss' || value === 'unknown' ? value : undefined;
+}
+
+function validEligibility(value) {
+  return value === 'eligible' || value === 'excluded' || value === 'unknown' ? value : undefined;
+}
+
+function isSAccAllowed(provenance) {
+  if (!provenance || typeof provenance !== 'object') return true;
+  const entry = provenance.sAcc;
+  if (!entry || typeof entry !== 'object') return true;
+  return entry.confidence !== 'unverified' && entry.confidence !== 'ambiguous' && entry.kind !== 'excluded';
+}
+
+function sanitizeProvenanceEntry(entry) {
+  if (!isPlainObject(entry)) return undefined;
+  const allowedKinds = new Set(['exact', 'source-reported-rounded', 'computed', 'unknown', 'excluded']);
+  const kind = allowedKinds.has(entry.kind) ? entry.kind : 'unknown';
+  const allowedConfidence = new Set(['confirmed', 'ambiguous', 'unverified', 'unknown']);
+  const out = { kind };
+  if (typeof entry.source === 'string' && entry.source.length > 0) out.source = entry.source;
+  if (typeof entry.provider === 'string' && entry.provider.length > 0) out.provider = entry.provider;
+  if (typeof entry.sourceRecordId === 'string' && entry.sourceRecordId.length > 0) out.sourceRecordId = entry.sourceRecordId;
+  if (typeof entry.evidenceRef === 'string' && entry.evidenceRef.length > 0) out.evidenceRef = entry.evidenceRef;
+  if (typeof entry.rawValue === 'number' || typeof entry.rawValue === 'string' || entry.rawValue === null) out.rawValue = entry.rawValue;
+  if (typeof entry.sourceReported === 'boolean') out.sourceReported = entry.sourceReported;
+  if (typeof entry.method === 'string' && entry.method.length > 0) out.method = entry.method;
+  if (entry.version === null || (typeof entry.version === 'string' && entry.version.length > 0)) out.version = entry.version;
+  if (typeof entry.precision === 'string' && entry.precision.length > 0) out.precision = entry.precision;
+  if (allowedConfidence.has(entry.confidence)) out.confidence = entry.confidence;
+  if (Array.isArray(entry.competingObservations) && entry.competingObservations.length > 0) {
+    out.competingObservations = entry.competingObservations
+      .map(sanitizeProvenanceEntry)
+      .filter(Boolean);
+  }
+  return out;
+}
+
+function sanitizeMetricProvenance(input) {
+  if (!isPlainObject(input)) return undefined;
+  const allowedKeys = ['kda', 'adr', 'hsPercent', 'kast', 'rating', 'accuracy', 'sAcc'];
+  const out = {};
+  for (const key of allowedKeys) {
+    const entry = sanitizeProvenanceEntry(input[key]);
+    if (entry) out[key] = entry;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
+ * Pure merge of one approved extended historical match enrichment entry onto an existing
+ * canonical match record. Never overwrites already-confirmed K/D/A, never fabricates
+ * primary numerators/denominators from rounded percentages, never admits unverified S.ACC,
+ * and never collapses MAD-vs-MAD opposing results into a single global win/loss.
+ */
+export function mergeExtendedMatchEnrichment(existingRecord, entry) {
+  ensure(isPlainObject(existingRecord), 'existing canonical record invalid');
+  ensure(isPlainObject(entry), 'enrichment entry invalid');
+
+  let changed = false;
+  let participantsEnriched = 0;
+  let sAccBlockedUnverified = 0;
+  let kdaPreserved = 0;
+  const next = { ...existingRecord };
+
+  // Match-level optional fields
+  if (isPlainObject(entry.score) && entry.score.status === 'confirmed' && Array.isArray(entry.score.sides) && entry.score.sides.length === 2) {
+    const s0 = nonNegInt(entry.score.sides[0]?.score);
+    const s1 = nonNegInt(entry.score.sides[1]?.score);
+    if (s0 !== undefined && s1 !== undefined) {
+      const nextScore = {
+        status: 'confirmed',
+        sides: [{ score: s0 }, { score: s1 }],
+        ...(entry.score.madSide === 0 || entry.score.madSide === 1 ? { madSide: entry.score.madSide } : {}),
+      };
+      if (JSON.stringify(next.score) !== JSON.stringify(nextScore)) {
+        next.score = nextScore;
+        changed = true;
+      }
+    }
+  }
+
+  if (isPlainObject(entry.teams) && entry.teams.status === 'confirmed' && Array.isArray(entry.teams.value) && entry.teams.value.length === 2) {
+    if (JSON.stringify(next.teams) !== JSON.stringify(entry.teams)) {
+      next.teams = entry.teams;
+      changed = true;
+    }
+  }
+
+  const nextOpposing = entry.opposingResults === true;
+  if (nextOpposing && next.opposingResults !== true) {
+    next.opposingResults = true;
+    changed = true;
+  }
+
+  const nextOutcome = validOutcome(entry.outcome);
+  if (nextOutcome && !nextOpposing && !next.opposingResults && nextOutcome !== next.outcome) {
+    next.outcome = nextOutcome;
+    changed = true;
+  } else if ((nextOpposing || next.opposingResults) && next.outcome !== 'unknown') {
+    next.outcome = 'unknown';
+    changed = true;
+  }
+
+  const nextHistoricalEligibility = validEligibility(entry.historicalEligibility);
+  if (nextHistoricalEligibility && nextHistoricalEligibility !== next.historicalEligibility) {
+    next.historicalEligibility = nextHistoricalEligibility;
+    changed = true;
+  }
+
+  if (typeof entry.mode === 'string' && entry.mode.length > 0 && entry.mode !== next.mode) {
+    next.mode = entry.mode;
+    changed = true;
+  }
+  if (typeof entry.platform === 'string' && entry.platform.length > 0 && entry.platform !== next.platform) {
+    next.platform = entry.platform;
+    changed = true;
+  }
+  if (typeof entry.matchFormat === 'string' && entry.matchFormat.length > 0 && entry.matchFormat !== next.matchFormat) {
+    next.matchFormat = entry.matchFormat;
+    changed = true;
+  }
+  const roundsCount = nonNegInt(entry.roundsCount);
+  if (roundsCount !== undefined && roundsCount !== next.roundsCount) {
+    next.roundsCount = roundsCount;
+    changed = true;
+  }
+  const durationSeconds = nonNegInt(entry.durationSeconds);
+  if (durationSeconds !== undefined && durationSeconds !== next.durationSeconds) {
+    next.durationSeconds = durationSeconds;
+    changed = true;
+  }
+
+  // Participant-level enrichment matched ONLY by existing confirmed personId
+  const byPerson = new Map();
+  if (Array.isArray(entry.participants)) {
+    for (const p of entry.participants) {
+      if (!isPlainObject(p) || typeof p.personId !== 'string' || !p.personId) continue;
+      if (byPerson.has(p.personId)) {
+        // Ambiguous duplicate entry for same person in one match: fail closed.
+        byPerson.set(p.personId, null);
+        continue;
+      }
+      byPerson.set(p.personId, p);
+    }
+  }
+
+  const nextParticipants = (existingRecord.participants ?? []).map(existing => {
+    if (!isPlainObject(existing) || existing.identityStatus !== 'confirmed' || typeof existing.personId !== 'string') {
+      return existing;
+    }
+    const patch = byPerson.get(existing.personId);
+    if (!patch) return existing;
+
+    let partChanged = false;
+    const out = { ...existing };
+
+    if (typeof patch.matchNickname === 'string' && patch.matchNickname.trim().length > 0) {
+      const nextNick = { status: 'confirmed', value: patch.matchNickname.trim() };
+      if (JSON.stringify(out.matchNickname) !== JSON.stringify(nextNick)) {
+        out.matchNickname = nextNick;
+        partChanged = true;
+      }
+    }
+
+    const pResult = validOutcome(patch.result);
+    if (pResult && pResult !== out.result) {
+      out.result = pResult;
+      partChanged = true;
+    }
+
+    if ((patch.teamNumber === 1 || patch.teamNumber === 2) && patch.teamNumber !== out.teamNumber) {
+      out.teamNumber = patch.teamNumber;
+      partChanged = true;
+    }
+
+    if (isPlainObject(patch.statistics)) {
+      const currentStats = isPlainObject(out.statistics) ? out.statistics : {};
+      const nextStats = { ...currentStats };
+      const incoming = patch.statistics;
+      const provenance = sanitizeMetricProvenance(incoming.metricProvenance);
+
+      // Preserve existing confirmed K/D/A — never overwrite/repeat prior K/D/A import.
+      for (const kdaField of ['kills', 'deaths', 'assists']) {
+        if (nonNegInt(currentStats[kdaField]) !== undefined) {
+          kdaPreserved += 1;
+        }
+      }
+
+      // Direct source-reported values (do NOT fabricate damage/roundsPlayed/headshotKills/kast.numerator).
+      const adr = nonNegReal(incoming.adr);
+      if (adr !== undefined && nextStats.adr !== adr) {
+        nextStats.adr = adr;
+        partChanged = true;
+      }
+
+      const hsPercent = percentReal(incoming.hsPercent);
+      if (hsPercent !== undefined && nextStats.hsPercent !== hsPercent) {
+        nextStats.hsPercent = hsPercent;
+        partChanged = true;
+      }
+
+      const kastPercent = percentReal(incoming.kastPercent);
+      if (kastPercent !== undefined && nextStats.kastPercent !== kastPercent) {
+        nextStats.kastPercent = kastPercent;
+        partChanged = true;
+      }
+
+      if (isPlainObject(incoming.rating)) {
+        const ratingVal = nonNegReal(incoming.rating.value);
+        if (ratingVal !== undefined) {
+          const ratingVersion = typeof incoming.rating.version === 'string' && incoming.rating.version.length > 0
+            ? incoming.rating.version
+            : null;
+          const nextRating = {
+            value: ratingVal,
+            method: typeof incoming.rating.method === 'string' && incoming.rating.method.length > 0
+              ? incoming.rating.method
+              : 'source-reported',
+            ...(ratingVersion !== null ? { version: ratingVersion } : {}),
+          };
+          if (JSON.stringify(nextStats.rating) !== JSON.stringify(nextRating)) {
+            nextStats.rating = nextRating;
+            partChanged = true;
+          }
+          if (ratingVersion !== null && nextStats.ratingVersion !== ratingVersion) {
+            nextStats.ratingVersion = ratingVersion;
+            partChanged = true;
+          }
+        }
+      }
+
+      // S.ACC: strictly fail closed when unverified/ambiguous/excluded; never equated to generic accuracy.
+      if (incoming.sAccPercent !== undefined) {
+        const sAcc = percentReal(incoming.sAccPercent);
+        if (sAcc !== undefined && isSAccAllowed(provenance)) {
+          if (nextStats.sAccPercent !== sAcc) {
+            nextStats.sAccPercent = sAcc;
+            partChanged = true;
+          }
+        } else {
+          sAccBlockedUnverified += 1;
+        }
+      }
+
+      if (provenance) {
+        const mergedProv = {
+          ...(isPlainObject(nextStats.metricProvenance) ? nextStats.metricProvenance : {}),
+          ...provenance,
+        };
+        if (JSON.stringify(nextStats.metricProvenance) !== JSON.stringify(mergedProv)) {
+          nextStats.metricProvenance = mergedProv;
+          partChanged = true;
+        }
+      }
+
+      if (partChanged) {
+        out.statistics = nextStats;
+      }
+    }
+
+    if (partChanged) {
+      changed = true;
+      participantsEnriched += 1;
+    }
+    return out;
+  });
+
+  if (nextParticipants.some((p, i) => p !== existingRecord.participants?.[i])) {
+    next.participants = nextParticipants;
+  }
+
+  // Deterministic revision hash independent of object key insertion order
+  const canonicalFingerprint = sha256(JSON.stringify({
+    score: next.score ?? null,
+    outcome: next.outcome ?? null,
+    opposingResults: next.opposingResults ?? false,
+    historicalEligibility: next.historicalEligibility ?? null,
+    mode: next.mode ?? null,
+    platform: next.platform ?? null,
+    matchFormat: next.matchFormat ?? null,
+    roundsCount: next.roundsCount ?? null,
+    durationSeconds: next.durationSeconds ?? null,
+    participants: (next.participants ?? [])
+      .filter(p => p?.identityStatus === 'confirmed' && p?.personId)
+      .map(p => ({
+        personId: p.personId,
+        matchNickname: p.matchNickname ?? null,
+        result: p.result ?? null,
+        teamNumber: p.teamNumber ?? null,
+        adr: p.statistics?.adr ?? null,
+        hsPercent: p.statistics?.hsPercent ?? null,
+        kastPercent: p.statistics?.kastPercent ?? null,
+        rating: p.statistics?.rating ?? null,
+        sAccPercent: p.statistics?.sAccPercent ?? null,
+        metricProvenance: p.statistics?.metricProvenance ?? null,
+      }))
+      .sort((a, b) => String(a.personId).localeCompare(String(b.personId))),
+  }));
+  const newRevision = `sha256:ext-v1:${canonicalFingerprint}`;
+  if (changed && existingRecord.revision !== newRevision) {
+    next.revision = newRevision;
+  } else {
+    changed = false;
+  }
+
+  return {
+    changed,
+    newRevision,
+    nextRecord: next,
+    stats: { participantsEnriched, sAccBlockedUnverified, kdaPreserved },
+  };
+}
+
+async function loadValidatedPayload(filePath, expectedSha256) {
+  ensure(typeof filePath === 'string' && filePath.length > 0, 'MAD_ENRICHMENT_PAYLOAD_FILE missing');
+  ensure(/^[a-f0-9]{64}$/i.test(expectedSha256 ?? ''), 'MAD_ENRICHMENT_PAYLOAD_SHA256 invalid');
+  const resolved = resolve(filePath);
+  const tempRoot = resolve(process.env.RUNNER_TEMP || tmpdir());
+  const rel = relative(tempRoot, resolved);
+  ensure(!rel.startsWith('..') && !isAbsolute(rel), 'payload path must be inside RUNNER_TEMP');
+  const info = await stat(resolved);
+  ensure(info.isFile() && (info.mode & 0o077) === 0, 'payload file permissions must be 0600');
+  const bytes = await readFile(resolved);
+  const actualSha = sha256(bytes);
+  ensure(actualSha.toLowerCase() === expectedSha256.toLowerCase(), 'payload sha256 mismatch');
+  const parsed = JSON.parse(bytes.toString('utf8'));
+  ensure(isPlainObject(parsed) && Array.isArray(parsed.entries), 'payload must contain entries array');
+  return { payloadSha256: actualSha, entries: parsed.entries, sourceId: typeof parsed.sourceId === 'string' ? parsed.sourceId : null };
+}
+
+async function main() {
+  const mode = (process.env.MAD_ENRICHMENT_MODE || 'dry-run').trim().toLowerCase();
+  ensure(mode === 'dry-run' || mode === 'apply', 'MAD_ENRICHMENT_MODE must be dry-run or apply');
+
+  const payload = await loadValidatedPayload(
+    process.env.MAD_ENRICHMENT_PAYLOAD_FILE,
+    process.env.MAD_ENRICHMENT_PAYLOAD_SHA256,
+  );
+
+  const token = process.env.CLOUDFLARE_API_TOKEN;
+  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
+  const targetName = process.env.MAD_TARGET_D1_NAME || DEFAULT_TARGET_NAME;
+  const targetId = process.env.MAD_TARGET_D1_ID || DEFAULT_TARGET_ID;
+  ensure(targetName === DEFAULT_TARGET_NAME && targetId === DEFAULT_TARGET_ID, 'only isolated D1 target is allowed');
+  ensure(typeof token === 'string' && token.length > 0 && /^[a-f0-9]{32}$/i.test(accountId ?? ''), 'cloudflare env missing');
+
+  const targetRes = await fetch(`https://api.cloudflare.com/client/v4/accounts/${accountId}/d1/database?name=${targetName}`, {
+    headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
+    signal: AbortSignal.timeout(15_000),
+  });
+  ensure(targetRes.ok, 'cloudflare target verification failed');
+  const targetBody = await targetRes.json();
+  const targets = Array.isArray(targetBody?.result) ? targetBody.result.filter(r => r?.name === targetName) : [];
+  ensure(targetBody?.success === true && targets.length === 1 && targets[0]?.uuid === targetId, 'cloudflare target mismatch');
+
+  const directory = await mkdtemp(join(tmpdir(), 'mad-ext-enrichment-'));
+  let platform;
+  try {
+    await writeFile(join(directory, 'operator-stub.mjs'), 'export default { fetch: () => new Response("disabled", { status: 404 }) };\n', { mode: 0o600 });
+    await writeFile(join(directory, 'wrangler.toml'),
+      `name = "mad-ext-enrichment-local"\nmain = "operator-stub.mjs"\ncompatibility_date = "2026-12-01"\naccount_id = "${accountId}"\n\n[[d1_databases]]\nbinding = "DB"\ndatabase_name = "${targetName}"\ndatabase_id = "${targetId}"\nremote = true\n`,
+      { mode: 0o600 });
+    const require = createRequire(new URL('../package.json', import.meta.url));
+    const wrangler = require('wrangler');
+    platform = await wrangler.getPlatformProxy({ configPath: join(directory, 'wrangler.toml'), remoteBindings: true, envFiles: [] });
+    const db = platform?.env?.DB;
+    ensure(db && typeof db.prepare === 'function' && typeof db.batch === 'function', 'd1 binding unavailable');
+
+    // Recovery gate check (fail closed)
+    const gateRow = await db.prepare("SELECT state FROM community_recovery_gate WHERE gate_id = 'primary'").first();
+    ensure(gateRow?.state === 'open', 'recovery gate closed');
+
+    // Build source_association lookup: (source_id, source_record_id) -> match_id
+    const assocRes = await db.prepare('SELECT source_id, source_record_id, match_id FROM match_source_associations').all();
+    const matchBySourceKey = new Map();
+    for (const r of assocRes?.results ?? []) {
+      matchBySourceKey.set(`${r.source_id}\u0000${r.source_record_id}`, r.match_id);
+    }
+
+    const summary = {
+      mode,
+      payloadSha256: payload.payloadSha256,
+      entriesTotal: payload.entries.length,
+      matchedByAssociation: 0,
+      skippedNoAssociation: 0,
+      skippedMissingCanonical: 0,
+      alreadyUpToDate: 0,
+      wouldUpdateMatches: 0,
+      updatedMatches: 0,
+      participantsEnriched: 0,
+      kdaPreserved: 0,
+      sAccBlockedUnverified: 0,
+      writes: 0,
+    };
+
+    const BATCH_PAIRS = 20;
+    let pendingStatements = [];
+    let pendingCount = 0;
+
+    const flush = async () => {
+      if (!pendingStatements.length) return;
+      const results = await db.batch(pendingStatements);
+      for (let i = 2; i < results.length; i += 4) {
+        // Trigger match_read_state_update makes meta.changes >= 1 (often 2).
+        if (Number(results[i]?.meta?.changes ?? 0) >= 1) {
+          summary.updatedMatches += 1;
+          summary.writes += 1;
+        }
+      }
+      pendingStatements = [];
+      pendingCount = 0;
+    };
+
+    for (const entry of payload.entries) {
+      const sourceId = typeof entry?.sourceId === 'string' ? entry.sourceId : payload.sourceId;
+      const sourceRecordId = typeof entry?.sourceRecordId === 'string' ? entry.sourceRecordId : null;
+      const matchId = sourceId && sourceRecordId
+        ? matchBySourceKey.get(`${sourceId}\u0000${sourceRecordId}`)
+        : null;
+      if (!matchId) {
+        summary.skippedNoAssociation += 1;
+        continue;
+      }
+      summary.matchedByAssociation += 1;
+
+      const row = await db.prepare('SELECT match_id, revision, record_json FROM match_canonical_records WHERE match_id = ?')
+        .bind(matchId).first();
+      if (!row?.record_json) {
+        summary.skippedMissingCanonical += 1;
+        continue;
+      }
+      const existing = JSON.parse(row.record_json);
+      const merged = mergeExtendedMatchEnrichment(existing, entry);
+      summary.kdaPreserved += merged.stats.kdaPreserved;
+      summary.sAccBlockedUnverified += merged.stats.sAccBlockedUnverified;
+
+      if (!merged.changed) {
+        summary.alreadyUpToDate += 1;
+        continue;
+      }
+      summary.wouldUpdateMatches += 1;
+      summary.participantsEnriched += merged.stats.participantsEnriched;
+
+      if (mode !== 'apply') continue;
+
+      const evidenceRef = typeof entry.evidenceRef === 'string' && entry.evidenceRef.length > 0
+        ? entry.evidenceRef
+        : `ext-v1:${payload.payloadSha256.slice(0, 12)}:${sourceRecordId}`;
+      const nextJson = JSON.stringify(merged.nextRecord);
+      const confirmedPeople = (merged.nextRecord.participants ?? [])
+        .filter(p => p?.identityStatus === 'confirmed' && typeof p?.personId === 'string')
+        .map(p => p.personId);
+      const placeholders = confirmedPeople.length ? confirmedPeople.map(() => '?').join(', ') : null;
+
+      pendingStatements.push(
+        placeholders
+          ? db.prepare(`
+              INSERT INTO match_import_receipts(
+                receipt_key, source_key, receipt_id, source_id, source_record_id, source_record_version,
+                reliable_version, payload_digest, processing_key, disposition, result_json, source_position
+              )
+              SELECT '__processing_restriction_guard__', '__processing_restriction_guard__',
+                '__processing_restriction_guard__', '__processing_restriction_guard__',
+                '__processing_restriction_guard__', NULL, 0, '__processing_restriction_guard__',
+                '__processing_restriction_guard__', 'processing-restricted', '{}', NULL
+              WHERE EXISTS (
+                SELECT 1 FROM community_processing_restrictions
+                WHERE status = 'active' AND scope = 'all_non_essential'
+                  AND subject_ref IN (${placeholders})
+              )
+            `).bind(...confirmedPeople)
+          : db.prepare('SELECT 1'),
+        db.prepare(`
+          INSERT INTO match_canonical_revisions(match_id, revision, expected_revision, record_json, evidence_ref)
+          VALUES (?, ?, ?, ?, ?)
+        `).bind(matchId, merged.newRevision, row.revision, nextJson, evidenceRef),
+        db.prepare(`
+          UPDATE match_canonical_records
+             SET revision = ?, record_json = ?
+           WHERE match_id = ? AND revision = ?
+        `).bind(merged.newRevision, nextJson, matchId, row.revision),
+        db.prepare(`
+          INSERT INTO match_outbox(task_key, match_id, revision, payload_json, state)
+          SELECT ?, ?, ?, ?, 'pending'
+           WHERE EXISTS (SELECT 1 FROM match_canonical_records WHERE match_id = ? AND revision = ?)
+          ON CONFLICT(task_key) DO NOTHING
+        `).bind(
+          `statistics-rebuild:${matchId}:${merged.newRevision}`,
+          matchId,
+          merged.newRevision,
+          JSON.stringify({ matchId, revision: merged.newRevision }),
+          matchId,
+          merged.newRevision,
+        ),
+      );
+      pendingCount += 1;
+      if (pendingCount >= BATCH_PAIRS) await flush();
+    }
+    if (mode === 'apply') await flush();
+
+    process.stdout.write(`${JSON.stringify({ status: 'complete', ...summary }, null, 2)}\n`);
+  } finally {
+    try { await platform?.dispose(); } finally { await rm(directory, { recursive: true, force: true }); }
+  }
+}
+
+const isCli = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isCli) {
+  main().catch(error => {
+    process.stderr.write(`extended_enrichment_failed=${error instanceof Error ? error.message.slice(0, 140) : 'unknown'}\n`);
+    process.exitCode = 1;
+  });
+}
