@@ -261,3 +261,84 @@ test('end-to-end: real CSTracker matches + CSStats + snapshot build deterministi
   });
   assert.equal(replay.changed, false, 'replay must be idempotent');
 });
+
+test('nested teams/stats extraction, conflicting metric hold, and mismatched explicit Steam rejection', async () => {
+  const { buildExtendedEnrichmentPayload, MANDATORY_PROVIDER_SOURCES } = await import('../tools/build-mad22-extended-enrichment-payload.mjs');
+  assert.equal(MANDATORY_PROVIDER_SOURCES[0].path, 'data/cstracker/2026-11-26/normalized.json');
+  const snapshotTables = {
+    matches: [{ id: 'm-nested', score_a: 13, score_b: 4 }],
+    match_participants: [
+      { match_id: 'm-nested', member_id: 'tony', steam_id64: '76561198000000001', kills: 14, deaths: 8, assists: 6, result: 'win', team_number: 1 },
+    ],
+    match_source_refs: [
+      { match_id: 'm-nested', provider: 'cstracker', provider_match_id: '73759741' },
+      { match_id: 'm-nested', provider: 'faceit', provider_match_id: 'f-1' },
+    ],
+  };
+  const providerSources = [
+    {
+      path: 'data/cstracker/2026-11-26/normalized.json',
+      data: {
+        provider: 'cstracker',
+        matches: [
+          {
+            id: 'cstracker:73759741',
+            teams: [
+              {
+                score: 13,
+                players: [
+                  { name: 'En_Tony', kda: '14/8/6', stats: { avg_damage: 92.7, hsPct: '36%', kastPct: 71, hltv_rating: 1.37 } },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    },
+    {
+      path: 'data/faceit/history.json',
+      data: {
+        provider: 'faceit',
+        matches: [
+          {
+            provider_match_id: 'f-1',
+            players: [
+              // Mismatched explicit SteamID64 must be REJECTED even though K/D/A matches uniquely
+              { steam_id64: '76561198999999999', kills: 14, deaths: 8, assists: 6, adr: 50.0 },
+            ],
+          },
+        ],
+      },
+    },
+  ];
+  const res = buildExtendedEnrichmentPayload({ snapshotTables, providerSources, sourceId: 's' });
+  const p = res.payload.entries[0].participants[0];
+  assert.equal(p.statistics.adr, 92.7, 'nested stats.avg_damage extracted and mismatched Steam row rejected');
+  assert.equal(p.statistics.hsPercent, 36);
+  assert.equal(p.statistics.kastPercent, 71);
+  assert.equal(p.statistics.rating.value, 1.37);
+
+  // Now verify conflicting observations HOLD the scalar metric as ambiguous
+  const conflictSources = [
+    providerSources[0],
+    {
+      path: 'data/faceit/history.json',
+      data: {
+        provider: 'faceit',
+        matches: [
+          {
+            provider_match_id: 'f-1',
+            players: [
+              { steam_id64: '76561198000000001', kills: 14, deaths: 8, assists: 6, adr: 80.1 },
+            ],
+          },
+        ],
+      },
+    },
+  ];
+  const conflictRes = buildExtendedEnrichmentPayload({ snapshotTables, providerSources: conflictSources, sourceId: 's' });
+  const cp = conflictRes.payload.entries[0].participants[0];
+  assert.equal(cp.statistics.adr, undefined, 'conflicting ADR must be held (removed from scalar)');
+  assert.equal(cp.statistics.metricProvenance.adr.confidence, 'ambiguous');
+  assert.equal(cp.statistics.metricProvenance.adr.competingObservations.length, 2);
+});
