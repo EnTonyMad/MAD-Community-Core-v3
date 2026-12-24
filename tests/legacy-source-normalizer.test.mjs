@@ -48,3 +48,55 @@ test('pinned projector suppresses before map and retains private provenance whil
   assert.equal(projected.matches[0].provenanceRefs.length, 1);
   assert.match(projected.matches[0].payloadDigest, /^sha256:[a-f0-9]{64}$/);
 });
+
+test('pinned projector preserves unambiguous integer K/D/A without altering payloadDigest or inferring outcome/scope', async () => {
+  const baseTables = {
+    matches: [{ id: 'm1', canonical_key: 'k1', started_at: '2026-11-20T18:00:00Z', map_name: 'de_mirage' }],
+    match_participants: [
+      { match_id: 'm1', member_id: 'mapped-a', steam_id64: 'steam-a' },
+      { match_id: 'm1', member_id: 'mapped-b', steam_id64: 'steam-b' },
+    ],
+    match_source_refs: [{ match_id: 'm1', provider: 'mad', provider_match_id: 'r1', source_ref: 'ref-1' }],
+    match_provenance: [{ match_id: 'm1', source_id: 's1', source_path: 'path', source_line: 1 }],
+  };
+  const enrichedTables = {
+    ...baseTables,
+    matches: [{ ...baseTables.matches[0], mode: 'mad', score_a: 13, score_b: 9, status: 'imported' }],
+    match_participants: [
+      { ...baseTables.match_participants[0], kills: 21, deaths: 14, assists: 5, result: 'win', team_number: 1 },
+      { ...baseTables.match_participants[1], kills: -1, deaths: NaN, assists: null, result: 'win', team_number: null },
+    ],
+  };
+  const crosswalk = {
+    crosswalk: [
+      { legacyMemberId: 'mapped-a', currentPersonRef: 'person-a', basis: 'exact', legacyIdAlsoMatches: true },
+      { legacyMemberId: 'mapped-b', currentPersonRef: 'person-b', basis: 'exact', legacyIdAlsoMatches: true },
+    ],
+    suppression: [],
+  };
+  const baseProjected = await projectPinnedLegacySnapshot(baseTables, crosswalk, 'c'.repeat(64), 'src-test');
+  const enrichedProjected = await projectPinnedLegacySnapshot(enrichedTables, crosswalk, 'c'.repeat(64), 'src-test');
+
+  assert.equal(enrichedProjected.matches[0].payloadDigest, baseProjected.matches[0].payloadDigest, 'payloadDigest must stay stable for existing import receipts');
+  assert.equal(enrichedProjected.matches[0].outcome, 'unknown', 'outcome must remain unknown pending owner decision on result semantics');
+  assert.deepEqual(enrichedProjected.matches[0].participants[0], {
+    legacyPersonRef: 'mapped-a',
+    statistics: { kills: 21, deaths: 14, assists: 5 },
+  });
+  assert.deepEqual(enrichedProjected.matches[0].participants[1], {
+    legacyPersonRef: 'mapped-b',
+  }, 'invalid or null K/D/A values must be omitted rather than coerced to zero');
+
+  const { summarizeLegacyFieldRecoveryDryRun } = await import('../apps/api/src/ops/legacy-snapshot-source-normalizer.ts');
+  const dryRun = summarizeLegacyFieldRecoveryDryRun(enrichedProjected.matches);
+  assert.deepEqual(dryRun, {
+    totalMatches: 1,
+    matchesWithKda: 1,
+    participantsWithKda: 1,
+    matchesRetainingUnknownOutcome: 1,
+    matchesRetainingUnknownScope: 1,
+    matchesRetainingIncomplete: 1,
+    writes: 0,
+  });
+});
+

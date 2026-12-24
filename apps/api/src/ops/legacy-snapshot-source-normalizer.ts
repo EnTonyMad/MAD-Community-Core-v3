@@ -5,7 +5,11 @@ export type LegacySnapshotMatch = Readonly<{
   sourceId: string;
   sourceRecordId: string;
   payloadDigest: `sha256:${string}`;
-  participants: readonly Readonly<{ legacyPersonRef: string; nickname?: string | null }>[];
+  participants: readonly Readonly<{
+    legacyPersonRef: string;
+    nickname?: string | null;
+    statistics?: Readonly<{ kills?: number; deaths?: number; assists?: number }>;
+  }>[];
   outcome: 'win' | 'draw' | 'loss' | 'unknown';
   playedAt: string | null;
   map: string | null;
@@ -21,8 +25,26 @@ export type LegacyCrosswalk = Readonly<{
 }>;
 
 export type PinnedLegacySnapshotTables = Readonly<{
-  matches: readonly { id: string; canonical_key: string | null; started_at: string | null; map_name: string | null }[];
-  match_participants: readonly { match_id: string; member_id: string | null; steam_id64: string | null }[];
+  matches: readonly {
+    id: string;
+    canonical_key: string | null;
+    started_at: string | null;
+    map_name: string | null;
+    mode?: string | null;
+    score_a?: number | null;
+    score_b?: number | null;
+    status?: string | null;
+  }[];
+  match_participants: readonly {
+    match_id: string;
+    member_id: string | null;
+    steam_id64: string | null;
+    kills?: number | null;
+    deaths?: number | null;
+    assists?: number | null;
+    result?: string | null;
+    team_number?: number | null;
+  }[];
   match_source_refs: readonly { match_id: string; provider: string; provider_match_id: string; source_ref: string }[];
   match_provenance: readonly { match_id: string; source_id: string; source_path: string; source_line: number }[];
 }>;
@@ -36,6 +58,23 @@ const sha256 = async (value: string): Promise<string> => {
   const bytes = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
   return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
 };
+
+function nonNegativeInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+/** Projects only unambiguous integer K/D/A counters; never coerces missing/invalid values to zero. */
+function extractConfirmedKda(row: PinnedLegacySnapshotTables['match_participants'][number]): Readonly<{ kills?: number; deaths?: number; assists?: number }> | undefined {
+  const kills = nonNegativeInt(row.kills);
+  const deaths = nonNegativeInt(row.deaths);
+  const assists = nonNegativeInt(row.assists);
+  if (kills === undefined && deaths === undefined && assists === undefined) return undefined;
+  return {
+    ...(kills !== undefined ? { kills } : {}),
+    ...(deaths !== undefined ? { deaths } : {}),
+    ...(assists !== undefined ? { assists } : {}),
+  };
+}
 
 /** Projects the pinned legacy table shape in memory only; all returned references stay private pointers. */
 export async function projectPinnedLegacySnapshot(
@@ -75,7 +114,8 @@ export async function projectPinnedLegacySnapshot(
     // Steam-based action here; the boolean crosswalk field is not a Steam-ID collection.
     void steamId;
     const list = participants.get(row.match_id) ?? [];
-    list.push({ legacyPersonRef: memberId });
+    const statistics = extractConfirmedKda(row);
+    list.push({ legacyPersonRef: memberId, ...(statistics ? { statistics } : {}) });
     participants.set(row.match_id, list);
   }
   const sourceRefs = new Map<string, string[]>();
@@ -167,3 +207,31 @@ export function normalizeLegacySnapshotSource(
   } : null;
   return { source, pending, counts: { input: snapshot.matches.length, normalized: ready.length, suppressed, unresolved, pendingReadback } };
 }
+
+/** Anonymized read-only dry-run summary of unambiguous legacy field recovery (zero writes). */
+export function summarizeLegacyFieldRecoveryDryRun(matches: readonly LegacySnapshotMatch[]) {
+  let matchesWithKda = 0;
+  let participantsWithKda = 0;
+  let matchesRetainingUnknownOutcome = 0;
+  for (const match of matches) {
+    let hasKda = false;
+    for (const participant of match.participants) {
+      if (participant.statistics && Object.keys(participant.statistics).length > 0) {
+        participantsWithKda += 1;
+        hasKda = true;
+      }
+    }
+    if (hasKda) matchesWithKda += 1;
+    if (match.outcome === 'unknown') matchesRetainingUnknownOutcome += 1;
+  }
+  return {
+    totalMatches: matches.length,
+    matchesWithKda,
+    participantsWithKda,
+    matchesRetainingUnknownOutcome,
+    matchesRetainingUnknownScope: matches.length,
+    matchesRetainingIncomplete: matches.length,
+    writes: 0 as const,
+  };
+}
+
