@@ -234,6 +234,10 @@ export function AssemblyView({ locale }: { locale: Locale }) {
   }, []);
 
   useEffect(() => {
+    if (document.querySelector('.public-preview-banner') !== null) {
+      clearProtectedProjection('restricted', false);
+      return;
+    }
     let disposed = false;
     const requestEpoch = ++projectionEpoch.current;
     const controller = new AbortController();

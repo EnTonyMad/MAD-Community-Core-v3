@@ -139,6 +139,10 @@ function useLiveResource<T>(
   const [state, setState] = useState<LiveState<T>>({ status: 'loading' });
 
   useEffect(() => {
+    if (url.startsWith('/api/community-life/') && document.querySelector('.public-preview-banner') !== null) {
+      setState({ status: 'restricted' });
+      return;
+    }
     const controller = new AbortController();
     void (async () => {
       try {

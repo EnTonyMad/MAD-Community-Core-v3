@@ -315,6 +315,10 @@ export function ChronicleView({
   }, [onClearHomeTarget]);
 
   useEffect(() => {
+    if (document.querySelector('.public-preview-banner') !== null) {
+      clearProtectedContext('restricted', false);
+      return;
+    }
     const seq = ++seqRef.current;
     const controller = new AbortController();
     setState(current => (current.status === 'ready' || current.status === 'empty' ? current : { status: 'loading' }));

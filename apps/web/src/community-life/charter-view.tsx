@@ -179,6 +179,10 @@ export function CharterView({ locale }: { locale: Locale }) {
   const sectionRefs = useRef(new Map<string, HTMLElement | null>());
 
   useEffect(() => {
+    if (document.querySelector('.public-preview-banner') !== null) {
+      setRevisions([]); setCurrentRevisionId(null); setSelectedRevisionId(null); setState('restricted');
+      return;
+    }
     let disposed = false;
     const controller = new AbortController();
     setState('loading');
