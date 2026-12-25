@@ -650,7 +650,7 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
         <form className="community-life__body community-life__create-form" onSubmit={submit}>
           <label>{editLabels.title}<input required maxLength={160} value={title} onChange={event => { setTitle(event.target.value); if (submitState !== "idle" && submitState !== "sending") setSubmitState("idle"); }} /></label>
           <label>{editLabels.description}<textarea required maxLength={1000} value={description} onChange={event => { setDescription(event.target.value); if (submitState !== "idle" && submitState !== "sending") setSubmitState("idle"); }} /></label>
-          <label>{editLabels.time}<input required type="datetime-local" value={time} onChange={event => { setTime(event.target.value); if (submitState !== "idle" && submitState !== "sending") setSubmitState("idle"); }} /></label>
+          <label title="Europe/Kyiv">{locale === "en" ? "Date and time" : locale === "uk" ? "Дата і час" : "Дата и время"}<input required type="datetime-local" value={time} onChange={event => { setTime(event.target.value); if (submitState !== "idle" && submitState !== "sending") setSubmitState("idle"); }} /></label>
           <label>{locale === "en" ? "Audience" : locale === "uk" ? "Аудиторія" : "Аудитория"}
             <select required value={audience} onChange={event => { setAudience(event.target.value); if (submitState !== "idle" && submitState !== "sending") setSubmitState("idle"); }}>
               {approvedAudiences.map(option => <option key={option} value={option}>{option}</option>)}
