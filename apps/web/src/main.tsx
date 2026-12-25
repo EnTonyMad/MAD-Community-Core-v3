@@ -407,6 +407,7 @@ function App() {
   const [pageLoading, setPageLoading] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
   const expandedAcrossSections = useRef<string | null>(null);
+  const pendingProfileMatchRef = useRef<string | null>(null);
   const homeTargetCardRef = useRef<string | null>(null);
   const homeTargetPagesRemaining = useRef(0);
   const [homeTargetSearchLimited, setHomeTargetSearchLimited] = useState(false);
@@ -543,6 +544,7 @@ function App() {
     clearHomeSelectedCard();
     setHomeTargetSearchLimited(false);
     expandedAcrossSections.current = null;
+    pendingProfileMatchRef.current = null;
     accessEpoch.current += 1;
     listSequence.current += 1;
     listAbort.current?.abort();
@@ -562,6 +564,7 @@ function App() {
     clearHomeSelectedCard();
     setHomeTargetSearchLimited(false);
     expandedAcrossSections.current = null;
+    pendingProfileMatchRef.current = null;
     accessEpoch.current += 1;
     listSequence.current += 1;
     listAbort.current?.abort();
@@ -582,6 +585,7 @@ function App() {
     clearHomeSelectedCard();
     setHomeTargetSearchLimited(false);
     expandedAcrossSections.current = null;
+    pendingProfileMatchRef.current = null;
     accessEpoch.current += 1;
     listSequence.current += 1;
     listAbort.current?.abort();
@@ -662,6 +666,7 @@ function App() {
         homeTargetPagesRemaining.current = 0;
         clearHomeSelectedCard();
         expandedAcrossSections.current = null;
+        pendingProfileMatchRef.current = null;
         setHomeTargetSearchLimited(false);
       }
       setItems(previous => cursor === null
@@ -679,7 +684,7 @@ function App() {
         setExpanded(homeTarget);
         if (serverArchiveFilterActive) { void loadList(null, true, archiveListFiltersFor(archivePeriod, normalizedMapSearch, archiveOutcomeFilter)); return page; }
       }
-      if (cursor === null && preserveExpanded) {
+      if (cursor === null && preserveExpanded && !pendingProfileMatchRef.current) {
         const wanted = expandedAcrossSections.current;
         if (wanted && (page.items.some(item => item.cardRef === wanted) || homeSelectedProjectionRef.current?.cardRef === wanted)) setExpanded(wanted);
         else if (wanted && page.nextCursor) setExpanded(null);
@@ -701,6 +706,14 @@ function App() {
       projectionContext.current = page.projectionContext;
       setNextCursor(page.nextCursor);
       setStatus(page.items.length === 0 && cursor === null && !homeSelectedProjectionRef.current ? "empty" : "ready"); setListMessage(null); setPageLoading(false);
+      if (cursor === null && pendingProfileMatchRef.current) {
+        const pendingTarget = pendingProfileMatchRef.current;
+        pendingProfileMatchRef.current = null;
+        expandedAcrossSections.current = pendingTarget;
+        setExpanded(pendingTarget);
+        const matchOnPage = page.items.find(item => item.cardRef === pendingTarget);
+        void loadCard(matchOnPage ?? { cardRef: pendingTarget, revision: "" });
+      }
       if (homeTarget && !page.items.some(item => item.cardRef === homeTarget)) {
         if (page.nextCursor && homeTargetPagesRemaining.current > 0) {
           homeTargetPagesRemaining.current -= 1;
@@ -768,6 +781,7 @@ function App() {
   };
 
   const toggleCard = (item: MatchListItem) => {
+    pendingProfileMatchRef.current = null;
     if (expanded === item.cardRef) {
       if (homeSelectedCardRef === item.cardRef) clearHomeSelectedCard();
       expandedAcrossSections.current = null;
@@ -892,21 +906,24 @@ function App() {
   };
   const openMatchFromProfile = (cardRef: string) => {
     if (!isOpaqueCardRef(cardRef)) return;
-    if (section !== "matches") window.location.hash = "#matches";
-    const existing = items.find(entry => entry.cardRef === cardRef);
-    const target: MatchListItem = existing ?? { cardRef, revision: "" };
     if (homeSelectedCardRef && homeSelectedCardRef !== cardRef) clearHomeSelectedCard();
-    if (expanded === cardRef) {
-      profileSequence.current += 1; profileAbort.current?.abort(); profileAbort.current = null;
-      setProfileSelection(null); setProfileLoad(null);
-      return;
-    }
     if (rememberedProfileContext.current && rememberedProfileContext.current.selection.cardRef !== cardRef) {
       rememberedProfileContext.current = null;
       focusRememberedProfile.current = false;
     }
     profileSequence.current += 1; profileAbort.current?.abort(); profileAbort.current = null;
     setProfileSelection(null); setProfileLoad(null);
+    if (section !== "matches") {
+      // Wait for the fresh #matches list reload to establish projectionContext before fetching the card.
+      pendingProfileMatchRef.current = cardRef;
+      expandedAcrossSections.current = cardRef;
+      window.location.hash = "#matches";
+      return;
+    }
+    pendingProfileMatchRef.current = null;
+    if (expanded === cardRef) return;
+    const existing = items.find(entry => entry.cardRef === cardRef);
+    const target: MatchListItem = existing ?? { cardRef, revision: "" };
     expandedAcrossSections.current = cardRef;
     setExpanded(cardRef);
     void loadCard(target);
