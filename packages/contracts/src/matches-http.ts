@@ -141,7 +141,7 @@ export type MatchProfileProjectionDto = {
   nickname?: string | null;
   role?: string | null;
   avatar?: string | null;
-  history?: readonly { date?: MatchDateDto; result?: MatchResultDto | null; map?: MatchMapDto }[];
+  history?: readonly { cardRef?: string; date?: MatchDateDto; result?: MatchResultDto | null; map?: MatchMapDto }[];
   membershipHistory?: "unknown" | readonly { from: MatchDateDto; to: MatchDateDto | null }[];
   statistics?: MatchProfileStatisticsDto;
 };

@@ -101,7 +101,7 @@ const searchCopy: Record<Locale, { label: string; clear: string; noMatches: stri
   en: { label: 'Search current nickname', clear: 'Clear', noMatches: 'No members match this nickname.' },
 };
 
-export function RosterView({ locale, mode = 'all' }: { locale: Locale; mode?: 'all' | 'junior' }) {
+export function RosterView({ locale, mode = 'all', onOpenMatch }: { locale: Locale; mode?: 'all' | 'junior'; onOpenMatch?: (cardRef: string) => void }) {
   const isJunior = mode === 'junior';
   const text = copy[locale];
   const jText = juniorCopy[locale];
@@ -350,7 +350,7 @@ export function RosterView({ locale, mode = 'all' }: { locale: Locale; mode?: 'a
       {profileState === 'loading' && <p role="status">{text.loading}</p>}
       {profileState === 'error' && <div className="state-inline" role="alert"><span>{text.profileError}</span><button className="button quiet" onClick={() => void loadProfile(selected.member, selected.index, period, from, to)}>{text.retry}</button></div>}
       {profileState === 'restricted' && <div className="state-inline" role="status"><span>{text.profileUnavailable}</span></div>}
-      {profileState === 'ready' && profile && <MatchProfileDisplay profile={profile} locale={locale} period={period} periodRange={{ from, to }} labels={{ noData: text.noData, incomplete: text.incomplete, matches: text.matches, wins: text.wins, draws: text.draws, losses: text.losses, kills: text.kills, deaths: text.deaths, assists: text.assists, plusMinus: text.plusMinus, kd: text.kd, adr: text.adr, hs: text.hs, winRate: text.winRate, kast: text.kast, rating: text.rating, accuracy: text.accuracy, history: text.history, membershipHistory: text.membershipHistory, present: text.present, win: text.win, draw: text.draw, loss: text.loss, unknownOutcome: text.unknownOutcome }} />}
+      {profileState === 'ready' && profile && <MatchProfileDisplay profile={profile} locale={locale} period={period} periodRange={{ from, to }} {...(onOpenMatch ? { onOpenMatch } : {})} labels={{ noData: text.noData, incomplete: text.incomplete, matches: text.matches, wins: text.wins, draws: text.draws, losses: text.losses, kills: text.kills, deaths: text.deaths, assists: text.assists, plusMinus: text.plusMinus, kd: text.kd, adr: text.adr, hs: text.hs, winRate: text.winRate, kast: text.kast, rating: text.rating, accuracy: text.accuracy, history: text.history, membershipHistory: text.membershipHistory, present: text.present, win: text.win, draw: text.draw, loss: text.loss, unknownOutcome: text.unknownOutcome, openMatch: locale === 'en' ? 'Open match' : locale === 'uk' ? 'Відкрити матч' : 'Открыть матч' }} />}
     </section>}
   </section>;
 }

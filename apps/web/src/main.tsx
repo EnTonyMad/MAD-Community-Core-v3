@@ -4,7 +4,7 @@ import type { MatchCardResponseDto, MatchListItemDto, MatchListResponseDto, Matc
 import type { CommunityLifeHomeResponseDto } from "../../../packages/contracts/src/community-life-http.js";
 import { InfoCell, InfoGrid } from "./info-cell";
 import { MatchComposition, MatchParticipantTable, MatchProfileDisplay } from "./roster-profile";
-import { isMatchPage, isMetricRatio, isOpaqueProjectionContext, isProjection } from "./match-projection";
+import { isMatchPage, isMetricRatio, isOpaqueCardRef, isOpaqueProjectionContext, isProjection } from "./match-projection";
 import { MatchSummary } from "./match-summary";
 import { Icon } from "./mad-icon";
 import { RosterView } from "./roster-view";
@@ -142,7 +142,7 @@ function isProfileResponse(value: unknown): value is MatchProfileResponseDto {
   const allowed = ["projectionContext", "nickname", "role", "avatar", "history", "membershipHistory", "statistics"];
   if (Object.keys(profile).some(key => !allowed.includes(key)) || !isOpaqueProjectionContext(profile.projectionContext)) return false;
   for (const key of ["nickname", "role", "avatar"]) if (profile[key] !== undefined && profile[key] !== null && typeof profile[key] !== "string") return false;
-  if (profile.history !== undefined && (!Array.isArray(profile.history) || profile.history.some(row => !row || typeof row !== "object" || Object.keys(row).some(key => !["date", "result", "map"].includes(key))))) return false;
+  if (profile.history !== undefined && (!Array.isArray(profile.history) || profile.history.some(row => !row || typeof row !== "object" || Object.keys(row).some(key => !["cardRef", "date", "result", "map"].includes(key)) || ((row as Record<string, unknown>).cardRef !== undefined && !isOpaqueCardRef((row as Record<string, unknown>).cardRef))))) return false;
   if (profile.membershipHistory !== undefined && profile.membershipHistory !== "unknown" && !Array.isArray(profile.membershipHistory)) return false;
   if (profile.statistics !== undefined) {
     const stats = profile.statistics as Record<string, unknown>;
@@ -890,6 +890,27 @@ function App() {
       period: previous?.period ?? "all", from: previous?.from ?? "", to: previous?.to ?? "",
     });
   };
+  const openMatchFromProfile = (cardRef: string) => {
+    if (!isOpaqueCardRef(cardRef)) return;
+    if (section !== "matches") window.location.hash = "#matches";
+    const existing = items.find(entry => entry.cardRef === cardRef);
+    const target: MatchListItem = existing ?? { cardRef, revision: "" };
+    if (homeSelectedCardRef && homeSelectedCardRef !== cardRef) clearHomeSelectedCard();
+    if (expanded === cardRef) {
+      profileSequence.current += 1; profileAbort.current?.abort(); profileAbort.current = null;
+      setProfileSelection(null); setProfileLoad(null);
+      return;
+    }
+    if (rememberedProfileContext.current && rememberedProfileContext.current.selection.cardRef !== cardRef) {
+      rememberedProfileContext.current = null;
+      focusRememberedProfile.current = false;
+    }
+    profileSequence.current += 1; profileAbort.current?.abort(); profileAbort.current = null;
+    setProfileSelection(null); setProfileLoad(null);
+    expandedAcrossSections.current = cardRef;
+    setExpanded(cardRef);
+    void loadCard(target);
+  };
   const returnFromProfile = () => {
     if (!profileSelection) return;
     const index = profileSelection.participantIndex; profileSequence.current += 1; profileAbort.current?.abort(); profileAbort.current = null;
@@ -1008,7 +1029,7 @@ function App() {
       </div>
       {profileLoad?.status === "loading" && <p role="status">{text("loading")}</p>}
       {profileLoad?.status === "error" && <div className="state-inline" role="alert"><span>{text("profileError")}</span><button className="button quiet" type="button" onClick={() => void loadProfile(item, profileSelection)}>{text("retryProfile")}</button></div>}
-      {profileLoad?.status === "ready" && <MatchProfileDisplay profile={profileLoad.value!} locale={locale} period={profileSelection.period} labels={{ noData: text("noData"), incomplete: text("incompleteCoverage"), matches: text("matches"), wins: text("wins"), draws: text("draws"), losses: text("losses"), kills: text("kills"), deaths: text("deaths"), assists: text("assists"), plusMinus: text("plusMinus"), kd: text("kd"), adr: text("adr"), hs: text("hs"), winRate: text("winRate"), kast: text("kast"), rating: text("rating"), accuracy: text("accuracy"), history: text("historyLabel"), membershipHistory: text("membershipHistory"), present: text("present"), win: text("win"), draw: text("draw"), loss: text("loss"), unknownOutcome: text("unknownOutcome") }} />}
+      {profileLoad?.status === "ready" && <MatchProfileDisplay profile={profileLoad.value!} locale={locale} period={profileSelection.period} onOpenMatch={openMatchFromProfile} labels={{ noData: text("noData"), incomplete: text("incompleteCoverage"), matches: text("matches"), wins: text("wins"), draws: text("draws"), losses: text("losses"), kills: text("kills"), deaths: text("deaths"), assists: text("assists"), plusMinus: text("plusMinus"), kd: text("kd"), adr: text("adr"), hs: text("hs"), winRate: text("winRate"), kast: text("kast"), rating: text("rating"), accuracy: text("accuracy"), history: text("historyLabel"), membershipHistory: text("membershipHistory"), present: text("present"), win: text("win"), draw: text("draw"), loss: text("loss"), unknownOutcome: text("unknownOutcome"), openMatch: locale === "en" ? "Open match" : locale === "uk" ? "Відкрити матч" : "Открыть матч" }} />}
     </section>}
   </>;
   const sectionLabel = text(isCs2Section(section) ? "cs2" : section);
@@ -1071,8 +1092,8 @@ function App() {
             if (value === "current-month" || value === "current-year" || value === "previous-month" || value === "previous-year") updateWrappedPeriod(value);
           }, setFrom: () => {}, setTo: () => {},
         }} />}
-        {section === "roster" && !nestedView && <RosterView key="all" locale={locale} mode="all" />}
-        {section === "roster" && nestedView === "junior" && <RosterView key="junior" locale={locale} mode="junior" />}
+        {section === "roster" && !nestedView && <RosterView key="all" locale={locale} mode="all" onOpenMatch={openMatchFromProfile} />}
+        {section === "roster" && nestedView === "junior" && <RosterView key="junior" locale={locale} mode="junior" onOpenMatch={openMatchFromProfile} />}
         {section === "assembly" && nestedView === "charter" && <CharterView locale={locale} />}
         {section === "analytics" && <Cs2AnalyticsView locale={locale} embedded periodState={{
           value: analyticsPeriod,
@@ -1150,7 +1171,36 @@ function App() {
             {status === "error" && <div className="state-card"><span className="state-icon"><Icon name="error" /></span><h3 role="alert">{text("error")}</h3><button className="button primary" onClick={() => void loadList(null)}>{text("retry")}</button></div>}
             {status === "restricted" && <div className="state-card"><span className="state-icon"><Icon name="matches" /></span><h3>{text("restricted")}</h3><p>{text("restrictedBody")}</p><button className="button primary" onClick={() => void loadList(null)}>{text("retry")}</button></div>}
             {status === "worker-unavailable" && <div className="state-card"><span className="state-icon"><Icon name="error" /></span><h3>{text("error")}</h3><button className="button primary" onClick={() => void loadList(null)}>{text("retry")}</button></div>}
-            {(status === "ready" || status === "stale") && <div className="match-list">{archiveFilterActive && !archivePeriodInvalid && filteredItems.length === 0 && <p className="archive-filter-status" role="status">{text("noLoadedMatches")}</p>}{homeSelectedOutsideFilter && <p className="archive-filter-status" role="status">{homeTargetOutsideFilterCopy[locale]}</p>}{archiveBounds && !serverDateRangeActive && dateUncertainCount > 0 && <p className="archive-filter-status" role="status">{t.dateUncertainCount(dateUncertainCount)}</p>}{visibleItems.map((item, index) => {
+            {(status === "ready" || status === "stale") && <div className="match-list">{expanded && !visibleItems.some(entry => entry.cardRef === expanded) && (() => {
+              const directDetail = details[expanded];
+              const directValue = directDetail?.status === "ready" ? directDetail.value : undefined;
+              const directItem: MatchListItem = directValue
+                ? {
+                  cardRef: expanded,
+                  revision: directValue.revision,
+                  ...(directValue.result !== undefined ? { result: directValue.result } : {}),
+                  ...(directValue.completeness !== undefined ? { completeness: directValue.completeness } : {}),
+                  ...(directValue.map !== undefined ? { map: directValue.map } : {}),
+                  ...(directValue.matchDate !== undefined ? { matchDate: directValue.matchDate } : {}),
+                  ...(directValue.composition !== undefined ? { composition: directValue.composition } : {}),
+                  ...(directValue.teams !== undefined ? { teams: directValue.teams } : {}),
+                  ...(directValue.score !== undefined ? { score: directValue.score } : {}),
+                }
+                : { cardRef: expanded, revision: "" };
+              return <article className="match-card expanded" key={`direct-${expanded}`}>
+                <div className="match-overview">
+                  <MatchSummary id="summary-direct" locale={locale} match={directItem} />
+                  <button type="button" className="button quiet details-button" onClick={() => toggleCard(directItem)} aria-expanded="true" aria-controls="details-direct">{text("hide")}</button>
+                </div>
+                <div className="lineup" id="details-direct" aria-busy={directDetail?.status === "loading"}>
+                  {(directDetail?.status === "loading" || directDetail?.status === "error") && <div className="state-inline">
+                    <span role={directDetail.status === "loading" ? "status" : "alert"}>{text(directDetail.status === "loading" ? "loading" : "error")}</span>
+                    {directDetail.status === "error" && <button className="button quiet" onClick={() => void loadCard(directItem)}>{text("retry")}</button>}
+                  </div>}
+                  {directDetail?.status === "ready" && renderProjection(directDetail.value, directItem)}
+                </div>
+              </article>;
+            })()}{archiveFilterActive && !archivePeriodInvalid && filteredItems.length === 0 && <p className="archive-filter-status" role="status">{text("noLoadedMatches")}</p>}{homeSelectedOutsideFilter && <p className="archive-filter-status" role="status">{homeTargetOutsideFilterCopy[locale]}</p>}{archiveBounds && !serverDateRangeActive && dateUncertainCount > 0 && <p className="archive-filter-status" role="status">{t.dateUncertainCount(dateUncertainCount)}</p>}{visibleItems.map((item, index) => {
               const expandedItem = expanded === item.cardRef;
               const detail = details[item.cardRef];
               return <article className={`match-card ${expandedItem ? "expanded" : ""}`} key={item.cardRef}>

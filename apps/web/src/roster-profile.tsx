@@ -148,7 +148,7 @@ export function MatchParticipantTable({ participants, labels, onOpenProfile, tri
   </>;
 }
 
-export function MatchProfileDisplay({ profile, locale, period, periodRange, labels }: { profile: MatchProfileResponseDto; locale: "ru" | "uk" | "en"; period: "all" | "current-month" | "current-year" | "previous-month" | "previous-year" | "custom"; periodRange?: { from: string; to: string }; labels: { noData: string; incomplete: string; matches: string; wins: string; draws: string; losses: string; kills: string; deaths: string; assists: string; plusMinus: string; kd: string; adr: string; hs: string; winRate: string; kast: string; rating: string; accuracy: string; history: string; membershipHistory: string; present: string; win: string; draw: string; loss: string; unknownOutcome: string } }) {
+export function MatchProfileDisplay({ profile, locale, period, periodRange, labels, onOpenMatch }: { profile: MatchProfileResponseDto; locale: "ru" | "uk" | "en"; period: "all" | "current-month" | "current-year" | "previous-month" | "previous-year" | "custom"; periodRange?: { from: string; to: string }; onOpenMatch?: (cardRef: string) => void; labels: { noData: string; incomplete: string; matches: string; wins: string; draws: string; losses: string; kills: string; deaths: string; assists: string; plusMinus: string; kd: string; adr: string; hs: string; winRate: string; kast: string; rating: string; accuracy: string; history: string; membershipHistory: string; present: string; win: string; draw: string; loss: string; unknownOutcome: string; openMatch?: string } }) {
   const stats = profile.statistics;
   const fraction = (value: NonNullable<NonNullable<MatchProfileResponseDto["statistics"]>["kd"]>, scale: number, digits: number) => value.status === "confirmed" && value.denominator > 0
     ? `${((value.numerator / value.denominator) * scale).toFixed(digits)}${scale === 100 ? "%" : ""}${value.coverage === "incomplete" ? ` · ${labels.incomplete}` : ""}` : "—";
@@ -226,7 +226,14 @@ export function MatchProfileDisplay({ profile, locale, period, periodRange, labe
       <p className="archive-summary__note">{wrappedText.scope}</p>
     </section>}
     <h3>{labels.history}</h3>
-    {profile.history?.length ? <ul className="profile-history-list">{profile.history.map((row, index) => <li key={index}>{row.date ? formatMatchDate(row.date, locale) : "—"} · {row.result === "win" ? labels.win : row.result === "draw" ? labels.draw : row.result === "loss" ? labels.loss : row.result === "unknown" ? labels.unknownOutcome : "—"} · {row.map?.status === "confirmed" ? row.map.name : "—"}</li>)}</ul> : <p>— · {labels.noData}</p>}
+    {profile.history?.length ? <ul className="profile-history-list">{profile.history.map((row, index) => {
+      const label = `${row.date ? formatMatchDate(row.date, locale) : "—"} · ${row.result === "win" ? labels.win : row.result === "draw" ? labels.draw : row.result === "loss" ? labels.loss : row.result === "unknown" ? labels.unknownOutcome : "—"} · ${row.map?.status === "confirmed" ? row.map.name : "—"}`;
+      return <li key={row.cardRef ?? index}>
+        {row.cardRef && onOpenMatch
+          ? <button type="button" className="button quiet profile-history-link" data-history-card-ref={row.cardRef} aria-label={labels.openMatch ? `${label} — ${labels.openMatch}` : label} onClick={() => onOpenMatch(row.cardRef!)}>{label}</button>
+          : label}
+      </li>;
+    })}</ul> : <p>— · {labels.noData}</p>}
     <h3>{labels.membershipHistory}</h3>
     {profile.membershipHistory === "unknown" || profile.membershipHistory === undefined ? <p>— · {labels.noData}</p> : <ul>{profile.membershipHistory.map((period, index) => <li key={index}>{formatMatchDate(period.from, locale)} — {period.to ? formatMatchDate(period.to, locale) : labels.present}</li>)}</ul>}
   </section>;
