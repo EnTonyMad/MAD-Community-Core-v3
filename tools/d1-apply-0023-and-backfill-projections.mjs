@@ -104,7 +104,7 @@ function hasConfirmedIndividualStats(stats) {
     || percentReal(stats.sAccPercent) !== null;
 }
 
-export function projectCanonicalMatch(matchId, revision, record, fallbackDateSortKey) {
+export function projectCanonicalMatch(matchId, revision, record, fallbackDateSortKey, stats = null) {
   if (!record || typeof record !== 'object') return { status: 'unconfirmed', contributions: [] };
   if (record.statisticalScope === 'conflicted' || record.statistics === 'conflicted') {
     return { status: 'unconfirmed', contributions: [] };
@@ -124,13 +124,37 @@ export function projectCanonicalMatch(matchId, revision, record, fallbackDateSor
   const contributions = [];
 
   for (const participant of Array.isArray(record.participants) ? record.participants : []) {
-    if (!participant || participant.personId === null || typeof participant.personId !== 'string') continue;
-    if (participant.identityStatus !== 'confirmed' || participant.membershipAtMatch !== 'confirmed') continue;
+    if (stats) stats.seen += 1;
+    if (!participant || participant.personId === null || typeof participant.personId !== 'string') {
+      if (stats) stats.skipNoPersonId += 1;
+      continue;
+    }
+    if (participant.identityStatus !== 'confirmed') {
+      if (stats) {
+        stats.skipIdentityNotConfirmed += 1;
+        const k = String(participant.identityStatus ?? 'null');
+        stats.identityValues[k] = (stats.identityValues[k] ?? 0) + 1;
+      }
+      continue;
+    }
+    if (participant.membershipAtMatch === 'not_member' || participant.membershipAtMatch === 'conflicted') {
+      if (stats) stats.skipExternalOrConflictedMembership += 1;
+      continue;
+    }
+    if (stats) {
+      const mk = String(participant.membershipAtMatch ?? 'null');
+      stats.membershipValues[mk] = (stats.membershipValues[mk] ?? 0) + 1;
+    }
     if (people.has(participant.personId)) return { status: 'unconfirmed', contributions: [] };
 
+    const participantStrictEligible = strictEligible && participant.membershipAtMatch === 'confirmed';
     const s = participant.statistics && typeof participant.statistics === 'object' ? participant.statistics : {};
     const hasStats = hasConfirmedIndividualStats(s);
-    if (!strictEligible && !historicalEligible && !hasStats) continue;
+    if (!participantStrictEligible && !historicalEligible && !hasStats) {
+      if (stats) stats.skipNoEligibilityOrStats += 1;
+      continue;
+    }
+    if (stats) stats.projected += 1;
 
     people.add(participant.personId);
     const individualResult = participant.result ?? (record.opposingResults ? 'unknown' : record.outcome);
@@ -168,7 +192,7 @@ export function projectCanonicalMatch(matchId, revision, record, fallbackDateSor
 
     const team_number = participant.teamNumber === 1 || participant.teamNumber === 2 ? participant.teamNumber : null;
     const stats_source = typeof s.statsSource === 'string' && s.statsSource.length > 0 ? s.statsSource : null;
-    const calc_method = strictEligible ? 'v1-strict-cs2' : 'v1-mad-compat';
+    const calc_method = participantStrictEligible ? 'v1-strict-cs2' : 'v1-mad-compat';
     const source_evidence_ref = typeof s.sourceEvidenceRef === 'string' && s.sourceEvidenceRef.length > 0 ? s.sourceEvidenceRef : null;
 
     const contributionObj = {
@@ -176,13 +200,13 @@ export function projectCanonicalMatch(matchId, revision, record, fallbackDateSor
       revision,
       personId: participant.personId,
       outcome: outcomeForContribution,
-      eligible: strictEligible,
+      eligible: participantStrictEligible,
       completeness: record.completeness === 'complete' ? 'complete' : 'incomplete',
       statistics: s,
       ...(result ? { result } : {}),
       ...(team_number ? { teamNumber: team_number } : {}),
       historicalEligible,
-      strictEligible,
+      strictEligible: participantStrictEligible,
       ...(dateSortKey !== null ? { dateSortKey } : {}),
       calcMethod: calc_method,
     };
@@ -211,7 +235,7 @@ export function projectCanonicalMatch(matchId, revision, record, fallbackDateSor
       shots_hit: shotsHit,
       s_acc_percent: sAccPercent,
       historical_eligible: historicalEligible ? 1 : 0,
-      strict_eligible: strictEligible ? 1 : 0,
+      strict_eligible: participantStrictEligible ? 1 : 0,
       date_sort_key: dateSortKey,
       stats_source,
       calc_method,
@@ -359,6 +383,16 @@ async function main() {
   let unconfirmedMatches = 0;
   let canonicalUpdates = 0;
   const distinctPersonIds = new Set();
+  const participantFilterStats = {
+    seen: 0,
+    projected: 0,
+    skipNoPersonId: 0,
+    skipIdentityNotConfirmed: 0,
+    skipExternalOrConflictedMembership: 0,
+    skipNoEligibilityOrStats: 0,
+    identityValues: {},
+    membershipValues: {},
+  };
   const matchRefs = [];
 
   const canonicalStmts = [];
@@ -429,7 +463,7 @@ async function main() {
         `INSERT OR IGNORE INTO match_opaque_references (reference, reference_kind, entity_id) VALUES (${sqlLiteral(opaqueMatchRef(row.match_id))}, 'match', ${sqlLiteral(row.match_id)})`,
       );
 
-      const proj = projectCanonicalMatch(row.match_id, row.revision, record, row.date_sort_key);
+      const proj = projectCanonicalMatch(row.match_id, row.revision, record, row.date_sort_key, participantFilterStats);
       if (proj.status === 'unconfirmed') {
         unconfirmedMatches += 1;
         continue;
@@ -557,8 +591,20 @@ async function main() {
     };
   }
 
+  const counts = verification?.counts ?? {};
+  const cm = verification?.controlMatch ?? null;
+  const projectionOk = !isApply || (
+    Number(counts.contributions_total ?? 0) > 0
+    && cm !== null
+    && Number(cm.participants ?? 0) === 4
+    && Number(cm.adr_present ?? 0) === 4
+    && Number(cm.hs_present ?? 0) === 4
+    && Number(cm.kast_present ?? 0) === 4
+    && Number(cm.rating_present ?? 0) === 4
+  );
+
   process.stdout.write(`${JSON.stringify({
-    status: isApply ? 'applied_and_verified' : 'dry_run_ok',
+    status: !isApply ? 'dry_run_ok' : (projectionOk ? 'applied_and_verified' : 'projection_verification_failed'),
     target: { name: DEFAULT_TARGET_NAME, id: DEFAULT_TARGET_ID },
     totalCanonicalMatchesInD1: totalMatches,
     processedMatches,
@@ -566,9 +612,14 @@ async function main() {
     projectedContributions,
     distinctProfiles: distinctPersonIds.size,
     unconfirmedMatches,
+    participantFilterStats,
     migrationReport,
     verification,
   }, null, 2)}\n`);
+
+  if (!projectionOk) {
+    throw new Error(`projection_verification_failed:contributions=${counts.contributions_total ?? 0},ctrl_participants=${cm?.participants ?? 0}`);
+  }
 }
 
 const isCli = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);

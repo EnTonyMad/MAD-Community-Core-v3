@@ -229,13 +229,14 @@ export function projectCanonicalMatchContributions(record: ExtendedCanonicalReco
   const contributions: MatchStatisticsContribution[] = [];
   for (const rawParticipant of record.participants) {
     const participant = rawParticipant as ExtendedParticipant;
-    if (participant.personId === null || participant.identityStatus !== 'confirmed'
-      || participant.membershipAtMatch !== 'confirmed') continue;
+    if (participant.personId === null || participant.identityStatus !== 'confirmed') continue;
+    if (participant.membershipAtMatch === 'not_member' || participant.membershipAtMatch === 'conflicted') continue;
     if (people.has(participant.personId)) return { status: 'unconfirmed' };
 
+    const participantStrictEligible = strictEligible && participant.membershipAtMatch === 'confirmed';
     const stats = participant.statistics;
     const hasStats = hasConfirmedIndividualStats(stats);
-    if (!strictEligible && !historicalEligible && !hasStats) continue;
+    if (!participantStrictEligible && !historicalEligible && !hasStats) continue;
 
     people.add(participant.personId);
     const individualResult = participant.result ?? (record.opposingResults ? 'unknown' : record.outcome);
@@ -248,15 +249,15 @@ export function projectCanonicalMatchContributions(record: ExtendedCanonicalReco
       revision: record.revision,
       personId: participant.personId,
       outcome: outcomeForContribution,
-      eligible: strictEligible,
+      eligible: participantStrictEligible,
       completeness: record.completeness === 'complete' ? 'complete' : 'incomplete',
       statistics: (stats ?? {}) as MatchStatisticsContribution['statistics'],
       ...(individualResult ? { result: individualResult } : {}),
       ...(participant.teamNumber === 1 || participant.teamNumber === 2 ? { teamNumber: participant.teamNumber } : {}),
       historicalEligible,
-      strictEligible,
+      strictEligible: participantStrictEligible,
       ...(typeof record.dateSortKey === 'number' && Number.isSafeInteger(record.dateSortKey) ? { dateSortKey: record.dateSortKey } : {}),
-      calcMethod: strictEligible ? 'v1-strict-cs2' : 'v1-mad-compat',
+      calcMethod: participantStrictEligible ? 'v1-strict-cs2' : 'v1-mad-compat',
     } as MatchStatisticsContribution);
   }
 
