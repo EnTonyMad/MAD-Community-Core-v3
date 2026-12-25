@@ -182,11 +182,11 @@ jobs:
     if: >-
       needs.validate.result == 'success' &&
       github.event_name == 'pull_request' &&
-      github.event_pull_request.number == 44 &&
-      github.event_pull_request.draft == true &&
-      github.event_pull_request.base.ref == 'feat/mad-03-3-connected-matches' &&
-      github.event_pull_request.head.ref == 'feat/mad-unified-application-a' &&
-      github.event_pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.number == 44 &&
+      github.event.pull_request.draft == true &&
+      github.event.pull_request.base.ref == 'feat/mad-03-3-connected-matches' &&
+      github.event.pull_request.head.ref == 'feat/mad-unified-application-a' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
       vars.MAD_30_PREVIEW_FREE_CONFIRMED == 'true'
     runs-on: ubuntu-latest
     environment:
