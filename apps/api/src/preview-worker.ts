@@ -155,7 +155,76 @@ function classifyDateInRange(record: CanonicalMatchReadRecord, range: { from: nu
   return 'uncertain';
 }
 
-function projectPlayerStats(stats: PlayerMatchStatistics & {
+const PUBLIC_PROVENANCE_KEYS = new Set(['kda', 'adr', 'hsPercent', 'kast', 'rating', 'accuracy', 'sAcc']);
+const PUBLIC_PROVENANCE_KINDS = new Set(['exact', 'source-reported-rounded', 'computed', 'unknown', 'excluded']);
+const PUBLIC_PROVENANCE_CONFIDENCES = new Set(['confirmed', 'ambiguous', 'unverified', 'unknown']);
+
+function isSafePublicLabel(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > 80) return false;
+  // Never emit file paths, URIs, or internal source-record/evidence locators on guest/public cards.
+  if (/[\\/:]/.test(trimmed) || trimmed.includes('..') || /\.json$/i.test(trimmed)) return false;
+  return true;
+}
+
+export function sanitizePublicMetricProvenance(
+  raw: Record<string, {
+    source?: string | null;
+    provider?: string | null;
+    sourceRecordId?: string | null;
+    evidenceRef?: string | null;
+    rawValue?: number | string | null;
+    kind: 'exact' | 'source-reported-rounded' | 'computed' | 'unknown' | 'excluded';
+    sourceReported?: boolean;
+    method?: string | null;
+    version?: string | null;
+    precision?: string | null;
+    confidence?: 'confirmed' | 'ambiguous' | 'unverified' | 'unknown';
+  }> | undefined,
+): Record<string, {
+  kind: 'exact' | 'source-reported-rounded' | 'computed' | 'unknown' | 'excluded';
+  provider?: string;
+  sourceReported?: boolean;
+  method?: string;
+  version?: string;
+  precision?: string;
+  confidence?: 'confirmed' | 'ambiguous' | 'unverified' | 'unknown';
+}> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const sanitized: Record<string, {
+    kind: 'exact' | 'source-reported-rounded' | 'computed' | 'unknown' | 'excluded';
+    provider?: string;
+    sourceReported?: boolean;
+    method?: string;
+    version?: string;
+    precision?: string;
+    confidence?: 'confirmed' | 'ambiguous' | 'unverified' | 'unknown';
+  }> = {};
+  for (const [key, entry] of Object.entries(raw)) {
+    if (!PUBLIC_PROVENANCE_KEYS.has(key) || !entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    if (!PUBLIC_PROVENANCE_KINDS.has(entry.kind)) continue;
+    const out: {
+      kind: 'exact' | 'source-reported-rounded' | 'computed' | 'unknown' | 'excluded';
+      provider?: string;
+      sourceReported?: boolean;
+      method?: string;
+      version?: string;
+      precision?: string;
+      confidence?: 'confirmed' | 'ambiguous' | 'unverified' | 'unknown';
+    } = { kind: entry.kind };
+    if (isSafePublicLabel(entry.provider)) out.provider = entry.provider.trim();
+    if (typeof entry.sourceReported === 'boolean') out.sourceReported = entry.sourceReported;
+    if (isSafePublicLabel(entry.method)) out.method = entry.method.trim();
+    if (isSafePublicLabel(entry.version)) out.version = entry.version.trim();
+    if (isSafePublicLabel(entry.precision)) out.precision = entry.precision.trim();
+    if (entry.confidence && PUBLIC_PROVENANCE_CONFIDENCES.has(entry.confidence)) out.confidence = entry.confidence;
+    sanitized[key] = out;
+  }
+  return Object.keys(sanitized).length > 0 ? sanitized : undefined;
+}
+
+export function projectPlayerStats(stats: PlayerMatchStatistics & {
   adr?: number | null;
   hsPercent?: number | null;
   kastPercent?: number | null;
@@ -187,6 +256,7 @@ function projectPlayerStats(stats: PlayerMatchStatistics & {
     : typeof stats.ratingVersion === 'string' && stats.ratingVersion.length > 0
       ? stats.ratingVersion
       : null;
+  const publicProvenance = sanitizePublicMetricProvenance(stats.metricProvenance);
   return {
     kills: hasKills ? stats.kills! : null,
     deaths: hasDeaths ? stats.deaths! : null,
@@ -210,7 +280,7 @@ function projectPlayerStats(stats: PlayerMatchStatistics & {
     ...(typeof stats.shotsFired === 'number' && Number.isSafeInteger(stats.shotsFired) && stats.shotsFired >= 0 ? { shotsFired: stats.shotsFired } : {}),
     ...(typeof stats.shotsHit === 'number' && Number.isSafeInteger(stats.shotsHit) && stats.shotsHit >= 0 ? { shotsHit: stats.shotsHit } : {}),
     ...(sAccAllowed && typeof stats.sAccPercent === 'number' && Number.isFinite(stats.sAccPercent) && stats.sAccPercent >= 0 && stats.sAccPercent <= 100 ? { sAccPercent: stats.sAccPercent } : {}),
-    ...(stats.metricProvenance ? { metricProvenance: stats.metricProvenance } : {}),
+    ...(publicProvenance ? { metricProvenance: publicProvenance } : {}),
   };
 }
 
