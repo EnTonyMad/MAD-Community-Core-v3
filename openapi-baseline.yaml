@@ -1,11 +1,16 @@
 openapi: 3.1.0
 info:
   title: MAD Community Core API
-  version: 0.1.0-prototype
-  description: Foundation health contract only. Product endpoints await approved specification.
+  version: 1.0.0
+  description: >-
+    Contract version 1.0.0. The current wire paths are unversioned and same-origin under /api;
+    this document version identifies the contract only. Compatible releases may add optional
+    fields. Breaking wire changes require a separately approved versioned path before use.
+    Match reads run behind a trusted server-side principal composition. This prototype does not
+    define production authentication or accept client-supplied identity or role claims.
 servers:
-  - url: http://localhost:8787
-    description: Local development only
+  - url: /
+    description: Same-origin application root; the connected demo is loopback-only.
 paths:
   /health:
     get:
@@ -27,3 +32,385 @@ paths:
                     const: ok
         '400':
           description: Invalid request
+  /api/matches:
+    get:
+      operationId: listMatches
+      summary: Read one authorized page of matches
+      security: []
+      x-mad-access-boundary: Trusted server-side principal composition is required; no production client authentication scheme is defined by this prototype.
+      description: >-
+        Only fields granted by current server-side Access policy are present. Omitted fields are
+        not granted or not projectable; explicit unknown values use their status discriminator.
+        A continuation cursor is opaque and bound to the current stable list view. A changed view
+        returns stale_cursor; the client must restart from the first page. Responses are never cached.
+      parameters:
+        - name: limit
+          in: query
+          required: true
+          description: Page size. No other list filters are currently defined.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+        - name: cursor
+          in: query
+          required: false
+          description: Opaque continuation returned by the previous page; omit for the first page.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 512
+      responses:
+        '200':
+          description: Authorized page. Data fields are independently optional by grant.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+            Pragma:
+              $ref: '#/components/headers/PragmaNoCache'
+            Expires:
+              $ref: '#/components/headers/ExpiresNoCache'
+            Vary:
+              $ref: '#/components/headers/VaryIdentity'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MatchListResponse'
+        '400':
+          $ref: '#/components/responses/InvalidListRequest'
+        '403':
+          $ref: '#/components/responses/Restricted'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '409':
+          $ref: '#/components/responses/StaleCursor'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/matches/{matchRef}:
+    get:
+      operationId: getMatchCard
+      summary: Read an authorized match card
+      security: []
+      x-mad-access-boundary: Trusted server-side principal composition is required; no production client authentication scheme is defined by this prototype.
+      description: >-
+        matchRef is an opaque navigation reference, not a grant. Every read rechecks current
+        server-side Access. Absent, hidden, and revoked cards have the same 404 response.
+        Responses are never cached.
+      parameters:
+        - name: matchRef
+          in: path
+          required: true
+          description: Opaque match reference returned by the authorized list.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 512
+      responses:
+        '200':
+          description: Authorized card. Data fields are independently optional by grant.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+            Pragma:
+              $ref: '#/components/headers/PragmaNoCache'
+            Expires:
+              $ref: '#/components/headers/ExpiresNoCache'
+            Vary:
+              $ref: '#/components/headers/VaryIdentity'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MatchCardResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/InternalError'
+components:
+  headers:
+    CacheControlNoStore:
+      description: The response is private and must not be stored.
+      schema:
+        type: string
+        const: 'private, no-store, no-cache, max-age=0, must-revalidate'
+    PragmaNoCache:
+      description: Legacy no-cache directive.
+      schema:
+        type: string
+        const: no-cache
+    ExpiresNoCache:
+      description: Prevents storage by caches that inspect expiry metadata.
+      schema:
+        type: string
+        const: '0'
+    VaryIdentity:
+      description: Identity-bearing request headers affect authorization.
+      schema:
+        type: string
+        const: 'authorization, cookie'
+  schemas:
+    MatchResult:
+      type: string
+      enum: [win, draw, loss, unknown]
+    MatchCompleteness:
+      type: string
+      enum: [complete, incomplete]
+    MatchMap:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [status, name]
+          properties:
+            status:
+              type: string
+              const: confirmed
+            name:
+              type: string
+              minLength: 1
+              maxLength: 80
+        - type: object
+          additionalProperties: false
+          required: [status]
+          properties:
+            status:
+              type: string
+              const: unknown
+    MatchSideComposition:
+      type: object
+      additionalProperties: false
+      required: [participantCount]
+      properties:
+        participantCount:
+          type: integer
+          minimum: 0
+    MatchComposition:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [status, sides]
+          properties:
+            status:
+              type: string
+              const: confirmed
+            sides:
+              type: array
+              minItems: 2
+              maxItems: 2
+              items:
+                $ref: '#/components/schemas/MatchSideComposition'
+        - type: object
+          additionalProperties: false
+          required: [status]
+          properties:
+            status:
+              type: string
+              const: unknown
+    MatchProjectionFields:
+      type: object
+      properties:
+        result:
+          $ref: '#/components/schemas/MatchResult'
+        completeness:
+          $ref: '#/components/schemas/MatchCompleteness'
+        map:
+          $ref: '#/components/schemas/MatchMap'
+        composition:
+          $ref: '#/components/schemas/MatchComposition'
+    MatchListItem:
+      allOf:
+        - $ref: '#/components/schemas/MatchProjectionFields'
+        - type: object
+          required: [cardRef, revision]
+          properties:
+            cardRef:
+              type: string
+              minLength: 1
+              maxLength: 512
+            revision:
+              type: string
+              minLength: 1
+      unevaluatedProperties: false
+    MatchListResponse:
+      type: object
+      additionalProperties: false
+      required: [projectionContext, items, nextCursor]
+      properties:
+        projectionContext:
+          type: string
+          format: uuid
+          description: Opaque equality tag; never an Access revision or a grant.
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MatchListItem'
+        nextCursor:
+          type: [string, 'null']
+          maxLength: 512
+    MatchCardResponse:
+      allOf:
+        - $ref: '#/components/schemas/MatchProjectionFields'
+        - type: object
+          required: [projectionContext, revision]
+          properties:
+            projectionContext:
+              type: string
+              format: uuid
+              description: Opaque equality tag; never an Access revision or a grant.
+            revision:
+              type: string
+              minLength: 1
+      unevaluatedProperties: false
+    InvalidQueryError:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: string
+          const: invalid_query
+    InvalidCursorError:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: string
+          const: invalid_cursor
+    StaleCursorError:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: string
+          const: stale_cursor
+    RestrictedError:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: string
+          const: restricted
+    NotFoundError:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: string
+          const: not_found
+    MethodNotAllowedError:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: string
+          const: method_not_allowed
+    InternalError:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: string
+          const: internal_error
+  responses:
+    InvalidListRequest:
+      description: Query is malformed or cursor is syntactically invalid.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+        Pragma:
+          $ref: '#/components/headers/PragmaNoCache'
+        Expires:
+          $ref: '#/components/headers/ExpiresNoCache'
+        Vary:
+          $ref: '#/components/headers/VaryIdentity'
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - $ref: '#/components/schemas/InvalidQueryError'
+              - $ref: '#/components/schemas/InvalidCursorError'
+    Restricted:
+      description: The current principal is not allowed to list matches.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+        Pragma:
+          $ref: '#/components/headers/PragmaNoCache'
+        Expires:
+          $ref: '#/components/headers/ExpiresNoCache'
+        Vary:
+          $ref: '#/components/headers/VaryIdentity'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/RestrictedError'
+    NotFound:
+      description: Match is absent, hidden, or access was denied or revoked.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+        Pragma:
+          $ref: '#/components/headers/PragmaNoCache'
+        Expires:
+          $ref: '#/components/headers/ExpiresNoCache'
+        Vary:
+          $ref: '#/components/headers/VaryIdentity'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/NotFoundError'
+    MethodNotAllowed:
+      description: Only GET is supported.
+      headers:
+        Allow:
+          schema:
+            type: string
+            const: GET
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+        Pragma:
+          $ref: '#/components/headers/PragmaNoCache'
+        Expires:
+          $ref: '#/components/headers/ExpiresNoCache'
+        Vary:
+          $ref: '#/components/headers/VaryIdentity'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/MethodNotAllowedError'
+    StaleCursor:
+      description: Cursor view has changed; restart pagination from the first page.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+        Pragma:
+          $ref: '#/components/headers/PragmaNoCache'
+        Expires:
+          $ref: '#/components/headers/ExpiresNoCache'
+        Vary:
+          $ref: '#/components/headers/VaryIdentity'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/StaleCursorError'
+    InternalError:
+      description: Unexpected internal failure.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/CacheControlNoStore'
+        Pragma:
+          $ref: '#/components/headers/PragmaNoCache'
+        Expires:
+          $ref: '#/components/headers/ExpiresNoCache'
+        Vary:
+          $ref: '#/components/headers/VaryIdentity'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/InternalError'

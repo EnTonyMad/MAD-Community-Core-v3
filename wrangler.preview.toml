@@ -1,0 +1,18 @@
+name = "mad-30-preview"
+main = "apps/api/src/preview-worker.ts"
+compatibility_date = "2026-12-01"
+workers_dev = true
+preview_urls = true
+upload_source_maps = false
+
+[assets]
+directory = "./apps/web/dist"
+binding = "ASSETS"
+run_worker_first = true
+html_handling = "none"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "mad-30-data-isolated"
+database_id = "50d2ebda-2d58-4552-96c6-2dd7442fca1d"
+migrations_dir = "migrations"
