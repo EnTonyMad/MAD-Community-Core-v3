@@ -149,7 +149,7 @@ test('end-to-end: real CSTracker matches + CSStats + snapshot build deterministi
     'EnTonyMad/MAD-Community-Core@11fa8732999ce740c31ab9695f6e232713368242/snapshots/dev-d1/20261130T035922Z-46350353773/snapshot.json',
   );
   const snapshotTables = {
-    matches: [{ id: 'snap-m-vertigo', score_a: 13, score_b: 4, mode: 'mad' }],
+    matches: [{ id: 'snap-m-vertigo', map_name: 'de_vertigo', started_at: '2026-11-23T23:19:13.000Z', score_a: 13, score_b: 4, mode: 'mad' }],
     match_participants: [
       { match_id: 'snap-m-vertigo', member_id: 'legacy-tony', steam_id64: '76561198000000001', kills: 14, deaths: 8, assists: 6, result: 'win', team_number: 1 },
       { match_id: 'snap-m-vertigo', member_id: 'legacy-dd', steam_id64: '76561198000000002', kills: 12, deaths: 10, assists: 6, result: 'win', team_number: 1 },
@@ -172,10 +172,10 @@ test('end-to-end: real CSTracker matches + CSStats + snapshot build deterministi
             map: 'de_vertigo',
             format: '5v5',
             players: [
-              { nickname: 'DD', kills: 12, deaths: 10, assists: 6, adr: 76.5, hs_percent: 50, kast: 76, rating: 1.20 },
-              { nickname: 'En_Tony', kills: 14, deaths: 8, assists: 6, adr: 92.7, hs_percent: 36, kast: 71, rating: 1.37 },
-              { nickname: 'Koval', kills: 12, deaths: 6, assists: 1, adr: 62.3, hs_percent: 42, kast: 94, rating: 1.38 },
-              { nickname: 'Thrillz', kills: 11, deaths: 11, assists: 6, adr: 83.3, hs_percent: 73, kast: 76, rating: 1.15 },
+              { steam_id64: '76561198000000002', member_id: 'legacy-dd', observed_nick: 'DD', kills: 12, deaths: 10, assists: 6, adr: 76.5, hs_pct: 50, kast_pct: 76, rating: 1.20 },
+              { steam_id64: '76561198000000001', member_id: 'legacy-tony', observed_nick: 'En_Tony', kills: 14, deaths: 8, assists: 6, adr: 92.7, hs_pct: 36, kast_pct: 71, rating: 1.37 },
+              { steam_id64: '76561198000000003', member_id: 'legacy-koval', observed_nick: 'Koval', kills: 12, deaths: 6, assists: 1, adr: 62.3, hs_pct: 42, kast_pct: 94, rating: 1.38 },
+              { steam_id64: '76561198000000004', member_id: 'legacy-thrillz', observed_nick: 'Thrillz', kills: 11, deaths: 11, assists: 6, adr: 83.3, hs_pct: 73, kast_pct: 76, rating: 1.15 },
             ],
           },
         ],
@@ -189,8 +189,8 @@ test('end-to-end: real CSTracker matches + CSStats + snapshot build deterministi
           {
             provider_match_id: 'cs-999',
             players: [
-              // No SteamID64 -> matched by K/D/A only, so S.ACC MUST be tagged unverified and blocked
-              { nickname: 'En_Tony', kills: 14, deaths: 8, assists: 6, s_acc: 21.5 },
+              // No SteamID64 and no member_id -> MUST be rejected (no K/D/A-only identity!)
+              { name: 'En_Tony', K: 14, D: 8, A: 6, SACC: 21.5 },
             ],
           },
         ],
@@ -207,14 +207,15 @@ test('end-to-end: real CSTracker matches + CSStats + snapshot build deterministi
   assert.equal(run1.payloadSha256, run2.payloadSha256, 'payload SHA-256 must be deterministic');
   assert.equal(run1.payload.entries.length, 1);
   assert.equal(run1.payload.entries[0].sourceId, PINNED_SOURCE_ID);
-  assert.equal(run1.summary.sAccTaggedUnverified, 1);
+  assert.equal(run1.summary.identityMethods.bySteamId, 4);
+  assert.equal(run1.summary.identityMethods.rejectedNoIdentity, 4, 'K/D/A-only CSStats row must be rejected for all 4 participants');
   assert.deepEqual(run1.summary.coverage, {
     adr: 4,
     hsPercent: 4,
     kastPercent: 4,
     rating: 4,
     sAccConfirmed: 0,
-    sAccUnverified: 1,
+    sAccUnverified: 0,
   });
   assert.deepEqual(run1.summary.controlMatch, {
     found: true,
@@ -227,6 +228,7 @@ test('end-to-end: real CSTracker matches + CSStats + snapshot build deterministi
     kastPresent: 4,
     ratingPresent: 4,
     sAccPresent: 0,
+    expectedValuesVerified: true,
   });
 
   const merged = mergeExtendedMatchEnrichment(baseRecord, run1.payload.entries[0], {
@@ -262,82 +264,87 @@ test('end-to-end: real CSTracker matches + CSStats + snapshot build deterministi
   assert.equal(replay.changed, false, 'replay must be idempotent');
 });
 
-test('nested teams/stats extraction, conflicting metric hold, and mismatched explicit Steam rejection', async () => {
+test('real MAD 2.2 formats: preservation envelope {data}, phase2 players[].additional, cross-link by map+time+2-Steam, conflict hold, and member_id Steam mismatch rejection', async () => {
   const { buildExtendedEnrichmentPayload, MANDATORY_PROVIDER_SOURCES } = await import('../tools/build-mad22-extended-enrichment-payload.mjs');
   assert.equal(MANDATORY_PROVIDER_SOURCES[0].path, 'data/cstracker/2026-11-26/normalized.json');
   const snapshotTables = {
-    matches: [{ id: 'm-nested', score_a: 13, score_b: 4 }],
+    matches: [{ id: 'm-nested', map_name: 'de_mirage', started_at: '2026-11-20T20:00:00.000Z', score_a: 13, score_b: 9 }],
     match_participants: [
       { match_id: 'm-nested', member_id: 'tony', steam_id64: '76561198000000001', kills: 14, deaths: 8, assists: 6, result: 'win', team_number: 1 },
+      { match_id: 'm-nested', member_id: 'dd', steam_id64: '76561198000000002', kills: 12, deaths: 10, assists: 6, result: 'win', team_number: 1 },
     ],
     match_source_refs: [
       { match_id: 'm-nested', provider: 'cstracker', provider_match_id: '73759741' },
-      { match_id: 'm-nested', provider: 'faceit', provider_match_id: 'f-1' },
     ],
   };
   const providerSources = [
+    // phase2/sources/*.json wrapped in { preservation_format, kind, original_sha256, data }
     {
-      path: 'data/cstracker/2026-11-26/normalized.json',
+      path: 'data/diagnostics/multi-source-recovery-2026-11-28/phase2/sources/cstracker-extra-scoreboard-73759741.json',
       data: {
-        provider: 'cstracker',
-        matches: [
-          {
-            id: 'cstracker:73759741',
-            teams: [
-              {
-                score: 13,
-                players: [
-                  { name: 'En_Tony', kda: '14/8/6', stats: { avg_damage: 92.7, hsPct: '36%', kastPct: 71, hltv_rating: 1.37 } },
-                ],
-              },
-            ],
-          },
-        ],
+        preservation_format: 'v1',
+        kind: 'scoreboard',
+        original_sha256: 'abc',
+        data: {
+          provider: 'cstracker',
+          id: 'cstracker:73759741',
+          teams: [
+            {
+              score: 13,
+              players: [
+                { steam_id64: '76561198000000001', member_id: 'tony', additional: { adr: 92.7, hs_pct: 36, kast_pct: 71, hltv_rating: 1.37 } },
+                // Mismatched explicit steam_id64 on same member_id must be REJECTED
+                { steam_id64: '76561198999999999', member_id: 'dd', additional: { adr: 50.0 } },
+              ],
+            },
+          ],
+        },
       },
     },
+    // phase2/scope-detail-additions.jsonl cross-linked by map + timestamp + 2 shared SteamID64s
     {
-      path: 'data/faceit/history.json',
-      data: {
-        provider: 'faceit',
-        matches: [
-          {
-            provider_match_id: 'f-1',
-            players: [
-              // Mismatched explicit SteamID64 must be REJECTED even though K/D/A matches uniquely
-              { steam_id64: '76561198999999999', kills: 14, deaths: 8, assists: 6, adr: 50.0 },
-            ],
-          },
-        ],
-      },
+      path: 'data/diagnostics/multi-source-recovery-2026-11-28/phase2/scope-detail-additions.jsonl',
+      data: [
+        {
+          id: 'scope:123',
+          source: 'scope',
+          map: 'de_mirage',
+          started_at: '2026-11-20T20:01:00.000Z',
+          players: [
+            { steam_id: '76561198000000001', additional: { adr: 92.7 } },
+            { steam_id: '76561198000000002', additional: { adr: 76.5, hs_pct: 50 } },
+          ],
+        },
+      ],
     },
   ];
   const res = buildExtendedEnrichmentPayload({ snapshotTables, providerSources, sourceId: 's' });
-  const p = res.payload.entries[0].participants[0];
-  assert.equal(p.statistics.adr, 92.7, 'nested stats.avg_damage extracted and mismatched Steam row rejected');
-  assert.equal(p.statistics.hsPercent, 36);
-  assert.equal(p.statistics.kastPercent, 71);
-  assert.equal(p.statistics.rating.value, 1.37);
+  const tony = res.payload.entries[0].participants.find(p => p.steamId === '76561198000000001');
+  const dd = res.payload.entries[0].participants.find(p => p.steamId === '76561198000000002');
+  assert.equal(tony.statistics.adr, 92.7);
+  assert.equal(tony.statistics.hsPercent, 36);
+  assert.equal(tony.statistics.kastPercent, 71);
+  assert.equal(tony.statistics.rating.value, 1.37);
+  assert.equal(dd.statistics.adr, 76.5, 'cross-linked scope additional extracted and mismatched member_id steam rejected');
+  assert.equal(res.summary.identityMethods.rejectedSteamMismatch, 1);
 
-  // Now verify conflicting observations HOLD the scalar metric as ambiguous
+  // Conflicting ADR across two confirmed sources holds scalar as ambiguous
   const conflictSources = [
-    providerSources[0],
+    ...providerSources,
     {
-      path: 'data/faceit/history.json',
-      data: {
-        provider: 'faceit',
-        matches: [
-          {
-            provider_match_id: 'f-1',
-            players: [
-              { steam_id64: '76561198000000001', kills: 14, deaths: 8, assists: 6, adr: 80.1 },
-            ],
-          },
-        ],
-      },
+      path: 'data/diagnostics/multi-source-recovery-2026-11-28/phase2/leetify-detail-additions.jsonl',
+      data: [
+        {
+          source_refs: ['cstracker:73759741'],
+          players: [
+            { steam_id: '76561198000000001', additional: { adr: 80.1 } },
+          ],
+        },
+      ],
     },
   ];
   const conflictRes = buildExtendedEnrichmentPayload({ snapshotTables, providerSources: conflictSources, sourceId: 's' });
-  const cp = conflictRes.payload.entries[0].participants[0];
+  const cp = conflictRes.payload.entries[0].participants.find(p => p.steamId === '76561198000000001');
   assert.equal(cp.statistics.adr, undefined, 'conflicting ADR must be held (removed from scalar)');
   assert.equal(cp.statistics.metricProvenance.adr.confidence, 'ambiguous');
   assert.equal(cp.statistics.metricProvenance.adr.competingObservations.length, 2);

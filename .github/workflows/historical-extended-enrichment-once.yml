@@ -123,7 +123,8 @@ jobs:
                 .map(t => t.path)
                 .filter(p => !fetchedPaths.has(p) && p !== PINNED_SNAPSHOT_PATH)
                 .filter(p => /^(data|assets)\//i.test(p) && /\.(json|jsonl|ndjson)$/i.test(p))
-                .filter(p => /(cstracker|csstats|faceit|scope|leetify|scoreboard|match|history|backup|inbox|recovery)/i.test(p))
+                .filter(p => !/\.meta\.json$/i.test(p) && !/(excluded-not-mad|incomplete-conflicts-held|cstracker-unresolved|roster-current|baseline-verification|reconciliation-output|local-import-test|-errors\.json|scope-checkpoint|scope-faceit-gate|scope-faceit-small-batch)/i.test(p))
+                .filter(p => /(cstracker|csstats|faceit|scope|leetify|scoreboard|match|history|backup|inbox|recovery|exurew|vlodymad)/i.test(p))
                 .sort();
               const skippedPaths = [];
               for (const p of providerPaths) {

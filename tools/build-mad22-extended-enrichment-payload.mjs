@@ -83,8 +83,10 @@ function parseKdaString(value) {
 }
 
 function collectRawPlayers(m) {
-  const direct = m.players ?? m.participants ?? m.scoreboard ?? m.rows ?? m.player_stats ?? m.playerStats;
+  const direct = m.players ?? m.participants ?? m.scoreboard ?? m.rows ?? m.player_stats ?? m.playerStats ?? m.members;
   if (Array.isArray(direct) && direct.length > 0) return direct;
+  // Leetify *.matches.json stores player stat objects in array `m.stats`
+  if (Array.isArray(m.stats) && m.stats.length > 0 && isPlainObject(m.stats[0])) return m.stats;
   const collected = [];
   const pushTeamPlayers = (arr, teamHint) => {
     if (!Array.isArray(arr)) return;
@@ -127,42 +129,127 @@ function firstDefined(...vals) {
   return undefined;
 }
 
+function shouldSkipSourcePath(sourcePath) {
+  const lower = String(sourcePath || '').toLowerCase();
+  return lower.endsWith('.meta.json')
+    || lower.includes('excluded-not-mad')
+    || lower.includes('incomplete-conflicts-held')
+    || lower.includes('cstracker-unresolved')
+    || lower.includes('roster-current.json')
+    || lower.includes('checkpoint.json')
+    || lower.includes('manifest.json')
+    || lower.includes('baseline-verification')
+    || lower.includes('reconciliation-output')
+    || lower.includes('local-import-test')
+    || lower.includes('-errors.json')
+    || lower.includes('scope-checkpoint')
+    || lower.includes('scope-faceit-gate')
+    || lower.includes('scope-faceit-small-batch');
+}
+
+function unwrapPreservationEnvelope(doc) {
+  if (!isPlainObject(doc)) return doc;
+  // Many phase2/sources/*.json files wrap the payload inside { preservation_format, kind, original_sha256, data }
+  if (doc.data !== undefined && (doc.preservation_format !== undefined || doc.original_sha256 !== undefined || doc.kind !== undefined)) {
+    return doc.data;
+  }
+  return doc;
+}
+
+function parseEpochMs(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value > 1e12 ? value : value * 1000;
+  }
+  if (typeof value === 'string' && value.trim()) {
+    const ms = Date.parse(value.trim());
+    return Number.isFinite(ms) ? ms : null;
+  }
+  return null;
+}
+
+function normalizeMapName(value) {
+  if (typeof value !== 'string') return null;
+  const v = value.trim().toLowerCase();
+  return v || null;
+}
+
+function parseSourceRefs(m) {
+  const refs = [];
+  const raw = m.source_refs ?? m.sourceRefs;
+  if (Array.isArray(raw)) {
+    for (const r of raw) {
+      if (typeof r === 'string' && r.includes(':')) {
+        const idx = r.indexOf(':');
+        refs.push({ provider: r.slice(0, idx).trim().toLowerCase(), id: r.slice(idx + 1).trim() });
+      } else if (isPlainObject(r) && r.provider && (r.provider_match_id ?? r.providerMatchId ?? r.id)) {
+        refs.push({
+          provider: String(r.provider).trim().toLowerCase(),
+          id: String(r.provider_match_id ?? r.providerMatchId ?? r.id).trim(),
+        });
+      }
+    }
+  }
+  if (m.data_source && m.data_source_match_id) {
+    refs.push({
+      provider: String(m.data_source).trim().toLowerCase(),
+      id: String(m.data_source_match_id).trim(),
+    });
+  }
+  return refs;
+}
+
 /**
- * Extracts normalized match objects from diverse historical provider files
- * (CSTracker { provider, matches: [...] }, CSStats, FACEIT, SCOPE, Leetify, arrays, JSONL).
+ * Extracts normalized match objects from all real MAD 2.2 historical provider formats:
+ * - CSTracker normalized.json & cstracker-mad-matches.jsonl
+ * - phase2/*-detail-additions.jsonl & scope-match-details.jsonl (players[].additional)
+ * - phase2/sources/*.json ({ preservation_format, data })
+ * - data/leetify-sync/*.matches.json (m.stats[]) & *.json ({ rows: [...] })
+ * - data/csstats-vlodymad-38-structured.json & checkpoints/exurew_full_checkpoint_backup.json (uppercase K/D/A/ADR/HS/SACC/KAST/RATING)
  */
 export function extractProviderMatches(sourceDoc, sourcePath = 'unknown') {
-  if (!sourceDoc) return [];
-  const defaultProvider = (isPlainObject(sourceDoc) && typeof sourceDoc.provider === 'string' && sourceDoc.provider.trim())
-    ? sourceDoc.provider.trim().toLowerCase()
+  if (!sourceDoc || shouldSkipSourcePath(sourcePath)) return [];
+  const unwrapped = unwrapPreservationEnvelope(sourceDoc);
+  if (!unwrapped) return [];
+  const defaultProvider = (isPlainObject(unwrapped) && typeof unwrapped.provider === 'string' && unwrapped.provider.trim())
+    ? unwrapped.provider.trim().toLowerCase()
     : inferProviderFromPath(sourcePath);
 
-  const rawList = Array.isArray(sourceDoc)
-    ? sourceDoc
-    : isPlainObject(sourceDoc) && Array.isArray(sourceDoc.matches)
-      ? sourceDoc.matches
-      : isPlainObject(sourceDoc) && Array.isArray(sourceDoc.entries)
-        ? sourceDoc.entries
-        : isPlainObject(sourceDoc) && Array.isArray(sourceDoc.items)
-          ? sourceDoc.items
-          : isPlainObject(sourceDoc) && Array.isArray(sourceDoc.records)
-            ? sourceDoc.records
-            : [];
+  const rawList = Array.isArray(unwrapped)
+    ? unwrapped
+    : isPlainObject(unwrapped) && Array.isArray(unwrapped.matches)
+      ? unwrapped.matches
+      : isPlainObject(unwrapped) && Array.isArray(unwrapped.entries)
+        ? unwrapped.entries
+        : isPlainObject(unwrapped) && Array.isArray(unwrapped.items)
+          ? unwrapped.items
+          : isPlainObject(unwrapped) && Array.isArray(unwrapped.records)
+            ? unwrapped.records
+            : isPlainObject(unwrapped) && Array.isArray(unwrapped.rows)
+              ? unwrapped.rows
+              : isPlainObject(unwrapped) && Array.isArray(unwrapped.results)
+                ? unwrapped.results
+                : isPlainObject(unwrapped) && collectRawPlayers(unwrapped).length > 0
+                  ? [unwrapped]
+                  : [];
 
   const normalized = [];
   for (const m of rawList) {
     if (!isPlainObject(m)) continue;
-    const provider = (typeof m.provider === 'string' && m.provider.trim() ? m.provider.trim().toLowerCase() : defaultProvider) || 'unknown';
-    const rawId = firstDefined(m.provider_match_id, m.providerMatchId, m.matchId, m.match_id, m.id);
-    const providerMatchId = rawId !== undefined ? String(rawId).trim().replace(/^cstracker:/i, '') : '';
+    const provider = (typeof firstDefined(m.provider, m.source) === 'string' && String(firstDefined(m.provider, m.source)).trim()
+      ? String(firstDefined(m.provider, m.source)).trim().toLowerCase()
+      : defaultProvider) || 'unknown';
+    const rawId = firstDefined(m.provider_match_id, m.providerMatchId, m.source_match_id, m.sourceMatchId, m.data_source_match_id, m.matchId, m.match_id, m.id);
+    const providerMatchId = rawId !== undefined ? String(rawId).trim().replace(/^(cstracker|csstats|faceit|scope|leetify):/i, '') : '';
     const mapRaw = firstDefined(m.map, m.map_name, m.mapName);
-    const mapName = typeof mapRaw === 'string' ? mapRaw.trim() : null;
+    const mapName = normalizeMapName(mapRaw);
+    const startedAtMs = parseEpochMs(firstDefined(m.started_at_epoch, m.started_at, m.startedAt, m.finished_at, m.date, m.played_on));
     const fmtRaw = firstDefined(m.format, m.matchFormat, m.match_format);
     const matchFormat = typeof fmtRaw === 'string' ? fmtRaw.trim() : null;
+    const sourceRefs = parseSourceRefs(m);
 
     let score = null;
-    const sA = nonNegInt(firstDefined(m.score_a, m.scoreA, m.team1Score, m.score?.sides?.[0]?.score, m.teams?.[0]?.score));
-    const sB = nonNegInt(firstDefined(m.score_b, m.scoreB, m.team2Score, m.score?.sides?.[1]?.score, m.teams?.[1]?.score));
+    const sA = nonNegInt(firstDefined(m.score_a, m.scoreA, m.team1Score, m.score?.sides?.[0]?.score, m.team_scores?.[0]?.score, m.team_scores?.[0], m.teams?.[0]?.score));
+    const sB = nonNegInt(firstDefined(m.score_b, m.scoreB, m.team2Score, m.score?.sides?.[1]?.score, m.team_scores?.[1]?.score, m.team_scores?.[1], m.teams?.[1]?.score));
     if (sA !== undefined && sB !== undefined) {
       score = { status: 'confirmed', sides: [{ score: sA }, { score: sB }] };
     } else if (typeof m.score === 'string') {
@@ -172,23 +259,36 @@ export function extractProviderMatches(sourceDoc, sourcePath = 'unknown') {
 
     const rawPlayers = collectRawPlayers(m);
     const players = rawPlayers.filter(isPlainObject).map(p => {
-      const st = isPlainObject(p.statistics) ? p.statistics : isPlainObject(p.stats) ? p.stats : isPlainObject(p.metrics) ? p.metrics : {};
-      const steamRaw = firstDefined(p.steam_id64, p.steamId64, p.steam_id, p.steamId, p.player?.steam_id64, p.player?.steamId);
+      // Unwrap nested stat containers: statistics, stats, metrics, additional (phase2/scope/leetify), source_values
+      const st = Object.assign(
+        {},
+        isPlainObject(p.source_values) ? p.source_values : {},
+        isPlainObject(p.additional) ? p.additional : {},
+        isPlainObject(p.metrics) ? p.metrics : {},
+        isPlainObject(p.stats) ? p.stats : {},
+        isPlainObject(p.statistics) ? p.statistics : {},
+      );
+      const steamRaw = firstDefined(p.steam_id64, p.steamId64, p.steam_id, p.steamId, p.steam64_id, p.player?.steam_id64, p.player?.steamId);
       const steamStr = steamRaw !== undefined ? String(steamRaw).trim() : '';
-      const nickRaw = firstDefined(p.nickname, p.name, p.playerName, p.player_name, p.player?.nickname, p.player?.name);
+      const memberIdRaw = firstDefined(p.member_id, p.memberId);
+      const memberId = typeof memberIdRaw === 'string' && memberIdRaw.trim() ? memberIdRaw.trim() : null;
+      const nickRaw = firstDefined(p.observed_nick, p.canonical_nick, p.nickname, p.name, p.playerName, p.player_name, p.player?.nickname, p.player?.name);
       const nickname = typeof nickRaw === 'string' ? nickRaw.trim() : null;
 
-      const kdaFromStr = parseKdaString(firstDefined(p.kda, st.kda));
-      const kills = nonNegInt(firstDefined(p.kills, p.k, st.kills, st.k, kdaFromStr.kills));
-      const deaths = nonNegInt(firstDefined(p.deaths, p.d, st.deaths, st.d, kdaFromStr.deaths));
-      const assists = nonNegInt(firstDefined(p.assists, p.a, st.assists, st.a, kdaFromStr.assists));
+      const kdaFromStr = parseKdaString(firstDefined(p.kda, st.kda, p.kda_cell_text));
+      const kills = nonNegInt(firstDefined(p.kills, p.K, p.k, st.kills, st.total_kills, st.K, st.k, kdaFromStr.kills));
+      const deaths = nonNegInt(firstDefined(p.deaths, p.D, p.d, st.deaths, st.total_deaths, st.D, st.d, kdaFromStr.deaths));
+      const assists = nonNegInt(firstDefined(p.assists, p.A, p.a, st.assists, st.total_assists, st.A, st.a, kdaFromStr.assists));
       const damage = nonNegInt(firstDefined(p.damage, p.total_damage, st.damage, st.total_damage));
       const roundsPlayed = nonNegInt(firstDefined(p.rounds_played, p.roundsPlayed, p.rounds, st.rounds_played, st.roundsPlayed, st.rounds));
-      const headshotKills = nonNegInt(firstDefined(p.headshot_kills, p.headshotKills, p.hs_kills, st.headshot_kills, st.headshotKills, st.hs_kills));
+      const headshotKills = nonNegInt(firstDefined(p.headshot_kills, p.headshotKills, p.hs_kills, st.headshot_kills, st.headshotKills, st.hs_kills, st.total_hs_kills));
       const shotsFired = nonNegInt(firstDefined(p.shots_fired, p.shotsFired, st.shots_fired, st.shotsFired));
       const shotsHit = nonNegInt(firstDefined(p.shots_hit, p.shotsHit, st.shots_hit, st.shotsHit));
 
-      const adr = nonNegReal(firstDefined(p.adr, p.ADR, p.avg_damage, p.avgDamage, p.damage_per_round, st.adr, st.ADR, st.avg_damage, st.avgDamage, st.damage_per_round));
+      const adr = nonNegReal(firstDefined(
+        p.adr, p.ADR, p.avg_damage, p.avgDamage, p.damage_per_round,
+        st.adr, st.ADR, st.avg_damage, st.avgDamage, st.damage_per_round, st.dpr,
+      ));
       const hsPercent = percentReal(firstDefined(
         p.hs_percent, p.hsPercent, p.hs_pct, p.hsPct, p.hs_rate, p.hsRate, p.headshot_percent, p.headshotPercent, p.hs, p.HS,
         st.hs_percent, st.hsPercent, st.hs_pct, st.hsPct, st.hs_rate, st.hsRate, st.headshot_percent, st.headshotPercent, st.hs, st.HS,
@@ -200,8 +300,8 @@ export function extractProviderMatches(sourceDoc, sourcePath = 'unknown') {
       const ratingRawVal = firstDefined(
         isPlainObject(p.rating) ? p.rating.value : p.rating,
         isPlainObject(st.rating) ? st.rating.value : st.rating,
-        p.hltv_rating, p.hltvRating, p.rating2, p.rating_2, p.hltv,
-        st.hltv_rating, st.hltvRating, st.rating2, st.rating_2, st.hltv,
+        p.RATING, p.hltv_rating, p.hltvRating, p.rating2, p.rating_2, p.hltv, p.leetify_rating,
+        st.RATING, st.hltv_rating, st.hltvRating, st.rating2, st.rating_2, st.hltv, st.leetify_rating,
       );
       const ratingRaw = nonNegReal(ratingRawVal);
       const ratingVersionRaw = firstDefined(
@@ -215,7 +315,10 @@ export function extractProviderMatches(sourceDoc, sourcePath = 'unknown') {
         isPlainObject(st.rating) ? st.rating.method : undefined,
       );
       const ratingMethod = typeof ratingMethodRaw === 'string' && ratingMethodRaw.trim() ? ratingMethodRaw.trim() : `${provider}-rating`;
-      const sAccRaw = firstDefined(p.s_acc, p.sAcc, p.s_acc_percent, p.sAccPercent, p.sacc, st.s_acc, st.sAcc, st.s_acc_percent, st.sAccPercent, st.sacc);
+      const sAccRaw = firstDefined(
+        p.s_acc, p.sAcc, p.s_acc_percent, p.sAccPercent, p.sacc, p.SACC,
+        st.s_acc, st.sAcc, st.s_acc_percent, st.sAccPercent, st.sacc, st.SACC,
+      );
       const sAccPercent = percentReal(sAccRaw);
       const result = normalizeResult(firstDefined(p.result, st.result));
       const teamNumber = normalizeTeamNumber(firstDefined(p.team_number, p.teamNumber, p.team, st.team_number));
@@ -224,6 +327,7 @@ export function extractProviderMatches(sourceDoc, sourcePath = 'unknown') {
         sourcePath,
         providerMatchId,
         steamId: /^\d{17}$/.test(steamStr) ? steamStr : null,
+        memberId,
         nickname,
         kills,
         deaths,
@@ -247,6 +351,8 @@ export function extractProviderMatches(sourceDoc, sourcePath = 'unknown') {
       provider,
       sourcePath,
       providerMatchId,
+      sourceRefs,
+      startedAtMs,
       mapName,
       matchFormat,
       score,
@@ -311,38 +417,92 @@ export function buildExtendedEnrichmentPayload({
     snapshotMatchByProviderRef.set(`${ref.provider.trim().toLowerCase()}\u0000${String(ref.provider_match_id).trim()}`, ref.match_id);
   }
 
-  // Index extracted provider matches by `${provider}\0${providerMatchId}`
-  const providerMatchesByKey = new Map();
+  // Index snapshot matches by map for safe unique timestamp+SteamID64 cross-linking
+  const snapByMap = new Map();
+  for (const m of matches) {
+    if (!m || typeof m.id !== 'string') continue;
+    const mapKey = normalizeMapName(m.map_name ?? m.map);
+    const ms = parseEpochMs(m.started_at);
+    if (!mapKey || ms === null) continue;
+    const steamSet = new Set(
+      (partsByMatchId.get(m.id) ?? [])
+        .map(p => (typeof p.steam_id64 === 'string' && /^\d{17}$/.test(p.steam_id64.trim()) ? p.steam_id64.trim() : null))
+        .filter(Boolean),
+    );
+    const list = snapByMap.get(mapKey) ?? [];
+    list.push({ id: m.id, ms, steamSet });
+    snapByMap.set(mapKey, list);
+  }
+
+  // Extract provider matches and resolve to snapshot match_id
+  const providerDocsBySnapshotMatch = new Map();
+  const perSource = new Map();
+  const ensureSrcStats = path => {
+    let st = perSource.get(path);
+    if (!st) {
+      st = { extracted: 0, matchedByRef: 0, matchedByCrossLink: 0, unmatched: 0 };
+      perSource.set(path, st);
+    }
+    return st;
+  };
   const sourceStats = {
     providerFilesScanned: providerSources.length,
     providerMatchesExtracted: 0,
     providerMatchesMatched: 0,
     providerMatchesUnmatched: 0,
   };
+
   for (const src of providerSources) {
     const extracted = extractProviderMatches(src.data, src.path);
+    if (extracted.length === 0) continue;
+    const srcStat = ensureSrcStats(src.path);
+    srcStat.extracted += extracted.length;
     sourceStats.providerMatchesExtracted += extracted.length;
-    for (const pm of extracted) {
-      if (!pm.providerMatchId) continue;
-      const key = `${pm.provider}\u0000${pm.providerMatchId}`;
-      const list = providerMatchesByKey.get(key) ?? [];
-      list.push(pm);
-      providerMatchesByKey.set(key, list);
-    }
-  }
 
-  // Reverse index: snapshot match_id -> array of matching provider match docs
-  const providerDocsBySnapshotMatch = new Map();
-  for (const [key, pmList] of providerMatchesByKey.entries()) {
-    const snapMatchId = snapshotMatchByProviderRef.get(key);
-    if (!snapMatchId) {
-      sourceStats.providerMatchesUnmatched += pmList.length;
-      continue;
+    for (const pm of extracted) {
+      let snapMatchId = pm.providerMatchId
+        ? snapshotMatchByProviderRef.get(`${pm.provider}\u0000${pm.providerMatchId}`) ?? null
+        : null;
+      let matchMethod = snapMatchId ? 'ref' : null;
+
+      if (!snapMatchId && Array.isArray(pm.sourceRefs)) {
+        for (const sr of pm.sourceRefs) {
+          const hit = snapshotMatchByProviderRef.get(`${sr.provider}\u0000${sr.id}`);
+          if (hit) { snapMatchId = hit; matchMethod = 'ref'; break; }
+        }
+      }
+
+      // Unique cross-link by map + timestamp (±10 min) + >=2 shared confirmed SteamID64s (never ambiguous!)
+      if (!snapMatchId && pm.mapName && pm.startedAtMs !== null) {
+        const pmSteams = new Set(pm.players.map(pl => pl.steamId).filter(Boolean));
+        if (pmSteams.size >= 2) {
+          const candidates = (snapByMap.get(pm.mapName) ?? []).filter(c => {
+            if (Math.abs(c.ms - pm.startedAtMs) > 600_000) return false;
+            let shared = 0;
+            for (const s of pmSteams) if (c.steamSet.has(s)) shared += 1;
+            return shared >= 2;
+          });
+          if (candidates.length === 1) {
+            snapMatchId = candidates[0].id;
+            matchMethod = 'crosslink';
+          }
+        }
+      }
+
+      if (!snapMatchId) {
+        srcStat.unmatched += 1;
+        sourceStats.providerMatchesUnmatched += 1;
+        continue;
+      }
+
+      if (matchMethod === 'ref') srcStat.matchedByRef += 1;
+      else srcStat.matchedByCrossLink += 1;
+      sourceStats.providerMatchesMatched += 1;
+
+      const existing = providerDocsBySnapshotMatch.get(snapMatchId) ?? [];
+      existing.push(pm);
+      providerDocsBySnapshotMatch.set(snapMatchId, existing);
     }
-    sourceStats.providerMatchesMatched += pmList.length;
-    const existing = providerDocsBySnapshotMatch.get(snapMatchId) ?? [];
-    existing.push(...pmList);
-    providerDocsBySnapshotMatch.set(snapMatchId, existing);
   }
 
   const isSuppressed = (memberId, steamId) => {
@@ -351,6 +511,7 @@ export function buildExtendedEnrichmentPayload({
     return false;
   };
 
+  const identityMethods = { bySteamId: 0, byMemberId: 0, rejectedNoIdentity: 0, rejectedSteamMismatch: 0 };
   const entries = [];
   let matchesWithScore = 0;
   let matchesWithExtendedMetrics = 0;
@@ -427,29 +588,39 @@ export function buildExtendedEnrichmentPayload({
       const teamNum = normalizeTeamNumber(part.team_number);
       if (teamNum) pOut.teamNumber = teamNum;
 
-      // Match provider player rows by confirmed SteamID64 first, then unique K/D/A agreement
-      const targetKda = kdaKey(part.kills, part.deaths, part.assists);
       const statsOut = {};
       const provOut = {};
 
       for (const pDoc of providerDocs) {
-        const bySteam = steamId ? pDoc.players.filter(pl => pl.steamId === steamId) : [];
-        let matched = bySteam.length === 1 ? bySteam[0] : null;
-        let steamVerified = Boolean(matched);
-        if (!matched && targetKda) {
-          const byKda = pDoc.players.filter(pl => {
-            if (kdaKey(pl.kills, pl.deaths, pl.assists) !== targetKda) return false;
-            // Reject mismatched explicit SteamID64 even if K/D/A is unique.
-            if (pl.steamId && steamId && pl.steamId !== steamId) return false;
-            return true;
-          });
-          // Fail closed on ambiguous duplicate K/D/A rows in the same match
-          if (byKda.length === 1) {
-            matched = byKda[0];
-            steamVerified = Boolean(steamId && matched.steamId && matched.steamId === steamId);
+        // Strict identity matching ONLY: confirmed SteamID64 or confirmed member_id (never K/D/A-only!).
+        let matched = null;
+        let steamVerified = false;
+
+        if (steamId) {
+          const bySteam = pDoc.players.filter(pl => pl.steamId === steamId);
+          if (bySteam.length === 1) {
+            matched = bySteam[0];
+            steamVerified = true;
+            identityMethods.bySteamId += 1;
           }
         }
-        if (!matched) continue;
+        if (!matched && memberId) {
+          const byMember = pDoc.players.filter(pl => pl.memberId === memberId);
+          if (byMember.length === 1) {
+            const candidate = byMember[0];
+            if (candidate.steamId && steamId && candidate.steamId !== steamId) {
+              identityMethods.rejectedSteamMismatch += 1;
+              continue;
+            }
+            matched = candidate;
+            steamVerified = Boolean(steamId && candidate.steamId && candidate.steamId === steamId);
+            identityMethods.byMemberId += 1;
+          }
+        }
+        if (!matched) {
+          identityMethods.rejectedNoIdentity += 1;
+          continue;
+        }
 
         if (!pOut.matchNickname && matched.nickname) pOut.matchNickname = matched.nickname;
         if (!pOut.result && matched.result) {
@@ -488,7 +659,6 @@ export function buildExtendedEnrichmentPayload({
             provOut[provKey] = obs;
             matchHasExtended = true;
           } else if (statsOut[statKey] !== value) {
-            // Conflict hold: drop scalar value, mark ambiguous, retain all competing observations.
             const firstObs = existingProv ?? { ...baseProv, rawValue: statsOut[statKey], kind: 'source-reported-rounded', precision, confidence: 'confirmed' };
             delete statsOut[statKey];
             provOut[provKey] = {
@@ -566,7 +736,6 @@ export function buildExtendedEnrichmentPayload({
       entry.outcome = 'unknown';
     }
 
-    // Historical MAD 2.2 compatibility: >= 2 confirmed MAD members with known consistent result
     const confirmedWithResult = outParticipants.filter(p => p.result === 'win' || p.result === 'draw' || p.result === 'loss').length;
     entry.historicalEligibility = confirmedWithResult >= 2 ? 'eligible' : 'unknown';
 
@@ -604,9 +773,25 @@ export function buildExtendedEnrichmentPayload({
     }
   }
 
+  const EXPECTED_CONTROL = [
+    { adr: 76.5, hs: 50, kast: 76, rating: 1.20 },
+    { adr: 92.7, hs: 36, kast: 71, rating: 1.37 },
+    { adr: 62.3, hs: 42, kast: 94, rating: 1.38 },
+    { adr: 83.3, hs: 73, kast: 76, rating: 1.15 },
+  ];
   const controlSnapMatchId = snapshotMatchByProviderRef.get('cstracker\u000073759741') ?? null;
   const controlEntry = controlSnapMatchId ? entries.find(e => e.sourceRecordId === controlSnapMatchId) ?? null : null;
   const controlParts = controlEntry?.participants ?? [];
+  const expectedValuesVerified = Boolean(
+    controlEntry
+    && controlParts.length === 4
+    && EXPECTED_CONTROL.every(exp => controlParts.some(p =>
+      p.statistics?.adr === exp.adr
+      && p.statistics?.hsPercent === exp.hs
+      && p.statistics?.kastPercent === exp.kast
+      && p.statistics?.rating?.value === exp.rating,
+    )),
+  );
   const controlMatch = controlEntry
     ? {
         found: true,
@@ -619,8 +804,9 @@ export function buildExtendedEnrichmentPayload({
         kastPresent: controlParts.filter(p => typeof p.statistics?.kastPercent === 'number').length,
         ratingPresent: controlParts.filter(p => typeof p.statistics?.rating?.value === 'number').length,
         sAccPresent: controlParts.filter(p => typeof p.statistics?.sAccPercent === 'number').length,
+        expectedValuesVerified,
       }
-    : { found: false };
+    : { found: false, expectedValuesVerified: false };
 
   return {
     payload,
@@ -634,6 +820,8 @@ export function buildExtendedEnrichmentPayload({
       matchesWithScore,
       matchesWithExtendedMetrics,
       opposingMatches,
+      identityMethods,
+      perSource: Object.fromEntries(perSource.entries()),
       coverage: {
         adr: adrCount,
         hsPercent: hsCount,
@@ -780,14 +968,15 @@ async function main() {
     && cm.adrPresent >= 4
     && cm.hsPresent >= 4
     && cm.kastPresent >= 4
-    && cm.ratingPresent >= 4,
+    && cm.ratingPresent >= 4
+    && cm.expectedValuesVerified === true,
   );
 
   process.stdout.write(`${JSON.stringify({
     status: controlGateOk ? 'payload_built' : 'payload_rejected_control_gate',
     ...built.summary,
     controlGateOk,
-    schemaShapes,
+    ...(controlGateOk ? {} : { schemaShapes }),
   }, null, 2)}\n`);
 
   if (process.env.MAD22_SKIP_CONTROL_GATE !== '1' && !controlGateOk) {
