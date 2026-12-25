@@ -818,24 +818,26 @@ async function publicMatchesSummaryApi(request: Request, env: PreviewEnvironment
       else if (resolvedOutcome === 'loss') losses += 1;
       else unknownOutcomeMatches += 1;
 
-      accumulateChemistryPairs(
-        pairMatches,
-        record.matchId,
-        resolvedOutcome,
-        record.participants.map(participant => {
-          const publicMember = participant.identityStatus === 'confirmed' && participant.personId
-            ? membersByPersonRef.get(participant.personId)
-            : undefined;
-          return {
-            personId: participant.personId ?? null,
-            identityStatus: participant.identityStatus,
-            membershipAtMatch: participant.membershipAtMatch,
-            teamAssignment: participant.teamAssignment,
-            teamId: participant.teamId ?? null,
-            displayName: publicMember?.nickname ?? null,
-          };
-        }),
-      );
+      if (record.statisticalScope === 'eligible') {
+        accumulateChemistryPairs(
+          pairMatches,
+          record.matchId,
+          resolvedOutcome,
+          record.participants.map(participant => {
+            const publicMember = participant.identityStatus === 'confirmed' && participant.personId
+              ? membersByPersonRef.get(participant.personId)
+              : undefined;
+            return {
+              personId: participant.personId ?? null,
+              identityStatus: participant.identityStatus,
+              membershipAtMatch: participant.membershipAtMatch,
+              teamAssignment: participant.teamAssignment,
+              teamId: participant.teamId ?? null,
+              displayName: publicMember?.nickname ?? null,
+            };
+          }),
+        );
+      }
 
       for (const participant of record.participants) {
         const kills = participant.statistics?.kills;
