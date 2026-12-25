@@ -12,13 +12,36 @@ export function isMetricRatio(value: unknown): boolean {
 function isPlayerStatistics(value: unknown): boolean {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const stats = value as Record<string, unknown>;
-  const keys = ["kills", "deaths", "assists", "damage", "roundsPlayed", "headshotKills", "plusMinus", "kast", "rating", "accuracy"];
-  if (Object.keys(stats).some(key => !keys.includes(key)) || keys.some(key => !(key in stats))) return false;
-  for (const key of keys.slice(0, 6)) if (stats[key] !== null && (typeof stats[key] !== "number" || !Number.isFinite(stats[key]) || Number(stats[key]) < 0)) return false;
+  const requiredKeys = ["kills", "deaths", "assists", "damage", "roundsPlayed", "headshotKills", "plusMinus", "kast", "rating", "accuracy"];
+  const optionalNumberKeys = ["adr", "shotsFired", "shotsHit"];
+  const optionalPercentKeys = ["hsPercent", "kastPercent", "sAccPercent"];
+  const allowedKeys = [...requiredKeys, ...optionalNumberKeys, ...optionalPercentKeys, "ratingVersion", "metricProvenance"];
+  if (Object.keys(stats).some(key => !allowedKeys.includes(key)) || requiredKeys.some(key => !(key in stats))) return false;
+  for (const key of requiredKeys.slice(0, 6)) if (stats[key] !== null && (typeof stats[key] !== "number" || !Number.isFinite(stats[key]) || Number(stats[key]) < 0)) return false;
+  for (const key of optionalNumberKeys) if (stats[key] !== undefined && stats[key] !== null && (typeof stats[key] !== "number" || !Number.isFinite(stats[key]) || Number(stats[key]) < 0)) return false;
+  for (const key of optionalPercentKeys) if (stats[key] !== undefined && stats[key] !== null && (typeof stats[key] !== "number" || !Number.isFinite(stats[key]) || Number(stats[key]) < 0 || Number(stats[key]) > 100)) return false;
+  if (stats.ratingVersion !== undefined && stats.ratingVersion !== null && typeof stats.ratingVersion !== "string") return false;
+  if (stats.metricProvenance !== undefined) {
+    if (!stats.metricProvenance || typeof stats.metricProvenance !== "object" || Array.isArray(stats.metricProvenance)) return false;
+    const provKeys = ["kda", "adr", "hsPercent", "kast", "rating", "accuracy", "sAcc"];
+    const prov = stats.metricProvenance as Record<string, unknown>;
+    if (Object.keys(prov).some(key => !provKeys.includes(key))) return false;
+    for (const entry of Object.values(prov)) {
+      if (entry === undefined) continue;
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
+    }
+  }
   if (stats.plusMinus !== null && (typeof stats.plusMinus !== "number" || !Number.isFinite(stats.plusMinus))) return false;
   if (!isMetricRatio(stats.kast) || !isMetricRatio(stats.accuracy)) return false;
   const rating = stats.rating as Record<string, unknown> | null;
-  return !!rating && (rating.status === "unknown" ? Object.keys(rating).length === 1 : rating.status === "confirmed" && typeof rating.value === "number" && Number.isFinite(rating.value) && ["complete", "incomplete"].includes(String(rating.coverage)) && Object.keys(rating).length === 3);
+  if (!rating) return false;
+  if (rating.status === "unknown") return Object.keys(rating).length === 1;
+  return rating.status === "confirmed"
+    && typeof rating.value === "number"
+    && Number.isFinite(rating.value)
+    && ["complete", "incomplete"].includes(String(rating.coverage))
+    && Object.keys(rating).every(key => ["status", "value", "coverage", "version"].includes(key))
+    && (rating.version === undefined || rating.version === null || typeof rating.version === "string");
 }
 
 function validDay(value: string) {

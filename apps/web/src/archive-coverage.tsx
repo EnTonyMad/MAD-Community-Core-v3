@@ -35,10 +35,10 @@ const copy: Record<Locale, {
     unavailable: 'Счётчики охвата временно недоступны.',
     availableIncomplete: 'Доступны в архиве (неполные)',
     quarantined: 'В карантине (не в архиве)',
-    eligibleForStats: 'Подтверждены для статистики',
+    eligibleForStats: 'Строгие CS2 5×5 (statisticalScope)',
     unknownLabel: 'Нет данных',
     summary: (incomplete, quarantined, unknownScope) =>
-      `${incomplete} матчей доступны в архиве как неполные записи; ${quarantined} находятся в карантине и не показываются в каноническом архиве. Статистика пока не рассчитана: для ${unknownScope} записей не подтверждён statisticalScope.`,
+      `${incomplete} матчей доступны в архиве как неполные исторические записи; ${quarantined} находятся в карантине и не показываются в каноническом архиве. Историческая сводка и подтверждённые метрики доступны; для строгой статистики CS2 5×5 statisticalScope пока не подтверждён (${unknownScope} записей).`,
   },
   uk: {
     heading: 'Охоплення історичного архіву',
@@ -47,10 +47,10 @@ const copy: Record<Locale, {
     unavailable: 'Лічильники охоплення тимчасово недоступні.',
     availableIncomplete: 'Доступні в архіві (неповні)',
     quarantined: 'У карантині (не в архіві)',
-    eligibleForStats: 'Підтверджені для статистики',
+    eligibleForStats: 'Строгі CS2 5×5 (statisticalScope)',
     unknownLabel: 'Немає даних',
     summary: (incomplete, quarantined, unknownScope) =>
-      `${incomplete} матчів доступні в архіві як неповні записи; ${quarantined} перебувають у карантині й не показуються в канонічному архіві. Статистику поки не розраховано: для ${unknownScope} записів не підтверджено statisticalScope.`,
+      `${incomplete} матчів доступні в архіві як неповні історичні записи; ${quarantined} перебувають у карантині й не показуються в канонічному архіві. Історичне зведення та підтверджені метрики доступні; для строгої статистики CS2 5×5 statisticalScope поки не підтверджено (${unknownScope} записів).`,
   },
   en: {
     heading: 'Historical archive coverage',
@@ -59,10 +59,10 @@ const copy: Record<Locale, {
     unavailable: 'Coverage counts are temporarily unavailable.',
     availableIncomplete: 'Available in archive (incomplete)',
     quarantined: 'Quarantined (not in archive)',
-    eligibleForStats: 'Confirmed for statistics',
+    eligibleForStats: 'Strict CS2 5×5 (statisticalScope)',
     unknownLabel: 'No data',
     summary: (incomplete, quarantined, unknownScope) =>
-      `${incomplete} matches are available in the archive as incomplete records; ${quarantined} are quarantined and excluded from the canonical archive. Statistics are not calculated yet: statisticalScope is not confirmed for ${unknownScope} records.`,
+      `${incomplete} matches are available in the archive as incomplete historical records; ${quarantined} are quarantined and excluded from the canonical archive. Historical summary and confirmed metrics are available; strict CS2 5×5 statisticalScope is not yet confirmed (${unknownScope} records).`,
   },
 };
 
