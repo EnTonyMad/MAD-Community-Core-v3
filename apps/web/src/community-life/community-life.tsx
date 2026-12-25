@@ -949,7 +949,7 @@ export function CommunityLifeHomeWidgets({ locale, feed, area, createAudiences, 
       return <AssemblyWidget locale={locale} threads={assemblyItems} loadState={feed.assembly.status} />;
     }
     case "lobby":
-      return <LobbyWidget locale={locale} mode="application" />;
+      return <LobbyWidget locale={locale} mode={document.querySelector(".public-preview-banner") ? "read-only" : "application"} />;
     case "upcoming":
     case "calendar": {
       const events = (feed.calendar.items ?? []).map(item => ({

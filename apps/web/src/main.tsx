@@ -240,15 +240,24 @@ function isCommunityLifeFeed(value: unknown): value is CommunityLifeHomeResponse
     && isCommunityLifeArea(value.assembly, assembly) && isRecord(value.lobby)
     && hasExactKeys(value.lobby, ["status"]) && ["unavailable", "restricted", "error"].includes(String(value.lobby.status));
 }
+const isPublicReadOnlyPreview = () => typeof document !== "undefined" && !!document.querySelector(".public-preview-banner");
 const COMMUNITY_LIFE_POLL_INTERVAL_MS = 5000;
 let communityLifeRetryAfterUntil = 0;
 function useCommunityLifeFeed() {
-  const [feed, setFeed] = useState<CommunityLifeHomeFeed>(loadingCommunityLifeFeed);
+  const [feed, setFeed] = useState<CommunityLifeHomeFeed>(() => isPublicReadOnlyPreview() ? failedCommunityLifeFeed("restricted") : loadingCommunityLifeFeed());
   const [refreshing, setRefreshing] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const lastResolvedFeed = useRef<CommunityLifeHomeFeed | null>(null);
   const refreshingRef = useRef(false);
   useEffect(() => {
+    if (isPublicReadOnlyPreview()) {
+      const restricted = failedCommunityLifeFeed("restricted");
+      lastResolvedFeed.current = restricted;
+      setFeed(restricted);
+      setRefreshing(false);
+      refreshingRef.current = false;
+      return;
+    }
     let disposed = false;
     let sequence = 0;
     let timer: number | undefined;
@@ -370,6 +379,7 @@ function useCommunityLifeFeed() {
   return { feed, refreshing, retry: () => { if (!refreshingRef.current) setAttempt(value => value + 1); } };
 }
 function CommunityLifeRetry({ feed, locale, onRetry, refreshing }: { feed: CommunityLifeHomeFeed; locale: Locale; onRetry: () => void; refreshing: boolean }) {
+  if (isPublicReadOnlyPreview()) return null;
   const needsRetry = Object.values(feed).some(area => area.status === "error" || area.status === "restricted");
   if (!needsRetry) return null;
   return <button className="button quiet" type="button" disabled={refreshing} onClick={onRetry}>{locale === "en" ? "Retry Community Life" : locale === "uk" ? "Повторити завантаження" : "Повторить загрузку"}</button>;
