@@ -176,6 +176,44 @@ jobs:
           fi
           node tools/d1-apply-0023-and-backfill-projections.mjs
 
+  check-5stack-owner-once:
+    name: Check 5Stack owner match window (read-only one-shot)
+    needs: [validate]
+    if: >-
+      needs.validate.result == 'success' &&
+      github.event_name == 'pull_request' &&
+      github.event_pull_request.number == 44 &&
+      github.event_pull_request.draft == true &&
+      github.event_pull_request.base.ref == 'feat/mad-03-3-connected-matches' &&
+      github.event_pull_request.head.ref == 'feat/mad-unified-application-a' &&
+      github.event_pull_request.head.repo.full_name == github.repository &&
+      vars.MAD_30_PREVIEW_FREE_CONFIRMED == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: mad-30-preview
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 22
+      - name: Run bounded read-only 5Stack owner check if one-shot marker present
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          MAD_D1_DATABASE_ID: 50d2ebda-2d58-4552-96c6-2dd7442fca1d
+          FIVESTACK_API_TOKEN: ${{ secrets.FIVESTACK_API_TOKEN }}
+        run: |
+          if [ ! -f tools/.mad-5stack-owner-check-once ]; then
+            echo "One-shot marker absent; skipping 5Stack owner check."
+            exit 0
+          fi
+          node tools/check-5stack-owner-once.mjs
+
   deploy-public-preview:
     name: Verify and publish isolated MAD Preview
     needs: [validate, verify-isolated-d1-access, apply-0023-and-backfill]
