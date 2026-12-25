@@ -6,6 +6,7 @@ import { parseRetryAfterDeadline } from './retry-after';
 
 type Locale = 'ru' | 'uk' | 'en';
 type Period = 'all' | 'current-month' | 'current-year' | 'previous-month' | 'previous-year' | 'custom';
+type StatsScope = 'all' | 'historical' | 'strict';
 // Route changes unmount these panels. Keep only the user's filter in this module's
 // in-memory UI state; archive projections and responses remain component-local.
 let rememberedPeriod: Period = 'all';
@@ -21,6 +22,29 @@ const completedPeriodText: Record<Locale, { month: string; year: string }> = {
   ru: { month: 'Завершённый месяц', year: 'Завершённый год' },
   uk: { month: 'Завершений місяць', year: 'Завершений рік' },
   en: { month: 'Completed month', year: 'Completed year' },
+};
+const scopeText: Record<Locale, { label: string; all: string; historical: string; strict: string; note: string }> = {
+  ru: {
+    label: 'Выборка статистики',
+    all: 'Вся доступная история (all)',
+    historical: 'Историческая MAD 2.2 (historical)',
+    strict: 'Строгие CS2 5×5 (strict)',
+    note: 'Выборки all, historical и strict не смешиваются. Если строгих матчей нет — показано 0 и WIN% «—».',
+  },
+  uk: {
+    label: 'Вибірка статистики',
+    all: 'Уся доступна історія (all)',
+    historical: 'Історична MAD 2.2 (historical)',
+    strict: 'Суворі CS2 5×5 (strict)',
+    note: 'Вибірки all, historical та strict не змішуються. Якщо суворих матчів немає — показано 0 і WIN% «—».',
+  },
+  en: {
+    label: 'Statistics scope',
+    all: 'All available history (all)',
+    historical: 'Historical MAD 2.2 (historical)',
+    strict: 'Strict CS2 5×5 (strict)',
+    note: 'Scopes all, historical, and strict are kept distinct. When no strict matches exist, counts are 0 and WIN% is “—”.',
+  },
 };
 const retryWaitText: Record<Locale, string> = {
   ru: 'Сервер попросил подождать. Проверим выбранный период после разрешённого срока.',
@@ -104,6 +128,9 @@ export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', 
   const period = periodState?.value ?? localPeriod;
   const from = periodState?.from ?? localFrom;
   const to = periodState?.to ?? localTo;
+  const supportsScope = typeof document !== 'undefined' && document.querySelector('.public-preview-banner') !== null;
+  const [scope, setScopeState] = useState<StatsScope>('all');
+  const effectiveScope: StatsScope = supportsScope ? scope : 'all';
   const [chemistryQuery, setChemistryQuery] = useState('');
   const [selectedChemistryRows, setSelectedChemistryRows] = useState<number[]>([]);
   const accessStateCallback = useRef(onAccessStateChange);
@@ -120,7 +147,7 @@ export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', 
   const requestPeriod: Period = completedRange ? 'custom' : period;
   const requestFrom = completedRange?.from ?? from;
   const requestTo = completedRange?.to ?? to;
-  const key = `${period}:${requestFrom}:${requestTo}`;
+  const key = supportsScope ? `${period}:${requestFrom}:${requestTo}:${effectiveScope}` : `${period}:${requestFrom}:${requestTo}`;
   useEffect(() => { setSelectedChemistryRows([]); setChemistryQuery(''); }, [key]);
   useEffect(() => {
     let disposed = false;
@@ -162,6 +189,7 @@ export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', 
       try {
         const query = new URLSearchParams({ period: requestPeriod });
         if (requestPeriod === 'custom') { query.set('from', requestFrom); query.set('to', requestTo); }
+        if (supportsScope) query.set('scope', effectiveScope);
         const response = await fetch(`/api/matches/summary?${query}`, { method: 'GET', credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' }, signal: AbortSignal.any([request.signal, AbortSignal.timeout(8000)]) });
         if (disposed || request.signal.aborted || current !== sequence) return;
         if (response.status === 429) {
@@ -250,7 +278,7 @@ export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', 
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [attempt, period, requestPeriod, requestFrom, requestTo, key]);
+  }, [attempt, period, requestPeriod, requestFrom, requestTo, key, supportsScope, effectiveScope]);
 
   const number = (value: number) => value.toLocaleString(locale === 'uk' ? 'uk-UA' : locale === 'ru' ? 'ru-RU' : 'en-GB');
   const chemistryRows = state.status === 'ready' && state.key === key ? state.value.chemistry : undefined;
@@ -286,6 +314,20 @@ export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', 
         {period === 'custom' && <>
           <label htmlFor="archive-summary-from">{t.from}</label><input id="archive-summary-from" type="date" value={from} onChange={event => { setState({ status: 'loading' }); setFrom(event.target.value); }} />
           <label htmlFor="archive-summary-to">{t.to}</label><input id="archive-summary-to" type="date" value={to} onChange={event => { setState({ status: 'loading' }); setTo(event.target.value); }} />
+        </>}
+        {supportsScope && <>
+          <label htmlFor="archive-summary-scope">{scopeText[locale].label}</label>
+          <select id="archive-summary-scope" value={effectiveScope} onChange={event => {
+            setSelectedChemistryRows([]);
+            setChemistryQuery('');
+            setState({ status: 'loading' });
+            setScopeState(event.target.value as StatsScope);
+          }}>
+            <option value="all">{scopeText[locale].all}</option>
+            <option value="historical">{scopeText[locale].historical}</option>
+            <option value="strict">{scopeText[locale].strict}</option>
+          </select>
+          <p className="archive-summary__note">{scopeText[locale].note}</p>
         </>}
       </div>
       {(state.status === 'loading' || (state.status === 'ready' && state.key !== key)) && !waitingForRetry && <p className="analytics-state" role="status">{t.loading}</p>}
