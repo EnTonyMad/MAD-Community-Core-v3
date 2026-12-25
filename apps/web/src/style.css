@@ -251,6 +251,8 @@ h3 { font-size: var(--type-widget); line-height: var(--leading-widget); }
 .profile-statistics ul { margin: 0; padding-inline-start: 20px; color: #d7d8da; font-size: var(--type-caption); }
 .profile-statistics .profile-history-list { padding-inline-start: 0; list-style: none; display: grid; gap: 4px; font-variant-numeric: tabular-nums; }
 .profile-history-list li { padding: 5px 8px; border: 1px solid var(--line); border-radius: var(--control-radius); background: rgba(255, 255, 255, 0.02); line-height: 1.3; overflow-wrap: anywhere; }
+.profile-history-link { width: 100%; justify-content: flex-start; text-align: left; padding: 2px 0; min-height: 28px; border: 0; background: transparent; color: inherit; font-variant-numeric: tabular-nums; white-space: normal; overflow-wrap: anywhere; }
+.profile-history-link:hover, .profile-history-link:focus-visible { text-decoration: underline; }
 .profile-period-controls { min-height: 0; display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 8px; }
 .profile-period-controls label { align-self: center; color: var(--muted); font-size: var(--type-caption); }
 select, input {

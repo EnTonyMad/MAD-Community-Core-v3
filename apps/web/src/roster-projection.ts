@@ -1,6 +1,6 @@
 import type { RosterListResponseDto, RosterMemberDto, RosterProfileResponseDto } from '../../../packages/contracts/src/roster-http.js';
 
-import { isMetricRatio, isOpaqueProjectionContext, isProjection } from './match-projection.ts';
+import { isMetricRatio, isOpaqueCardRef, isOpaqueProjectionContext, isProjection } from './match-projection.ts';
 
 export const MAD_JUNIOR_ROLE = 'MAD Junior';
 
@@ -64,7 +64,8 @@ export function isRosterProfile(value: unknown): value is RosterProfileResponseD
   }
   const validDate = (date: unknown) => date !== undefined && isProjection({ matchDate: date });
   if (value.history !== undefined && (!Array.isArray(value.history) || !value.history.every(row =>
-    isRecord(row) && Object.keys(row).every(key => ['date', 'result', 'map'].includes(key))
+    isRecord(row) && Object.keys(row).every(key => ['cardRef', 'date', 'result', 'map'].includes(key))
+    && (row.cardRef === undefined || isOpaqueCardRef(row.cardRef))
     && isProjection({ matchDate: row.date, result: row.result ?? undefined, map: row.map })))) return false;
   if (value.membershipHistory !== undefined && value.membershipHistory !== 'unknown'
     && (!Array.isArray(value.membershipHistory) || !value.membershipHistory.every(period => isRecord(period)

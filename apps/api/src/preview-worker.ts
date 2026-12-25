@@ -557,6 +557,7 @@ async function buildProfileResponse(
       ? { status: 'confirmed' as const, name: record.map.value }
       : record.map?.status === 'unknown' ? { status: 'unknown' as const } : undefined;
     history.push({
+      cardRef: await opaqueMatchRef(record.matchId),
       ...(date ? { date } : {}),
       result: resolvedOutcome,
       ...(map ? { map } : {}),

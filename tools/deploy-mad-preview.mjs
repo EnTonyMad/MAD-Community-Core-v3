@@ -7,9 +7,9 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const workerName = 'mad-30-preview';
 const expectedRepository = 'EnTonyMad/MAD-Community-Core-v3';
-const expectedBranch = 'feat/mad-unified-application-a';
-const expectedBaseBranch = 'feat/mad-03-3-connected-matches';
-const expectedPr = 44;
+const expectedBranch = 'feat/mad-03-3-connected-matches';
+const expectedBaseBranch = 'main';
+const expectedPr = 67;
 const isolatedDatabaseId = '50d2ebda-2d58-4552-96c6-2dd7442fca1d';
 
 export function assertExistingWorker(workerAbsent) {
@@ -398,7 +398,7 @@ export function assertCurrentPullRequest({ expectedSha, checkedOutSha, repositor
     || event.pull_request.head.sha !== expectedSha || current?.state !== 'open' || current?.draft !== true
     || current.base?.ref !== expectedBaseBranch || current.head?.ref !== expectedBranch || current.head?.sha !== expectedSha
     || current.head?.repo?.full_name !== repository) {
-    throw new Error('PR #44 is stale, not the exact open same-repository draft head, or changed; deployment stopped.');
+    throw new Error(`PR #${expectedPr} is stale, not the exact open same-repository draft head, or changed; deployment stopped.`);
   }
 }
 
@@ -706,8 +706,8 @@ async function verifyPullRequest(expectedSha, githubToken, event) {
       if (attempt < 3) await new Promise(resolve => setTimeout(resolve, attempt * 1000));
     }
   }
-  if (!response) throw lastError ?? new Error('Could not verify the current PR #44 head before deployment.');
-  if (!response.ok) throw new Error('Could not verify the current PR #44 head before deployment.');
+  if (!response) throw lastError ?? new Error(`Could not verify the current PR #${expectedPr} head before deployment.`);
+  if (!response.ok) throw new Error(`Could not verify the current PR #${expectedPr} head before deployment.`);
   const current = await response.json();
   assertCurrentPullRequest({ expectedSha, checkedOutSha, repository: repo, event, current });
 }
