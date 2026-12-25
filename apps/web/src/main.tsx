@@ -146,7 +146,11 @@ function isProfileResponse(value: unknown): value is MatchProfileResponseDto {
   if (profile.membershipHistory !== undefined && profile.membershipHistory !== "unknown" && !Array.isArray(profile.membershipHistory)) return false;
   if (profile.statistics !== undefined) {
     const stats = profile.statistics as Record<string, unknown>;
-    if (!stats || typeof stats !== "object" || Object.keys(stats).some(key => !["matches", "wins", "draws", "losses", "kills", "deaths", "assists", "plusMinus", "plusMinusCoverage", "kd", "adr", "headshotPercent", "winPercent", "kast", "rating", "accuracy", "completeness", "wrapped"].includes(key))) return false;
+    if (!stats || typeof stats !== "object" || Object.keys(stats).some(key => !["matches", "wins", "draws", "losses", "kills", "deaths", "assists", "plusMinus", "plusMinusCoverage", "kd", "adr", "headshotPercent", "winPercent", "kast", "rating", "accuracy", "completeness", "wrapped", "sampleCoverage"].includes(key))) return false;
+    if (stats.sampleCoverage !== undefined) {
+      const sc = stats.sampleCoverage as Record<string, unknown>;
+      if (!sc || typeof sc !== "object" || Array.isArray(sc) || !["totalMatches", "killsMatches", "deathsMatches", "assistsMatches", "kdPairedMatches", "kdPairedKills", "kdPairedDeaths", "knownOutcomeMatches", "unknownOutcomeMatches", "observedAdrMatches", "observedHsMatches", "observedKastMatches", "observedRatingMatches", "observedSAccMatches"].every(k => Number.isSafeInteger(sc[k]) && Number(sc[k]) >= 0)) return false;
+    }
     if (!["matches", "wins", "draws", "losses"].every(key => Number.isSafeInteger(stats[key]) && Number(stats[key]) >= 0)) return false;
     if (!["complete", "incomplete", "unknown"].includes(String(stats.plusMinusCoverage))) return false;
     if (!["kd", "adr", "headshotPercent", "winPercent", "kast", "accuracy"].every(key => isMetricRatio(stats[key]))) return false;

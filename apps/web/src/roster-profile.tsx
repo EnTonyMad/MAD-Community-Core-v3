@@ -153,18 +153,36 @@ export function MatchProfileDisplay({ profile, locale, period, periodRange, labe
   const fraction = (value: NonNullable<NonNullable<MatchProfileResponseDto["statistics"]>["kd"]>, scale: number, digits: number) => value.status === "confirmed" && value.denominator > 0
     ? `${((value.numerator / value.denominator) * scale).toFixed(digits)}${scale === 100 ? "%" : ""}${value.coverage === "incomplete" ? ` · ${labels.incomplete}` : ""}` : "—";
   const count = (value: number | null | undefined) => value === null || value === undefined ? "—" : new Intl.NumberFormat(locale === "uk" ? "uk-UA" : locale === "ru" ? "ru-RU" : "en-GB").format(value);
+  const sc = stats?.sampleCoverage;
+  const obsLabel = locale === "en" ? "obs." : locale === "uk" ? "спост." : "набл.";
   const cells = stats ? [
     { label: `${labels.matches} · W/D/L`, value: `${stats.matches} · ${stats.wins}/${stats.draws}/${stats.losses}` },
-    { label: labels.kills, value: count(stats.kills) }, { label: labels.deaths, value: count(stats.deaths) }, { label: labels.assists, value: count(stats.assists) },
+    { label: sc && sc.killsMatches !== sc.totalMatches ? `${labels.kills} (${sc.killsMatches}/${sc.totalMatches})` : labels.kills, value: count(stats.kills) },
+    { label: sc && sc.deathsMatches !== sc.totalMatches ? `${labels.deaths} (${sc.deathsMatches}/${sc.totalMatches})` : labels.deaths, value: count(stats.deaths) },
+    { label: sc && sc.assistsMatches !== sc.totalMatches ? `${labels.assists} (${sc.assistsMatches}/${sc.totalMatches})` : labels.assists, value: count(stats.assists) },
     { label: labels.plusMinus, value: stats.plusMinus === null ? "—" : `${count(stats.plusMinus)}${stats.plusMinusCoverage === "incomplete" ? ` · ${labels.incomplete}` : ""}`, unknown: stats.plusMinusCoverage === "unknown" },
     { label: labels.kd, value: fraction(stats.kd, 1, 2), unknown: stats.kd.status === "unknown" },
-    { label: labels.adr, value: fraction(stats.adr, 1, 1), unknown: stats.adr.status === "unknown" },
-    { label: labels.hs, value: fraction(stats.headshotPercent, 100, 1), unknown: stats.headshotPercent.status === "unknown" },
+    { label: sc && stats.adr.status === "unknown" && sc.observedAdrMatches > 0 ? `${labels.adr} (${obsLabel} ${sc.observedAdrMatches}/${sc.totalMatches})` : labels.adr, value: fraction(stats.adr, 1, 1), unknown: stats.adr.status === "unknown" },
+    { label: sc && sc.observedHsMatches > 0 ? `${labels.hs} (${obsLabel} ${sc.observedHsMatches}/${sc.totalMatches})` : labels.hs, value: fraction(stats.headshotPercent, 100, 1), unknown: stats.headshotPercent.status === "unknown" },
     { label: labels.winRate, value: fraction(stats.winPercent, 100, 1), unknown: stats.winPercent.status === "unknown" },
-    { label: labels.kast, value: fraction(stats.kast, 100, 1), unknown: stats.kast.status === "unknown" },
-    { label: labels.rating, value: stats.rating.status === "confirmed" ? `${stats.rating.value.toFixed(2)}${stats.rating.coverage === "incomplete" ? ` · ${labels.incomplete}` : ""}` : "—", unknown: stats.rating.status === "unknown" },
-    { label: labels.accuracy, value: fraction(stats.accuracy, 100, 1), unknown: stats.accuracy.status === "unknown" },
+    { label: sc && stats.kast.status === "unknown" && sc.observedKastMatches > 0 ? `${labels.kast} (${obsLabel} ${sc.observedKastMatches}/${sc.totalMatches})` : labels.kast, value: fraction(stats.kast, 100, 1), unknown: stats.kast.status === "unknown" },
+    { label: sc && stats.rating.status === "unknown" && sc.observedRatingMatches > 0 ? `${labels.rating} (${obsLabel} ${sc.observedRatingMatches}/${sc.totalMatches})` : labels.rating, value: stats.rating.status === "confirmed" ? `${stats.rating.value.toFixed(2)}${stats.rating.coverage === "incomplete" ? ` · ${labels.incomplete}` : ""}` : "—", unknown: stats.rating.status === "unknown" },
+    { label: sc && stats.accuracy.status === "unknown" && sc.observedSAccMatches > 0 ? `${labels.accuracy} (${obsLabel} ${sc.observedSAccMatches}/${sc.totalMatches})` : labels.accuracy, value: fraction(stats.accuracy, 100, 1), unknown: stats.accuracy.status === "unknown" },
   ] : [];
+  const pairedNote = sc && sc.kdPairedMatches > 0
+    ? (locale === "en"
+      ? `Paired K/D & +/- subset: ${sc.kdPairedMatches}/${sc.totalMatches} matches (${count(sc.kdPairedKills)} / ${count(sc.kdPairedDeaths)}). Partial K/D/A totals include matches with only one field.`
+      : locale === "uk"
+        ? `Парна вибірка K/D та +/-: ${sc.kdPairedMatches}/${sc.totalMatches} матчів (${count(sc.kdPairedKills)} / ${count(sc.kdPairedDeaths)}). Часткові суми K/D/A враховують матчі з окремо заповненим полем.`
+        : `Парная выборка K/D и +/-: ${sc.kdPairedMatches}/${sc.totalMatches} матчей (${count(sc.kdPairedKills)} / ${count(sc.kdPairedDeaths)}). Частичные суммы K/D/A включают матчи с одним заполненным полем.`)
+    : null;
+  const aggNote = sc && (sc.observedAdrMatches > 0 || sc.observedKastMatches > 0 || sc.observedRatingMatches > 0)
+    ? (locale === "en"
+      ? `ADR / KAST / Rating: individual source-reported observations exist (shown as obs. x/y), but weighted career aggregates remain unknown until primary denominators and compatible rating methods are available.`
+      : locale === "uk"
+        ? `ADR / KAST / Rating: є індивідуальні спостереження з джерел (позначено спост. x/y), але зважені агрегати залишаються невідомими без первинних знаменників і сумісної методики рейтингу.`
+        : `ADR / KAST / Rating: есть индивидуальные наблюдения из источников (обозначено набл. x/y), но взвешенные агрегаты остаются неизвестными без первичных знаменателей и совместимой методики рейтинга.`)
+    : null;
   const wrappedText = {
     ru: { title: "Личный MAD Wrapped", summaryTitle: "Исходы за выбранный период", eligible: "Пригодные матчи", known: "Матчи с известным исходом", unknown: "Неизвестный исход", wdl: "Победы / ничьи / поражения", coverage: "Охват доступной истории", coverageUnknown: "Неизвестен", noKnownOutcomes: "Нет известных исходов для расчёта WIN%", scope: "Счётчики относятся только к разрешённым матчам профиля; полнота истории неизвестна." },
     uk: { title: "Особистий MAD Wrapped", summaryTitle: "Результати за вибраний період", eligible: "Придатні матчі", known: "Матчі з відомим результатом", unknown: "Невідомий результат", wdl: "Перемоги / нічиї / поразки", coverage: "Охоплення доступної історії", coverageUnknown: "Невідоме", noKnownOutcomes: "Немає відомих результатів для розрахунку WIN%", scope: "Лічильники стосуються лише дозволених матчів профілю; повнота історії невідома." },
@@ -183,7 +201,7 @@ export function MatchProfileDisplay({ profile, locale, period, periodRange, labe
     ? `${wrapped.winPercent.toFixed(1)}%` : "—";
   const formatCount = (value: number | undefined) => value === undefined ? "—" : new Intl.NumberFormat(locale === "uk" ? "uk-UA" : locale === "ru" ? "ru-RU" : "en-GB").format(value);
   return <section className="profile-statistics" aria-label={labels.history}>
-    {stats && <><InfoGrid columns={4} className="profile-stats-grid">{cells.map(cell => <InfoCell key={cell.label} label={cell.label} value={cell.value} unknown={cell.unknown ?? cell.value === "—"} unknownLabel={labels.noData} numeric />)}</InfoGrid>{stats.completeness === "incomplete" && <p className="panel-note">{labels.incomplete}</p>}</>}
+    {stats && <><InfoGrid columns={4} className="profile-stats-grid">{cells.map(cell => <InfoCell key={cell.label} label={cell.label} value={cell.value} unknown={cell.unknown ?? cell.value === "—"} unknownLabel={labels.noData} numeric />)}</InfoGrid>{stats.completeness === "incomplete" && <p className="panel-note">{labels.incomplete}</p>}{pairedNote && <p className="panel-note">{pairedNote}</p>}{aggNote && <p className="panel-note">{aggNote}</p>}</>}
     {showWrapped && wrapped && <section className="matches-panel profile-wrapped" aria-label={wrappedText.title}>
       <div className="panel-head"><h3>{wrappedText.title}</h3><span className="panel-note">{wrappedPeriodLabel}{(period === "previous-month" || period === "previous-year") && periodRange && <><br />{periodRange.from} — {periodRange.to} · {exclusiveEndText}</>}</span></div>
       {stats ? <><InfoGrid columns={2}>

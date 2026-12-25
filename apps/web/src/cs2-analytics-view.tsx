@@ -63,9 +63,11 @@ function isPersonalWrapped(value: unknown): value is NonNullable<MatchProfileSta
 }
 function isStatistics(value: unknown): value is MatchProfileStatisticsDto {
   if (!isRecord(value)) return false;
-  const keys = ['matches', 'wins', 'draws', 'losses', 'kills', 'deaths', 'assists', 'plusMinus', 'plusMinusCoverage', 'kd', 'adr', 'headshotPercent', 'winPercent', 'kast', 'rating', 'accuracy', 'completeness', 'wrapped'];
+  const keys = ['matches', 'wins', 'draws', 'losses', 'kills', 'deaths', 'assists', 'plusMinus', 'plusMinusCoverage', 'kd', 'adr', 'headshotPercent', 'winPercent', 'kast', 'rating', 'accuracy', 'completeness', 'wrapped', 'sampleCoverage'];
   if (Object.keys(value).some(key => !keys.includes(key)) || !['matches', 'wins', 'draws', 'losses'].every(key => Number.isSafeInteger(value[key]) && Number(value[key]) >= 0)) return false;
   if (value.wrapped !== undefined && !isPersonalWrapped(value.wrapped)) return false;
+  if (value.sampleCoverage !== undefined && !isRecord(value.sampleCoverage)) return false;
+  if (value.sampleCoverage !== undefined && !['totalMatches', 'killsMatches', 'deathsMatches', 'assistsMatches', 'kdPairedMatches', 'kdPairedKills', 'kdPairedDeaths', 'knownOutcomeMatches', 'unknownOutcomeMatches', 'observedAdrMatches', 'observedHsMatches', 'observedKastMatches', 'observedRatingMatches', 'observedSAccMatches'].every(k => Number.isSafeInteger((value.sampleCoverage as Record<string, unknown>)[k]) && Number((value.sampleCoverage as Record<string, unknown>)[k]) >= 0)) return false;
   if (Number(value.wins) + Number(value.draws) + Number(value.losses) > Number(value.matches)) return false;
   if (!['complete', 'incomplete', 'unknown'].includes(String(value.plusMinusCoverage)) || !['complete', 'incomplete'].includes(String(value.completeness))) return false;
   for (const key of ['kills', 'deaths', 'assists', 'plusMinus']) if (value[key] !== null && (typeof value[key] !== 'number' || !Number.isFinite(value[key]))) return false;

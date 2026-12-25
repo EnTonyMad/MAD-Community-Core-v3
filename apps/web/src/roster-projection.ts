@@ -77,11 +77,13 @@ export function isRosterProfile(value: unknown): value is RosterProfileResponseD
   const totals = ['kills', 'deaths', 'assists', 'plusMinus'];
   const ratios = ['kd', 'adr', 'headshotPercent', 'winPercent', 'kast', 'accuracy'];
   const fields = [...counts, ...totals, ...ratios, 'rating', 'plusMinusCoverage', 'completeness'];
-  if (Object.keys(stats).some(key => ![...fields, 'wrapped'].includes(key)) || !fields.every(key => Object.hasOwn(stats, key))) return false;
+  if (Object.keys(stats).some(key => ![...fields, 'wrapped', 'sampleCoverage'].includes(key)) || !fields.every(key => Object.hasOwn(stats, key))) return false;
   if (!counts.every(key => Number.isSafeInteger(stats[key]) && Number(stats[key]) >= 0)
     || !totals.every(key => stats[key] === null || (Number.isSafeInteger(stats[key]) && (key === 'plusMinus' || Number(stats[key]) >= 0)))
     || !ratios.every(key => isMetricRatio(stats[key]))) return false;
   if (stats.wrapped !== undefined && !isPersonalWrapped(stats.wrapped)) return false;
+  const sc = stats.sampleCoverage;
+  if (sc !== undefined && (!isRecord(sc) || !['totalMatches', 'killsMatches', 'deathsMatches', 'assistsMatches', 'kdPairedMatches', 'kdPairedKills', 'kdPairedDeaths', 'knownOutcomeMatches', 'unknownOutcomeMatches', 'observedAdrMatches', 'observedHsMatches', 'observedKastMatches', 'observedRatingMatches', 'observedSAccMatches'].every(k => Number.isSafeInteger(sc[k]) && Number(sc[k]) >= 0))) return false;
   const rating = stats.rating;
   return ['complete', 'incomplete'].includes(String(stats.completeness))
     && ['complete', 'incomplete', 'unknown'].includes(String(stats.plusMinusCoverage))

@@ -111,6 +111,22 @@ export type PersonalWrappedProfileDto = {
   winPercent: number | null;
   coverage: "unknown";
 };
+export type MatchStatisticsSampleCoverageDto = {
+  totalMatches: number;
+  killsMatches: number;
+  deathsMatches: number;
+  assistsMatches: number;
+  kdPairedMatches: number;
+  kdPairedKills: number;
+  kdPairedDeaths: number;
+  knownOutcomeMatches: number;
+  unknownOutcomeMatches: number;
+  observedAdrMatches: number;
+  observedHsMatches: number;
+  observedKastMatches: number;
+  observedRatingMatches: number;
+  observedSAccMatches: number;
+};
 export type MatchProfileStatisticsDto = {
   matches: number; wins: number; draws: number; losses: number;
   kills: number | null; deaths: number | null; assists: number | null; plusMinus: number | null;
@@ -119,6 +135,7 @@ export type MatchProfileStatisticsDto = {
   rating: { status: "confirmed"; value: number; coverage: "complete" | "incomplete" } | { status: "unknown" };
   accuracy: MetricRatioDto; completeness: MatchCompletenessDto;
   wrapped?: PersonalWrappedProfileDto;
+  sampleCoverage?: MatchStatisticsSampleCoverageDto;
 };
 export type MatchProfileProjectionDto = {
   nickname?: string | null;

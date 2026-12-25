@@ -370,7 +370,8 @@ type StatsScopeMode = 'all' | 'historical' | 'strict';
 function recordMatchesScope(record: CanonicalMatchReadRecord, scope: StatsScopeMode): boolean {
   if (scope === 'strict') return record.statisticalScope === 'eligible';
   if (scope === 'historical') {
-    return (record as { historicalEligibility?: unknown }).historicalEligibility === 'eligible-historical';
+    const h = (record as { historicalEligibility?: unknown }).historicalEligibility;
+    return h === 'eligible' || h === 'eligible-historical';
   }
   return true;
 }
@@ -507,6 +508,43 @@ async function buildProfileResponse(
 
   const aggregated = aggregateMatchStatistics(statInputs);
   const knownOutcomeMatches = wins + draws + losses;
+  let killsMatches = 0;
+  let deathsMatches = 0;
+  let assistsMatches = 0;
+  let kdPairedMatches = 0;
+  let kdPairedKills = 0;
+  let kdPairedDeaths = 0;
+  let observedAdrMatches = 0;
+  let observedHsMatches = 0;
+  let observedKastMatches = 0;
+  let observedRatingMatches = 0;
+  let observedSAccMatches = 0;
+  for (const item of statInputs) {
+    const s = item.statistics as Record<string, unknown>;
+    const k = typeof s.kills === 'number' && Number.isSafeInteger(s.kills) && s.kills >= 0 ? s.kills : null;
+    const d = typeof s.deaths === 'number' && Number.isSafeInteger(s.deaths) && s.deaths >= 0 ? s.deaths : null;
+    const a = typeof s.assists === 'number' && Number.isSafeInteger(s.assists) && s.assists >= 0 ? s.assists : null;
+    if (k !== null) killsMatches += 1;
+    if (d !== null) deathsMatches += 1;
+    if (a !== null) assistsMatches += 1;
+    if (k !== null && d !== null) {
+      kdPairedMatches += 1;
+      kdPairedKills += k;
+      kdPairedDeaths += d;
+    }
+    const hasPrimaryAdr = typeof s.damage === 'number' && Number.isFinite(s.damage) && s.damage >= 0
+      && typeof s.roundsPlayed === 'number' && Number.isFinite(s.roundsPlayed) && s.roundsPlayed > 0;
+    if ((typeof s.adr === 'number' && Number.isFinite(s.adr) && s.adr >= 0) || hasPrimaryAdr) observedAdrMatches += 1;
+    const hasPrimaryHs = typeof s.headshotKills === 'number' && Number.isFinite(s.headshotKills) && s.headshotKills >= 0
+      && k !== null && k > 0;
+    if ((typeof s.hsPercent === 'number' && Number.isFinite(s.hsPercent) && s.hsPercent >= 0 && s.hsPercent <= 100) || hasPrimaryHs) observedHsMatches += 1;
+    const hasPrimaryKast = !!(s.kast && typeof s.kast === 'object' && typeof (s.kast as { denominator?: unknown }).denominator === 'number' && (s.kast as { denominator: number }).denominator > 0);
+    if ((typeof s.kastPercent === 'number' && Number.isFinite(s.kastPercent) && s.kastPercent >= 0 && s.kastPercent <= 100) || hasPrimaryKast) observedKastMatches += 1;
+    if (s.rating && typeof s.rating === 'object' && typeof (s.rating as { value?: unknown }).value === 'number' && Number.isFinite((s.rating as { value: number }).value)) observedRatingMatches += 1;
+    const prov = s.metricProvenance as { sAcc?: { confidence?: string; kind?: string } } | undefined;
+    const sAccAllowed = !prov?.sAcc || (prov.sAcc.confidence !== 'unverified' && prov.sAcc.confidence !== 'ambiguous' && prov.sAcc.kind !== 'excluded');
+    if (sAccAllowed && typeof s.sAccPercent === 'number' && Number.isFinite(s.sAccPercent) && s.sAccPercent >= 0 && s.sAccPercent <= 100) observedSAccMatches += 1;
+  }
   const body: RosterProfileResponseDto = {
     projectionContext,
     nickname: member.nickname,
@@ -539,6 +577,22 @@ async function buildProfileResponse(
         confirmedOutcomes: { wins, draws, losses },
         winPercent: knownOutcomeMatches > 0 ? (100 * wins) / knownOutcomeMatches : null,
         coverage: 'unknown',
+      },
+      sampleCoverage: {
+        totalMatches: eligibleMatches,
+        killsMatches,
+        deathsMatches,
+        assistsMatches,
+        kdPairedMatches,
+        kdPairedKills,
+        kdPairedDeaths,
+        knownOutcomeMatches,
+        unknownOutcomeMatches: unknownOutcomes,
+        observedAdrMatches,
+        observedHsMatches,
+        observedKastMatches,
+        observedRatingMatches,
+        observedSAccMatches,
       },
     },
   };
