@@ -176,7 +176,7 @@ export function mergeExtendedMatchEnrichment(existingRecord, entry, options = {}
           continue;
         }
         byPerson.set(p.personId, p);
-      } else if (typeof p.steamId === 'string' || isPlainObject(p.matchKda)) {
+      } else if (typeof p.steamId === 'string' && p.steamId) {
         bySteamFallback.push(p);
       }
     }
@@ -184,17 +184,7 @@ export function mergeExtendedMatchEnrichment(existingRecord, entry, options = {}
 
   const steamMap = options?.personRefBySteamId instanceof Map ? options.personRefBySteamId : new Map();
   for (const p of bySteamFallback) {
-    let resolved = typeof p.steamId === 'string' ? steamMap.get(p.steamId) ?? null : null;
-    if (!resolved && isPlainObject(p.matchKda)) {
-      const matchesKda = (existingRecord.participants ?? []).filter(ep =>
-        ep?.identityStatus === 'confirmed'
-        && typeof ep?.personId === 'string'
-        && ep?.statistics?.kills === p.matchKda.kills
-        && ep?.statistics?.deaths === p.matchKda.deaths
-        && ep?.statistics?.assists === p.matchKda.assists,
-      );
-      if (matchesKda.length === 1) resolved = matchesKda[0].personId;
-    }
+    const resolved = typeof p.steamId === 'string' ? steamMap.get(p.steamId) ?? null : null;
     if (!resolved) continue;
     if (byPerson.has(resolved)) {
       byPerson.set(resolved, null);

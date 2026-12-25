@@ -661,18 +661,13 @@ export function buildExtendedEnrichmentPayload({
           kills: nonNegInt(part.kills),
           deaths: nonNegInt(part.deaths),
           assists: nonNegInt(part.assists),
+          hasExactSteam: false,
+          cstrackerControlVerified: false,
+          hasCanonicalPerson: Boolean(personId),
           snapNick: typeof firstDefined(part.observed_nick, part.nickname, part.name) === 'string'
             ? String(firstDefined(part.observed_nick, part.nickname, part.name)).trim().toLowerCase()
             : null,
         });
-      }
-      const matchKda = kdaKey(part.kills, part.deaths, part.assists);
-      if (!personId && matchKda) {
-        pOut.matchKda = {
-          kills: nonNegInt(part.kills),
-          deaths: nonNegInt(part.deaths),
-          assists: nonNegInt(part.assists),
-        };
       }
       const pResult = normalizeResult(part.result);
       if (pResult) {
@@ -714,6 +709,15 @@ export function buildExtendedEnrichmentPayload({
         if (!matched) {
           identityMethods.rejectedNoIdentity += 1;
           continue;
+        }
+        if (isControlMatch && steamVerified) {
+          const ev = controlEvidenceByOutParticipant.get(pOut);
+          if (ev) {
+            ev.hasExactSteam = true;
+            if (pDoc.provider === 'cstracker' && String(pDoc.providerMatchId) === '73759741') {
+              ev.cstrackerControlVerified = true;
+            }
+          }
         }
 
         if (!pOut.matchNickname && matched.nickname) pOut.matchNickname = matched.nickname;
@@ -933,27 +937,66 @@ export function buildExtendedEnrichmentPayload({
   const controlEntry = controlSnapMatchId ? entries.find(e => e.sourceRecordId === controlSnapMatchId) ?? null : null;
   const controlParts = controlEntry?.participants ?? [];
   const usedControlIndices = new Set();
-  const expectedValuesVerified = Boolean(
-    controlEntry
-    && controlParts.length === 4
-    && EXPECTED_CONTROL.every(exp => {
-      const idx = controlParts.findIndex((p, i) => {
+  const controlGateDiagnostics = {
+    expectedParticipantCount: EXPECTED_CONTROL.length,
+    perMetricMatched: { adr: 0, hsPercent: 0, kast: 0, rating: 0 },
+    exactValuesMatched: 0,
+    reasonCounts: {
+      exactFullMatch: 0,
+      aliasDisagreement: 0,
+      identityMissingOrMismatch: 0,
+      numericMismatch: 0,
+      evidenceMissing: 0,
+    },
+  };
+  let allControlTuplesVerified = Boolean(controlEntry && controlParts.length === EXPECTED_CONTROL.length);
+  if (controlEntry) {
+    for (const exp of EXPECTED_CONTROL) {
+      // Bind privately by exact Steam/CSTracker-verified participant row + pinned snapshot K/D/A.
+      // Never use nickname or K/D/A alone as identity; nickname differences are recorded only as aliasDisagreement.
+      const boundIdx = controlParts.findIndex((p, i) => {
         if (usedControlIndices.has(i)) return false;
         const ev = controlEvidenceByOutParticipant.get(p);
-        const kdaBound = Boolean(ev && ev.kills === exp.kills && ev.deaths === exp.deaths && ev.assists === exp.assists);
-        if (!kdaBound) return false;
-        const nickSource = ev.snapNick || (typeof p.matchNickname === 'string' ? p.matchNickname.trim().toLowerCase() : null);
-        if (nickSource && nickSource !== exp.nick) return false;
-        return p.statistics?.adr === exp.adr
-          && p.statistics?.hsPercent === exp.hs
-          && p.statistics?.kastPercent === exp.kast
-          && p.statistics?.rating?.value === exp.rating;
+        if (!ev) return false;
+        return ev.kills === exp.kills && ev.deaths === exp.deaths && ev.assists === exp.assists;
       });
-      if (idx === -1) return false;
-      usedControlIndices.add(idx);
-      return true;
-    }),
-  );
+      if (boundIdx === -1) {
+        controlGateDiagnostics.reasonCounts.evidenceMissing += 1;
+        allControlTuplesVerified = false;
+        continue;
+      }
+      usedControlIndices.add(boundIdx);
+      const p = controlParts[boundIdx];
+      const ev = controlEvidenceByOutParticipant.get(p);
+      const identityOk = Boolean(ev && ev.hasExactSteam && ev.cstrackerControlVerified);
+      if (!identityOk) {
+        controlGateDiagnostics.reasonCounts.identityMissingOrMismatch += 1;
+        allControlTuplesVerified = false;
+      }
+      const nickSource = ev?.snapNick || (typeof p.matchNickname === 'string' ? p.matchNickname.trim().toLowerCase() : null);
+      if (nickSource && nickSource !== exp.nick) {
+        controlGateDiagnostics.reasonCounts.aliasDisagreement += 1;
+      }
+      const adrOk = p.statistics?.adr === exp.adr;
+      const hsOk = p.statistics?.hsPercent === exp.hs;
+      const kastOk = p.statistics?.kastPercent === exp.kast;
+      const ratingOk = p.statistics?.rating?.value === exp.rating;
+      if (adrOk) { controlGateDiagnostics.perMetricMatched.adr += 1; controlGateDiagnostics.exactValuesMatched += 1; }
+      if (hsOk) { controlGateDiagnostics.perMetricMatched.hsPercent += 1; controlGateDiagnostics.exactValuesMatched += 1; }
+      if (kastOk) { controlGateDiagnostics.perMetricMatched.kast += 1; controlGateDiagnostics.exactValuesMatched += 1; }
+      if (ratingOk) { controlGateDiagnostics.perMetricMatched.rating += 1; controlGateDiagnostics.exactValuesMatched += 1; }
+      if (!(adrOk && hsOk && kastOk && ratingOk)) {
+        controlGateDiagnostics.reasonCounts.numericMismatch += 1;
+        allControlTuplesVerified = false;
+      } else if (identityOk) {
+        controlGateDiagnostics.reasonCounts.exactFullMatch += 1;
+      }
+    }
+  } else {
+    controlGateDiagnostics.reasonCounts.evidenceMissing = EXPECTED_CONTROL.length;
+    allControlTuplesVerified = false;
+  }
+  const expectedValuesVerified = allControlTuplesVerified;
   const observationDiagnostics = Object.fromEntries(
     Object.entries(controlObsDiag).map(([k, v]) => [k, {
       totalObservations: v.totalObservations,
@@ -979,9 +1022,10 @@ export function buildExtendedEnrichmentPayload({
         ratingPresent: controlParts.filter(p => typeof p.statistics?.rating?.value === 'number').length,
         sAccPresent: controlParts.filter(p => typeof p.statistics?.sAccPercent === 'number').length,
         expectedValuesVerified,
+        controlGateDiagnostics,
         observationDiagnostics,
       }
-    : { found: false, expectedValuesVerified: false, observationDiagnostics };
+    : { found: false, expectedValuesVerified: false, controlGateDiagnostics, observationDiagnostics };
 
   return {
     payload,

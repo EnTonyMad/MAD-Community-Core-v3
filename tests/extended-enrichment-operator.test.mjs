@@ -432,4 +432,61 @@ test('control gate binds expected metric tuples 1-to-1 to snapshot participant e
   ];
   const swapped = buildExtendedEnrichmentPayload({ snapshotTables, providerSources: swappedSources, sourceId: 's' });
   assert.equal(swapped.summary.controlMatch.expectedValuesVerified, false, 'swapped control tuples must fail participant-bound verification');
+  assert.equal(swapped.summary.controlMatch.controlGateDiagnostics.reasonCounts.numericMismatch, 2);
+});
+
+test('writer rejects matchKda fallback identity when no approved personId or Steam crosswalk exists', () => {
+  const entry = {
+    sourceId: 'mad22',
+    sourceRecordId: 'm-kda-only',
+    participants: [
+      {
+        matchKda: { kills: 14, deaths: 8, assists: 6 },
+        statistics: { adr: 92.7 },
+      },
+    ],
+  };
+  const res = mergeExtendedMatchEnrichment(baseRecord, entry);
+  assert.equal(res.nextRecord.participants[0].statistics.adr, undefined, 'matchKda must NEVER resolve participant identity in writer');
+});
+
+test('control gate allows historical nickname alias on Steam-verified CSTracker control row and reports aggregate aliasDisagreement', async () => {
+  const { buildExtendedEnrichmentPayload } = await import('../tools/build-mad22-extended-enrichment-payload.mjs');
+  const snapshotTables = {
+    matches: [{ id: 'snap-m-vertigo', map_name: 'de_vertigo', started_at: '2026-11-23T23:19:13.000Z', score_a: 13, score_b: 4, mode: 'mad', data_source: 'cstracker' }],
+    match_participants: [
+      { match_id: 'snap-m-vertigo', member_id: 'legacy-tony', steam_id64: '76561198000000001', kills: 14, deaths: 8, assists: 6, result: 'win', team_number: 1 },
+      { match_id: 'snap-m-vertigo', member_id: 'legacy-dd', steam_id64: '76561198000000002', kills: 12, deaths: 10, assists: 6, result: 'win', team_number: 1 },
+      { match_id: 'snap-m-vertigo', member_id: 'legacy-koval', steam_id64: '76561198000000003', kills: 12, deaths: 6, assists: 1, result: 'win', team_number: 1 },
+      { match_id: 'snap-m-vertigo', member_id: 'legacy-thrillz', steam_id64: '76561198000000004', kills: 11, deaths: 11, assists: 6, result: 'win', team_number: 1 },
+    ],
+    match_source_refs: [{ match_id: 'snap-m-vertigo', provider: 'cstracker', provider_match_id: '73759741' }],
+  };
+  const aliasSources = [
+    {
+      path: 'data/cstracker/2026-11-26/normalized.json',
+      data: {
+        provider: 'cstracker',
+        matches: [
+          {
+            provider_match_id: '73759741',
+            map: 'de_vertigo',
+            format: '5v5',
+            players: [
+              { steam_id64: '76561198000000002', member_id: 'legacy-dd', observed_nick: 'DD', kills: 12, deaths: 10, assists: 6, adr: 76.5, hs_pct: 50, kast_pct: 76, rating: 1.20 },
+              { steam_id64: '76561198000000001', member_id: 'legacy-tony', observed_nick: 'En_Tony', kills: 14, deaths: 8, assists: 6, adr: 92.7, hs_pct: 36, kast_pct: 71, rating: 1.37 },
+              { steam_id64: '76561198000000003', member_id: 'legacy-koval', observed_nick: 'Kovalenko_OldAlias', kills: 12, deaths: 6, assists: 1, adr: 62.3, hs_pct: 42, kast_pct: 94, rating: 1.38 },
+              { steam_id64: '76561198000000004', member_id: 'legacy-thrillz', observed_nick: 'Thrillz', kills: 11, deaths: 11, assists: 6, adr: 83.3, hs_pct: 73, kast_pct: 76, rating: 1.15 },
+            ],
+          },
+        ],
+      },
+    },
+  ];
+  const res = buildExtendedEnrichmentPayload({ snapshotTables, providerSources: aliasSources, sourceId: 's' });
+  assert.equal(res.summary.controlMatch.expectedValuesVerified, true);
+  assert.equal(res.summary.controlMatch.controlGateDiagnostics.exactValuesMatched, 16);
+  assert.equal(res.summary.controlMatch.controlGateDiagnostics.reasonCounts.exactFullMatch, 4);
+  assert.equal(res.summary.controlMatch.controlGateDiagnostics.reasonCounts.aliasDisagreement, 1);
+  assert.equal(res.payload.entries[0].participants.some(p => 'matchKda' in p), false, 'builder must not emit matchKda fallback');
 });
