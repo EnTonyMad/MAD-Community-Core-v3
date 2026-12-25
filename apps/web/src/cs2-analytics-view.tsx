@@ -200,7 +200,8 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
     const controller = new AbortController(); compareAbort.current = controller;
     if (!refresh) { setProfiles(null); setCompareState('loading'); setMessage(''); }
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]);
-    const query = new URLSearchParams({ period, scope });
+    const query = new URLSearchParams({ period });
+    if (scope !== 'all') query.set('scope', scope);
     if (period === 'custom') { query.set('from', from); query.set('to', to); }
     try {
       const refs = secondRef ? [firstRef, secondRef] : [firstRef];

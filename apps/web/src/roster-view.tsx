@@ -209,7 +209,7 @@ export function RosterView({ locale, mode = 'all' }: { locale: Locale; mode?: 'a
     setSelected({ member, index }); setProfile(null); setPeriod(nextPeriod); setScope(nextScope); setFrom(nextFrom); setTo(nextTo);
     const query = rosterPeriodQuery(nextPeriod === 'previous-month' || nextPeriod === 'previous-year' ? 'custom' : nextPeriod, nextFrom, nextTo);
     if (!query) { setProfileState('idle'); return; }
-    query.set('scope', nextScope);
+    if (nextScope !== 'all') query.set('scope', nextScope);
     setProfileState('loading');
     try {
       const response = await fetch(`/api/roster/profiles/${encodeURIComponent(member.profileRef)}?${query}`, { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal: controller.signal });

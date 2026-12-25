@@ -857,7 +857,8 @@ function App() {
     setProfileLoad({ status: "loading" });
     if (selection.period === "custom" && (!selection.from || !selection.to)) { setProfileLoad(null); return; }
     try {
-      const query = new URLSearchParams({ period: selection.period, scope: selection.scope ?? "all" });
+      const query = new URLSearchParams({ period: selection.period });
+      if (selection.scope && selection.scope !== "all") query.set("scope", selection.scope);
       if (selection.period === "custom") { query.set("from", selection.from); query.set("to", selection.to); }
       const response = await fetch(`/api/matches/profiles/${encodeURIComponent(selection.profileRef)}?${query}`, { method: "GET", credentials: "same-origin", cache: "no-store", headers: { accept: "application/json" }, signal: controller.signal });
       const isCurrent = () => epoch === accessEpoch.current && sequence === profileSequence.current && profileAbort.current === controller && !controller.signal.aborted;
