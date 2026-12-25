@@ -48,7 +48,7 @@ jobs:
       - name: Checkout exact approved writer SHA from PR #44 (without merging PR #44)
         uses: actions/checkout@v7.0.1
         with:
-          ref: __PINNED_WRITER_SHA__
+          ref: 7f7eef16fe8a906ca84d2d9b80c78d8cecd4bd19
       - uses: actions/setup-node@v7.2.0
         with:
           node-version: 22

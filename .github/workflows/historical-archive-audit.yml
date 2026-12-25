@@ -1,0 +1,57 @@
+name: MAD historical archive read-only audit
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mad-historical-archive-audit
+  cancel-in-progress: false
+
+jobs:
+  audit-readonly:
+    if: >-
+      github.actor_id == '171423972' &&
+      github.actor == 'EnTonyMad' &&
+      github.triggering_actor == 'EnTonyMad' &&
+      github.repository_id == '1484819914' &&
+      github.repository == 'EnTonyMad/MAD-Community-Core-v3' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: mad-30-preview
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies without credentials
+        run: npm ci --no-audit --no-fund
+      - name: Fetch and verify exact pinned source in private runner temp
+        id: pinned-source
+        env:
+          MAD22_SOURCE_READ_TOKEN: ${{ secrets.MAD22_SOURCE_READ_TOKEN }}
+        run: node tools/download-pinned-historical-snapshot.mjs
+      - name: Run strictly read-only schema and D1 aggregate audit
+        env:
+          MAD22_SNAPSHOT_FILE: ${{ steps.pinned-source.outputs.snapshot_path }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node tools/mad22-readonly-audit.mjs
+      - name: Remove private snapshot from runner temp
+        if: always()
+        env:
+          SNAPSHOT_PATH: ${{ steps.pinned-source.outputs.snapshot_path }}
+        run: |
+          if [[ -n "${SNAPSHOT_PATH:-}" && "$SNAPSHOT_PATH" == "$RUNNER_TEMP"/mad22-pinned-source-*/snapshot.json ]]; then
+            rm -f -- "$SNAPSHOT_PATH"
+            rmdir -- "${SNAPSHOT_PATH%/*}" 2>/dev/null || true
+          fi

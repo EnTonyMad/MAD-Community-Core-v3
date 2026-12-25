@@ -1,0 +1,28 @@
+{
+  "sourceCommit": "7804ec3430c6fa70a692e3a6bbe5bd9f72d4fbf9",
+  "files": {
+    "apps/api/src/ops/d1-historical-archive-runner.ts": "0f081cf3ed6e9c77556614ca239331496ff2494a",
+    "apps/api/src/ops/legacy-snapshot-source-normalizer.ts": "4397772fd4e6a61d240b75825cc3069cd74dec93",
+    "apps/api/src/ops/legacy-target-crosswalk.ts": "6b13e6c383c5877ccbdf08fb9dc94137d6f40576",
+    "apps/api/src/ops/owner-label-historical-admission.ts": "1b94c1b9e969aeb887c8e033cd0460afd589d533",
+    "modules/community/src/domain.ts": "a700675c6dc577ac140839e94654d2e43a1898a3",
+    "modules/community/src/nickname-confirmation.ts": "b4458d27a1ccfa8a62a43db82976a25ded136412",
+    "modules/community/src/nickname-history.ts": "3ac9f05e86815595a39f4c828a4b011d214e6139",
+    "modules/community/src/persistence/d1-nickname-history.ts": "a946edeb02a5f98061272a3af233eb8c631235f4",
+    "modules/community/src/persistence/d1-steam-readers.ts": "fcdbbbe5efc15359bbf56c4133a1510e64364d27",
+    "modules/community/src/roster-application.ts": "5b4639dfd9a080384558bb55d1442555876ae620",
+    "modules/integrations/src/collector.ts": "5a774988b471eab8b0b0704ca3ae2a00857c64ae",
+    "modules/matches/src/application.ts": "7d38e58428471351f899b6f9961fc4979a349e79",
+    "modules/matches/src/domain.ts": "1bee359425c99d3dbe1dd2bdc8106ade9813975c",
+    "modules/matches/src/persistence/d1-historical-import-position-reader.ts": "fba6cf26ae5b1da9975a5b33dcf5936c7780131b",
+    "modules/matches/src/persistence/d1-historical-import-transaction.ts": "d2d1f1517b685c2d934b3d050b7a15cb77985aa5",
+    "modules/matches/src/persistence/historical-import-repository.ts": "7ef2ad83d18cb1cce469d8dd36087275d44f0b5b",
+    "packages/contracts/src/matches-http.ts": "24f2536f13446cce0eb0f72c91675803505b7e04",
+    "packages/contracts/src/roster-http.ts": "fa4cc705c7b65dc835333551ef30854a5ad21960",
+    "migrations/0002_matches_d1_core.sql": "7ce3b620fa291ac18c5adf702e1a5d80fde5bde8",
+    "migrations/0016_community_admin_controls.sql": "e7c9fea6ecba59519755adb78ad6ab1fe6ffdf74",
+    "migrations/0017_community_lobby_invitations.sql": "defbbafb1483b3b07e1cc0a74e6735fdcc786b29",
+    "migrations/0019_community_remediation_guards.sql": "10f67e087f30e6085479b40390f08391aa2a9427",
+    "migrations/0020_community_ag05_security_remediation.sql": "84f8e9dd4054a39bfac5b9d5260fec1c3e645435"
+  }
+}
