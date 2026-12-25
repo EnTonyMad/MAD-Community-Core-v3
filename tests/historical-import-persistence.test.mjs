@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { HistoricalImportRepository } from '../modules/matches/src/persistence/historical-import-repository.ts';
+import { HistoricalImportRepository, preflightHistoricalImport, summarizeHistoricalImportPreflight } from '../modules/matches/src/persistence/historical-import-repository.ts';
 import { InMemoryHistoricalImportTransactionBoundary } from '../modules/matches/src/testing/in-memory-historical-import-transaction.ts';
 import { EXPECTED_FIRST_IMPORT, importInput } from './support/persistence/historical-import-fixtures.mjs';
 
@@ -10,6 +10,62 @@ function setup() {
   const repository = new HistoricalImportRepository(boundary, () => `synthetic-import-${++id}`);
   return { boundary, repository };
 }
+
+test('no-write legacy preflight separates missing archive basis, ambiguous association, and existing canonical target', async () => {
+  const { boundary } = setup();
+  const before = await boundary.snapshot();
+  const existingTarget = importInput({
+    association: { status: 'accepted', canonicalMatchId: 'match-stable-opaque-1', expectedRevision: 'match-revision-1', evidenceRef: 'evidence:reviewed-source-link' },
+    canonicalRevision: 'match-revision-2',
+  });
+  const existing = preflightHistoricalImport(existingTarget);
+  assert.equal(existing.disposition, null);
+  assert.equal(existing.association.status, 'accepted');
+  if (existing.association.status === 'accepted') assert.equal(existing.association.expectedRevision, 'match-revision-1');
+  assert.equal(existing.canonicalReadRecord?.matchId, 'match-stable-opaque-1');
+  assert.equal(existing.canonicalReadRecord?.statisticalScope, 'unknown', 'the conservative input projection has no confirmed format/team eligibility');
+  assert.equal(existing.canonicalReadRecord?.statistics, 'unknown');
+  assert.deepEqual(existing.canonicalReadRecord?.sourceAssociations, [{
+    sourceId: existingTarget.identity.sourceId,
+    sourceRecordId: existingTarget.identity.sourceRecordId,
+    sourceRecordVersion: existingTarget.identity.sourceRecordVersion,
+    payloadDigest: existingTarget.identity.payloadDigest,
+  }], 'preflight exposes the existing provenance reference without persisting it');
+
+  const unknownOutcome = preflightHistoricalImport(importInput({
+    observed: { ...importInput().observed, outcome: { status: 'unknown' } },
+  }));
+  assert.equal(unknownOutcome.canonicalReadRecord?.outcome, 'unknown');
+  assert.equal(unknownOutcome.canonicalReadRecord?.statistics, 'unknown', 'unknown result never becomes a zero or a loss');
+
+  const noArchiveBasis = preflightHistoricalImport(importInput({
+    admission: { ...importInput().admission, archiveRights: 'unknown' },
+  }));
+  assert.deepEqual(noArchiveBasis.disposition, { status: 'rejected', reason: 'archive-rights-unconfirmed' });
+
+  const ambiguous = preflightHistoricalImport(importInput({
+    association: { status: 'quarantine', reason: 'insufficient-match-evidence' },
+  }));
+  assert.deepEqual(ambiguous.disposition, { status: 'quarantined', reason: 'insufficient-match-evidence' });
+
+  const summary = summarizeHistoricalImportPreflight([existing, unknownOutcome, noArchiveBasis, ambiguous]);
+  assert.equal(summary.total, 4);
+  assert.equal(summary.staticInputChecksPassed, 2, 'static checks passing is not admission or authorization to write');
+  assert.equal(summary.nonAdmissionReasons['archive-rights-unconfirmed'], 1);
+  assert.equal(summary.nonAdmissionReasons['insufficient-match-evidence'], 1);
+  assert.equal(summary.statisticalEligibility.statisticalScope.unknown, 2);
+  assert.equal(summary.statisticalEligibility.statisticalScope.notEvaluated, 2);
+  assert.equal(summary.statisticalEligibility.statistics.unknown, 2);
+  assert.equal(summary.statisticalEligibility.statistics.notEvaluated, 2);
+  assert.deepEqual(summary.checksNotPerformedByThisHelper, {
+    purposeSpecificRights: 4, currentReceiptState: 4, currentSourceAssociation: 4,
+    currentSuppression: 4, currentCanonicalRevision: 4,
+  });
+  assert.equal(summary.writes, 0);
+  assert.equal(/sourceId|sourceRecordId|recordId|personId|matchId|evidenceRef|payloadDigest/i.test(JSON.stringify(summary)), false, 'summary contains no row, source, or evidence identifiers');
+
+  assert.deepEqual(await boundary.snapshot(), before, 'read-only preflight writes no receipts, dispositions, or canonical rows');
+});
 
 test('synthetic historical import normalizes provenance and keeps unknown participants unknown', async () => {
   const { boundary, repository } = setup();
@@ -76,6 +132,28 @@ test('independent source record supporting an existing canonical match requires 
   assert.equal(second.status, 'quarantined');
   assert.equal((await boundary.snapshot()).receipts.length, 2);
   assert.equal((await boundary.snapshot()).canonical.size, 1);
+});
+
+test('replay records its ordered source position without replaying canonical effects', async () => {
+  const { boundary, repository } = setup();
+  const first = await repository.ingest(importInput({ sourcePosition: { sourceId: 'source-synthetic-a', sequence: 1 } }));
+  const replay = await repository.ingest(importInput({ sourcePosition: { sourceId: 'source-synthetic-a', sequence: 2 } }));
+  assert.equal(first.status, 'incomplete');
+  assert.equal(replay.status, 'replay');
+  const saved = await boundary.snapshot();
+  assert.equal(saved.receipts.length, 1);
+  assert.equal(saved.canonical.size, 1);
+  assert.equal(saved.canonical.get('match-stable-opaque-1').revision, 'match-revision-1');
+  assert.deepEqual(saved.sourcePositions, [
+    { sourceId: 'source-synthetic-a', sequence: 1, disposition: 'incomplete' },
+    { sourceId: 'source-synthetic-a', sequence: 2, disposition: 'replay' },
+  ]);
+  await assert.rejects(repository.ingest(importInput({
+    identity: { ...importInput().identity, sourceRecordId: 'another-record', payloadDigest: 'sha256:another-record' },
+    observed: { ...importInput().observed, source: { sourceId: 'source-synthetic-a', sourceRecordId: 'another-record' } },
+    sourcePosition: { sourceId: 'source-synthetic-a', sequence: 2 },
+  })), /source position already has a different receipt/);
+  assert.equal((await boundary.snapshot()).canonical.get('match-stable-opaque-1').revision, 'match-revision-1');
 });
 
 test('transaction exception rolls back staged receipt and canonical state', async () => {

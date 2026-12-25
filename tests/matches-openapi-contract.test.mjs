@@ -4,15 +4,27 @@ import { matchOpenApi } from './support/openapi-response-assert.mjs';
 
 const { paths, components, info } = matchOpenApi;
 
+test('Steam sign out contract revokes only the current same-origin session after durable confirmation', () => {
+  const operation = paths['/auth/steam/logout'].post;
+  assert.equal(operation.security.length, 0, 'the prototype does not publish a reusable client auth scheme');
+  assert.match(operation['x-mad-access-boundary'], /never accepts a person or session identifier/i);
+  assert.match(operation.description, /durably revoked/i);
+  assert.deepEqual(Object.keys(operation.responses).sort(), ['204', '403', '405', '503']);
+  assert.equal(operation.responses['204'].headers['Set-Cookie'].description, 'Expires only the configured current session cookie.');
+});
+
 test('match read contract documents its unversioned wire path and versioned schema', () => {
   assert.equal(info.version, '1.0.0');
   assert.match(info.description, /wire paths are unversioned/i);
   assert.match(info.description, /trusted server-side principal/i);
-  assert.deepEqual(paths['/api/matches'].get.parameters.map(parameter => [parameter.name, parameter.required, parameter.schema.minimum, parameter.schema.maximum]), [
-    ['limit', true, 1, 100],
-    ['cursor', false, undefined, undefined],
-  ]);
-  assert.equal(paths['/api/matches'].get.parameters[1].schema.maxLength, 512);
+  const listParameters = paths['/api/matches'].get.parameters;
+  assert.deepEqual(listParameters.map(parameter => parameter.name), ['limit', 'map', 'outcome', 'from', 'to', 'cursor']);
+  assert.deepEqual([listParameters[0].required, listParameters[0].schema.minimum, listParameters[0].schema.maximum], [true, 1, 100]);
+  assert.equal(listParameters[1].schema.maxLength, 80);
+  assert.deepEqual(listParameters[2].schema.enum, ['all', 'win', 'draw', 'loss', 'unknown']);
+  assert.equal(listParameters[3].schema.format, 'date');
+  assert.equal(listParameters[4].schema.format, 'date');
+  assert.equal(listParameters[5].schema.maxLength, 512);
   assert.deepEqual(Object.keys(paths['/api/matches'].get.responses).sort(), ['200', '400', '403', '405', '409', '500']);
   assert.deepEqual(Object.keys(paths['/api/matches/{matchRef}'].get.responses).sort(), ['200', '404', '405', '500']);
   assert.deepEqual(Object.keys(paths['/api/matches/profiles/{profileRef}'].get.responses).sort(), ['200', '400', '404', '405', '500']);
@@ -35,7 +47,9 @@ test('archive summary contract separates eligible scope from unknown outcomes an
   assert.equal(body.properties.winPercent.type.includes('null'), true);
   assert.deepEqual(body.properties.metrics.required, ['kd', 'adr', 'headshotPercent', 'rating']);
   for (const metric of Object.values(body.properties.metrics.properties)) assert.equal(metric.const, 'unknown');
-  for (const unsupported of ['personId', 'profileRef', 'kills', 'accessRevision', 'matchId', 'hiddenMatches', 'coverageCount']) {
+  assert.ok(body.properties.maximumKills, 'approved max-kills field is part of the archive summary');
+  assert.ok(body.properties.chemistry, 'approved chemistry field is part of the archive summary');
+  for (const unsupported of ['personId', 'profileRef', 'accessRevision', 'matchId', 'hiddenMatches', 'coverageCount']) {
     assert.equal(JSON.stringify(body).includes(unsupported), false);
   }
   assert.equal(operation.responses['200'].headers['Cache-Control'].$ref, '#/components/headers/CacheControlNoStore');

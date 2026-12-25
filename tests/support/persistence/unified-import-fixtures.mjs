@@ -6,7 +6,7 @@ export const UNIFIED_EXPECTED = Object.freeze({
   unknown: { historyResult: 'unknown', statisticMatches: 0, kills: null, winPercent: { status: 'unknown' } },
 });
 
-export function unifiedInput({ recordId = 'historic-record-1', version = 'upstream-r1', digest = 'sha256:synthetic-content-r1', revision = 'match-r1', expectedRevision = null, outcome = { status: 'confirmed', value: 'win', evidenceRef: 'evidence:result-r1' }, kills = 18, associationEvidence = 'evidence:confirmed-association' } = {}) {
+export function unifiedInput({ recordId = 'historic-record-1', version = 'upstream-r1', digest = 'sha256:synthetic-content-r1', revision = 'match-r1', expectedRevision = null, matchId = 'match-stable-opaque-unified', outcome = { status: 'confirmed', value: 'win', evidenceRef: 'evidence:result-r1' }, kills = 18, associationEvidence = 'evidence:confirmed-association', sourcePosition } = {}) {
   return {
     identity: { sourceId: 'source-approved-synthetic', sourceRecordId: recordId, sourceRecordVersion: version, reliableVersion: true, payloadDigest: digest },
     versions: { formatVersion: 'fixture-format-v1', schemaVersion: 'fixture-schema-v1', parserVersion: 'fixture-parser-v1', normalizerVersion: 'fixture-normalizer-v1', semanticInputsVersion: 'fixture-community-r1' },
@@ -25,10 +25,11 @@ export function unifiedInput({ recordId = 'historic-record-1', version = 'upstre
         ...Array.from({ length: 5 }, (_, index) => ({ resolutionKey: `opponent-${index + 1}`, nicknameEvidence: index === 4 ? 'SameNick' : `Opponent ${index + 1}` })),
       ],
     },
-    association: { status: 'accepted', canonicalMatchId: 'match-stable-opaque-unified', expectedRevision, evidenceRef: associationEvidence },
+    association: { status: 'accepted', canonicalMatchId: matchId, expectedRevision, evidenceRef: associationEvidence },
     linkEvidence: { kind: 'reviewed-match-evidence', evidenceRef: associationEvidence, decision: 'confirmed' },
     canonicalRevision: revision,
     archiveReference: `archive:${recordId}:${version}`,
     archiveDigest: digest,
+    ...(sourcePosition ? { sourcePosition } : {}),
   };
 }

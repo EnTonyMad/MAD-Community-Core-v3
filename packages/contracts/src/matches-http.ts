@@ -22,6 +22,22 @@ export type MetricRatioDto =
   | { status: "confirmed"; numerator: number; denominator: number; coverage: "complete" | "incomplete" }
   | { status: "unknown" };
 
+export type MetricProvenanceKindDto = "exact" | "source-reported-rounded" | "computed" | "unknown" | "excluded";
+export type MetricProvenanceEntryDto = {
+  source?: string | null;
+  provider?: string | null;
+  sourceRecordId?: string | null;
+  evidenceRef?: string | null;
+  rawValue?: number | string | null;
+  kind: MetricProvenanceKindDto;
+  sourceReported?: boolean;
+  method?: string | null;
+  version?: string | null;
+  precision?: string | null;
+  confidence?: "confirmed" | "ambiguous" | "unverified" | "unknown";
+  competingObservations?: readonly Omit<MetricProvenanceEntryDto, "competingObservations">[];
+};
+
 export type PlayerStatisticsDto = {
   kills: number | null;
   deaths: number | null;
@@ -31,8 +47,16 @@ export type PlayerStatisticsDto = {
   headshotKills: number | null;
   plusMinus: number | null;
   kast: MetricRatioDto;
-  rating: { status: "confirmed"; value: number; coverage: "complete" | "incomplete" } | { status: "unknown" };
+  rating: { status: "confirmed"; value: number; version?: string | null; coverage: "complete" | "incomplete" } | { status: "unknown" };
   accuracy: MetricRatioDto;
+  /** Direct source-reported values preserved when exact numerators/denominators are absent. */
+  adr?: number | null;
+  hsPercent?: number | null;
+  kastPercent?: number | null;
+  shotsFired?: number | null;
+  shotsHit?: number | null;
+  sAccPercent?: number | null;
+  metricProvenance?: Partial<Record<"kda" | "adr" | "hsPercent" | "kast" | "rating" | "accuracy" | "sAcc", MetricProvenanceEntryDto>>;
 };
 
 export type MatchParticipantDto = {
@@ -79,6 +103,30 @@ export type MatchCardResponseDto = MatchProjectionDto & {
 };
 
 export type MatchProfilePeriodDto = "all" | "current-month" | "current-year" | "custom";
+export type PersonalWrappedProfileDto = {
+  eligibleMatches: number;
+  knownOutcomeMatches: number;
+  unknownOutcomeMatches: number;
+  confirmedOutcomes: { wins: number; draws: number; losses: number };
+  winPercent: number | null;
+  coverage: "unknown";
+};
+export type MatchStatisticsSampleCoverageDto = {
+  totalMatches: number;
+  killsMatches: number;
+  deathsMatches: number;
+  assistsMatches: number;
+  kdPairedMatches: number;
+  kdPairedKills: number;
+  kdPairedDeaths: number;
+  knownOutcomeMatches: number;
+  unknownOutcomeMatches: number;
+  observedAdrMatches: number;
+  observedHsMatches: number;
+  observedKastMatches: number;
+  observedRatingMatches: number;
+  observedSAccMatches: number;
+};
 export type MatchProfileStatisticsDto = {
   matches: number; wins: number; draws: number; losses: number;
   kills: number | null; deaths: number | null; assists: number | null; plusMinus: number | null;
@@ -86,6 +134,8 @@ export type MatchProfileStatisticsDto = {
   kd: MetricRatioDto; adr: MetricRatioDto; headshotPercent: MetricRatioDto; winPercent: MetricRatioDto; kast: MetricRatioDto;
   rating: { status: "confirmed"; value: number; coverage: "complete" | "incomplete" } | { status: "unknown" };
   accuracy: MetricRatioDto; completeness: MatchCompletenessDto;
+  wrapped?: PersonalWrappedProfileDto;
+  sampleCoverage?: MatchStatisticsSampleCoverageDto;
 };
 export type MatchProfileProjectionDto = {
   nickname?: string | null;
@@ -112,6 +162,17 @@ export type MatchArchiveSummaryDto = {
   metrics: { kd: 'unknown'; adr: 'unknown'; headshotPercent: 'unknown'; rating: 'unknown' };
   /** The current repository snapshot is not a claim that archive ingestion is complete. */
   coverage: "unknown";
+  /** Known maximum over currently authorized per-match K contributions; total archive coverage is unknown. */
+  maximumKills?: { status: 'unknown' } | { status: 'confirmed'; kills: number; holders: readonly string[]; coverage: 'unknown' };
+  /** Available qualifying same-side pairs; omitted when current display-name fields are not granted. */
+  chemistry?: readonly {
+    members: readonly [string, string];
+    eligibleMatches: number;
+    confirmedOutcomes: { wins: number; draws: number; losses: number };
+    unknownOutcomeMatches: number;
+    winPercent: number | null;
+    coverage: 'unknown';
+  }[];
 };
 
 export type MatchReadErrorDto =

@@ -95,6 +95,7 @@ function projectHttpProfile(fields: MatchProfileProjection): MatchProfileRespons
       kills: stats.kills, deaths: stats.deaths, assists: stats.assists, plusMinus: stats.plusMinus, plusMinusCoverage: stats.plusMinusCoverage,
       kd: ratio(stats.kd), adr: ratio(stats.adr), headshotPercent: ratio(stats.headshotPercent), winPercent: ratio(stats.winPercent), kast: ratio(stats.kast),
       rating: stats.rating, accuracy: ratio(stats.accuracy), completeness: stats.completeness,
+      ...(stats.wrapped ? { wrapped: stats.wrapped } : {}),
     };
   }
   return output;
@@ -104,16 +105,34 @@ function errorResponse(error: MatchReadErrorDto['error'], status: number, extraH
   return json({ error } satisfies MatchReadErrorDto, status, extraHeaders);
 }
 
-function parseListQuery(url: URL): { limit: number; cursor: MatchListCursor | null } | { error: 'invalid-query' | 'invalid-cursor' } {
-  const allowed = new Set(['limit', 'cursor']);
+function parseListQuery(url: URL): { limit: number; cursor: MatchListCursor | null; map?: string; outcome?: string; from?: string; to?: string } | { error: 'invalid-query' | 'invalid-cursor' } {
+  const allowed = new Set(['limit', 'cursor', 'map', 'outcome', 'from', 'to']);
   for (const key of url.searchParams.keys()) if (!allowed.has(key)) return { error: 'invalid-query' };
   const limits = url.searchParams.getAll('limit');
   const cursors = url.searchParams.getAll('cursor');
+  const maps = url.searchParams.getAll('map');
+  const outcomes = url.searchParams.getAll('outcome');
+  const froms = url.searchParams.getAll('from');
+  const tos = url.searchParams.getAll('to');
   if (limits.length !== 1 || !/^[1-9][0-9]*$/.test(limits[0]!)) return { error: 'invalid-query' };
   const limit = Number(limits[0]);
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) return { error: 'invalid-query' };
   if (cursors.length > 1 || (cursors.length === 1 && (cursors[0]!.length === 0 || cursors[0]!.length > 512))) return { error: 'invalid-cursor' };
-  return { limit, cursor: cursors.length === 1 ? cursors[0]! as MatchListCursor : null };
+  if (maps.length > 1 || outcomes.length > 1 || froms.length > 1 || tos.length > 1) return { error: 'invalid-query' };
+  const map = maps[0]?.trim();
+  const outcome = outcomes[0];
+  const from = froms[0];
+  const to = tos[0];
+  if ((map && map.length > 80) || (outcome !== undefined && !['all', 'win', 'draw', 'loss', 'unknown'].includes(outcome))) return { error: 'invalid-query' };
+  if ((from === undefined) !== (to === undefined)
+    || (from !== undefined && (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to!)))) return { error: 'invalid-query' };
+  return {
+    limit,
+    cursor: cursors.length === 1 ? cursors[0]! as MatchListCursor : null,
+    ...(map ? { map } : {}),
+    ...(outcome && outcome !== 'all' ? { outcome } : {}),
+    ...(from === undefined ? {} : { from, to }),
+  };
 }
 
 type PeriodQuery = { period: MatchProfilePeriod; from?: string; to?: string };

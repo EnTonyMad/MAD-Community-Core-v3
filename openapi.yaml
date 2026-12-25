@@ -32,6 +32,35 @@ paths:
                     const: ok
         '400':
           description: Invalid request
+  /auth/steam/logout:
+    post:
+      operationId: logoutCurrentSteamSession
+      summary: Revoke only the current Steam session
+      security: []
+      x-mad-access-boundary: >-
+        The Worker derives the session only from its HttpOnly cookie, revalidates current Identity,
+        Community and Access state, requires the exact configured Origin, and never accepts a
+        person or session identifier from the caller. Success revokes one session and expires its cookie.
+      description: >-
+        Same-origin browser operation. A confirmed 204 is returned only after the current active
+        session was durably revoked. Other sessions belonging to the same member remain unchanged.
+        On denial or persistence failure, no successful logout response or cookie expiry is returned.
+      responses:
+        '204':
+          description: The current session was durably revoked and its HttpOnly cookie expired.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
+            Set-Cookie:
+              description: Expires only the configured current session cookie.
+              schema:
+                type: string
+        '403':
+          description: Origin mismatch, missing session, or session is no longer authorized.
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '503':
+          description: Session revocation could not be confirmed.
   /api/matches:
     get:
       operationId: listMatches
@@ -41,17 +70,54 @@ paths:
       description: >-
         Only fields granted by current server-side Access policy are present. Omitted fields are
         not granted or not projectable; explicit unknown values use their status discriminator.
-        A continuation cursor is opaque and bound to the current stable list view. A changed view
-        returns stale_cursor; the client must restart from the first page. Responses are never cached.
+        Optional map and outcome filters are applied to canonical records before page boundaries.
+        A map filter is a case-insensitive substring and matches confirmed map names only; an
+        outcome filter requires result-field access, and unknown matches only an explicit unknown
+        outcome. A requested filter without its field grant is restricted independent of match
+        existence. Optional from and to form a half-open Europe/Kyiv date range [from,to); both
+        are required together, and date-field access is required. A date is retained only when its
+        confirmed precision interval is wholly inside the range; unknown or coarse overlapping
+        dates do not become matches. A continuation cursor is opaque and bound to the stable list
+        view and normalized filters. Changing any filter returns stale_cursor; the client must
+        restart from the first page.
+        Responses are never cached.
       parameters:
         - name: limit
           in: query
           required: true
-          description: Page size. No other list filters are currently defined.
+          description: Page size.
           schema:
             type: integer
             minimum: 1
             maximum: 100
+        - name: map
+          in: query
+          required: false
+          description: Case-insensitive substring of a confirmed map name; requires map-field access. Blank values are ignored.
+          schema:
+            type: string
+            maxLength: 80
+        - name: outcome
+          in: query
+          required: false
+          description: Filter by canonical result. all means no filter; unknown matches only the explicit unknown outcome. Other values require result-field access.
+          schema:
+            type: string
+            enum: [all, win, draw, loss, unknown]
+        - name: from
+          in: query
+          required: false
+          description: Inclusive Europe/Kyiv calendar date; required with to.
+          schema:
+            type: string
+            format: date
+        - name: to
+          in: query
+          required: false
+          description: Exclusive Europe/Kyiv calendar date; required with from.
+          schema:
+            type: string
+            format: date
         - name: cursor
           in: query
           required: false
@@ -103,9 +169,12 @@ paths:
         custom half-open date ranges using the same date-precision containment rules as profiles.
         A date-uncertain count includes only individually visible eligible records whose date is
         unknown or whose coarse precision intersects the requested range but cannot be wholly
-        placed inside it; these records do not contribute to a limited-period total. K/D, ADR, HS%,
-        and Rating remain unknown until an authorized cross-player aggregate sample and Rating rules
-        are approved. Responses are never cached.
+        placed inside it; these records do not contribute to a limited-period total. Optional per-match
+        maximum K and Chemistry projections are returned only when their existing per-field display
+        grants authorize the source fields. Chemistry includes pairs with at least five distinct eligible
+        canonical matches on the same confirmed side and is not a ranking or score. Personal Wrapped is
+        available only through the existing authorized profile projection. K/D, ADR, HS%, and Rating in
+        the cross-player archive summary remain unknown. Responses are never cached.
       parameters:
         - name: period
           in: query
@@ -265,6 +334,183 @@ paths:
         '403': { $ref: '#/components/responses/Restricted' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /api/community-life/home:
+    get:
+      operationId: getCommunityLifeHome
+      summary: Read authorized Community Life projections
+      security: []
+      x-mad-access-boundary: Trusted server composition resolves the actor; access and freshness are rechecked around the private no-store read.
+      description: >-
+        Chronicle, Calendar and Assembly are projected independently from current field grants. Missing
+        access is returned as restricted; no actor, role, access grant or audience claim is accepted from
+        the request. Calendar revisions are opaque optimistic concurrency tokens for owner-managed events.
+        Responses are never cached.
+      responses:
+        '200':
+          description: Independent private area states for the current trusted actor.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+            Pragma: { $ref: '#/components/headers/PragmaNoCache' }
+            Expires: { $ref: '#/components/headers/ExpiresNoCache' }
+            Vary: { $ref: '#/components/headers/VaryIdentity' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLifeHomeResponse' }
+        '400': { $ref: '#/components/responses/CommunityLifeInvalidQuery' }
+        '403': { $ref: '#/components/responses/CommunityLifeRestricted' }
+        '405': { $ref: '#/components/responses/CommunityLifeMethodNotAllowed' }
+        '500': { $ref: '#/components/responses/CommunityLifeInternalError' }
+  /api/community-life/lobby/intent:
+    get:
+      operationId: getOwnLobbyIntent
+      summary: Read the current member's own MAD Lobby play intent
+      security: []
+      x-mad-access-boundary: The server resolves the session and verifies a current member/full Access scope; request identity is never accepted.
+      description: >-
+        Returns only the caller's own intent and server-derived two-hour expiry. Candidate, guest,
+        public-card and technical-only scopes are denied. No composition, other participants or
+        invitation state is returned. The route is unavailable unless the trusted D1 Worker
+        composition is active. Responses are never cached.
+      responses:
+        '200':
+          description: Own intent status for a currently authorized member.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+            Pragma: { $ref: '#/components/headers/PragmaNoCache' }
+            Expires: { $ref: '#/components/headers/ExpiresNoCache' }
+            Vary: { $ref: '#/components/headers/VaryIdentity' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyIntentResponse' }
+        '401': { $ref: '#/components/responses/CommunityLobbyUnauthenticated' }
+        '403': { $ref: '#/components/responses/CommunityLobbyRestricted' }
+        '400': { $ref: '#/components/responses/CommunityLobbyInvalid' }
+        '405': { $ref: '#/components/responses/CommunityLobbyInvalid' }
+        '503': { $ref: '#/components/responses/CommunityLobbyUnavailable' }
+    post:
+      operationId: createOwnLobbyIntent
+      summary: Mark the current member as wanting to play
+      security: []
+      x-mad-access-boundary: Server derives participant and exactly two-hour expiry; repeating an active request does not extend it.
+      description: >-
+        The only accepted body is an empty object. The current server session and active member
+        scope determine the participant. One row per person makes repeated requests idempotent;
+        an active row retains its original expiry. This endpoint does not assemble groups or send
+        invitations/notifications.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        '200':
+          description: Current own intent after the idempotent operation.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+            Pragma: { $ref: '#/components/headers/PragmaNoCache' }
+            Expires: { $ref: '#/components/headers/ExpiresNoCache' }
+            Vary: { $ref: '#/components/headers/VaryIdentity' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyIntentResponse' }
+        '400': { $ref: '#/components/responses/CommunityLobbyInvalid' }
+        '401': { $ref: '#/components/responses/CommunityLobbyUnauthenticated' }
+        '403': { $ref: '#/components/responses/CommunityLobbyRestricted' }
+        '503': { $ref: '#/components/responses/CommunityLobbyUnavailable' }
+    delete:
+      operationId: withdrawOwnLobbyIntent
+      summary: Withdraw the current member's own play intent
+      security: []
+      x-mad-access-boundary: The session can withdraw only its own current-member intent; no target identifier is accepted.
+      responses:
+        '200':
+          description: Current own intent after withdrawal.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+            Pragma: { $ref: '#/components/headers/PragmaNoCache' }
+            Expires: { $ref: '#/components/headers/ExpiresNoCache' }
+            Vary: { $ref: '#/components/headers/VaryIdentity' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyIntentResponse' }
+        '401': { $ref: '#/components/responses/CommunityLobbyUnauthenticated' }
+        '403': { $ref: '#/components/responses/CommunityLobbyRestricted' }
+        '503': { $ref: '#/components/responses/CommunityLobbyUnavailable' }
+  /api/community-life/calendar/events/{eventId}:
+    patch:
+      operationId: updateOwnCalendarEvent
+      summary: Update the current actor's previously created calendar event
+      security: []
+      x-mad-access-boundary: >-
+        The Worker resolves the actor from its trusted current session. The actor must own the existing event
+        and retain current organizer permission for the unchanged audience. Client role, actor, audience and
+        access revision claims are never accepted.
+      description: >-
+        Updates only title, time and description. Event ID and audience are immutable. The required expected
+        revision is compared before append; a stale revision returns conflict without mutation. Repeating the
+        same idempotency key and body returns the prior result after current authorization is rechecked.
+        Responses are private and not stored by caches.
+      parameters:
+        - name: eventId
+          in: path
+          required: true
+          description: Stable event identifier returned by the existing calendar source.
+          schema: { type: string, pattern: '^synthetic-[a-z0-9-]{1,80}$' }
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: Stable key for this one event-update command; an exact retry returns its prior result.
+          schema: { type: string, minLength: 1, maxLength: 120, pattern: '^[A-Za-z0-9._:-]+$' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CommunityLifeCalendarUpdateRequest' }
+      responses:
+        '200':
+          description: The event was updated, or this exact command was replayed.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CommunityLifeNoStore' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLifeCalendarUpdateResponse' }
+        '400':
+          description: Request body or idempotency key is invalid.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CommunityLifeNoStore' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLifeCalendarCommandError' }
+        '401':
+          description: No trusted current session could be resolved.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CommunityLifeNoStore' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLifeCalendarCommandError' }
+        '403':
+          description: Actor does not own the event or lacks current organizer permission.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CommunityLifeNoStore' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLifeCalendarCommandError' }
+        '409':
+          description: Expected revision is stale or the idempotency key conflicts with another body.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CommunityLifeNoStore' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLifeCalendarCommandError' }
+        '503':
+          description: The local write result could not be confirmed.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CommunityLifeNoStore' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLifeCalendarCommandError' }
   /api/roster/profiles/{profileRef}:
     get:
       operationId: getActiveRosterMemberProfile
@@ -311,8 +557,926 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
         '500': { $ref: '#/components/responses/InternalError' }
+  /api/community-life/charter:
+    get:
+      operationId: getCommunityCharter
+      summary: Read verified official MAD Charter revisions (F15)
+      description: Read-only projection of official MAD Charter revisions loaded in MAD Core. Returns empty until verified official revisions exist; display never changes Charter text or organizational permissions.
+      security: []
+      responses:
+        '200':
+          description: Verified Charter revisions or an explicit empty state.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+            Pragma: { $ref: '#/components/headers/PragmaNoCache' }
+            Expires: { $ref: '#/components/headers/ExpiresNoCache' }
+            Vary: { $ref: '#/components/headers/VaryIdentity' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityCharterResponse' }
+        '400':
+          description: Unexpected query parameters supplied.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityCharterError' }
+        '401':
+          description: Active server session required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityCharterError' }
+        '403':
+          description: Session role does not grant internal Charter read access.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityCharterError' }
+        '405':
+          description: Method not allowed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityCharterError' }
+        '503':
+          description: Charter storage is unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityCharterError' }
+  /api/community-life/media:
+    get:
+      operationId: listCommunityMedia
+      summary: List approved MAD Media items and moderator pending queue (F16)
+      security: []
+      parameters:
+        - name: category
+          in: query
+          required: false
+          schema: { type: string, enum: [all, photo, video, meme, highlight], default: all }
+      responses:
+        '200':
+          description: Approved media gallery and optional moderation queue for authorized moderators.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+            Pragma: { $ref: '#/components/headers/PragmaNoCache' }
+            Expires: { $ref: '#/components/headers/ExpiresNoCache' }
+            Vary: { $ref: '#/components/headers/VaryIdentity' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaListResponse' }
+        '400':
+          description: Invalid category query.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaError' }
+        '401':
+          description: Active server session required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaError' }
+        '403':
+          description: Access restricted.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaError' }
+        '503':
+          description: Media storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaError' }
+    post:
+      operationId: submitCommunityMedia
+      summary: Submit a MAD Media item into the moderation queue (F16)
+      security: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 120 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CommunityMediaSubmitRequest' }
+      responses:
+        '200':
+          description: Idempotent replay of an existing pending submission.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaSubmitResponse' }
+        '201':
+          description: Submission stored in the moderation queue.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaSubmitResponse' }
+        '400':
+          description: Invalid submission or disallowed source URL.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaError' }
+        '401':
+          description: Active server session required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaError' }
+        '403':
+          description: Access restricted.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaError' }
+        '409':
+          description: Idempotency key reused with different payload.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaError' }
+        '503':
+          description: Media storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaError' }
+  /api/community-life/media/{mediaId}/moderation:
+    post:
+      operationId: moderateCommunityMedia
+      summary: Approve, reject, or safely remove a MAD Media item (F16)
+      security: []
+      parameters:
+        - name: mediaId
+          in: path
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 80 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CommunityMediaModerationRequest' }
+      responses:
+        '200':
+          description: Moderation action applied and audited.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaModerationResponse' }
+        '400':
+          description: Invalid moderation request.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaError' }
+        '401':
+          description: Active server session required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaError' }
+        '403':
+          description: Moderator permissions required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaError' }
+        '404':
+          description: Media item not found.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaError' }
+        '409':
+          description: Optimistic revision mismatch or invalid state transition.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaError' }
+        '503':
+          description: Media storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityMediaError' }
+  /api/community-life/assembly:
+    get:
+      operationId: listCommunityAssembly
+      summary: List MAD Assembly proposals and discussion threads without voting (F19)
+      security: []
+      responses:
+        '200':
+          description: Persisted discussion threads or explicit empty state.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+            Pragma: { $ref: '#/components/headers/PragmaNoCache' }
+            Expires: { $ref: '#/components/headers/ExpiresNoCache' }
+            Vary: { $ref: '#/components/headers/VaryIdentity' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyListResponse' }
+        '401':
+          description: Active server session required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+        '403':
+          description: Access restricted.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+        '503':
+          description: Assembly storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+  /api/community-life/assembly/threads:
+    post:
+      operationId: createCommunityAssemblyThread
+      summary: Create a MAD Assembly proposal discussion thread (F19)
+      security: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 120 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CommunityAssemblyCreateThreadRequest' }
+      responses:
+        '200':
+          description: Idempotent replay of an existing thread.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyCreateThreadResponse' }
+        '201':
+          description: Proposal thread created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyCreateThreadResponse' }
+        '400':
+          description: Invalid proposal payload.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+        '401':
+          description: Active server session required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+        '403':
+          description: Access restricted.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+        '409':
+          description: Idempotency key conflict.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+        '503':
+          description: Assembly storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+  /api/community-life/assembly/threads/{threadId}/replies:
+    post:
+      operationId: createCommunityAssemblyReply
+      summary: Post a discussion reply to an open MAD Assembly thread (F19)
+      security: []
+      parameters:
+        - name: threadId
+          in: path
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 80 }
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 120 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CommunityAssemblyCreateReplyRequest' }
+      responses:
+        '200':
+          description: Idempotent replay of an existing reply.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyCreateReplyResponse' }
+        '201':
+          description: Reply posted.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyCreateReplyResponse' }
+        '400':
+          description: Invalid reply payload.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+        '401':
+          description: Active server session required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+        '403':
+          description: Access restricted.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+        '404':
+          description: Thread not found.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+        '409':
+          description: Thread is archived or idempotency key conflicted.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+        '503':
+          description: Assembly storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+  /api/community-life/assembly/threads/{threadId}/status:
+    post:
+      operationId: updateCommunityAssemblyThreadStatus
+      summary: Archive or reopen a MAD Assembly discussion thread (F19)
+      security: []
+      parameters:
+        - name: threadId
+          in: path
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 80 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CommunityAssemblyStatusRequest' }
+      responses:
+        '200':
+          description: Thread status updated.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyStatusResponse' }
+        '400':
+          description: Invalid status update request.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+        '401':
+          description: Active server session required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+        '403':
+          description: Moderator permissions required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+        '404':
+          description: Thread not found.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+        '409':
+          description: Optimistic revision mismatch.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+        '503':
+          description: Assembly storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAssemblyError' }
+  /api/community-life/chronicle:
+    get:
+      operationId: listCommunityChronicle
+      summary: List confirmed MAD Chronicle entries (F07)
+      description: Returns confirmed historical Chronicle entries for active internal community members. Starts empty until leadership records entries.
+      security: []
+      responses:
+        '200':
+          description: Chronicle entries and caller edit permission.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityChronicleListResponse' }
+        '403':
+          description: Internal community membership required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityChronicleError' }
+        '503':
+          description: Chronicle storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityChronicleError' }
+    post:
+      operationId: createCommunityChronicleEntry
+      summary: Create a confirmed MAD Chronicle entry (F07)
+      description: Authorized only for MAD DAD, President, and active Site Administrator. Deduplicated by Idempotency-Key.
+      security: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 8, maxLength: 128 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CommunityChronicleCreateRequest' }
+      responses:
+        '201':
+          description: Chronicle entry created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityChronicleMutationResponse' }
+        '400':
+          description: Validation error.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityChronicleError' }
+        '403':
+          description: Chronicle editor privileges required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityChronicleError' }
+        '503':
+          description: Chronicle storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityChronicleError' }
+  /api/community-life/chronicle/{entryId}:
+    patch:
+      operationId: updateCommunityChronicleEntry
+      summary: Update or archive a MAD Chronicle entry (F07)
+      description: Authorized only for MAD DAD, President, and active Site Administrator. Requires optimistic expectedRevision and writes append-only audit.
+      security: []
+      parameters:
+        - name: entryId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CommunityChronicleUpdateRequest' }
+      responses:
+        '200':
+          description: Chronicle entry updated.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityChronicleMutationResponse' }
+        '400':
+          description: Validation error.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityChronicleError' }
+        '403':
+          description: Chronicle editor privileges required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityChronicleError' }
+        '404':
+          description: Entry not found.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityChronicleError' }
+        '409':
+          description: Optimistic revision conflict.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityChronicleError' }
+        '503':
+          description: Chronicle storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityChronicleError' }
+  /api/admin/overview:
+    get:
+      operationId: getCommunityAdminOverview
+      summary: Read F11 Admin Panel overview (MAC-01–20 & AUTH-05)
+      description: Available only to MAD DAD, President, Vice-President, and active Site Administrator.
+      security: []
+      responses:
+        '200':
+          description: Admin permissions, automation controls, and technical grant candidates.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminOverviewResponse' }
+        '403':
+          description: Administrative privileges required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+        '503':
+          description: Admin storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+  /api/admin/automation/{controlKey}:
+    patch:
+      operationId: updateCommunityAutomationControl
+      summary: Update an approved MAC-01–20 automation control
+      description: Restricted to MAD DAD and President. Enforces MAC-06 mandatory security guards, MAC-08 dependencies, MAC-09 critical confirmation, and MAC-19 optimistic revision.
+      security: []
+      parameters:
+        - name: controlKey
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CommunityAdminUpdateControlRequest' }
+      responses:
+        '200':
+          description: Automation control updated.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminControlMutationResponse' }
+        '400':
+          description: Invalid payload, dependency failure, or missing critical confirmation.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+        '403':
+          description: Unauthorized role or attempt to disable mandatory security control.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+        '404':
+          description: Control not found.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+        '409':
+          description: Optimistic revision conflict.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+        '503':
+          description: Admin storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+  /api/admin/automation/{controlKey}/rollback:
+    post:
+      operationId: rollbackCommunityAutomationControl
+      summary: Roll back an automation control to its prior valid configuration (MAC-11)
+      description: Restricted to MAD DAD and President. Never restores revoked membership rights.
+      security: []
+      parameters:
+        - name: controlKey
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CommunityAdminRollbackControlRequest' }
+      responses:
+        '200':
+          description: Previous valid configuration restored.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminControlMutationResponse' }
+        '400':
+          description: No previous state or dependency check failed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+        '403':
+          description: Unauthorized role or mandatory security control.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+        '404':
+          description: Control not found.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+        '409':
+          description: Optimistic revision conflict.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+        '503':
+          description: Admin storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+  /api/admin/technical-grants/site-administrator:
+    post:
+      operationId: grantSiteAdministrator
+      summary: Grant Site Administrator technical privilege (AUTH-05)
+      description: Restricted to MAD DAD, President, and Vice-President. Requires explicit confirmation and Idempotency-Key.
+      security: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 8, maxLength: 128 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CommunityAdminGrantSiteAdminRequest' }
+      responses:
+        '200':
+          description: Site Administrator grant confirmed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminGrantSiteAdminResponse' }
+        '400':
+          description: Invalid payload or missing confirmation.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+        '403':
+          description: Grantor role required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+        '404':
+          description: Active member not found.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+        '503':
+          description: Admin storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+  /api/admin/audit:
+    get:
+      operationId: listCommunityAdminAudit
+      summary: Read immutable technical audit log (AUTH-07)
+      description: Read-only audit trail for MAD DAD, President, and active Site Administrator.
+      security: []
+      responses:
+        '200':
+          description: Chronological read-only audit records.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminAuditResponse' }
+        '403':
+          description: Audit viewer privileges required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+        '503':
+          description: Admin storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+  /api/admin/readiness:
+    get:
+      operationId: getCommunityOperationalReadiness
+      summary: Read F13 operational readiness and D1 schema diagnostics
+      description: Restricted to MAD DAD, President, and active Site Administrator. Reports D1 schema completeness, mandatory security guard status, non-PII domain counts, and DP-03/RTO/RPO targets.
+      security: []
+      responses:
+        '200':
+          description: Operational readiness snapshot.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminReadinessResponse' }
+        '403':
+          description: Technical admin privileges required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+        '503':
+          description: Admin storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAdminError' }
+  /api/community-life/lobby/active:
+    get:
+      operationId: listCommunityLobbyActive
+      summary: List active MAD Lobby members and in-app invitations (F20)
+      description: Projects active non-expired intents from community_lobby_play_intents using canonical nicknames and opaque memberRefs.
+      security: []
+      responses:
+        '200':
+          description: Active Lobby players and caller invitations.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyActiveResponse' }
+        '403':
+          description: Internal community membership required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyGroupError' }
+        '503':
+          description: Lobby storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyGroupError' }
+  /api/community-life/lobby/invitations:
+    post:
+      operationId: createCommunityLobbyInvitation
+      summary: Send an in-app MAD Lobby lineup invitation (F20)
+      description: Requires caller to have an active Lobby play intent and deduplicates by Idempotency-Key.
+      security: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 8, maxLength: 128 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CommunityLobbyCreateInvitationRequest' }
+      responses:
+        '201':
+          description: Invitation created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyInvitationMutationResponse' }
+        '400':
+          description: Validation error or caller intent not active.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyGroupError' }
+        '403':
+          description: Internal community membership required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyGroupError' }
+        '404':
+          description: Target member is not active in Lobby.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyGroupError' }
+        '409':
+          description: Idempotency-Key was already used with a different target member or note.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyGroupError' }
+        '503':
+          description: Lobby storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyGroupError' }
+  /api/community-life/lobby/invitations/{invitationId}/respond:
+    post:
+      operationId: respondCommunityLobbyInvitation
+      summary: Accept, decline, or cancel a MAD Lobby invitation (F20)
+      security: []
+      parameters:
+        - name: invitationId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CommunityLobbyRespondInvitationRequest' }
+      responses:
+        '200':
+          description: Invitation state updated.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyInvitationMutationResponse' }
+        '400':
+          description: Validation error or invitation expired.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyGroupError' }
+        '403':
+          description: Caller is not allowed to perform this action on the invitation.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyGroupError' }
+        '404':
+          description: Invitation not found.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyGroupError' }
+        '409':
+          description: Optimistic revision conflict.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyGroupError' }
+        '503':
+          description: Lobby storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityLobbyGroupError' }
+  /api/community-life/achievements:
+    get:
+      operationId: listCommunityAchievements
+      summary: List verified MAD community achievements and records (F06)
+      description: Returns verified community records and milestones for active internal members. Starts empty until recorded with confirmed evidence.
+      security: []
+      responses:
+        '200':
+          description: Verified achievements list and caller permissions.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAchievementsListResponse' }
+        '403':
+          description: Internal community membership required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAchievementsError' }
+        '503':
+          description: Achievements storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAchievementsError' }
+    post:
+      operationId: createCommunityAchievement
+      summary: Record a verified MAD achievement or record (F06, IF-02)
+      description: Restricted to MAD DAD and President. Requires confirmed evidenceNote and Idempotency-Key.
+      security: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 8, maxLength: 128 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CommunityAchievementCreateRequest' }
+      responses:
+        '201':
+          description: Verified achievement recorded.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAchievementMutationResponse' }
+        '400':
+          description: Validation error or missing confirmed evidence.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAchievementsError' }
+        '403':
+          description: MAD DAD or President role required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAchievementsError' }
+        '404':
+          description: Selected holder not found.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAchievementsError' }
+        '409':
+          description: Idempotency-Key was already used with a different achievement payload.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAchievementsError' }
+        '503':
+          description: Achievements storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAchievementsError' }
+  /api/community-life/achievements/{achievementId}:
+    patch:
+      operationId: updateCommunityAchievement
+      summary: Update or archive a verified MAD achievement (F06)
+      security: []
+      parameters:
+        - name: achievementId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CommunityAchievementUpdateRequest' }
+      responses:
+        '200':
+          description: Achievement updated.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAchievementMutationResponse' }
+        '400':
+          description: Validation error.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAchievementsError' }
+        '403':
+          description: MAD DAD or President role required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAchievementsError' }
+        '404':
+          description: Achievement not found.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAchievementsError' }
+        '409':
+          description: Optimistic revision conflict.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAchievementsError' }
+        '503':
+          description: Achievements storage unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityAchievementsError' }
 components:
   headers:
+    CommunityLifeNoStore:
+      description: This private feature response must not be stored.
+      schema:
+        type: string
+        const: 'private, no-store'
     CacheControlNoStore:
       description: The response is private and must not be stored.
       schema:
@@ -334,6 +1498,385 @@ components:
         type: string
         const: 'authorization, cookie'
   schemas:
+    CharterLocaleText:
+      type: object
+      additionalProperties: false
+      required: [ru, uk, en]
+      properties:
+        ru: { type: string, minLength: 1 }
+        uk: { type: string, minLength: 1 }
+        en: { type: string, minLength: 1 }
+    CharterSection:
+      type: object
+      additionalProperties: false
+      required: [sectionId, number, heading, paragraphs]
+      properties:
+        sectionId: { type: string, minLength: 1, maxLength: 80 }
+        number: { type: string, minLength: 1, maxLength: 24 }
+        heading: { $ref: '#/components/schemas/CharterLocaleText' }
+        paragraphs:
+          type: array
+          minItems: 1
+          items: { $ref: '#/components/schemas/CharterLocaleText' }
+    CharterRevision:
+      type: object
+      additionalProperties: false
+      required: [revisionId, versionLabel, effectiveAt, sourceRef, title, summary, sections]
+      properties:
+        revisionId: { type: string, minLength: 1, maxLength: 80 }
+        versionLabel: { type: string, minLength: 1, maxLength: 60 }
+        effectiveAt: { type: string, format: date-time }
+        sourceRef: { type: string, minLength: 1, maxLength: 200 }
+        title: { $ref: '#/components/schemas/CharterLocaleText' }
+        summary: { $ref: '#/components/schemas/CharterLocaleText' }
+        sections:
+          type: array
+          minItems: 1
+          items: { $ref: '#/components/schemas/CharterSection' }
+    CommunityCharterResponse:
+      type: object
+      additionalProperties: false
+      required: [status, currentRevisionId, revisions]
+      properties:
+        status: { type: string, enum: [ready, empty] }
+        currentRevisionId: { type: [string, 'null'] }
+        revisions:
+          type: array
+          items: { $ref: '#/components/schemas/CharterRevision' }
+    CommunityCharterError:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error: { type: string, enum: [unauthenticated, restricted, invalid_query, method_not_allowed, not_found, unavailable] }
+    MediaItem:
+      type: object
+      additionalProperties: false
+      required: [mediaId, category, title, description, sourceKind, sourceUrl, submittedAt, revision, moderationStatus]
+      properties:
+        mediaId: { type: string, minLength: 1, maxLength: 80 }
+        category: { type: string, enum: [photo, video, meme, highlight] }
+        title: { type: string, minLength: 1, maxLength: 160 }
+        description: { type: string, minLength: 1, maxLength: 1000 }
+        sourceKind: { type: string, enum: [discord, telegram, member-submission] }
+        sourceUrl: { type: [string, 'null'], maxLength: 500 }
+        submittedAt: { type: string, format: date-time }
+        revision: { type: integer, minimum: 1 }
+        moderationStatus: { type: string, enum: [approved, pending] }
+    CommunityMediaListResponse:
+      type: object
+      additionalProperties: false
+      required: [status, items, permissions]
+      properties:
+        status: { type: string, enum: [ready, empty] }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/MediaItem' }
+        moderationQueue:
+          type: array
+          items: { $ref: '#/components/schemas/MediaItem' }
+        permissions:
+          type: object
+          additionalProperties: false
+          required: [canSubmit, canModerate]
+          properties:
+            canSubmit: { type: boolean }
+            canModerate: { type: boolean }
+    CommunityMediaSubmitRequest:
+      type: object
+      additionalProperties: false
+      required: [category, title, description]
+      properties:
+        category: { type: string, enum: [photo, video, meme, highlight] }
+        title: { type: string, minLength: 1, maxLength: 160 }
+        description: { type: string, minLength: 1, maxLength: 1000 }
+        sourceUrl: { type: [string, 'null'], maxLength: 500 }
+    CommunityMediaSubmitResponse:
+      type: object
+      additionalProperties: false
+      required: [status, item]
+      properties:
+        status: { type: string, enum: [submitted, replayed] }
+        item: { $ref: '#/components/schemas/MediaItem' }
+    CommunityMediaModerationRequest:
+      type: object
+      additionalProperties: false
+      required: [action, expectedRevision]
+      properties:
+        action: { type: string, enum: [approve, reject, remove] }
+        expectedRevision: { type: integer, minimum: 1 }
+        reason: { type: string, maxLength: 300 }
+    CommunityMediaModerationResponse:
+      type: object
+      additionalProperties: false
+      required: [status, mediaId, action, revision]
+      properties:
+        status: { type: string, const: moderated }
+        mediaId: { type: string }
+        action: { type: string, enum: [approve, reject, remove] }
+        revision: { type: integer, minimum: 2 }
+    CommunityMediaError:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error: { type: string, enum: [unauthenticated, restricted, invalid_query, invalid_request, conflict, not_found, method_not_allowed, unavailable] }
+    AssemblyReply:
+      type: object
+      additionalProperties: false
+      required: [replyId, body, createdAt]
+      properties:
+        replyId: { type: string, minLength: 1, maxLength: 80 }
+        body: { type: string, minLength: 1, maxLength: 2000 }
+        createdAt: { type: string, format: date-time }
+    AssemblyThread:
+      type: object
+      additionalProperties: false
+      required: [threadId, title, summary, status, createdAt, updatedAt, revision, replies]
+      properties:
+        threadId: { type: string, minLength: 1, maxLength: 80 }
+        title: { type: string, minLength: 1, maxLength: 160 }
+        summary: { type: string, minLength: 1, maxLength: 2000 }
+        status: { type: string, enum: [open, archived] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        revision: { type: integer, minimum: 1 }
+        replies:
+          type: array
+          items: { $ref: '#/components/schemas/AssemblyReply' }
+    CommunityAssemblyListResponse:
+      type: object
+      additionalProperties: false
+      required: [status, threads, permissions]
+      properties:
+        status: { type: string, enum: [ready, empty] }
+        threads:
+          type: array
+          items: { $ref: '#/components/schemas/AssemblyThread' }
+        permissions:
+          type: object
+          additionalProperties: false
+          required: [canPropose, canReply, canArchive]
+          properties:
+            canPropose: { type: boolean }
+            canReply: { type: boolean }
+            canArchive: { type: boolean }
+    CommunityAssemblyCreateThreadRequest:
+      type: object
+      additionalProperties: false
+      required: [title, summary]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 160 }
+        summary: { type: string, minLength: 1, maxLength: 2000 }
+    CommunityAssemblyCreateThreadResponse:
+      type: object
+      additionalProperties: false
+      required: [status, thread]
+      properties:
+        status: { type: string, enum: [created, replayed] }
+        thread: { $ref: '#/components/schemas/AssemblyThread' }
+    CommunityAssemblyCreateReplyRequest:
+      type: object
+      additionalProperties: false
+      required: [body]
+      properties:
+        body: { type: string, minLength: 1, maxLength: 2000 }
+    CommunityAssemblyCreateReplyResponse:
+      type: object
+      additionalProperties: false
+      required: [status, threadId, reply]
+      properties:
+        status: { type: string, enum: [created, replayed] }
+        threadId: { type: string }
+        reply: { $ref: '#/components/schemas/AssemblyReply' }
+    CommunityAssemblyStatusRequest:
+      type: object
+      additionalProperties: false
+      required: [status, expectedRevision]
+      properties:
+        status: { type: string, enum: [open, archived] }
+        expectedRevision: { type: integer, minimum: 1 }
+    CommunityAssemblyStatusResponse:
+      type: object
+      additionalProperties: false
+      required: [status, threadId, threadStatus, revision]
+      properties:
+        status: { type: string, const: updated }
+        threadId: { type: string }
+        threadStatus: { type: string, enum: [open, archived] }
+        revision: { type: integer, minimum: 2 }
+    CommunityAssemblyError:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error: { type: string, enum: [unauthenticated, restricted, invalid_query, invalid_request, conflict, not_found, method_not_allowed, unavailable] }
+    CommunityLifeHomeResponse:
+      type: object
+      additionalProperties: false
+      required: [chronicle, calendar, assembly, lobby]
+      properties:
+        chronicle: { $ref: '#/components/schemas/CommunityLifeChronicleArea' }
+        calendar: { $ref: '#/components/schemas/CommunityLifeCalendarArea' }
+        assembly: { $ref: '#/components/schemas/CommunityLifeAssemblyArea' }
+        lobby:
+          type: object
+          additionalProperties: false
+          required: [status]
+          properties:
+            status: { type: string, enum: [unavailable, restricted, error] }
+    CommunityLifeChronicleArea:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: { type: string, enum: [ready, empty, restricted, error] }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/CommunityLifeChronicleItem' }
+    CommunityLifeChronicleItem:
+      type: object
+      additionalProperties: false
+      required: [key, date, event, description]
+      properties:
+        key: { type: string }
+        date: { type: string, format: date }
+        event: { $ref: '#/components/schemas/CommunityLifeLocaleText' }
+        description: { $ref: '#/components/schemas/CommunityLifeLocaleText' }
+    CommunityLifeCalendarArea:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: { type: string, enum: [ready, empty, restricted, error] }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/CommunityLifeCalendarItem' }
+    CommunityLifeCalendarItem:
+      type: object
+      additionalProperties: false
+      required: [key, date, title, description, time]
+      properties:
+        key: { type: string }
+        date: { type: string, format: date }
+        title: { $ref: '#/components/schemas/CommunityLifeLocaleText' }
+        description: { $ref: '#/components/schemas/CommunityLifeLocaleText' }
+        revision: { type: string, pattern: '^synthetic-r[1-9][0-9]*$' }
+        time:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [status, value]
+              properties:
+                status: { type: string, const: confirmed }
+                value: { type: string, format: date-time }
+            - type: object
+              additionalProperties: false
+              required: [status]
+              properties:
+                status: { type: string, const: unknown }
+    CommunityLifeAssemblyArea:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: { type: string, enum: [ready, empty, restricted, error] }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/CommunityLifeAssemblyItem' }
+    CommunityLifeAssemblyItem:
+      type: object
+      additionalProperties: false
+      required: [key, title, summary, discussion]
+      properties:
+        key: { type: string }
+        title: { $ref: '#/components/schemas/CommunityLifeLocaleText' }
+        summary: { $ref: '#/components/schemas/CommunityLifeLocaleText' }
+        discussion:
+          type: array
+          items: { $ref: '#/components/schemas/CommunityLifeLocaleText' }
+    CommunityLifeLocaleText:
+      type: object
+      additionalProperties: false
+      required: [ru, uk, en]
+      properties:
+        ru: { type: string }
+        uk: { type: string }
+        en: { type: string }
+    CommunityLifeReadError:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error: { type: string, enum: [restricted, invalid_query, method_not_allowed, not_found, internal_error] }
+    CommunityLifeCalendarUpdateRequest:
+      type: object
+      additionalProperties: false
+      required: [expected, title, description, time]
+      properties:
+        expected:
+          type: object
+          additionalProperties: false
+          required: [revision, title, description, time]
+          properties:
+            revision: { type: string, pattern: '^synthetic-r[1-9][0-9]*$' }
+            title: { type: string, minLength: 1, maxLength: 160 }
+            description: { type: string, minLength: 1, maxLength: 1000 }
+            time: { type: string, format: date-time }
+        title: { type: string, minLength: 1, maxLength: 160 }
+        description: { type: string, minLength: 1, maxLength: 1000 }
+        time: { type: string, format: date-time }
+    CommunityLifeCalendarUpdateResponse:
+      type: object
+      additionalProperties: false
+      required: [status, event]
+      properties:
+        status: { type: string, enum: [updated, replayed] }
+        event:
+          type: object
+          additionalProperties: false
+          required: [id, revision, title, description, audience, time, synthetic]
+          properties:
+            id: { type: string, pattern: '^synthetic-[a-z0-9-]{1,80}$' }
+            revision: { type: string, pattern: '^synthetic-r[1-9][0-9]*$' }
+            title: { type: string, minLength: 1, maxLength: 160 }
+            description: { type: string, minLength: 1, maxLength: 1000 }
+            audience: { type: string, minLength: 1, maxLength: 120 }
+            time: { type: string, format: date-time }
+            synthetic: { type: boolean, const: true }
+    CommunityLifeCalendarCommandError:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: { type: string, enum: [unauthenticated, denied, invalid, conflict, unavailable] }
+    CommunityLobbyIntentResponse:
+      type: object
+      additionalProperties: false
+      required: [status, intent]
+      properties:
+        status:
+          type: string
+          const: ready
+        intent:
+          type: object
+          additionalProperties: false
+          required: [status]
+          properties:
+            status:
+              type: string
+              enum: [none, active, expired, withdrawn]
+            expiresAt:
+              type: string
+              format: date-time
+    CommunityLobbyError:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [unauthenticated, restricted, invalid, unavailable]
     MatchResult:
       type: string
       enum: [win, draw, loss, unknown]
@@ -547,6 +2090,24 @@ components:
         rating: { $ref: '#/components/schemas/PlayerStatistics/properties/rating' }
         accuracy: { $ref: '#/components/schemas/MetricRatio' }
         completeness: { $ref: '#/components/schemas/MatchCompleteness' }
+        wrapped:
+          type: object
+          additionalProperties: false
+          required: [eligibleMatches, knownOutcomeMatches, unknownOutcomeMatches, confirmedOutcomes, winPercent, coverage]
+          properties:
+            eligibleMatches: { type: integer, minimum: 0 }
+            knownOutcomeMatches: { type: integer, minimum: 0 }
+            unknownOutcomeMatches: { type: integer, minimum: 0 }
+            confirmedOutcomes:
+              type: object
+              additionalProperties: false
+              required: [wins, draws, losses]
+              properties:
+                wins: { type: integer, minimum: 0 }
+                draws: { type: integer, minimum: 0 }
+                losses: { type: integer, minimum: 0 }
+            winPercent: { type: [number, 'null'], minimum: 0, maximum: 100 }
+            coverage: { type: string, const: unknown, description: Coverage of complete profile history is unknown; counts describe only the authorized projection. }
     MatchProfileHistoryItem:
       type: object
       additionalProperties: false
@@ -716,6 +2277,48 @@ components:
           type: string
           const: unknown
           description: The snapshot does not prove completeness of the archive.
+        maximumKills:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [status]
+              properties: { status: { type: string, const: unknown } }
+            - type: object
+              additionalProperties: false
+              required: [status, kills, holders, coverage]
+              properties:
+                status: { type: string, const: confirmed }
+                kills: { type: integer, minimum: 0 }
+                holders:
+                  type: array
+                  minItems: 1
+                  items: { type: string, minLength: 1, maxLength: 80 }
+                coverage: { type: string, const: unknown }
+        chemistry:
+          type: array
+          description: Omitted when current display-name fields are not granted; empty means no qualifying pair in the visible slice.
+          items:
+            type: object
+            additionalProperties: false
+            required: [members, eligibleMatches, confirmedOutcomes, unknownOutcomeMatches, winPercent, coverage]
+            properties:
+              members:
+                type: array
+                minItems: 2
+                maxItems: 2
+                items: { type: string, minLength: 1, maxLength: 80 }
+              eligibleMatches: { type: integer, minimum: 5 }
+              confirmedOutcomes:
+                type: object
+                additionalProperties: false
+                required: [wins, draws, losses]
+                properties:
+                  wins: { type: integer, minimum: 0 }
+                  draws: { type: integer, minimum: 0 }
+                  losses: { type: integer, minimum: 0 }
+              unknownOutcomeMatches: { type: integer, minimum: 0 }
+              winPercent: { type: [number, 'null'], minimum: 0, maximum: 100 }
+              coverage: { type: string, const: unknown }
     MatchCardResponse:
       allOf:
         - $ref: '#/components/schemas/MatchProjectionFields'
@@ -786,7 +2389,469 @@ components:
         error:
           type: string
           const: internal_error
+    LocalizedTextTriple:
+      type: object
+      additionalProperties: false
+      required: [ru, uk, en]
+      properties:
+        ru: { type: string, minLength: 1 }
+        uk: { type: string, minLength: 1 }
+        en: { type: string, minLength: 1 }
+    ChronicleEntry:
+      type: object
+      additionalProperties: false
+      required: [id, eventDate, datePrecision, title, summary, sourceNote, status, revision, updatedAt]
+      properties:
+        id: { type: string }
+        eventDate: { type: string }
+        datePrecision: { type: string, enum: [day, month, year] }
+        title: { $ref: '#/components/schemas/LocalizedTextTriple' }
+        summary: { $ref: '#/components/schemas/LocalizedTextTriple' }
+        sourceNote: { type: [string, 'null'] }
+        status: { type: string, enum: [published, archived] }
+        revision: { type: integer, minimum: 1 }
+        updatedAt: { type: string, format: date-time }
+    CommunityChronicleListResponse:
+      type: object
+      additionalProperties: false
+      required: [status, items, permissions]
+      properties:
+        status: { type: string, enum: [ready, empty] }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/ChronicleEntry' }
+        permissions:
+          type: object
+          additionalProperties: false
+          required: [canEdit]
+          properties:
+            canEdit: { type: boolean }
+    CommunityChronicleCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [eventDate, datePrecision, title, summary]
+      properties:
+        eventDate: { type: string }
+        datePrecision: { type: string, enum: [day, month, year] }
+        title: { $ref: '#/components/schemas/LocalizedTextTriple' }
+        summary: { $ref: '#/components/schemas/LocalizedTextTriple' }
+        sourceNote: { type: [string, 'null'] }
+    CommunityChronicleUpdateRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision]
+      properties:
+        expectedRevision: { type: integer, minimum: 1 }
+        eventDate: { type: string }
+        datePrecision: { type: string, enum: [day, month, year] }
+        title: { $ref: '#/components/schemas/LocalizedTextTriple' }
+        summary: { $ref: '#/components/schemas/LocalizedTextTriple' }
+        sourceNote: { type: [string, 'null'] }
+        status: { type: string, enum: [published, archived] }
+        reason: { type: string }
+    CommunityChronicleMutationResponse:
+      type: object
+      additionalProperties: false
+      required: [status, item]
+      properties:
+        status: { type: string, enum: [created, updated] }
+        item: { $ref: '#/components/schemas/ChronicleEntry' }
+    CommunityChronicleError:
+      type: object
+      additionalProperties: false
+      required: [status, error]
+      properties:
+        status: { type: string, enum: [restricted, invalid, not_found, conflict, unavailable] }
+        error: { type: string }
+    AutomationControl:
+      type: object
+      additionalProperties: false
+      required: [key, title, description, impact, mandatory, critical, enabled, mode, allowedModes, dependsOn, revision, canRollback, updatedAt]
+      properties:
+        key: { type: string }
+        title: { $ref: '#/components/schemas/LocalizedTextTriple' }
+        description: { $ref: '#/components/schemas/LocalizedTextTriple' }
+        impact: { $ref: '#/components/schemas/LocalizedTextTriple' }
+        mandatory: { type: boolean }
+        critical: { type: boolean }
+        enabled: { type: boolean }
+        mode: { type: string, enum: [enforced, automatic, manual_confirm, manual_verified, disabled] }
+        allowedModes:
+          type: array
+          items: { type: string, enum: [enforced, automatic, manual_confirm, manual_verified, disabled] }
+        dependsOn:
+          type: array
+          items: { type: string }
+        revision: { type: integer, minimum: 1 }
+        canRollback: { type: boolean }
+        updatedAt: { type: [string, 'null'], format: date-time }
+    TechnicalGrantMember:
+      type: object
+      additionalProperties: false
+      required: [memberRef, nickname, organizationalRole, hasSiteAdministrator, grantedAt, note]
+      properties:
+        memberRef: { type: string }
+        nickname: { type: string }
+        organizationalRole: { type: string }
+        hasSiteAdministrator: { type: boolean }
+        grantedAt: { type: [string, 'null'], format: date-time }
+        note: { type: [string, 'null'] }
+    CommunityAdminOverviewResponse:
+      type: object
+      additionalProperties: false
+      required: [status, permissions, controls, technicalGrants]
+      properties:
+        status: { type: string, const: ready }
+        permissions:
+          type: object
+          additionalProperties: false
+          required: [canManageAutomation, canGrantSiteAdmin, canViewAudit, actorRole, isSiteAdministrator]
+          properties:
+            canManageAutomation: { type: boolean }
+            canGrantSiteAdmin: { type: boolean }
+            canViewAudit: { type: boolean }
+            actorRole: { type: string }
+            isSiteAdministrator: { type: boolean }
+        controls:
+          type: array
+          items: { $ref: '#/components/schemas/AutomationControl' }
+        technicalGrants:
+          type: array
+          items: { $ref: '#/components/schemas/TechnicalGrantMember' }
+    CommunityAdminUpdateControlRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision, enabled, mode]
+      properties:
+        expectedRevision: { type: integer, minimum: 1 }
+        enabled: { type: boolean }
+        mode: { type: string, enum: [enforced, automatic, manual_confirm, manual_verified, disabled] }
+        confirmCritical: { type: boolean }
+        reason: { type: string }
+    CommunityAdminRollbackControlRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision]
+      properties:
+        expectedRevision: { type: integer, minimum: 1 }
+        confirmCritical: { type: boolean }
+        reason: { type: string }
+    CommunityAdminControlMutationResponse:
+      type: object
+      additionalProperties: false
+      required: [status, control]
+      properties:
+        status: { type: string, enum: [updated, rolled_back] }
+        control: { $ref: '#/components/schemas/AutomationControl' }
+    CommunityAdminGrantSiteAdminRequest:
+      type: object
+      additionalProperties: false
+      required: [memberRef, confirmCritical]
+      properties:
+        memberRef: { type: string }
+        confirmCritical: { type: boolean }
+        note: { type: string }
+    CommunityAdminGrantSiteAdminResponse:
+      type: object
+      additionalProperties: false
+      required: [status, member]
+      properties:
+        status: { type: string, const: granted }
+        member: { $ref: '#/components/schemas/TechnicalGrantMember' }
+    AdminAuditEntry:
+      type: object
+      additionalProperties: false
+      required: [id, source, target, action, actorNickname, previousState, nextState, reason, recordedAt]
+      properties:
+        id: { type: string }
+        source: { type: string, enum: [automation_control, technical_grant, chronicle, media_moderation, achievements] }
+        target: { type: string }
+        action: { type: string }
+        actorNickname: { type: string }
+        previousState: { type: [string, 'null'] }
+        nextState: { type: string }
+        reason: { type: [string, 'null'] }
+        recordedAt: { type: string, format: date-time }
+    CommunityAdminAuditResponse:
+      type: object
+      additionalProperties: false
+      required: [status, items]
+      properties:
+        status: { type: string, enum: [ready, empty] }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/AdminAuditEntry' }
+    CommunityAdminReadinessResponse:
+      type: object
+      additionalProperties: false
+      required: [status, schemaComplete, presentTablesCount, expectedTablesCount, missingTables, mandatoryGuardsEnforced, domainCounts, policyTargets, checkedAt]
+      properties:
+        status: { type: string, enum: [ready, degraded] }
+        schemaComplete: { type: boolean }
+        presentTablesCount: { type: integer, minimum: 0 }
+        expectedTablesCount: { type: integer, minimum: 1 }
+        missingTables:
+          type: array
+          items: { type: string }
+        mandatoryGuardsEnforced: { type: boolean }
+        domainCounts:
+          type: object
+          additionalProperties: false
+          required: [activeRosterMembers, canonicalMatches, charterRevisions, mediaItems, assemblyThreads, chronicleEntries, achievements, activeSiteAdministrators, auditEntries]
+          properties:
+            activeRosterMembers: { type: integer, minimum: 0 }
+            canonicalMatches: { type: integer, minimum: 0 }
+            charterRevisions: { type: integer, minimum: 0 }
+            mediaItems: { type: integer, minimum: 0 }
+            assemblyThreads: { type: integer, minimum: 0 }
+            chronicleEntries: { type: integer, minimum: 0 }
+            achievements: { type: integer, minimum: 0 }
+            activeSiteAdministrators: { type: integer, minimum: 0 }
+            auditEntries: { type: integer, minimum: 0 }
+        policyTargets:
+          type: object
+          additionalProperties: false
+          required: [rtoTargetHours, rpoTargetHours, backupRetentionDays, auditRetentionDays, sessionMaxDays]
+          properties:
+            rtoTargetHours: { type: integer, minimum: 1 }
+            rpoTargetHours: { type: integer, minimum: 1 }
+            backupRetentionDays: { type: integer, minimum: 1 }
+            auditRetentionDays: { type: integer, minimum: 1 }
+            sessionMaxDays: { type: integer, minimum: 1 }
+        checkedAt: { type: string, format: date-time }
+    CommunityAdminError:
+      type: object
+      additionalProperties: false
+      required: [status, error]
+      properties:
+        status: { type: string, enum: [restricted, invalid, not_found, conflict, unavailable] }
+        error: { type: string }
+    LobbyActiveMember:
+      type: object
+      additionalProperties: false
+      required: [memberRef, nickname, role, expiresAt, isSelf]
+      properties:
+        memberRef: { type: string }
+        nickname: { type: string }
+        role: { type: string }
+        expiresAt: { type: string, format: date-time }
+        isSelf: { type: boolean }
+    LobbyInvitation:
+      type: object
+      additionalProperties: false
+      required: [id, direction, counterpartyNickname, counterpartyRole, status, note, revision, createdAt, expiresAt, respondedAt]
+      properties:
+        id: { type: string }
+        direction: { type: string, enum: [incoming, outgoing] }
+        counterpartyNickname: { type: string }
+        counterpartyRole: { type: string }
+        status: { type: string, enum: [pending, accepted, declined, cancelled, expired] }
+        note: { type: [string, 'null'] }
+        revision: { type: integer, minimum: 1 }
+        createdAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+        respondedAt: { type: [string, 'null'], format: date-time }
+    CommunityLobbyActiveResponse:
+      type: object
+      additionalProperties: false
+      required: [status, activeMembers, invitations]
+      properties:
+        status: { type: string, const: ready }
+        activeMembers:
+          type: array
+          items: { $ref: '#/components/schemas/LobbyActiveMember' }
+        invitations:
+          type: array
+          items: { $ref: '#/components/schemas/LobbyInvitation' }
+    CommunityLobbyCreateInvitationRequest:
+      type: object
+      additionalProperties: false
+      required: [targetMemberRef]
+      properties:
+        targetMemberRef: { type: string }
+        note: { type: [string, 'null'] }
+    CommunityLobbyRespondInvitationRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision, action]
+      properties:
+        expectedRevision: { type: integer, minimum: 1 }
+        action: { type: string, enum: [accept, decline, cancel] }
+    CommunityLobbyInvitationMutationResponse:
+      type: object
+      additionalProperties: false
+      required: [status, invitation]
+      properties:
+        status: { type: string, enum: [created, updated] }
+        invitation: { $ref: '#/components/schemas/LobbyInvitation' }
+    CommunityLobbyGroupError:
+      type: object
+      additionalProperties: false
+      required: [status, error]
+      properties:
+        status: { type: string, enum: [restricted, invalid, not_found, conflict, unavailable] }
+        error: { type: string }
+    AchievementHolderOption:
+      type: object
+      additionalProperties: false
+      required: [memberRef, nickname, role]
+      properties:
+        memberRef: { type: string }
+        nickname: { type: string }
+        role: { type: string }
+    CommunityAchievement:
+      type: object
+      additionalProperties: false
+      required: [id, category, title, description, holderNickname, metricValue, evidenceNote, achievedDate, datePrecision, status, revision, updatedAt]
+      properties:
+        id: { type: string }
+        category: { type: string, enum: [record, milestone, community_award] }
+        title: { $ref: '#/components/schemas/LocalizedTextTriple' }
+        description: { $ref: '#/components/schemas/LocalizedTextTriple' }
+        holderNickname: { type: [string, 'null'] }
+        metricValue: { type: [string, 'null'] }
+        evidenceNote: { type: string }
+        achievedDate: { type: [string, 'null'] }
+        datePrecision: { type: string, enum: [day, month, year, unknown] }
+        status: { type: string, enum: [verified, archived] }
+        revision: { type: integer, minimum: 1 }
+        updatedAt: { type: string, format: date-time }
+    CommunityAchievementsListResponse:
+      type: object
+      additionalProperties: false
+      required: [status, items, permissions]
+      properties:
+        status: { type: string, enum: [ready, empty] }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/CommunityAchievement' }
+        permissions:
+          type: object
+          additionalProperties: false
+          required: [canManage]
+          properties:
+            canManage: { type: boolean }
+        holders:
+          type: array
+          items: { $ref: '#/components/schemas/AchievementHolderOption' }
+    CommunityAchievementCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [category, title, description, evidenceNote, datePrecision]
+      properties:
+        category: { type: string, enum: [record, milestone, community_award] }
+        title: { $ref: '#/components/schemas/LocalizedTextTriple' }
+        description: { $ref: '#/components/schemas/LocalizedTextTriple' }
+        holderMemberRef: { type: [string, 'null'] }
+        metricValue: { type: [string, 'null'] }
+        evidenceNote: { type: string }
+        achievedDate: { type: [string, 'null'] }
+        datePrecision: { type: string, enum: [day, month, year, unknown] }
+    CommunityAchievementUpdateRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision]
+      properties:
+        expectedRevision: { type: integer, minimum: 1 }
+        status: { type: string, enum: [verified, archived] }
+        metricValue: { type: [string, 'null'] }
+        evidenceNote: { type: string }
+        reason: { type: string }
+    CommunityAchievementMutationResponse:
+      type: object
+      additionalProperties: false
+      required: [status, item]
+      properties:
+        status: { type: string, enum: [created, updated] }
+        item: { $ref: '#/components/schemas/CommunityAchievement' }
+    CommunityAchievementsError:
+      type: object
+      additionalProperties: false
+      required: [status, error]
+      properties:
+        status: { type: string, enum: [restricted, invalid, not_found, conflict, unavailable] }
+        error: { type: string }
   responses:
+    CommunityLifeInvalidQuery:
+      description: This read endpoint does not accept query parameters.
+      headers:
+        Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+        Pragma: { $ref: '#/components/headers/PragmaNoCache' }
+        Expires: { $ref: '#/components/headers/ExpiresNoCache' }
+        Vary: { $ref: '#/components/headers/VaryIdentity' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/CommunityLifeReadError' }
+    CommunityLifeRestricted:
+      description: No current trusted actor could be resolved.
+      headers:
+        Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+        Pragma: { $ref: '#/components/headers/PragmaNoCache' }
+        Expires: { $ref: '#/components/headers/ExpiresNoCache' }
+        Vary: { $ref: '#/components/headers/VaryIdentity' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/CommunityLifeReadError' }
+    CommunityLifeMethodNotAllowed:
+      description: Unsupported method for this read endpoint.
+      headers:
+        Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+        Pragma: { $ref: '#/components/headers/PragmaNoCache' }
+        Expires: { $ref: '#/components/headers/ExpiresNoCache' }
+        Vary: { $ref: '#/components/headers/VaryIdentity' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/CommunityLifeReadError' }
+    CommunityLifeInternalError:
+      description: Read could not be safely completed.
+      headers:
+        Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+        Pragma: { $ref: '#/components/headers/PragmaNoCache' }
+        Expires: { $ref: '#/components/headers/ExpiresNoCache' }
+        Vary: { $ref: '#/components/headers/VaryIdentity' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/CommunityLifeReadError' }
+    CommunityLobbyUnauthenticated:
+      description: No current trusted session was resolved.
+      headers:
+        Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+        Pragma: { $ref: '#/components/headers/PragmaNoCache' }
+        Expires: { $ref: '#/components/headers/ExpiresNoCache' }
+        Vary: { $ref: '#/components/headers/VaryIdentity' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/CommunityLobbyError' }
+    CommunityLobbyRestricted:
+      description: Current session is not authorized as an active MAD member.
+      headers:
+        Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+        Pragma: { $ref: '#/components/headers/PragmaNoCache' }
+        Expires: { $ref: '#/components/headers/ExpiresNoCache' }
+        Vary: { $ref: '#/components/headers/VaryIdentity' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/CommunityLobbyError' }
+    CommunityLobbyInvalid:
+      description: Unsupported method, query or request body.
+      headers:
+        Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+        Pragma: { $ref: '#/components/headers/PragmaNoCache' }
+        Expires: { $ref: '#/components/headers/ExpiresNoCache' }
+        Vary: { $ref: '#/components/headers/VaryIdentity' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/CommunityLobbyError' }
+    CommunityLobbyUnavailable:
+      description: Trusted Worker or D1 operation was not available or could not be confirmed.
+      headers:
+        Cache-Control: { $ref: '#/components/headers/CacheControlNoStore' }
+        Pragma: { $ref: '#/components/headers/PragmaNoCache' }
+        Expires: { $ref: '#/components/headers/ExpiresNoCache' }
+        Vary: { $ref: '#/components/headers/VaryIdentity' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/CommunityLobbyError' }
     InvalidQuery:
       description: This read endpoint does not accept query parameters.
       headers:

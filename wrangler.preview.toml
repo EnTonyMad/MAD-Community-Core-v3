@@ -10,3 +10,9 @@ directory = "./apps/web/dist"
 binding = "ASSETS"
 run_worker_first = true
 html_handling = "none"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "mad-30-data-isolated"
+database_id = "50d2ebda-2d58-4552-96c6-2dd7442fca1d"
+migrations_dir = "migrations"

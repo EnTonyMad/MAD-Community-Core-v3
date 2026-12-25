@@ -1,23 +1,36 @@
 import assert from 'node:assert/strict';
+import { execFile, execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { join } from 'node:path';
 import test from 'node:test';
-import { fetchPublicPreview } from '../apps/api/src/preview-worker.ts';
+import { promisify } from 'node:util';
+import { fetchPublicPreview, fetchSteamAvatar } from '../apps/api/src/preview-worker.ts';
+import { previewMatchReadRepository } from '../apps/api/src/preview-fixtures.ts';
+import { fileURLToPath } from 'node:url';
 import {
   assertCandidatePreviewUrl,
-  assertBootstrapBindings,
+  assertExistingWorker,
   assertCurrentPullRequest,
   assertPreviewBindings,
-  assertBootstrapSmoke,
+  assertPreviewLabel,
+  classifyPreviewStatusSmoke,
+  assertCandidatePreviewBindings,
+  assertPreviewConfig,
   assertPreviewRobotsHeader,
+  previewSmokeFailureMessage,
   parseVersionUploadOutput,
   parseVersionView,
   parseVersionsList,
+  waitForUploadedCandidate,
   parseWorkerPresence,
   classifyStableVersion,
   promoteAfterSmoke,
   selectStableVersion,
-  shouldBootstrapWorker,
+  StablePreviewIdentityError,
   stableUrlFromVersionUrl,
   waitForStableVersion,
+  assertAppleTouchIconResponse,
 } from '../tools/deploy-mad-preview.mjs';
 
 function fixtureAssets() {
@@ -35,38 +48,343 @@ function fixtureAssets() {
   };
 }
 
-test('public Preview serves only the explicit synthetic match projection regardless of client role headers', async () => {
+test('public Preview does not return synthetic or private data without a protected reader', async () => {
   const assets = fixtureAssets();
   const response = await fetchPublicPreview(new Request('https://preview.invalid/api/matches?limit=2', {
     headers: { 'x-mad-role': 'Admin', 'x-mad-principal': 'production-owner', authorization: 'Bearer client-supplied-value' },
   }), { ASSETS: assets });
   const body = await response.json();
-
-  assert.equal(response.status, 200);
+  assert.equal(response.status, 503);
+  assert.deepEqual(body, { error: 'unavailable' });
   assert.match(response.headers.get('cache-control') ?? '', /no-store/);
   assert.equal(response.headers.get('x-robots-tag'), 'noindex, nofollow, noarchive');
-  assert.equal(body.items.length, 2);
-  for (const item of body.items) {
-    assert.deepEqual(Object.keys(item).sort(), ['cardRef', 'completeness', 'composition', 'map', 'matchDate', 'matchFormat', 'result', 'revision', 'score', 'teams'].sort());
-    assert.match(item.cardRef, /^preview-match-/);
-    assert.equal('participants' in item, false);
-    assert.equal(item.teams.status, 'confirmed');
-    assert.ok(item.teams.sides.every(side => side.name.startsWith('Synthetic ')));
-  }
+  assert.equal(JSON.stringify(body).includes('Synthetic '), false);
   assert.equal(JSON.stringify(body).includes('production-owner'), false);
   assert.equal(JSON.stringify(body).includes('client-supplied-value'), false);
 });
 
-test('public Preview never opens roster or profile projections and rejects non-read requests', async () => {
+test('Preview status reports only aggregate D1 availability and never queries rows', async () => {
+  const assets = fixtureAssets();
+  let query = '';
+  const ready = await fetchPublicPreview(new Request('https://preview.invalid/api/preview/status'), {
+    ASSETS: assets,
+    DB: { prepare(sql) { query = sql; return { async first() { return { value: 1 }; } }; } },
+  });
+  assert.equal(query, 'SELECT 1');
+  assert.deepEqual(await ready.json(), { status: 'ready', preview: 'mad-30-preview' });
+  const unavailable = await fetchPublicPreview(new Request('https://preview.invalid/api/preview/status'), { ASSETS: assets });
+  assert.equal(unavailable.status, 503);
+  assert.deepEqual(await unavailable.json(), { status: 'unavailable', preview: 'mad-30-preview' });
+});
+
+test('public Preview match routes are unavailable without an approved data projection', async () => {
+  const response = await fetchPublicPreview(new Request('https://preview.invalid/api/matches?limit=2'), { ASSETS: fixtureAssets() });
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { error: 'unavailable' });
+});
+
+test('public Preview denies roster and profile without D1 and rejects non-read requests', async () => {
   const assets = fixtureAssets();
   for (const path of ['/api/roster', '/api/roster/profiles/preview-profile-disabled?period=all', '/api/matches/profiles/preview-profile-disabled?period=all']) {
     const response = await fetchPublicPreview(new Request(`https://preview.invalid${path}`, { headers: { 'x-mad-role': 'Admin' } }), { ASSETS: assets });
-    assert.equal(response.status, 404, path);
+    assert.equal(response.status, 503, path);
     assert.match(response.headers.get('cache-control') ?? '', /no-store/);
   }
   const write = await fetchPublicPreview(new Request('https://preview.invalid/api/matches', { method: 'POST', body: '{}' }), { ASSETS: assets });
   assert.equal(write.status, 405);
   assert.equal((await write.json()).error, 'method_not_allowed');
+});
+
+test('owner-approved roster returns only public display fields from D1', async () => {
+  const personRef = 'person:private-canonical-reference';
+  const DB = { prepare(sql) {
+    if (sql.startsWith('SELECT state')) return { async first() { return { state: 'open' }; } };
+    if (sql.includes('match_read_state')) return { bind() { return { async first() { return { revision: 1 }; } }; } };
+    if (sql.includes('match_participations')) return { bind() { return { async all() { return { results: [] }; } }; } };
+    assert.match(sql, /community_processing_restrictions/);
+    return { async all() { return { results: [{ personRef, nickname: 'Example', role: 'Member' }] }; } };
+  } };
+  const env = { ASSETS: fixtureAssets(), DB };
+  const response = await fetchPublicPreview(new Request('https://preview.invalid/api/roster'), env);
+  assert.equal(response.status, 200);
+  const payload = await response.json();
+  assert.equal(payload.items.length, 1);
+  assert.deepEqual(Object.keys(payload.items[0]).sort(), ['nickname', 'profileRef', 'role']);
+  assert.ok(!JSON.stringify(payload).includes(personRef));
+  const profile = await fetchPublicPreview(new Request('https://preview.invalid/api/roster/profiles/' + payload.items[0].profileRef), env);
+  assert.equal(profile.status, 200);
+  const profileBody = await profile.json();
+  assert.equal(profileBody.nickname, 'Example');
+  assert.equal(profileBody.projectionContext, payload.projectionContext);
+});
+
+test('public Preview serves real D1 matches, card detail, summary, and profile history without leaking internal IDs', async () => {
+  const memberRef = 'person:active-member-1';
+  const restrictedRef = 'person:restricted-member-2';
+  const record1 = {
+    matchId: 'match-internal-001',
+    revision: 'rev-1',
+    statisticalScope: 'eligible',
+    playedAt: { status: 'confirmed', value: { instant: '2026-11-15T18:00:00Z', precision: 'date-time' }, evidenceRef: 'ev:secret-1' },
+    format: { status: 'unknown' },
+    map: { status: 'confirmed', value: 'Mirage', evidenceRef: 'ev:secret-map' },
+    outcome: 'unknown',
+    completeness: 'incomplete',
+    statistics: 'unknown',
+    teams: { status: 'unknown' },
+    participants: [
+      { personId: memberRef, identityStatus: 'confirmed', teamId: null, teamAssignment: 'unknown', membershipAtMatch: 'confirmed', matchNickname: { status: 'confirmed', value: 'OldNick', evidenceRef: 'ev:nick' }, statistics: { kills: 21, deaths: 14, assists: 5 } },
+      { personId: restrictedRef, identityStatus: 'confirmed', teamId: null, teamAssignment: 'unknown', membershipAtMatch: 'confirmed', matchNickname: { status: 'confirmed', value: 'HiddenNick', evidenceRef: 'ev:hidden' }, statistics: { kills: 99 } },
+    ],
+    sourceAssociations: [{ sourceId: 'mad22', sourceRecordId: 'src-1', sourceRecordVersion: null, payloadDigest: 'sha256:' + '0'.repeat(64) }],
+  };
+  const record2 = {
+    matchId: 'match-internal-002',
+    revision: 'rev-1',
+    statisticalScope: 'eligible',
+    playedAt: { status: 'unknown' },
+    format: { status: 'unknown' },
+    map: { status: 'unknown' },
+    outcome: 'win',
+    completeness: 'incomplete',
+    statistics: 'unknown',
+    teams: { status: 'unknown' },
+    participants: [],
+    sourceAssociations: [],
+  };
+  const rows = [
+    { match_id: record1.matchId, revision: record1.revision, record_json: JSON.stringify(record1) },
+    { match_id: record2.matchId, revision: record2.revision, record_json: JSON.stringify(record2) },
+  ];
+  let gateState = 'open';
+  const DB = {
+    prepare(sql) {
+      const execute = (args = []) => ({
+        async first() {
+          if (sql.includes('community_recovery_gate')) return { state: gateState };
+          if (sql.includes('match_read_state')) return { revision: 42 };
+          if (sql.includes('canonicalIncompleteMatches')) return { canonicalMatches: 2036, canonicalIncompleteMatches: 2036, eligibleMatches: 0, unknownScopeMatches: 2036 };
+          if (sql.includes('quarantinedMatches')) return { quarantinedMatches: 397 };
+          if (sql.includes('WHERE match_id = ?')) return rows.find(r => r.match_id === args[0]) ?? null;
+          return null;
+        },
+        async all() {
+          if (sql.includes('community_roster_members')) return { results: [{ personRef: memberRef, role: 'MAD DAD', nickname: 'En_Tony' }] };
+          if (sql.includes('SELECT match_id FROM match_canonical_records')) return { results: rows.map(r => ({ match_id: r.match_id })) };
+          if (sql.includes('SELECT record_json FROM match_canonical_records')) return { results: rows.map(r => ({ record_json: r.record_json })) };
+          if (sql.includes('match_participations')) return { results: [{ record_json: rows[0].record_json }] };
+          if (sql.includes('FROM match_canonical_records AS m')) {
+            const limit = Number(args.at(-2));
+            const offset = Number(args.at(-1));
+            return { results: rows.slice(offset, offset + limit) };
+          }
+          return { results: [] };
+        },
+      });
+      return { ...execute(), bind: (...args) => execute(args) };
+    },
+  };
+  const env = { ASSETS: fixtureAssets(), DB };
+
+  const listRes = await fetchPublicPreview(new Request('https://preview.invalid/api/matches?limit=1'), env);
+  assert.equal(listRes.status, 200);
+  const list = await listRes.json();
+  assert.equal(list.items.length, 1);
+  assert.match(list.items[0].cardRef, /^preview-match-[0-9a-f]{64}$/);
+  assert.equal(list.items[0].result, 'unknown');
+  assert.equal(list.items[0].completeness, 'incomplete');
+  assert.equal('participants' in list.items[0], false);
+  assert.ok(list.nextCursor?.startsWith('pcur-'));
+  const listRaw = JSON.stringify(list);
+  for (const secret of [memberRef, restrictedRef, 'match-internal-001', 'ev:secret-1', 'HiddenNick', 'mad22']) {
+    assert.equal(listRaw.includes(secret), false, `leaked ${secret}`);
+  }
+
+  const page2Res = await fetchPublicPreview(new Request(`https://preview.invalid/api/matches?limit=1&cursor=${encodeURIComponent(list.nextCursor)}`), env);
+  assert.equal(page2Res.status, 200);
+  const page2 = await page2Res.json();
+  assert.equal(page2.projectionContext, list.projectionContext);
+  assert.equal(page2.items.length, 1);
+  assert.equal(page2.items[0].result, 'win');
+  assert.equal(page2.nextCursor, null);
+
+  const cardRes = await fetchPublicPreview(new Request(`https://preview.invalid/api/matches/${list.items[0].cardRef}`), env);
+  assert.equal(cardRes.status, 200);
+  const card = await cardRes.json();
+  assert.equal(card.projectionContext, list.projectionContext);
+  assert.equal(card.participants.length, 2);
+  assert.equal(card.participants[0].currentMadNickname, 'En_Tony');
+  assert.equal(card.participants[1].currentMadNickname, undefined);
+  assert.equal(card.participants[1].matchNickname, undefined);
+  assert.equal(JSON.stringify(card).includes('HiddenNick'), false);
+  assert.equal(JSON.stringify(card).includes('ev:secret'), false);
+
+  const summaryRes = await fetchPublicPreview(new Request('https://preview.invalid/api/matches/summary?period=all'), env);
+  assert.equal(summaryRes.status, 200);
+  const summary = await summaryRes.json();
+  assert.equal(summary.eligibleMatches, 2);
+  assert.equal(summary.knownOutcomeMatches, 1);
+  assert.equal(summary.unknownOutcomeMatches, 1);
+  assert.deepEqual(summary.confirmedOutcomes, { wins: 1, draws: 0, losses: 0 });
+  assert.equal(summary.winPercent, 100);
+  assert.equal(summary.coverage, 'unknown');
+  assert.deepEqual(summary.maximumKills, { status: 'confirmed', kills: 21, holders: ['En_Tony'], coverage: 'unknown' });
+
+  const profileRes = await fetchPublicPreview(new Request(`https://preview.invalid/api/roster/profiles/${card.participants[0].profileRef}?period=all`), env);
+  assert.equal(profileRes.status, 200);
+  const profile = await profileRes.json();
+  assert.equal(profile.history.length, 1);
+  assert.equal(profile.statistics.matches, 1);
+  assert.equal(profile.statistics.kills, 21);
+  assert.equal(profile.statistics.wrapped.unknownOutcomeMatches, 1);
+
+  const coverageRes = await fetchPublicPreview(new Request('https://preview.invalid/api/matches/coverage'), env);
+  assert.equal(coverageRes.status, 200);
+  assert.deepEqual(await coverageRes.json(), {
+    canonicalMatches: 2036,
+    canonicalIncompleteMatches: 2036,
+    quarantinedMatches: 397,
+    eligibleMatches: 0,
+    unknownScopeMatches: 2036,
+    coverage: 'incomplete',
+  });
+
+  gateState = 'closed';
+  const blocked = await fetchPublicPreview(new Request('https://preview.invalid/api/matches?limit=1'), env);
+  assert.equal(blocked.status, 503);
+  const blockedSummary = await fetchPublicPreview(new Request('https://preview.invalid/api/matches/summary?period=all'), env);
+  assert.equal(blockedSummary.status, 503);
+  const blockedCoverage = await fetchPublicPreview(new Request('https://preview.invalid/api/matches/coverage'), env);
+  assert.equal(blockedCoverage.status, 503);
+});
+
+test('public Preview supports all/historical/strict scope modes without double counting or collapsing MAD-vs-MAD results', async () => {
+  const memberRef = 'person:scope-member-1';
+  const rows = [
+    {
+      match_id: 'm-hist-win', revision: 'r1',
+      record_json: JSON.stringify({
+        matchId: 'm-hist-win', revision: 'r1', statisticalScope: 'unknown', historicalEligibility: 'eligible-historical',
+        playedAt: { status: 'confirmed', value: { instant: '2026-11-10T18:00:00Z', precision: 'date-time' }, evidenceRef: 'e1' },
+        format: { status: 'unknown' }, outcome: 'win', completeness: 'incomplete', statistics: 'unknown', teams: { status: 'unknown' },
+        participants: [{ personId: memberRef, identityStatus: 'confirmed', teamId: null, teamAssignment: 'unknown', membershipAtMatch: 'unknown', result: 'win', statistics: { kills: 20, deaths: 10, assists: 4 } }],
+        sourceAssociations: [],
+      }),
+    },
+    {
+      match_id: 'm-hist-draw', revision: 'r1',
+      record_json: JSON.stringify({
+        matchId: 'm-hist-draw', revision: 'r1', statisticalScope: 'unknown', historicalEligibility: 'eligible-historical',
+        playedAt: { status: 'confirmed', value: { instant: '2026-11-11T18:00:00Z', precision: 'date-time' }, evidenceRef: 'e2' },
+        format: { status: 'unknown' }, outcome: 'draw', completeness: 'incomplete', statistics: 'unknown', teams: { status: 'unknown' },
+        participants: [{ personId: memberRef, identityStatus: 'confirmed', teamId: null, teamAssignment: 'unknown', membershipAtMatch: 'unknown', result: 'draw', statistics: { kills: 10, deaths: 10, assists: 2 } }],
+        sourceAssociations: [],
+      }),
+    },
+    {
+      match_id: 'm-civil', revision: 'r1',
+      record_json: JSON.stringify({
+        matchId: 'm-civil', revision: 'r1', statisticalScope: 'unknown', historicalEligibility: 'mixed-sides-conflict', opposingResults: true,
+        playedAt: { status: 'confirmed', value: { instant: '2026-11-12T18:00:00Z', precision: 'date-time' }, evidenceRef: 'e3' },
+        format: { status: 'unknown' }, outcome: 'unknown', completeness: 'incomplete', statistics: 'unknown', teams: { status: 'unknown' },
+        participants: [{ personId: memberRef, identityStatus: 'confirmed', teamId: null, teamAssignment: 'unknown', membershipAtMatch: 'unknown', result: 'loss', statistics: { kills: 8, deaths: 12, assists: 1 } }],
+        sourceAssociations: [],
+      }),
+    },
+  ];
+  const DB = {
+    prepare(sql) {
+      const execute = () => ({
+        async first() {
+          if (sql.includes('community_recovery_gate')) return { state: 'open' };
+          if (sql.includes('match_read_state')) return { revision: 7 };
+          return null;
+        },
+        async all() {
+          if (sql.includes('community_roster_members')) return { results: [{ personRef: memberRef, role: 'Member', nickname: 'Player1' }] };
+          if (sql.includes('SELECT record_json FROM match_canonical_records')) return { results: [...rows, rows[0]] }; // duplicate row verifies dedup
+          if (sql.includes('match_participations')) return { results: [...rows, rows[0]].map(r => ({ record_json: r.record_json })) };
+          return { results: [] };
+        },
+      });
+      return { ...execute(), bind: () => execute() };
+    },
+  };
+  const env = { ASSETS: fixtureAssets(), DB };
+
+  // Default scope='all': includes all 3 unique matches (deduped), opposing civil-war stays unknown in summary.
+  const sumAll = await (await fetchPublicPreview(new Request('https://preview.invalid/api/matches/summary?period=all'), env)).json();
+  assert.equal(sumAll.eligibleMatches, 3);
+  assert.deepEqual(sumAll.confirmedOutcomes, { wins: 1, draws: 1, losses: 0 });
+  assert.equal(sumAll.unknownOutcomeMatches, 1);
+  assert.equal(sumAll.winPercent, 50); // W / (W + D + L) = 1 / 2 * 100
+
+  // scope='historical': only 2 eligible-historical matches.
+  const sumHist = await (await fetchPublicPreview(new Request('https://preview.invalid/api/matches/summary?period=all&scope=historical'), env)).json();
+  assert.equal(sumHist.eligibleMatches, 2);
+  assert.deepEqual(sumHist.confirmedOutcomes, { wins: 1, draws: 1, losses: 0 });
+  assert.equal(sumHist.unknownOutcomeMatches, 0);
+
+  // scope='strict': 0 strict CS2 5x5 matches.
+  const sumStrict = await (await fetchPublicPreview(new Request('https://preview.invalid/api/matches/summary?period=all&scope=strict'), env)).json();
+  assert.equal(sumStrict.eligibleMatches, 0);
+  assert.equal(sumStrict.winPercent, null);
+
+  // Invalid scope fails closed with 400.
+  const badScope = await fetchPublicPreview(new Request('https://preview.invalid/api/matches/summary?period=all&scope=bogus'), env);
+  assert.equal(badScope.status, 400);
+
+  // Profile default scope='all': preserves individual 'loss' in m-civil and sums real K/D/A across all 3 unique matches!
+  const roster = await (await fetchPublicPreview(new Request('https://preview.invalid/api/roster'), env)).json();
+  const ref = roster.items[0].profileRef;
+  const profAll = await (await fetchPublicPreview(new Request(`https://preview.invalid/api/roster/profiles/${ref}?period=all`), env)).json();
+  assert.equal(profAll.statistics.matches, 3);
+  assert.equal(profAll.statistics.wins, 1);
+  assert.equal(profAll.statistics.draws, 1);
+  assert.equal(profAll.statistics.losses, 1);
+  assert.equal(profAll.statistics.kills, 38);
+  assert.equal(profAll.statistics.deaths, 32);
+  assert.equal(profAll.statistics.assists, 7);
+  // WIN% = W / (W + D + L) = 1 / 3 * 100
+  assert.ok(Math.abs(profAll.statistics.wrapped.winPercent - (100 / 3)) < 1e-9);
+
+  const profHist = await (await fetchPublicPreview(new Request(`https://preview.invalid/api/roster/profiles/${ref}?period=all&scope=historical`), env)).json();
+  assert.equal(profHist.statistics.matches, 2);
+  assert.equal(profHist.statistics.kills, 30);
+
+  const profStrict = await (await fetchPublicPreview(new Request(`https://preview.invalid/api/roster/profiles/${ref}?period=all&scope=strict`), env)).json();
+  assert.equal(profStrict.statistics.matches, 0);
+});
+
+
+test('Steam avatar reads public XML and allows only the Steam image origin', async () => {
+  const steamId = '76561197968575517';
+  const hash = 'a'.repeat(40);
+  const profile = url => new Response('<profile><steamID64>' + steamId + '</steamID64><avatarFull><![CDATA[' + url + ']]></avatarFull></profile>');
+  const calls = [];
+  const image = 'https://avatars.steamstatic.com/' + hash + '_full.jpg';
+  const result = await fetchSteamAvatar(steamId, async url => {
+    calls.push(url);
+    return calls.length === 1 ? profile(image) : new Response(new Uint8Array([255,216,255,217]), { headers: { 'content-type': 'image/jpeg' } });
+  });
+  assert.equal(result?.status, 200);
+  assert.equal(result?.headers.get('content-type'), 'image/jpeg');
+  assert.equal(calls[1], image);
+  assert.equal(await fetchSteamAvatar(steamId, async () => profile('https://example.com/' + hash + '_full.jpg')), null);
+  assert.equal(await fetchSteamAvatar('invalid', async () => { throw new Error('must not fetch'); }), null);
+});
+
+test('Preview roster avatar without a confirmed Steam link remains a fallback', async () => {
+  const env = { ASSETS: fixtureAssets(), DB: { prepare(sql) {
+    if (sql.startsWith('SELECT state')) return { async first() { return { state: 'open' }; } };
+    if (sql.includes('match_read_state')) return { bind() { return { async first() { return { revision: 1 }; } }; } };
+    return { async all() { return { results: [{ personRef: 'person:example', nickname: 'Example', role: 'Member' }] }; } };
+  } } };
+  const roster = await fetchPublicPreview(new Request('https://preview.invalid/api/roster'), env);
+  const {items} = await roster.json();
+  const avatar = await fetchPublicPreview(new Request('https://preview.invalid/api/roster/avatars/' + items[0].profileRef), env);
+  assert.equal(avatar.status, 404);
+  assert.equal(avatar.headers.get('cache-control').includes('no-store'), true);
 });
 
 test('public Preview applies crawler controls and cache denial to every entry point', async () => {
@@ -84,15 +402,66 @@ test('public Preview applies crawler controls and cache denial to every entry po
   assert.equal(robots.headers.get('x-robots-tag'), 'noindex, nofollow, noarchive');
 
   const status = await fetchPublicPreview(new Request('https://preview.invalid/api/preview/status'), { ASSETS: assets });
-  assert.deepEqual(await status.json(), { status: 'ok', preview: 'mad-30-preview', data: 'synthetic-only' });
+  assert.equal(status.status, 503);
+  assert.deepEqual(await status.json(), { status: 'unavailable', preview: 'mad-30-preview' });
   assert.match(status.headers.get('cache-control') ?? '', /no-store/);
+});
+
+test('built MAD iOS touch icon is the exact 180px PNG and both HTML entry points reference it', async () => {
+  const webRoot = fileURLToPath(new URL('../apps/web/', import.meta.url));
+  const originalIcon = readFileSync(join(webRoot, 'public/icons/apple-touch-icon.png'));
+  const rootIcon = readFileSync(join(webRoot, 'public/apple-touch-icon.png'));
+  const builtIcon = readFileSync(join(webRoot, 'dist/apple-touch-icon.png'));
+  assert.deepEqual(rootIcon, originalIcon, 'the canonical root path is an exact copy of the approved icon');
+  assert.deepEqual(builtIcon, originalIcon, 'Vite copies the exact icon into the deployable asset');
+  assert.deepEqual([...builtIcon.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
+  assert.equal(builtIcon.readUInt32BE(16), 180);
+  assert.equal(builtIcon.readUInt32BE(20), 180);
+
+  const assetNames = new Map([
+    ['/public-preview.html', 'public-preview.html'],
+    ['/index.html', 'index.html'],
+    ['/apple-touch-icon.png', 'apple-touch-icon.png'],
+    ['/manifest.json', 'manifest.json'],
+  ]);
+  const assets = { async fetch(request) {
+    const pathname = new URL(request.url).pathname;
+    const name = assetNames.get(pathname);
+    if (!name) return new Response('not found', { status: 404, headers: { 'content-type': 'text/plain' } });
+    const bytes = readFileSync(join(webRoot, 'dist', name));
+    const contentType = name.endsWith('.png') ? 'image/png' : name.endsWith('.json') ? 'application/manifest+json' : 'text/html; charset=utf-8';
+    return new Response(request.method === 'HEAD' ? null : bytes, { status: 200, headers: { 'content-type': contentType } });
+  } };
+
+  for (const path of ['/', '/index.html']) {
+    const html = await fetchPublicPreview(new Request(`https://preview.invalid${path}`), { ASSETS: assets });
+    assert.equal(html.status, 200);
+    assert.match(html.headers.get('content-type') ?? '', /^text\/html/i);
+    const body = await html.text();
+    assert.match(body, /rel="apple-touch-icon" type="image\/png" sizes="180x180" href="\/apple-touch-icon\.png\?v=mad-pwa-2"/);
+    assert.match(body, /name="apple-mobile-web-app-title" content="MAD"/);
+    assert.match(body, /name="apple-mobile-web-app-capable" content="yes"/);
+    assert.match(body, /rel="manifest" href="\/manifest\.json"/);
+  }
+
+  const icon = await fetchPublicPreview(new Request('https://preview.invalid/apple-touch-icon.png?v=mad-pwa-2'), { ASSETS: assets });
+  assert.equal(icon.status, 200);
+  assert.equal(icon.headers.get('content-type'), 'image/png');
+  assert.deepEqual(Buffer.from(await icon.arrayBuffer()), originalIcon, 'the HTTP asset is the exact PNG, not an HTML fallback');
+  const manifestResponse = await fetchPublicPreview(new Request('https://preview.invalid/manifest.json'), { ASSETS: assets });
+  assert.equal(manifestResponse.status, 200);
+  const manifest = await manifestResponse.json();
+  assert.equal(manifest.name, 'MAD');
+  assert.equal(manifest.short_name, 'MAD');
+  assert.equal(manifest.display, 'standalone');
+  assert.deepEqual(manifest.icons.map(icon => icon.sizes).sort(), ['192x192', '512x512']);
 });
 
 test('candidate smoke failure stops before changing the stable deployment', async () => {
   const calls = [];
   await assert.rejects(promoteAfterSmoke({
-    candidate: { versionId: 'candidate', buildSha: 'new-build', bootstrap: false },
-    previous: { versionId: 'stable', buildSha: 'old-build', bootstrap: false },
+    candidate: { versionId: 'candidate', buildSha: 'new-build' },
+    previous: { versionId: 'stable', buildSha: 'old-build' },
     smokeCandidate: async identity => { calls.push(`candidate-smoke:${identity.buildSha}`); throw new Error('synthetic smoke failure'); },
     verifyFreshHead: async () => calls.push('verify-head'),
     promote: async () => calls.push('promote'),
@@ -102,45 +471,10 @@ test('candidate smoke failure stops before changing the stable deployment', asyn
   assert.deepEqual(calls, ['candidate-smoke:new-build']);
 });
 
-test('candidate smoke failure on initial bootstrap leaves the placeholder stable', async () => {
-  const calls = [];
-  await assert.rejects(promoteAfterSmoke({
-    candidate: { versionId: 'candidate', buildSha: 'new-build', bootstrap: false },
-    previous: { versionId: 'bootstrap-version', buildSha: null, bootstrap: true },
-    smokeCandidate: async () => { calls.push('candidate-version-smoke'); throw new Error('candidate failed'); },
-    verifyFreshHead: async () => calls.push('verify-head'),
-    promote: async () => calls.push('promote-candidate'),
-    smokeStable: async identity => calls.push(`stable:${identity.bootstrap ? 'placeholder' : identity.buildSha}`),
-    rollback: async () => calls.push('rollback'),
-  }), /candidate failed/);
-  assert.deepEqual(calls, ['candidate-version-smoke']);
-  assert.equal(shouldBootstrapWorker(true, true), true);
-  assert.throws(() => shouldBootstrapWorker(true, false), /explicit bootstrap/);
-  assert.equal(shouldBootstrapWorker(false, true), false);
-  assert.throws(() => shouldBootstrapWorker(undefined, true), /existence could not be established/);
-});
-
-test('bootstrap promotes only after candidate smoke and retains a no-binding rollback target', async () => {
-  const calls = [];
-  const candidate = { versionId: 'candidate', buildSha: 'new-build-sha', bootstrap: false };
-  const bootstrap = { versionId: 'placeholder-version', buildSha: null, bootstrap: true };
-  assert.doesNotThrow(() => assertBootstrapBindings({ id: bootstrap.versionId, resources: { bindings: [] } }));
-  await promoteAfterSmoke({
-    candidate,
-    previous: bootstrap,
-    smokeCandidate: async () => calls.push('candidate-version-smoke'),
-    verifyFreshHead: async () => calls.push('verify-head'),
-    promote: async versionId => calls.push(`promote:${versionId}`),
-    smokeStable: async identity => calls.push(`stable:${identity.bootstrap ? 'placeholder' : identity.buildSha}`),
-    rollback: async versionId => calls.push(`rollback:${versionId}`),
-  });
-  assert.deepEqual(calls, ['candidate-version-smoke', 'verify-head', 'promote:candidate', 'stable:new-build-sha']);
-});
-
 test('post-promotion failure rolls back and smokes the recorded prior build SHA', async () => {
   const calls = [];
-  const candidate = { versionId: 'candidate', buildSha: 'new-build-sha', bootstrap: false };
-  const previous = { versionId: 'stable', buildSha: 'old-build-sha', bootstrap: false };
+  const candidate = { versionId: 'candidate', buildSha: 'new-build-sha' };
+  const previous = { versionId: 'stable', buildSha: 'old-build-sha' };
   await assert.rejects(promoteAfterSmoke({
     candidate, previous,
     smokeCandidate: async identity => calls.push(`candidate-smoke:${identity.buildSha}`),
@@ -149,104 +483,219 @@ test('post-promotion failure rolls back and smokes the recorded prior build SHA'
     smokeStable: async identity => { calls.push(`stable-smoke:${identity.buildSha}`); if (identity === candidate) throw new Error('Preview X-Robots-Tag must include noindex, nofollow, and noarchive; diagnostic-secret-must-not-escape'); },
     rollback: async version => calls.push(`rollback:${version}`),
   }), error => {
-    assert.match(error.message, /post-promotion stable smoke \(stable crawler response header\).*previous version was restored/);
+    assert.match(error.message, /post-promotion stable verification \(stable crawler response header\).*previous version was restored/);
     assert.doesNotMatch(error.message, /diagnostic-secret-must-not-escape/);
     return true;
   });
   assert.deepEqual(calls, ['candidate-smoke:new-build-sha', 'verify-head', 'promote:candidate', 'stable-smoke:new-build-sha', 'rollback:stable', 'stable-smoke:old-build-sha']);
 });
 
-test('stable version wait accepts only the expected candidate after a verified prior SHA', async () => {
+test('stable version wait requires three consecutive exact SHA/date responses and resets on the verified predecessor', async () => {
   let time = 0;
-  const prior = { bootstrap: false, buildSha: 'prior-build-sha' };
-  const candidate = { bootstrap: false, buildSha: 'candidate-build-sha' };
-  const readings = [prior, prior, candidate];
+  const prior = { buildSha: 'a'.repeat(40), buildDate: '2026-12-18T10:00:00Z' };
+  const candidate = { buildSha: 'b'.repeat(40), buildDate: '2026-12-19T10:00:00Z' };
+  const readings = [prior, candidate, prior, candidate, candidate, candidate];
   const timeouts = [];
   const result = await waitForStableVersion({
     expected: candidate,
     previous: prior,
-    timeoutMs: 5_000,
+    timeoutMs: 10_000,
     now: () => time,
     probe: async timeoutMs => { timeouts.push(timeoutMs); return readings.shift(); },
     sleep: async milliseconds => { time += milliseconds; },
   });
   assert.deepEqual(result, candidate);
-  assert.equal(time, 3_000);
-  assert.deepEqual(timeouts, [5_000, 3_500, 2_000]);
+  assert.equal(time, 7_500);
+  assert.deepEqual(timeouts, [5_000, 5_000, 5_000, 5_000, 4_000, 2_500]);
 });
 
-test('stable version wait exits immediately for the expected version and fails closed on unrelated state', async () => {
-  const expected = { bootstrap: false, buildSha: 'expected-sha' };
-  const previous = { bootstrap: true, buildSha: null };
+test('stable version wait fails closed on unknown SHA or a candidate SHA with an unexpected date', async () => {
+  const expected = { buildSha: 'a'.repeat(40), buildDate: '2026-12-19T10:00:00Z' };
+  const previous = { buildSha: 'b'.repeat(40), buildDate: '2026-12-18T10:00:00Z' };
   let sleeps = 0;
-  await waitForStableVersion({ expected, previous, probe: async () => expected, sleep: async () => { sleeps++; } });
-  assert.equal(sleeps, 0);
+  let reads = 0;
+  await waitForStableVersion({ expected, previous, probe: async () => { reads++; return expected; }, sleep: async () => { sleeps++; }, intervalMs: 10 });
+  assert.equal(reads, 3);
+  assert.equal(sleeps, 2);
   await assert.rejects(waitForStableVersion({
     expected,
     previous,
-    probe: async () => ({ bootstrap: false, buildSha: 'unrelated-sha' }),
+    probe: async () => ({ buildSha: 'c'.repeat(40), buildDate: expected.buildDate }),
     sleep: async () => { sleeps++; },
-  }), /other than the expected version or its verified predecessor/);
-  assert.equal(sleeps, 0);
+  }), /neither the expected build nor its verified predecessor/);
+  await assert.rejects(waitForStableVersion({
+    expected,
+    previous,
+    probe: async () => ({ buildSha: expected.buildSha, buildDate: previous.buildDate }),
+    sleep: async () => { sleeps++; },
+  }), /neither the expected build nor its verified predecessor/);
 });
 
-test('stable version wait has a hard timeout while the verified bootstrap remains active', async () => {
+test('stable version wait has a hard timeout while the verified previous SHA remains active', async () => {
   let time = 0;
-  const bootstrap = { bootstrap: true, buildSha: null };
+  const previous = { buildSha: 'b'.repeat(40), buildDate: '2026-12-18T10:00:00Z' };
   const timeoutValues = [];
   await assert.rejects(waitForStableVersion({
-    expected: { bootstrap: false, buildSha: 'candidate-sha' },
-    previous: bootstrap,
+    expected: { buildSha: 'a'.repeat(40), buildDate: '2026-12-19T10:00:00Z' },
+    previous,
     timeoutMs: 2_500,
     now: () => time,
-    probe: async timeoutMs => { timeoutValues.push(timeoutMs); return bootstrap; },
+    probe: async timeoutMs => { timeoutValues.push(timeoutMs); return previous; },
     sleep: async milliseconds => { time += milliseconds; },
-  }), /did not converge to the expected version within its bounded wait/);
+  }), /bounded wait expired/);
   assert.equal(time, 2_500);
   assert.deepEqual(timeoutValues, [2_500, 1_000]);
 
   let lateTime = 0;
   await assert.rejects(waitForStableVersion({
-    expected: { bootstrap: false, buildSha: 'late-candidate-sha' },
-    previous: bootstrap,
+    expected: { buildSha: 'c'.repeat(40), buildDate: '2026-12-19T11:00:00Z' },
+    previous,
     timeoutMs: 2_500,
     now: () => lateTime,
-    probe: async () => { lateTime = 2_501; return { bootstrap: false, buildSha: 'late-candidate-sha' }; },
+    probe: async () => { lateTime = 2_501; return { buildSha: 'c'.repeat(40), buildDate: '2026-12-19T11:00:00Z' }; },
     sleep: async milliseconds => { lateTime += milliseconds; },
-  }), /did not converge to the expected version within its bounded wait/);
+  }), /bounded wait expired/);
 });
 
 test('rollback version wait tolerates only the confirmed candidate until the prior SHA returns', async () => {
   let time = 0;
-  const prior = { bootstrap: false, buildSha: 'prior-sha' };
-  const candidate = { bootstrap: false, buildSha: 'candidate-sha' };
-  const readings = [candidate, candidate, prior];
+  const prior = { buildSha: 'a'.repeat(40), buildDate: '2026-12-18T10:00:00Z' };
+  const candidate = { buildSha: 'b'.repeat(40), buildDate: '2026-12-19T10:00:00Z' };
+  const readings = [candidate, candidate, prior, prior, prior];
   await waitForStableVersion({
     expected: prior,
     previous: candidate,
-    timeoutMs: 5_000,
+    timeoutMs: 10_000,
     now: () => time,
     probe: async () => readings.shift(),
     sleep: async milliseconds => { time += milliseconds; },
   });
-  assert.equal(time, 3_000);
+  assert.equal(time, 6_000);
+});
+
+test('promotion retries only a predecessor race within one shared deadline, then verifies ordinary smoke', async () => {
+  let time = 0;
+  const previous = { versionId: 'stable-v1', buildSha: 'a'.repeat(40), buildDate: '2026-12-18T10:00:00Z' };
+  const candidate = { versionId: 'candidate-v2', buildSha: 'b'.repeat(40), buildDate: '2026-12-19T10:00:00Z' };
+  const readings = [candidate, candidate, previous, candidate, candidate, candidate, candidate, previous, candidate, candidate, candidate];
+  const events = [];
+  const waitForStable = async input => waitForStableVersion({
+    ...input, timeoutMs: 40_000, now: () => time, intervalMs: 1_000,
+    probe: async () => readings.shift(), sleep: async ms => { time += ms; },
+  });
+  let stableSmokes = 0;
+  await promoteAfterSmoke({
+    candidate, previous,
+    smokeCandidate: async () => events.push('candidate-smoke'),
+    verifyFreshHead: async () => events.push('fresh-head'),
+    promote: async () => events.push('promote'),
+    waitForStable,
+    now: () => time,
+    stableWaitMs: 20_000,
+    smokeStable: async identity => {
+      stableSmokes += 1;
+      events.push(`stable-smoke-${identity.buildSha}`);
+      if (stableSmokes === 1) throw new StablePreviewIdentityError({ stage: 'promoted stable', expected: candidate, actual: previous, status: 200 });
+      assert.deepEqual(identity, candidate);
+    },
+    rollback: async () => events.push('rollback'),
+  });
+  assert.deepEqual(events, ['candidate-smoke', 'fresh-head', 'promote', `stable-smoke-${candidate.buildSha}`, `stable-smoke-${candidate.buildSha}`]);
+  assert.equal(time, 9_000);
+  assert.equal(readings.length, 0);
+});
+
+test('candidate propagation gets one fresh bounded window only after timeout on exact candidate identity', async () => {
+  const previous = { versionId: 'old', buildSha: 'a'.repeat(40), buildDate: '2026-12-18T10:00:00Z' };
+  const candidate = { versionId: 'new', buildSha: 'b'.repeat(40), buildDate: '2026-12-19T10:00:00Z' };
+  let time = 0;
+  const deadlines = [];
+  let waits = 0;
+  const events = [];
+  await promoteAfterSmoke({
+    candidate, previous, smokeCandidate: async () => {}, verifyFreshHead: async () => {}, promote: async () => {},
+    now: () => time, stableWaitMs: 100,
+    waitForStable: async ({ deadlineAt }) => {
+      deadlines.push(deadlineAt);
+      waits++;
+      if (waits === 1) {
+        time = deadlineAt;
+        throw new StablePreviewIdentityError({ stage: 'stable propagation', expected: candidate, actual: candidate, reason: 'bounded wait expired before consecutive confirmation' });
+      }
+    },
+    smokeStable: async () => events.push('smoke'), rollback: async () => events.push('rollback'),
+  });
+  assert.equal(waits, 2);
+  assert.deepEqual(deadlines, [100, 200]);
+  assert.deepEqual(events, ['smoke']);
+});
+
+test('shared propagation timeout rolls back and verifies the recorded prior identity', async () => {
+  let time = 0;
+  const previous = { versionId: 'stable-v1', buildSha: 'a'.repeat(40), buildDate: '2026-12-18T10:00:00Z' };
+  const candidate = { versionId: 'candidate-v2', buildSha: 'b'.repeat(40), buildDate: '2026-12-19T10:00:00Z' };
+  const events = [];
+  await assert.rejects(promoteAfterSmoke({
+    candidate, previous,
+    smokeCandidate: async () => events.push('candidate-smoke'),
+    verifyFreshHead: async () => events.push('fresh-head'),
+    promote: async () => events.push('promote'),
+    waitForStable: async input => waitForStableVersion({
+      ...input, timeoutMs: 2_500, intervalMs: 1_500, now: () => time,
+      probe: async () => previous,
+      sleep: async ms => { time += ms; },
+    }),
+    now: () => time,
+    stableWaitMs: 2_500,
+    smokeStable: async identity => events.push(`stable-smoke-${identity.buildSha}`),
+    rollback: async () => events.push('rollback'),
+  }), error => {
+    assert.match(error.message, /bounded wait expired/);
+    assert.match(error.message, /recorded previous version was restored and its smoke passed/);
+    return true;
+  });
+  assert.deepEqual(events, ['candidate-smoke', 'fresh-head', 'promote', 'rollback', `stable-smoke-${previous.buildSha}`]);
+});
+
+test('rollback smoke retries once only for the exact rejected candidate after bounded predecessor reconvergence', async () => {
+  const previous = { versionId: 'stable-v1', buildSha: 'a'.repeat(40), buildDate: '2026-12-18T10:00:00Z' };
+  const candidate = { versionId: 'candidate-v2', buildSha: 'b'.repeat(40), buildDate: '2026-12-19T10:00:00Z' };
+  const events = [];
+  let stableReads = 0;
+  await assert.rejects(promoteAfterSmoke({
+    candidate, previous,
+    smokeCandidate: async () => {}, verifyFreshHead: async () => {}, promote: async () => {},
+    waitForStable: async ({ expected, previous: prior }) => {
+      events.push(`wait:${expected.buildSha}:${prior.buildSha}`);
+      if (expected === candidate) throw new Error('candidate propagation timeout');
+    },
+    smokeStable: async identity => {
+      stableReads++;
+      if (identity === previous && stableReads === 1) {
+        throw new StablePreviewIdentityError({ stage: 'rollback smoke', expected: previous, actual: candidate, status: 200 });
+      }
+    },
+    rollback: async () => events.push('rollback'),
+  }), /recorded previous version was restored and its smoke passed/);
+  assert.deepEqual(events, ['wait:' + candidate.buildSha + ':' + previous.buildSha, 'rollback', 'wait:' + previous.buildSha + ':' + candidate.buildSha]);
+  assert.equal(stableReads, 2);
 });
 
 test('a stale PR head after candidate smoke blocks promotion', async () => {
   const calls = [];
   await assert.rejects(promoteAfterSmoke({
-    candidate: { versionId: 'candidate', buildSha: 'expected-sha', bootstrap: false },
-    previous: { versionId: 'stable', buildSha: 'prior-sha', bootstrap: false },
+    candidate: { versionId: 'candidate', buildSha: 'expected-sha' },
+    previous: { versionId: 'stable', buildSha: 'prior-sha' },
     smokeCandidate: async () => calls.push('candidate-smoke'),
-    verifyFreshHead: async () => { calls.push('verify-current-head'); throw new Error('PR #39 is stale.'); },
+    verifyFreshHead: async () => { calls.push('verify-current-head'); throw new Error('PR #44 is stale.'); },
     promote: async () => calls.push('promote'),
     smokeStable: async () => calls.push('stable-smoke'),
     rollback: async () => calls.push('rollback'),
-  }), /PR #39 is stale/);
+  }), /PR #44 is stale/);
   assert.deepEqual(calls, ['candidate-smoke', 'verify-current-head']);
 });
 
-test('bootstrap and stable deployment parsing fail closed on ambiguous state', () => {
+test('stable deployment parsing and existing-worker gate fail closed on ambiguous state', () => {
   assert.equal(parseWorkerPresence(404, { success: false, errors: [{ code: 10007 }] }), true);
   assert.throws(() => parseWorkerPresence(404, { success: false, errors: [{ code: 7003 }] }), /unrecognized 404/);
   assert.equal(parseWorkerPresence(200, { success: true, result: { default_environment: {} } }), false);
@@ -254,74 +703,9 @@ test('bootstrap and stable deployment parsing fail closed on ambiguous state', (
   assert.equal(selectStableVersion([]), null);
   assert.throws(() => selectStableVersion([{ created_on: '2026-01-01', versions: [{ version_id: 'a', percentage: 50 }, { version_id: 'b', percentage: 50 }] }]), /single 100% stable/);
   assert.equal(selectStableVersion([{ created_on: '2026-01-01', versions: [{ version_id: 'stable-id', percentage: 100 }] }]), 'stable-id');
-  assert.throws(() => assertBootstrapBindings({ resources: { bindings: [{ type: 'assets', name: 'ASSETS' }] } }), /unexpected bindings/);
-});
-
-test('an existing zero-binding Preview is a rollback target only after strict stable-host bootstrap smoke', async () => {
-  const stableUrl = 'https://mad-30-preview.account-hash.workers.dev';
-  const bootstrapResponse = {
-    status: 503,
-    body: 'MAD Preview bootstrap placeholder; not ready',
-    headers: new Headers({
-      'cache-control': 'private, no-store, no-cache, max-age=0, must-revalidate',
-      'content-type': 'text/plain; charset=utf-8',
-      'x-content-type-options': 'nosniff',
-      'x-mad-preview-state': 'bootstrap-placeholder',
-      'x-robots-tag': 'noindex, nofollow, noarchive',
-    }),
-  };
-  const priorVersion = { id: 'existing-bootstrap-version', resources: { bindings: [] } };
-  assert.equal(classifyStableVersion(priorVersion), 'bootstrap');
-  assert.equal(stableUrlFromVersionUrl('https://version-mad-30-preview.account-hash.workers.dev/'), stableUrl);
-  assert.doesNotThrow(() => assertBootstrapSmoke(stableUrl, bootstrapResponse));
-
-  const calls = [];
-  const candidate = { versionId: 'candidate', buildSha: 'candidate-build', bootstrap: false };
-  const previous = { versionId: priorVersion.id, buildSha: null, bootstrap: true };
-  await assert.rejects(promoteAfterSmoke({
-    candidate,
-    previous,
-    smokeCandidate: async () => calls.push('candidate-smoke'),
-    verifyFreshHead: async () => calls.push('verify-head'),
-    promote: async versionId => calls.push(`promote:${versionId}`),
-    smokeStable: async identity => {
-      if (identity.bootstrap) {
-        calls.push(`bootstrap-smoke:${identity.versionId}`);
-        assert.doesNotThrow(() => assertBootstrapSmoke(stableUrl, bootstrapResponse));
-      } else {
-        calls.push(`candidate-stable-smoke:${identity.versionId}`);
-        throw new Error('candidate stable failed');
-      }
-    },
-    rollback: async versionId => calls.push(`rollback:${versionId}`),
-  }), /previous version was restored/);
-  assert.deepEqual(calls, [
-    'candidate-smoke', 'verify-head', 'promote:candidate', 'candidate-stable-smoke:candidate',
-    'rollback:existing-bootstrap-version', 'bootstrap-smoke:existing-bootstrap-version',
-  ]);
-});
-
-test('bootstrap smoke rejects arbitrary 503s and anything outside the exact stable Preview host', () => {
-  const stableUrl = 'https://mad-30-preview.account-hash.workers.dev';
-  const valid = {
-    status: 503,
-    body: 'MAD Preview bootstrap placeholder; not ready',
-    headers: new Headers({
-      'cache-control': 'private, no-store, no-cache, max-age=0, must-revalidate',
-      'content-type': 'text/plain; charset=utf-8',
-      'x-content-type-options': 'nosniff',
-      'x-mad-preview-state': 'bootstrap-placeholder',
-      'x-robots-tag': 'noindex, nofollow, noarchive',
-    }),
-  };
-  assert.doesNotThrow(() => assertBootstrapSmoke(stableUrl, valid));
-  assert.throws(() => assertBootstrapSmoke('https://other-worker.account-hash.workers.dev', valid), /stable mad-30-preview HTTPS host/);
-  assert.throws(() => assertBootstrapSmoke('https://mad-30-preview.account-hash.workers.dev.attacker.test', valid), /stable mad-30-preview HTTPS host/);
-  assert.throws(() => assertBootstrapSmoke('http://mad-30-preview.account-hash.workers.dev', valid), /stable mad-30-preview HTTPS host/);
-  assert.throws(() => assertBootstrapSmoke(stableUrl, { ...valid, body: 'Service unavailable' }), /expected bootstrap marker, headers, and body/);
-  assert.throws(() => assertBootstrapSmoke(stableUrl, { ...valid, headers: new Headers({ 'x-mad-preview-state': 'bootstrap-placeholder' }) }), /expected bootstrap marker, headers, and body/);
-  assert.throws(() => assertBootstrapSmoke(stableUrl, { ...valid, status: 200 }), /expected bootstrap marker, headers, and body/);
-  assert.throws(() => assertBootstrapSmoke(stableUrl, { ...valid, headers: new Headers([...valid.headers, ['location', '/redirect']]) }), /expected bootstrap marker, headers, and body/);
+  assert.doesNotThrow(() => assertExistingWorker(false));
+  assert.throws(() => assertExistingWorker(true), /bootstrap creation is disabled/);
+  assert.throws(() => assertExistingWorker(undefined), /existence could not be established/);
 });
 
 test('Cloudflare candidate noindex is normalized and accepted only for its exact stable Preview host', () => {
@@ -340,31 +724,196 @@ test('Cloudflare candidate noindex is normalized and accepted only for its exact
   assert.throws(() => assertPreviewRobotsHeader(stableUrl, edgeHeaders), /must include noindex, nofollow, and noarchive/);
 });
 
-test('stable version classification preserves the strict ASSETS requirement', () => {
+test('only the legacy ASSETS-only or exact isolated-D1 stable version qualifies for Preview promotion and rollback', () => {
   assert.equal(classifyStableVersion({ id: 'healthy', resources: { bindings: [{ type: 'assets', name: 'ASSETS' }] } }), 'assets');
-  assert.throws(() => classifyStableVersion({ id: 'wrong-binding', resources: { bindings: [{ type: 'kv_namespace', name: 'OTHER' }] } }), /exactly the ASSETS binding/);
-  assert.throws(() => classifyStableVersion({ id: 'uninspectable', resources: {} }), /bindings/);
+  const approved = { id: 'approved-foundation', resources: { bindings: [
+    { type: 'assets', name: 'ASSETS' },
+    { type: 'd1', name: 'DB', id: '50d2ebda-2d58-4552-96c6-2dd7442fca1d' },
+  ] } };
+  assert.equal(classifyStableVersion(approved), 'isolated-d1');
+  assert.throws(() => classifyStableVersion({ id: 'wrong-binding', resources: { bindings: [{ type: 'kv_namespace', name: 'OTHER' }] } }), /unapproved binding set/);
+  assert.throws(() => classifyStableVersion({ id: 'wrong-d1', resources: { bindings: [
+    { type: 'assets', name: 'ASSETS' }, { type: 'd1', name: 'DB', id: 'wrong' },
+  ] } }), /unapproved binding set/);
+  assert.throws(() => classifyStableVersion({ id: 'extra-binding', resources: { bindings: [
+    ...approved.resources.bindings, { type: 'kv_namespace', name: 'OTHER' },
+  ] } }), /unapproved binding set/);
+  assert.throws(() => classifyStableVersion({ id: 'bootstrap', resources: { bindings: [] } }), /unapproved binding set/);
+  assert.throws(() => classifyStableVersion({ id: 'uninspectable', resources: {} }), /unapproved binding set/);
+});
+
+test('legacy stable rollback keeps its old label while candidate and promoted smoke require v0.1', () => {
+  assert.doesNotThrow(() => assertPreviewLabel('Public Preview · synthetic-only', { requireFoundation: false }));
+  assert.doesNotThrow(() => assertPreviewLabel('ПУБЛИЧНЫЙ PREVIEW · only synthetic data', { requireFoundation: false }));
+  assert.doesNotThrow(() => assertPreviewLabel('Public Preview · MAD 3.0 v0.1 Preview', { requireFoundation: true }));
+  assert.throws(() => assertPreviewLabel('Public Preview · synthetic-only', { requireFoundation: true }), /version stage/);
+});
+
+test('only prior stable baseline smoke accepts the exact old synthetic status shape', () => {
+  const old = { status: 'ok', preview: 'mad-30-preview', data: 'synthetic-only' };
+  assert.equal(classifyPreviewStatusSmoke(200, old, { allowLegacySynthetic: true }), 'legacy-synthetic-baseline');
+  assert.throws(() => classifyPreviewStatusSmoke(200, old), /ready\/unavailable contract/);
+  assert.equal(classifyPreviewStatusSmoke(503, { status: 'unavailable', preview: 'mad-30-preview' }), 'isolated-d1');
+  assert.throws(() => classifyPreviewStatusSmoke(200, { status: 'ready', preview: 'mad-30-preview', data: 'synthetic-only' }), /ready\/unavailable contract/);
+});
+
+test('candidate requires exactly the approved D1 plus ASSETS while the old rollback can remain ASSETS-only', () => {
+  const assetsOnly = { id: 'old-stable', resources: { bindings: [{ type: 'assets', name: 'ASSETS' }] } };
+  assert.doesNotThrow(() => classifyStableVersion(assetsOnly));
+  const approved = { id: 'candidate', resources: { bindings: [
+    { type: 'assets', name: 'ASSETS' },
+    { type: 'd1', name: 'DB', id: '50d2ebda-2d58-4552-96c6-2dd7442fca1d' },
+  ] } };
+  assert.doesNotThrow(() => assertCandidatePreviewBindings(approved));
+  for (const bindings of [
+    [{ type: 'assets', name: 'ASSETS' }],
+    [...approved.resources.bindings, { type: 'kv_namespace', name: 'EXTRA' }],
+    [{ type: 'assets', name: 'ASSETS' }, { type: 'd1', name: 'DB', id: 'wrong' }],
+    [{ type: 'assets', name: 'ASSETS' }, { type: 'd1', name: 'OTHER', id: '50d2ebda-2d58-4552-96c6-2dd7442fca1d' }],
+    [{ type: 'assets', name: 'ASSETS' }, { type: 'd1', name: 'DB' }],
+  ]) assert.throws(() => assertCandidatePreviewBindings({ resources: { bindings } }), /D1 binding/);
+});
+
+test('preview config pins exactly the approved isolated D1 target', () => {
+  const config = `name = "mad-30-preview"\n[assets]\ndirectory = "./apps/web/dist"\nbinding = "ASSETS"\n[[d1_databases]]\nbinding = "DB"\ndatabase_name = "mad-30-data-isolated"\ndatabase_id = "50d2ebda-2d58-4552-96c6-2dd7442fca1d"\n`;
+  assert.doesNotThrow(() => assertPreviewConfig(config));
+  assert.throws(() => assertPreviewConfig(config.replace('50d2ebda-2d58-4552-96c6-2dd7442fca1d', 'wrong')), /exact approved isolated D1/);
+  assert.throws(() => assertPreviewConfig(`${config}[[d1_databases]]\nbinding = "OTHER"\n`), /exactly ASSETS and the approved isolated D1/);
 });
 
 test('versions list is used as an ID index while versions view supplies bindings', () => {
-  const listed = parseVersionsList(JSON.stringify([{ id: 'candidate-id', metadata: { created_on: '2026-12-11T00:00:00Z' } }]));
-  assert.equal(listed.some(version => version.id === 'candidate-id'), true);
+  const versionId = '123e4567-e89b-12d3-a456-426614174000';
+  const listed = parseVersionsList(JSON.stringify([{ id: versionId, metadata: { created_on: '2026-12-11T00:00:00Z' } }]));
+  assert.equal(listed.some(version => version.id === versionId), true);
   assert.equal('resources' in listed[0], false);
-  const viewed = parseVersionView(JSON.stringify({ id: 'candidate-id', resources: { bindings: [{ type: 'assets', name: 'ASSETS' }] } }), 'candidate-id');
+  const viewed = parseVersionView(JSON.stringify({ id: versionId, resources: { bindings: [{ type: 'assets', name: 'ASSETS' }] } }), versionId);
   assert.doesNotThrow(() => assertPreviewBindings(viewed));
   assert.throws(() => parseVersionsList(JSON.stringify({ items: [{ id: 'candidate-id' }] })), /documented version array/);
-  assert.throws(() => parseVersionView(JSON.stringify({ id: 'candidate-id', metadata: {} }), 'candidate-id'), /requested version and its bindings/);
-  assert.throws(() => assertPreviewBindings({ id: 'candidate-id', resources: { bindings: [] } }), /exactly the ASSETS binding/);
-  assert.deepEqual(parseVersionUploadOutput('{"type":"version-upload","version_id":"candidate-id","preview_url":"https://version-mad-30-preview.example.workers.dev"}\n'), {
-    type: 'version-upload', version_id: 'candidate-id', preview_url: 'https://version-mad-30-preview.example.workers.dev',
+  assert.throws(() => parseVersionView(JSON.stringify({ id: versionId, metadata: {} }), versionId), /requested version and its bindings/);
+  assert.throws(() => assertPreviewBindings({ id: versionId, resources: { bindings: [] } }), /unapproved binding set/);
+  assert.deepEqual(parseVersionUploadOutput(`{"type":"version-upload","version_id":"${versionId}","preview_url":"https://version-mad-30-preview.example.workers.dev"}\n`), {
+    type: 'version-upload', version_id: versionId, preview_url: 'https://version-mad-30-preview.example.workers.dev',
   });
-  assert.throws(() => parseVersionUploadOutput('{"type":"version-upload","version_id":"candidate-id"}\n'), /candidate version ID and preview URL/);
+  assert.throws(() => parseVersionUploadOutput('{"type":"version-upload","version_id":"candidate-id","preview_url":"https://version-mad-30-preview.example.workers.dev"}\n'), /candidate version ID and preview URL/);
+  assert.throws(() => parseVersionUploadOutput('{"type":"version-upload","version_id":"","preview_url":"https://version-mad-30-preview.example.workers.dev"}\n'), /candidate version ID and preview URL/);
 });
 
-test('exact PR validation rejects a head advanced after checkout', () => {
+test('uploaded Preview candidate confirmation retries only the read-only listing within one deadline', async () => {
+  const candidateId = '123e4567-e89b-12d3-a456-426614174000';
+  let clock = 0;
+  let lists = 0;
+  const sleeps = [];
+  await waitForUploadedCandidate({
+    candidateId,
+    timeoutMs: 4000,
+    intervalMs: 1000,
+    now: () => clock,
+    sleep: async milliseconds => { sleeps.push(milliseconds); clock += milliseconds; },
+    listVersions: async () => {
+      lists += 1;
+      return lists < 3 ? [] : [{ id: candidateId }];
+    },
+  });
+  assert.equal(lists, 3);
+  assert.deepEqual(sleeps, [1000, 1000]);
+
+  let invalidIdLists = 0;
+  await assert.rejects(waitForUploadedCandidate({ candidateId: 'not-a-version', listVersions: async () => { invalidIdLists += 1; return []; } }), /invalid ID or wait bounds/);
+  assert.equal(invalidIdLists, 0, 'invalid upload IDs do not trigger another Cloudflare read');
+
+  let failedLists = 0;
+  await assert.rejects(waitForUploadedCandidate({ candidateId, listVersions: async () => { failedLists += 1; throw new Error('sensitive CLI detail'); } }), /versions listing failed/);
+  assert.equal(failedLists, 1, 'a listing error fails closed without retry');
+
+  let lateClock = 0;
+  await assert.rejects(waitForUploadedCandidate({
+    candidateId,
+    timeoutMs: 2500,
+    intervalMs: 1000,
+    now: () => lateClock,
+    sleep: async milliseconds => { lateClock += milliseconds; },
+    listVersions: async () => [],
+  }), /before the bounded deadline/);
+  assert.equal(lateClock, 2500, 'the single deadline bounds all read-only retries');
+});
+
+test('exact PR validation accepts only the current open same-repository Draft #44 head', () => {
   const sha = 'a'.repeat(40);
-  const event = { pull_request: { number: 39, head: { ref: 'feat/mad-03-3-connected-matches', sha, repo: { full_name: 'EnTonyMad/MAD-Community-Core-v3' } }, base: { ref: 'main' } } };
-  const current = { state: 'open', head: { ref: event.pull_request.head.ref, sha, repo: { full_name: 'EnTonyMad/MAD-Community-Core-v3' } } };
+  const event = { pull_request: { number: 44, draft: true, head: { ref: 'feat/mad-unified-application-a', sha, repo: { full_name: 'EnTonyMad/MAD-Community-Core-v3' } }, base: { ref: 'feat/mad-03-3-connected-matches' } } };
+  const current = { state: 'open', draft: true, base: { ref: 'feat/mad-03-3-connected-matches' }, head: { ref: event.pull_request.head.ref, sha, repo: { full_name: 'EnTonyMad/MAD-Community-Core-v3' } } };
   assert.doesNotThrow(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event, current }));
-  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event, current: { ...current, head: { ...current.head, sha: 'b'.repeat(40) } } }), /stale or changed/);
+  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event, current: { ...current, head: { ...current.head, sha: 'b'.repeat(40) } } }), /PR #44/);
+  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event: { pull_request: { ...event.pull_request, number: 43 } }, current }), /PR #44/);
+  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event: { pull_request: { ...event.pull_request, draft: false } }, current }), /PR #44/);
+  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event, current: { ...current, draft: false } }), /PR #44/);
+  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event, current: { ...current, base: { ref: 'main' } } }), /PR #44/);
+  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event: { pull_request: { ...event.pull_request, base: { ref: 'main' } } }, current }), /PR #44/);
+  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event: { pull_request: { ...event.pull_request, base: { ref: 'release' } } }, current }), /PR #44/);
+  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event: { pull_request: { ...event.pull_request, head: { ...event.pull_request.head, ref: 'other-branch' } } }, current }), /PR #44/);
+  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event: { pull_request: { ...event.pull_request, head: { ...event.pull_request.head, repo: { full_name: 'attacker/MAD-Community-Core-v3' } } } }, current }), /PR #44/);
+  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event, current: { ...current, head: { ...current.head, repo: { full_name: 'attacker/MAD-Community-Core-v3' } } } }), /PR #44/);
+  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event, current: { ...current, head: { ...current.head, ref: 'other-branch' } } }), /PR #44/);
+  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event: { pull_request: { ...event.pull_request, head: { ...event.pull_request.head, sha: 'c'.repeat(40) } } }, current }), /PR #44/);
+  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: 'b'.repeat(40), repository: 'EnTonyMad/MAD-Community-Core-v3', event, current }), /PR #44/);
+});
+
+test('Preview HTTP smoke diagnostics identify the phase and classify errors without printing response bodies', () => {
+  const secretMarker = 'private-response-content-that-must-not-be-logged';
+  const message = previewSmokeFailureMessage({
+    url: 'https://mad-30-preview.mad-3-0-preview.workers.dev/',
+    expectedStatus: 200,
+    status: 500,
+    headers: new Headers({ 'content-type': 'text/html', server: 'cloudflare', 'cf-ray': 'abc123-LHR', 'cf-cache-status': 'DYNAMIC' }),
+    body: `Error 1101: Worker threw exception ${secretMarker}`,
+    stage: 'previous stable',
+  });
+  assert.match(message, /^previous stable HTTP smoke expected 200 and received 500/);
+  assert.match(message, /cf-ray=abc123-LHR/);
+  assert.match(message, /response-class=cloudflare-worker-exception-1101/);
+  assert.equal(message.includes(secretMarker), false);
+});
+
+test('Preview smoke accepts only the versioned canonical 180x180 PNG response', () => {
+  const icon = readFileSync(new URL('../apps/web/public/apple-touch-icon.png', import.meta.url));
+  assertAppleTouchIconResponse(200, new Headers({ 'content-type': 'image/png' }), icon, icon);
+  assert.throws(() => assertAppleTouchIconResponse(200, new Headers({ 'content-type': 'image/png' }), icon, Buffer.from('different')), /does not match the approved original PNG/);
+  assert.throws(() => assertAppleTouchIconResponse(200, new Headers({ 'content-type': 'text/html; charset=utf-8' }), Buffer.from('<html>fallback</html>')), /HTTP 200 image\/png/);
+  assert.throws(() => assertAppleTouchIconResponse(200, new Headers({ 'content-type': 'image/png' }), Buffer.from('not png')), /valid 180x180 PNG/);
+});
+
+test('Preview root retries a transport failure once and reports HTTP failures without retrying', async t => {
+  let attempts = 0;
+  const server = createServer((_request, response) => {
+    attempts += 1;
+    if (attempts === 1) {
+      response.destroy();
+      return;
+    }
+    if (attempts === 2) {
+      response.end('Synthetic Preview');
+      return;
+    }
+    response.writeHead(500).end('Error 1101: private-response-content');
+  });
+  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const scriptUrl = new URL('../tools/deploy-mad-preview.mjs', import.meta.url).href;
+  const run = () => promisify(execFile)(process.execPath, ['--input-type=module', '--eval', `
+    import { requestPreviewRoot } from ${JSON.stringify(scriptUrl)};
+    console.log(requestPreviewRoot(${JSON.stringify(origin)}, 'previous stable', true).body);
+  `]);
+
+  const result = await run();
+  assert.match(result.stdout, /Synthetic Preview/);
+  assert.match(result.stderr, /previous stable HTTP smoke transport failed.*curl exit 52.*Retrying once/);
+  assert.equal(attempts, 2);
+
+  await assert.rejects(run(), error => {
+    assert.match(error.stderr, /previous stable HTTP smoke expected 200 and received 500/);
+    assert.match(error.stderr, /response-class=cloudflare-worker-exception-1101/);
+    assert.doesNotMatch(error.stderr, /private-response-content|Retrying once/);
+    return true;
+  });
+  assert.equal(attempts, 3);
 });

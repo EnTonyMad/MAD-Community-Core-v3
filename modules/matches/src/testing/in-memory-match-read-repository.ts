@@ -1,7 +1,7 @@
 /** Synthetic-only adapter for examples and repository-port contract tests. Not durable storage. */
-import type { CanonicalMatchReadRecord, MatchListCursor, MatchReadRepositoryPort, OpaqueMatchReference, OpaqueProfileReference, RepositoryMatchListPage } from '../application.ts';
+import { canonicalMatchDateFitsRange, compareCanonicalMatchRecency, matchListFilterKey, type CanonicalMatchReadRecord, type MatchListCursor, type MatchListFilters, type MatchReadRepositoryPort, type OpaqueMatchReference, type OpaqueProfileReference, type RepositoryMatchListPage } from '../application.ts';
 
-type CursorPosition = { view: string; revision: string; nextIndex: number };
+type CursorPosition = { view: string; revision: string; filterKey: string; nextIndex: number };
 
 export class InMemoryMatchReadRepository implements MatchReadRepositoryPort {
   readonly calls = { list: 0, getById: 0 };
@@ -25,14 +25,22 @@ export class InMemoryMatchReadRepository implements MatchReadRepositoryPort {
     this.viewRevision = viewRevision;
   }
 
-  async list(input: { view: string; limit: number; cursor: MatchListCursor | null }): Promise<RepositoryMatchListPage | { status: 'invalid-cursor' | 'stale-cursor' }> {
+  async list(input: { view: string; limit: number; cursor: MatchListCursor | null; filters: MatchListFilters }): Promise<RepositoryMatchListPage | { status: 'invalid-cursor' | 'stale-cursor' }> {
     this.calls.list += 1;
-    const ordered = [...this.records].sort((a, b) => a.matchId.localeCompare(b.matchId));
+    const filters = input.filters ?? {};
+    const ordered = [...this.records].filter(record => {
+      if (filters.map !== undefined
+        && !(record.map?.status === 'confirmed' && record.map.value.toLowerCase().includes(filters.map))) return false;
+      if (filters.outcome !== undefined && record.outcome !== filters.outcome) return false;
+      return filters.from === undefined || canonicalMatchDateFitsRange(record, filters.from, filters.to!);
+    }).sort(compareCanonicalMatchRecency);
+    const filterKey = matchListFilterKey(filters);
     let start = 0;
     if (input.cursor !== null) {
       const position = this.cursors.get(input.cursor);
       if (!position || position.view !== input.view) return { status: 'invalid-cursor' };
       if (position.revision !== this.viewRevision) return { status: 'stale-cursor' };
+      if (position.filterKey !== filterKey) return { status: 'stale-cursor' };
       start = position.nextIndex;
     }
     const items = ordered.slice(start, start + input.limit);
@@ -40,7 +48,7 @@ export class InMemoryMatchReadRepository implements MatchReadRepositoryPort {
     let nextCursor: MatchListCursor | null = null;
     if (hasMore) {
       const token = `repo-cursor-${this.nextCursorId++}`;
-      this.cursors.set(token, { view: input.view, revision: this.viewRevision, nextIndex: start + input.limit });
+      this.cursors.set(token, { view: input.view, revision: this.viewRevision, filterKey, nextIndex: start + input.limit });
       nextCursor = token as MatchListCursor;
     }
     return { status: 'ok', items, nextCursor, viewRevision: this.viewRevision };
@@ -80,7 +88,7 @@ export class InMemoryMatchReadRepository implements MatchReadRepositoryPort {
   }
 
   async recordsForPerson(personId: string): Promise<readonly CanonicalMatchReadRecord[]> {
-    return this.records.filter(record => record.participants.some(participant => participant.personId === personId));
+    return this.records.filter(record => record.participants.some(participant => participant.personId === personId)).sort(compareCanonicalMatchRecency);
   }
 
   async readCanonicalSnapshot() {

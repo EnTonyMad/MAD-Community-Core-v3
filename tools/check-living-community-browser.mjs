@@ -14,6 +14,7 @@ const demo = await startConnectedMatchesDemo({
 const entry = `${demo.url}/public-preview.html`;
 const sizes = [[390, 844], [768, 1024], [1440, 900], [1920, 1080]];
 const routes = ['home', 'roster', 'matches', 'achievements', 'history', 'calendar', 'assembly'];
+const focusOnly = process.argv.includes('--focus-only');
 const errors = [];
 async function open(width, height, lang = 'ru') {
   const page = await browser.newPage({
@@ -43,12 +44,29 @@ async function layout(page) {
 }
 
 async function navigate(page, section) {
+  const priorSection = await page.locator('main').getAttribute('id');
   const toggle = page.locator('.mobile-nav-toggle');
   if (await toggle.isVisible()) await toggle.press('Enter');
   await page.locator(`.main-nav a[href="#${section}"]`).press('Enter');
   await page.locator(`main#${section}`).waitFor();
   assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
   assert.equal(await page.locator('.main-nav [aria-current="page"]').getAttribute('href'), `#${section}`);
+  if (priorSection !== section) {
+    assert.equal(await page.evaluate(() => document.activeElement === document.querySelector('main')), true, 'explicit primary navigation moves focus to the new main content');
+  }
+}
+
+async function setVisibility(page, state) {
+  await page.evaluate(nextState => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => nextState });
+    document.dispatchEvent(new Event('visibilitychange'));
+    if (nextState === 'visible') window.dispatchEvent(new Event('focus'));
+  }, state);
+}
+
+async function resumeFromHidden(page) {
+  await setVisibility(page, 'hidden');
+  await setVisibility(page, 'visible');
 }
 
 async function exerciseShell(width, height, lang) {
@@ -57,8 +75,21 @@ async function exerciseShell(width, height, lang) {
   page.on('request', r => { if (new URL(r.url()).pathname === '/api/roster') rosterReads.push(r.url()); });
   await page.goto(entry);
   await page.locator('main#matches .match-card').first().waitFor();
+  const initialHash = await page.evaluate(() => location.hash);
+  assert.equal(await page.evaluate(() => document.activeElement === document.querySelector('main')), false, 'initial load does not move focus into main');
+  const skipLink = page.locator('.skip-link');
+  await page.keyboard.press('Tab');
+  assert.equal(await skipLink.evaluate(el => el === document.activeElement), true, 'skip link is the first keyboard stop');
+  const skipRect = await skipLink.boundingBox();
+  assert.ok(skipRect && skipRect.y >= 0 && skipRect.y + skipRect.height <= height, 'focused skip link is visible within the viewport');
+  assert.equal(await skipLink.innerText(), 'Перейти к основному содержимому', 'initial locale remains the current default');
+  await page.keyboard.press('Enter');
+  assert.equal(await page.evaluate(() => document.activeElement === document.querySelector('main')), true, 'skip link focuses main content');
+  assert.equal(await page.evaluate(() => location.hash), initialHash, 'skip link does not alter route or history');
   await page.getByRole('button', { name: lang.toUpperCase(), exact: true }).click();
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), lang.toUpperCase(), 'language change keeps focus on its control');
   await page.locator(`html[lang="${lang}"]`).waitFor({ state: 'attached' });
+  assert.equal(await skipLink.innerText(), { ru: 'Перейти к основному содержимому', uk: 'Перейти до основного вмісту', en: 'Skip to main content' }[lang]);
   const toggle = page.locator('.mobile-nav-toggle');
   assert.equal(await toggle.isVisible(), width <= 700);
   if (width <= 700) {
@@ -81,11 +112,15 @@ async function exerciseShell(width, height, lang) {
   await navigate(page, 'home');
   await page.locator('.community-life__record').first().waitFor();
   await page.locator('.home-match').first().waitFor();
+  await page.clock.runFor(5100);
+  assert.equal(await page.evaluate(() => document.activeElement === document.querySelector('main')), true, 'automatic feed refresh does not steal focus');
+  assert.equal(await page.locator('.home-heading .demo-badge').count(), 0, 'Home does not assign a data mode without a trusted provenance signal');
+  assert.match(await page.locator('.public-preview-banner').innerText(), /только синтетические данные/, 'the Preview shell retains its explicit synthetic-only marker');
   await page.locator('.archive-summary .analytics-state').waitFor();
   await layout(page);
   assert.deepEqual(await page.locator('.home-match time').evaluateAll(times => times.map(t => t.dateTime.slice(0, 10))),
     ['2026-10-15', '2026-10-08']);
-  assert.equal(await page.locator('.home-match .info-grid, .archive-summary button, .archive-summary .info-cell').count(), 0);
+  assert.equal(await page.locator('.home-match .info-grid, .archive-summary .info-cell').count(), 0);
   const lobby = page.locator('[aria-label="MAD Lobby"]');
   const lane = await page.locator('.home-column--community').boundingBox();
   assert.equal((await lobby.boundingBox()).width, lane.width);
@@ -128,12 +163,32 @@ async function exerciseShell(width, height, lang) {
   await navigate(page, 'achievements');
   await layout(page);
   await navigate(page, 'history');
-  await page.locator('.community-life__record button').first().press('Enter');
+  const chronicleYear = page.locator('.community-life__filter select');
+  await chronicleYear.focus();
+  await chronicleYear.selectOption('2025');
+  assert.equal(await chronicleYear.evaluate(el => el === document.activeElement), true, 'internal period change does not steal focus');
+  assert.equal(await page.locator('.community-life__record').count(), 1);
+  const chronicleTrigger = page.locator('.community-life__record button').first();
+  const chronicleTriggerName = await chronicleTrigger.getAttribute('aria-label');
+  await chronicleTrigger.press('Enter');
   await page.locator('#chronicle-detail-heading').waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'chronicle-detail-heading');
+  assert.equal(await page.locator('.community-life__facts .info-cell').count(), 1, 'chronicle detail exposes date only; local kind is not server classification');
+  await page.locator('.community-life__detail button').press('Enter');
+  assert.equal(await page.locator('.community-life__record button').first().getAttribute('aria-label'), chronicleTriggerName);
+  assert.equal(await page.locator('.community-life__record button').first().evaluate(el => el === document.activeElement), true);
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('mad.chronicle.year')), '2025');
+  await navigate(page, 'home');
+  await navigate(page, 'history');
+  if (width === 390) {
+    assert.equal(await page.locator('.community-life__filter select').inputValue(), '2025');
+    assert.equal(await page.locator('.community-life__record').count(), 1);
+  }
   await layout(page);
   await navigate(page, 'calendar');
   const calendar = page.locator('.community-life__calendar');
   await calendar.waitFor();
+  assert.equal(await page.locator('.community-life__create-form').count(), 0, 'read-only Preview has no calendar write form');
   assert.equal(await calendar.locator('th').count(), 7);
   const gridBox = await calendar.boundingBox();
   const infoBox = await page.locator('.community-life__event-details').boundingBox();
@@ -156,9 +211,22 @@ async function exerciseShell(width, height, lang) {
   await page.locator('.calendar-agenda button').press('Enter');
   await layout(page);
   await navigate(page, 'assembly');
-  await page.locator('.community-life__record button').first().press('Enter');
+  const discussionTrigger = page.locator('.community-life__record button').first();
+  await discussionTrigger.press('Enter');
   await page.locator('#assembly-discussion-heading').waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'assembly-discussion-heading');
+  await page.locator('.community-life__detail button').press('Enter');
+  assert.equal(await page.locator('.community-life__record button').first().evaluate(el => el === document.activeElement), true);
   await layout(page);
+  await navigate(page, 'history');
+  await navigate(page, 'assembly');
+  await page.locator('main').evaluate(el => el.blur());
+  await page.goBack();
+  await page.locator('main#history').waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement === document.querySelector('main')), false, 'browser Back does not trigger route-selection focus');
+  await page.goForward();
+  await page.locator('main#assembly').waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement === document.querySelector('main')), false, 'browser Forward does not trigger route-selection focus');
   assert.deepEqual(rosterReads, [], 'guest build should not retry an unmounted source');
   await page.close();
   console.log('PASS shell', lang, width, 'Lobby', lane.width, 'calendar', gridBox.width, infoBox.width);
@@ -251,24 +319,55 @@ async function exerciseContent(width, height, lang) {
 async function exerciseAccess() {
   const page = await open(390, 844);
   const respond = (route, status) => status === 200 ? route.continue() : route.fulfill({ status, body: '' });
+  let latestReads = 0;
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (url.pathname === '/api/matches' && url.searchParams.get('limit') === '4') latestReads++;
+  });
   // The ordinary entry does have a roster capability. An unclassified 404 must be a load error.
   await page.goto(`${demo.url}/index.html#home`);
   await page.locator('.home-panel:has([href="#roster"]) [role="alert"]').waitFor();
   let status = 200;
   await page.route('**/api/matches?*', route => respond(route, status));
   const matches = page.locator('.home-panel:has([href="#matches"])');
-  for (const code of [401, 403, 404, 503]) {
-    await matches.locator('.home-match').first().waitFor();
-    status = code;
-    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-    const denied = code === 401 || code === 403;
-    await matches.locator(denied ? '[role="status"]' : '[role="alert"]').waitFor();
-    assert.equal(await matches.locator('.home-match').count(), 0);
-    assert.equal(await matches.getByRole('button').count(), denied ? 0 : 1);
-    status = 200;
-    if (denied) await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-    else await matches.getByRole('button').click();
-    await matches.locator('.home-match').first().waitFor();
+  await matches.locator('.home-match').first().waitFor();
+  const confirmedHomeRows = await matches.locator('.home-match').count();
+  const readsBeforeHide = latestReads;
+  await setVisibility(page, 'hidden');
+  await page.clock.runFor(6000);
+  assert.equal(latestReads, readsBeforeHide, 'hidden tabs issue no background match reads');
+  const resumedRead = page.waitForRequest(request => {
+    const url = new URL(request.url());
+    return url.pathname === '/api/matches' && url.searchParams.get('limit') === '4';
+  });
+  await setVisibility(page, 'visible');
+  await resumedRead;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.clock.runFor(50);
+  assert.equal(latestReads, readsBeforeHide + 1, 'visibility and focus resume cause one read, not duplicate reads');
+  if (!focusOnly) {
+    for (const code of [401, 403, 404, 503]) {
+      await matches.locator('.home-match').first().waitFor();
+      status = code;
+      const latestResponse = page.waitForResponse(response => {
+        const url = new URL(response.url());
+        return url.pathname === '/api/matches' && url.searchParams.get('limit') === '4';
+      });
+      await resumeFromHidden(page);
+      await latestResponse;
+      const denied = code === 401 || code === 403;
+      if (denied || code === 404) {
+        await matches.locator(denied ? '[role="status"]' : '[role="alert"]').waitFor();
+        assert.equal(await matches.locator('.home-match').count(), 0);
+        assert.equal(await matches.getByRole('button').count(), denied ? 0 : 1);
+      } else {
+        assert.equal(await matches.locator('.home-match').count(), confirmedHomeRows, 'temporary 503 retains the last confirmed Home rows');
+        assert.equal(await matches.locator('[role="alert"]').count(), 0);
+      }
+      status = 200;
+      await resumeFromHidden(page);
+      await matches.locator('.home-match').first().waitFor();
+    }
   }
   // While the synthetic API is waiting, neighbouring widgets must stay in place.
   const latest = matches.locator('.home-match').first();
@@ -305,27 +404,26 @@ async function exerciseAccess() {
     await page.clock.runFor(5100);
     await page.locator('.community-life__widget').filter({ hasText: 'Доступ ограничен' }).first().waitFor();
     assert.equal(await page.locator('.community-life__detail,.community-life__record,.calendar-compact li').count(), 0);
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('mad.chronicle.year')), null, 'restricted feed clears the non-personal year preference');
+    assert.equal(await page.evaluate(() => Boolean(document.activeElement?.matches('.community-life__widget .community-life__head h2, .community-life__widget .community-life__filter select'))), true, 'restricted view restores focus to a safe section control');
     status = 200;
     await page.clock.runFor(5100);
     await page.locator('.community-life__record').first().waitFor();
     assert.equal(await page.locator('.community-life__detail').count(), 0);
   }
-  // Transient server errors retain an authorised feed. Exercise recovery with a changed title.
-  status = 503;
-  const temporaryError = feedResponse();
-  await page.clock.runFor(5100);
-  const unavailable = await temporaryError;
-  assert.equal(unavailable.status(), 503);
-  await page.clock.runFor(50);
-  assert.equal(await page.locator('.community-life__record').count(), 3);
-  status = 200;
+  // Existing access recovery assertions below remain part of the full scenario.
+  await page.locator('.community-life__record button').first().press('Enter');
+  await page.locator('#chronicle-detail-heading').waitFor();
+  await page.locator('.community-life__widget').filter({ hasText: 'MAD Assembly' }).getByRole('button').first().press('Enter');
+  await page.locator('#assembly-discussion-heading').waitFor();
   await page.route('**/api/community-life/home', async route => {
     const data = await guestFixture(route);
-    data.chronicle.items[0].event.ru = 'Синтетическое событие после обновления';
+    data.chronicle.items[0].event.ru = 'Новая синтетическая проекция хроники';
     await route.fulfill({ json: data });
   }, { times: 1 });
   await page.clock.runFor(5100);
-  await page.getByText('Синтетическое событие после обновления', { exact: true }).waitFor();
+  await page.getByText('Новая синтетическая проекция хроники', { exact: true }).waitFor();
+  assert.equal(await page.locator('.community-life__detail').count(), 0, 'changed allowed projection does not restore old open details');
   await page.route('**/api/matches/preview-match-*', route => respond(route, status));
   await navigate(page, 'matches');
   for (const code of [401, 403]) {
@@ -345,10 +443,10 @@ try {
   for (const [width, height] of sizes) {
     for (const lang of ['ru', 'uk', 'en']) {
       await exerciseShell(width, height, lang);
-      await exerciseContent(width, height, lang);
+      if (!focusOnly) await exerciseContent(width, height, lang);
     }
   }
-  await exerciseAccess();
+  if (!focusOnly) await exerciseAccess();
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

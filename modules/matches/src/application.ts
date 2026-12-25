@@ -94,6 +94,14 @@ export interface MatchReadAccessPort {
 
 export type MatchListCursor = string & { readonly __matchListCursor: unique symbol };
 export type MatchListView = 'canonical-match-list-v1';
+export type MatchListFilters = { map?: string; outcome?: Exclude<MatchOutcome, 'conflicted'>; from?: string; to?: string };
+export function matchListFilterKey(filters: MatchListFilters = {}): string {
+  // Keep the existing unbounded cursor scope byte-for-byte compatible. A dated
+  // range gets its own scope without invalidating pre-existing map/outcome cursors.
+  return filters.from === undefined && filters.to === undefined
+    ? JSON.stringify([filters.map ?? null, filters.outcome ?? null])
+    : JSON.stringify([filters.map ?? null, filters.outcome ?? null, filters.from ?? null, filters.to ?? null]);
+}
 export type OpaqueMatchReference = string & { readonly __opaqueMatchReference: unique symbol };
 
 export type RepositoryMatchListPage = {
@@ -112,7 +120,7 @@ export type CanonicalMatchReadSnapshot = {
 
 export interface MatchReadRepositoryPort {
   /** Stable order with opaque match ID tie-break; cursor wire form stays private to the adapter. */
-  list(input: { view: MatchListView; limit: number; cursor: MatchListCursor | null }): Promise<
+  list(input: { view: MatchListView; limit: number; cursor: MatchListCursor | null; filters: MatchListFilters }): Promise<
     RepositoryMatchListPage | { status: 'invalid-cursor' | 'stale-cursor' }
   >;
   getById(matchId: string): Promise<CanonicalMatchReadRecord | null>;
@@ -124,6 +132,8 @@ export interface MatchReadRepositoryPort {
   recordsForPerson(personId: string): Promise<readonly CanonicalMatchReadRecord[]>;
   /** Optional so repositories without a stable canonical snapshot fail closed for archive summaries. */
   readCanonicalSnapshot?(): Promise<CanonicalMatchReadSnapshot>;
+  /** Optional strict monotone token covering every mutation visible in readCanonicalSnapshot(). */
+  readCanonicalViewRevision?(): Promise<string>;
 }
 
 export type MatchArchiveSummary = {
@@ -139,6 +149,17 @@ export type MatchArchiveSummary = {
   winPercent: number | null;
   metrics: { kd: 'unknown'; adr: 'unknown'; headshotPercent: 'unknown'; rating: 'unknown' };
   coverage: 'unknown';
+  /** Per-match maximum from the same authorized canonical snapshot; current display names require their grant. */
+  maximumKills: { status: 'unknown' } | { status: 'confirmed'; kills: number; holders: readonly string[]; coverage: 'unknown' };
+  /** Pairs are emitted only when current display names are granted and five distinct eligible matches are visible. */
+  chemistry?: readonly {
+    members: readonly [string, string];
+    eligibleMatches: number;
+    confirmedOutcomes: { wins: number; draws: number; losses: number };
+    unknownOutcomeMatches: number;
+    winPercent: number | null;
+    coverage: 'unknown';
+  }[];
 };
 export type MatchArchiveSummaryResult =
   | { status: 'ok'; value: MatchArchiveSummary }
@@ -157,7 +178,18 @@ export type MatchCardResult =
   | { status: 'not-found' };
 
 export type MatchProfilePeriod = 'all' | 'current-month' | 'current-year' | 'custom';
-export type MatchProfileStatistics = Omit<ReturnType<typeof aggregateMatchStatistics>, 'rating'> & { rating: { status: 'unknown' } | { status: 'confirmed'; value: number; coverage: 'complete' | 'incomplete' } };
+export type MatchProfileWrapped = {
+  eligibleMatches: number;
+  knownOutcomeMatches: number;
+  unknownOutcomeMatches: number;
+  confirmedOutcomes: { wins: number; draws: number; losses: number };
+  winPercent: number | null;
+  coverage: 'unknown';
+};
+export type MatchProfileStatistics = Omit<ReturnType<typeof aggregateMatchStatistics>, 'rating'> & {
+  rating: { status: 'unknown' } | { status: 'confirmed'; value: number; coverage: 'complete' | 'incomplete' };
+  wrapped?: MatchProfileWrapped;
+};
 export type MatchProfileProjection = {
   nickname?: string | null;
   role?: string | null;
@@ -169,7 +201,23 @@ export type MatchProfileProjection = {
 export type MatchProfileResult = { status: 'found'; projectionContext: string; fields: MatchProfileProjection } | { status: 'not-found' | 'invalid-period' | 'internal-error' };
 
 const selectableFields: readonly MatchReadField[] = ['result', 'completeness', 'map', 'composition', 'matchDate', 'matchFormat', 'teamDisplayNames', 'score', 'concession', 'historicalPlayerNickname', 'currentMadNickname', 'organizationRole', 'playerStatistics', 'memberProfile', 'profileNickname', 'profileRole', 'profileAvatar', 'membershipHistory', 'matchHistory', 'profileStatistics'];
+const profileFinalAccessBatchSize = 16;
+const archiveSummaryAccessBatchSize = 16;
 const projectionContexts = new Map<string, string>();
+
+async function mapConcurrentOrdered<T, R>(items: readonly T[], concurrency: number, map: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const workers = Array.from({ length: Math.min(items.length, concurrency) }, async () => {
+    while (true) {
+      const index = nextIndex++;
+      if (index >= items.length) return;
+      results[index] = await map(items[index]!, index);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
 
 /** Random stable-per-process tag for a granted field set; never encodes Access revision or a client grant. */
 function projectionContext(context: MatchReadContext, accessRevision: string, fields: readonly MatchReadField[]): string {
@@ -232,6 +280,41 @@ function dateWindow(value: MatchDateFact | undefined): DateWindow | null {
   return bounds ? { from: Date.parse(bounds.from), to: Date.parse(bounds.to), point: false } : null;
 }
 
+function matchDateForOrdering(record: CanonicalMatchReadRecord): MatchDateFact | undefined {
+  if (record.matchDate !== undefined) return record.matchDate;
+  return record.playedAt.status === 'confirmed'
+    ? { status: 'confirmed', precision: 'date-time', instant: record.playedAt.value.instant, evidenceRef: record.playedAt.evidenceRef }
+    : undefined;
+}
+
+/** Indexable lower boundary of a confirmed date interval; null represents unknown/conflicted/invalid. */
+export function canonicalMatchRecencyKey(record: CanonicalMatchReadRecord): number | null {
+  return dateWindow(matchDateForOrdering(record))?.from ?? null;
+}
+
+const utf8Encoder = new TextEncoder();
+
+/** SQLite COLLATE BINARY compares the UTF-8 bytes of text; locale ordering differs for IDs. */
+function compareUtf8Binary(leftValue: string, rightValue: string): number {
+  const left = utf8Encoder.encode(leftValue);
+  const right = utf8Encoder.encode(rightValue);
+  const sharedLength = Math.min(left.length, right.length);
+  for (let index = 0; index < sharedLength; index++) {
+    if (left[index] !== right[index]) return left[index]! - right[index]!;
+  }
+  return left.length - right.length;
+}
+
+/** Orders by the lower boundary of the confirmed date interval; the projection keeps its original precision. */
+export function compareCanonicalMatchRecency(a: CanonicalMatchReadRecord, b: CanonicalMatchReadRecord): number {
+  const left = canonicalMatchRecencyKey(a);
+  const right = canonicalMatchRecencyKey(b);
+  if (left !== null && right === null) return -1;
+  if (left === null && right !== null) return 1;
+  if (left !== null && right !== null && left !== right) return right - left;
+  return compareUtf8Binary(a.matchId, b.matchId);
+}
+
 /** Match dates count only when their whole known interval is inside one confirmed membership period. */
 function hasConfirmedMembershipForDate(
   matchDate: MatchDateFact | undefined,
@@ -262,6 +345,12 @@ function dateWithinRange(value: MatchDateFact | undefined, bounds: { from: strin
   const from = Date.parse(bounds.from);
   const to = Date.parse(bounds.to);
   return window.point ? window.from >= from && window.from < to : window.from >= from && window.to <= to;
+}
+
+/** Apply the approved half-open Kyiv date-range containment rule to a canonical record. */
+export function canonicalMatchDateFitsRange(record: CanonicalMatchReadRecord, from: string, to: string): boolean {
+  const bounds = kyivCalendarRangeBounds(from, to);
+  return bounds !== null && dateWithinRange(matchDateForOrdering(record), bounds);
 }
 
 function dateMayOverlapRange(value: MatchDateFact | undefined, bounds: { from: string; to: string }): boolean {
@@ -402,7 +491,8 @@ export class MatchReadApplication {
     if (bounds === 'invalid') return { status: 'invalid-period' };
     const required = ['result', 'completeness', 'playerStatistics'] as const;
     const listDecision = await this.authorize(() => this.access.authorizeList(context));
-    if (!listDecision || required.some(field => !listDecision.fields.includes(field))) return { status: 'restricted' };
+    if (!listDecision || required.some(field => !listDecision.fields.includes(field))
+      || (bounds && !listDecision.fields.includes('matchDate'))) return { status: 'restricted' };
     if (!this.matches.readCanonicalSnapshot) return { status: 'internal-error' };
 
     const decisionsFor = async (record: CanonicalMatchReadRecord) => {
@@ -430,45 +520,158 @@ export class MatchReadApplication {
         if (prior && (prior.revision !== record.revision || JSON.stringify(prior) !== JSON.stringify(record))) return { status: 'internal-error' };
         canonical.set(record.matchId, record);
       }
-      const records = [...canonical.values()];
-      const initialCardAccess = await Promise.all(records.map(decisionsFor));
+      const records = [...canonical.values()].sort(compareCanonicalMatchRecency);
+      const initialCardAccess = await mapConcurrentOrdered(records, archiveSummaryAccessBatchSize, record => decisionsFor(record));
       if (initialCardAccess.some(decision => !decision || decision.accessRevision !== listDecision.accessRevision)) return { status: 'restricted' };
 
-      const second = await this.matches.readCanonicalSnapshot();
-      const sameSnapshot = first.viewRevision.length > 0 && first.viewRevision === second.viewRevision
-        && first.items.length === second.items.length
-        && first.items.every((record, index) => record.matchId === second.items[index]?.matchId && record.revision === second.items[index]?.revision);
-      if (!sameSnapshot) return { status: 'restricted' };
+      if (this.matches.readCanonicalViewRevision) {
+        const currentViewRevision = await this.matches.readCanonicalViewRevision();
+        if (first.viewRevision.length === 0 || first.viewRevision !== currentViewRevision) return { status: 'restricted' };
+      } else {
+        const second = await this.matches.readCanonicalSnapshot();
+        const sameSnapshot = first.viewRevision.length > 0 && first.viewRevision === second.viewRevision
+          && first.items.length === second.items.length
+          && first.items.every((record, index) => record.matchId === second.items[index]?.matchId && record.revision === second.items[index]?.revision);
+        if (!sameSnapshot) return { status: 'restricted' };
+      }
 
+      const finalCardAccess = await mapConcurrentOrdered(records, archiveSummaryAccessBatchSize, record => decisionsFor(record));
+      if (finalCardAccess.some((decision, index) => !sameDecision(initialCardAccess[index]!, decision))) return { status: 'restricted' };
       const currentList = await this.authorize(() => this.access.authorizeList(context));
       if (!currentList || currentList.accessRevision !== listDecision.accessRevision || !sameFields(currentList.fields, listDecision.fields)) return { status: 'restricted' };
-      const finalCardAccess = await Promise.all(records.map(decisionsFor));
-      if (finalCardAccess.some((decision, index) => !sameDecision(initialCardAccess[index]!, decision)
-        || (decision?.accessRevision !== listDecision.accessRevision))) return { status: 'restricted' };
 
-      const requiredCardFields = ['result', 'completeness', 'playerStatistics'] as const;
-      const viewable = records.filter((record, index) => {
-        const fields = initialCardAccess[index]?.fields;
-        return fields !== null && fields !== undefined && requiredCardFields.every(field => fields.includes(field));
-      });
-      // This is the canonical structural assessment emitted by import; gaming-statistic
-      // eligibility remains separately governed by `statistics` and its existing rules.
-      const inScope = viewable.filter(record => record.statisticalScope === 'eligible');
-      const dateUncertainMatches = inScope.filter(record => input.period === 'all'
-        ? dateWindow(record.matchDate) === null
-        : !dateWithinRange(record.matchDate, bounds) && dateMayOverlapRange(record.matchDate, bounds!)).length;
-      const eligible = input.period === 'all' ? inScope : inScope.filter(record => dateWithinRange(record.matchDate, bounds));
-      const knownOutcomeMatches = eligible.filter(record => ['win', 'draw', 'loss'].includes(record.outcome)).length;
-      const wins = eligible.filter(record => record.outcome === 'win').length;
-      const draws = eligible.filter(record => record.outcome === 'draw').length;
-      const losses = eligible.filter(record => record.outcome === 'loss').length;
+      let dateUncertainMatches = 0;
+      let eligibleMatches = 0;
+      let wins = 0;
+      let draws = 0;
+      let losses = 0;
+      let maximumKillsValue: number | null = null;
+      const maximumKillHolders = new Map<string, string>();
+      const pairMatches = new Map<string, { names: readonly [string, string]; outcomes: { win: number; draw: number; loss: number; unknown: number }; matches: Set<string> }>();
+      let maximumKillFieldsAvailable = true;
+      // An empty canonical snapshot is a proven empty chemistry slice when the list
+      // grant permits current names. For non-empty snapshots, keep availability
+      // tied to the per-card grants below; a list grant cannot override a card ACL.
+      let chemistryNamesAvailable = records.length === 0 && listDecision.fields.includes('currentMadNickname');
+      for (const [index, record] of records.entries()) {
+        const fields = finalCardAccess[index]?.fields;
+        if (!fields || !required.every(field => fields.includes(field)) || record.statisticalScope !== 'eligible') continue;
+        // Period membership and the uncertainty count can both disclose a protected date.
+        const canReadDate = currentList.fields.includes('matchDate') && fields.includes('matchDate');
+        if (bounds) {
+          if (!canReadDate) continue;
+          if (!dateWithinRange(record.matchDate, bounds)) {
+            if (dateMayOverlapRange(record.matchDate, bounds)) dateUncertainMatches++;
+            continue;
+          }
+        } else if (canReadDate && dateWindow(record.matchDate) === null) {
+          dateUncertainMatches++;
+        }
+        eligibleMatches++;
+        if (record.outcome === 'win') wins++;
+        if (record.outcome === 'draw') draws++;
+        if (record.outcome === 'loss') losses++;
+
+        const gameStatisticsAvailable = record.statistics === 'eligible' || record.statistics === 'partial';
+        // F06: calculate from current canonical per-match contributions. If identity or
+        // statistics are not granted for a visible eligible card, do not infer a maximum.
+        // Unknown outcomes remain in the archive's unknown bucket, but cannot supply
+        // gameplay records such as a maximum-kills value.
+        if (gameStatisticsAvailable) {
+          if (!fields.includes('playerStatistics') || !fields.includes('currentMadNickname')) {
+            maximumKillFieldsAvailable = false;
+          } else {
+            const matchKillRows = new Map<string, { kills: number; nickname: string }>();
+            const conflictingPeople = new Set<string>();
+            for (const participant of record.participants) {
+              if (participant.identityStatus !== 'confirmed' || participant.membershipAtMatch !== 'confirmed'
+                || participant.teamAssignment !== 'confirmed' || !participant.personId) continue;
+              const kills = participant.statistics?.kills;
+              const nickname = participant.currentMadNickname?.status === 'confirmed' ? participant.currentMadNickname.value.trim().slice(0, 80) : '';
+              if (!Number.isSafeInteger(kills) || kills! < 0 || !nickname) { maximumKillFieldsAvailable = false; continue; }
+              const previous = matchKillRows.get(participant.personId);
+              if (previous && (previous.kills !== kills || previous.nickname !== nickname)) conflictingPeople.add(participant.personId);
+              else matchKillRows.set(participant.personId, { kills: kills!, nickname });
+            }
+            if (conflictingPeople.size > 0) maximumKillFieldsAvailable = false;
+            for (const [personId, value] of matchKillRows) {
+              if (conflictingPeople.has(personId)) continue;
+              if (maximumKillsValue === null || value.kills > maximumKillsValue) {
+                maximumKillsValue = value.kills;
+                maximumKillHolders.clear();
+                maximumKillHolders.set(personId, value.nickname);
+              } else if (value.kills === maximumKillsValue) {
+                maximumKillHolders.set(personId, value.nickname);
+              }
+            }
+          }
+        }
+
+        // F21: use the canonical eligible decision and only current, explicitly granted
+        // display names. personId is a private in-memory join key and is never projected.
+        if (fields.includes('currentMadNickname')) {
+          chemistryNamesAvailable = true;
+          const byPerson = new Map<string, { teamId: string; name: string }>();
+          const conflictingPeople = new Set<string>();
+          for (const participant of record.participants) {
+            if (!participant.personId || participant.identityStatus !== 'confirmed' || participant.membershipAtMatch !== 'confirmed'
+              || participant.teamAssignment !== 'confirmed' || !participant.teamId
+              || participant.currentMadNickname?.status !== 'confirmed') continue;
+            const name = participant.currentMadNickname.value.trim().slice(0, 80);
+            if (name) {
+              const current = byPerson.get(participant.personId);
+              if (current && (current.teamId !== participant.teamId || current.name !== name)) conflictingPeople.add(participant.personId);
+              else byPerson.set(participant.personId, { teamId: participant.teamId, name });
+            }
+          }
+          for (const personId of conflictingPeople) byPerson.delete(personId);
+          const members = [...byPerson.entries()].sort(([a], [b]) => a.localeCompare(b));
+          for (let left = 0; left < members.length; left++) for (let right = left + 1; right < members.length; right++) {
+            const [firstId, first] = members[left]!;
+            const [secondId, second] = members[right]!;
+            if (first.teamId !== second.teamId || first.name === second.name) continue;
+            const ids = [firstId, secondId] as const;
+            const names = [first.name, second.name].sort((a, b) => a.localeCompare(b)) as unknown as readonly [string, string];
+            const key = JSON.stringify(ids);
+            let pair = pairMatches.get(key);
+            if (!pair) {
+              pair = { names, outcomes: { win: 0, draw: 0, loss: 0, unknown: 0 }, matches: new Set() };
+              pairMatches.set(key, pair);
+            }
+            // A changing/ambiguous display name cannot be silently merged into one label.
+            if (pair.names[0] !== names[0] || pair.names[1] !== names[1]) continue;
+            if (pair.matches.has(record.matchId)) continue;
+            pair.matches.add(record.matchId);
+            if (record.outcome === 'win') pair.outcomes.win++;
+            else if (record.outcome === 'draw') pair.outcomes.draw++;
+            else if (record.outcome === 'loss') pair.outcomes.loss++;
+            else pair.outcomes.unknown++;
+          }
+        }
+      }
+      const knownOutcomeMatches = wins + draws + losses;
+      const maximumKills = maximumKillFieldsAvailable && maximumKillsValue !== null
+        ? { status: 'confirmed' as const, kills: maximumKillsValue, holders: [...maximumKillHolders.values()].sort((a, b) => a.localeCompare(b)), coverage: 'unknown' as const }
+        : { status: 'unknown' as const };
+      const chemistry = [...pairMatches.values()].filter(pair => pair.matches.size >= 5)
+        .map(pair => {
+          const known = pair.outcomes.win + pair.outcomes.draw + pair.outcomes.loss;
+          return {
+            members: pair.names,
+            eligibleMatches: pair.matches.size,
+            confirmedOutcomes: { wins: pair.outcomes.win, draws: pair.outcomes.draw, losses: pair.outcomes.loss },
+            unknownOutcomeMatches: pair.outcomes.unknown,
+            winPercent: known > 0 ? 100 * pair.outcomes.win / known : null,
+            coverage: 'unknown' as const,
+          };
+        }).sort((a, b) => a.members[0].localeCompare(b.members[0]) || a.members[1].localeCompare(b.members[1]));
       return { status: 'ok', value: {
         period: input.period,
         ...(input.period === 'custom' ? { from: input.from, to: input.to } : {}),
         dateUncertainMatches,
-        eligibleMatches: eligible.length,
+        eligibleMatches,
         knownOutcomeMatches,
-        unknownOutcomeMatches: eligible.length - knownOutcomeMatches,
+        unknownOutcomeMatches: eligibleMatches - knownOutcomeMatches,
         confirmedOutcomes: {
           wins, draws, losses,
         },
@@ -476,20 +679,35 @@ export class MatchReadApplication {
         // A global player-stat denominator/roster selection is not defined by the profile contract.
         metrics: { kd: 'unknown', adr: 'unknown', headshotPercent: 'unknown', rating: 'unknown' },
         coverage: 'unknown',
+        maximumKills,
+        ...(chemistryNamesAvailable ? { chemistry } : {}),
       } };
     } catch {
       return { status: 'internal-error' };
     }
   }
 
-  async list(context: MatchReadContext, input: { limit: number; cursor?: MatchListCursor | null }): Promise<MatchListResult> {
+  async list(context: MatchReadContext, input: { limit: number; cursor?: MatchListCursor | null; map?: string; outcome?: string; from?: string; to?: string }): Promise<MatchListResult> {
     const initial = await this.authorize(() => this.access.authorizeList(context));
     if (!initial) return { status: 'restricted' };
     if (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 100) return { status: 'invalid-query' };
+    if ((input.map !== undefined && (typeof input.map !== 'string' || input.map.trim().length > 80))
+      || (input.outcome !== undefined && !['win', 'draw', 'loss', 'unknown'].includes(input.outcome))
+      || ((input.from === undefined) !== (input.to === undefined))
+      || (input.from !== undefined && input.to !== undefined && kyivCalendarRangeBounds(input.from, input.to) === null)) return { status: 'invalid-query' };
+    const map = input.map?.trim().toLowerCase();
+    const filters: MatchListFilters = {
+      ...(map ? { map } : {}),
+      ...(input.outcome === undefined ? {} : { outcome: input.outcome as Exclude<MatchOutcome, 'conflicted'> }),
+      ...(input.from === undefined ? {} : { from: input.from, to: input.to! }),
+    };
+    if ((filters.map !== undefined && !initial.fields.includes('map'))
+      || (filters.outcome !== undefined && !initial.fields.includes('result'))
+      || (filters.from !== undefined && !initial.fields.includes('matchDate'))) return { status: 'restricted' };
 
     let page: RepositoryMatchListPage | { status: 'invalid-cursor' | 'stale-cursor' };
     try {
-      page = await this.matches.list({ view: 'canonical-match-list-v1', limit: input.limit, cursor: input.cursor ?? null });
+      page = await this.matches.list({ view: 'canonical-match-list-v1', limit: input.limit, cursor: input.cursor ?? null, filters });
     } catch {
       return { status: 'internal-error' };
     }
@@ -501,7 +719,9 @@ export class MatchReadApplication {
         if (initial.fields.includes('memberProfile')) {
           for (const participant of page.items.flatMap(record => record.participants)) {
             if (participant.personId && participant.identityStatus === 'confirmed' && participant.membershipAtMatch === 'confirmed') {
-              profileReferences.set(participant.personId, await this.matches.profileReferenceFor(participant.personId));
+              if (!profileReferences.has(participant.personId)) {
+                profileReferences.set(participant.personId, await this.matches.profileReferenceFor(participant.personId));
+              }
             }
           }
         }
@@ -555,7 +775,7 @@ export class MatchReadApplication {
     let records: readonly CanonicalMatchReadRecord[];
     try { personId = await this.matches.resolveProfileReference(reference); } catch { return { status: 'not-found' }; }
     if (!personId) return { status: 'not-found' };
-    try { records = await this.matches.recordsForPerson(personId); } catch { return { status: 'internal-error' }; }
+    try { records = [...await this.matches.recordsForPerson(personId)].sort(compareCanonicalMatchRecency); } catch { return { status: 'internal-error' }; }
     const bounds = periodBounds(input);
     if (bounds === 'invalid') return { status: 'invalid-period' };
     // Resolve profile-level Access independently from the selected period, but only through
@@ -572,9 +792,12 @@ export class MatchReadApplication {
     const baseline = profileAccess[0]!.decision;
     if (profileAccess.some(row => row.decision.accessRevision !== baseline.accessRevision || !sameFields(row.decision.fields, baseline.fields))) return { status: 'not-found' };
     // Only contributing reads are restricted by the period and fully proven membership interval.
+    const canUsePeriod = !bounds || baseline.fields.includes('matchDate');
     const authorized = profileAccess.filter(({ record }) => {
-      const participant = record.participants.find(row => row.personId === personId && row.identityStatus === 'confirmed' && row.membershipAtMatch === 'confirmed');
-      return !!participant && hasConfirmedMembershipForDate(record.matchDate, participant.membershipPeriods) && dateWithinRange(record.matchDate, bounds);
+      if (!canUsePeriod) return false;
+      const participant = record.participants.find(row => row.personId === personId && row.identityStatus === 'confirmed' && row.membershipAtMatch === 'confirmed'
+        && hasConfirmedMembershipForDate(record.matchDate, row.membershipPeriods));
+      return !!participant && dateWithinRange(record.matchDate, bounds);
     });
     const projection: MatchProfileProjection = {};
     const participants = profileAccess.flatMap(row => row.record.participants).filter(row => row.personId === personId && row.identityStatus === 'confirmed' && row.membershipAtMatch === 'confirmed');
@@ -587,7 +810,7 @@ export class MatchReadApplication {
       projection.role = role?.status === 'confirmed' ? role.value.trim().slice(0, 80) || null : null;
     }
     if (baseline.fields.includes('profileAvatar')) projection.avatar = null;
-    if (baseline.fields.includes('matchHistory') && ['matchDate', 'result', 'map'].some(field => baseline.fields.includes(field as MatchReadField))) projection.history = authorized.map(({ record }) => ({
+    if (canUsePeriod && baseline.fields.includes('matchHistory') && ['matchDate', 'result', 'map'].some(field => baseline.fields.includes(field as MatchReadField))) projection.history = authorized.map(({ record }) => ({
       ...(baseline.fields.includes('matchDate') ? { date: project(record, ['matchDate']).matchDate ?? { status: 'unknown' as const } } : {}),
       ...(baseline.fields.includes('result') ? { result: record.outcome === 'conflicted' ? null : record.outcome } : {}),
       ...(baseline.fields.includes('map') ? { map: project(record, ['map']).map ?? { status: 'unknown' as const } } : {}),
@@ -610,17 +833,48 @@ export class MatchReadApplication {
     }
     if (baseline.fields.includes('profileStatistics') && authorized.length > 0) {
       const rows: StatisticMatchInput[] = authorized.map(({ record }) => {
-        const participant = record.participants.find(row => row.personId === personId)!;
-        const eligible = record.statistics === 'eligible';
-        return { canonicalMatchId: record.matchId, revision: record.revision, outcome: record.outcome, eligible, completeness: record.completeness, statistics: participant.statistics ?? {} };
+        const participant = record.participants.find(row => row.personId === personId && row.identityStatus === 'confirmed' && row.membershipAtMatch === 'confirmed'
+          && hasConfirmedMembershipForDate(record.matchDate, row.membershipPeriods))!;
+        const contributionAvailable = record.statistics === 'eligible' || record.statistics === 'partial';
+        // Scope membership is separate from game-statistics eligibility. An unknown
+        // outcome remains in archive coverage, but contributes no profile match or metrics.
+        const eligible = record.statisticalScope === 'eligible' && contributionAvailable;
+        return { canonicalMatchId: record.matchId, revision: record.revision, outcome: record.outcome, eligible, completeness: contributionAvailable ? record.completeness : 'incomplete', statistics: contributionAvailable ? participant.statistics ?? {} : {} };
       });
       const aggregate = aggregateMatchStatistics(rows);
       const rating = aggregate.rating.status === 'confirmed'
         ? { status: 'confirmed' as const, value: aggregate.rating.value, coverage: aggregate.rating.coverage }
         : { status: 'unknown' as const };
-      projection.statistics = { ...aggregate, rating };
+      // Personal Wrapped reads outcome facts only when both profile statistics and result
+      // are granted. It does not infer unknown outcomes from the statistics aggregate.
+      const wrapped = baseline.fields.includes('result') ? (() => {
+        const uniqueEligible = new Map<string, CanonicalMatchReadRecord>();
+        for (const { record } of authorized) {
+          if (record.statisticalScope === 'eligible'
+            && ['win', 'draw', 'loss', 'unknown'].includes(record.outcome)
+            && !uniqueEligible.has(record.matchId)) uniqueEligible.set(record.matchId, record);
+        }
+        const wrappedRecords = [...uniqueEligible.values()];
+        const wins = wrappedRecords.filter(record => record.outcome === 'win').length;
+        const draws = wrappedRecords.filter(record => record.outcome === 'draw').length;
+        const losses = wrappedRecords.filter(record => record.outcome === 'loss').length;
+        const knownOutcomeMatches = wins + draws + losses;
+        return {
+          eligibleMatches: wrappedRecords.length,
+          knownOutcomeMatches,
+          unknownOutcomeMatches: wrappedRecords.filter(record => record.outcome === 'unknown').length,
+          confirmedOutcomes: { wins, draws, losses },
+          winPercent: knownOutcomeMatches > 0 ? 100 * wins / knownOutcomeMatches : null,
+          coverage: 'unknown' as const,
+        } satisfies MatchProfileWrapped;
+      })() : undefined;
+      projection.statistics = { ...aggregate, rating, ...(wrapped ? { wrapped } : {}) };
     }
-    const current = await Promise.all(profileAccess.map(({ record }) => this.authorize(() => this.access.authorizeCard(context, record.matchId))));
+    const current: ({ accessRevision: string; fields: readonly MatchReadField[] } | null)[] = [];
+    for (let offset = 0; offset < profileAccess.length; offset += profileFinalAccessBatchSize) {
+      const batch = profileAccess.slice(offset, offset + profileFinalAccessBatchSize);
+      current.push(...await Promise.all(batch.map(({ record }) => this.authorize(() => this.access.authorizeCard(context, record.matchId)))));
+    }
     if (current.some(decision => !decision || decision.accessRevision !== baseline.accessRevision || !sameFields(decision.fields, baseline.fields))) return { status: 'not-found' };
     return { status: 'found', projectionContext: projectionContext(context, baseline.accessRevision, baseline.fields), fields: projection };
   }

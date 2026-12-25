@@ -3,5 +3,5 @@
   "version": "0.1.0",
   "dependencies": [],
   "contractDependencies": ["contracts"],
-  "ownsTables": []
+  "ownsTables": ["community_external_account_links", "community_roster_members", "community_membership_periods", "community_roster_import_suppressions", "community_roster_import_receipts", "community_lobby_play_intents", "community_nickname_periods", "community_charter_revisions", "community_media_items", "community_media_audit", "community_assembly_threads", "community_assembly_replies", "community_chronicle_entries", "community_chronicle_audit", "community_technical_grants", "community_automation_controls", "community_admin_audit", "community_lobby_invitations", "community_achievements", "community_achievements_audit", "community_recovery_gate", "community_processing_restrictions", "community_recovery_obligations"]
 }

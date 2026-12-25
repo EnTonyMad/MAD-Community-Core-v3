@@ -6,9 +6,9 @@ import "../style.css";
 import "./community-life.css";
 
 const labels: Record<Locale, { title: string; intro: string; locale: string; language: Record<Locale, string> }> = {
-  ru: { title: "Community Life · локальный preview", intro: "Изолированная проверочная точка входа. Все записи и действия синтетические; API и внешние подключения не используются.", locale: "Язык", language: { ru: "Русский", uk: "Українська", en: "English" } },
-  uk: { title: "Community Life · локальний preview", intro: "Ізольована перевірочна точка входу. Усі записи та дії синтетичні; API та зовнішні підключення не використовуються.", locale: "Мова", language: { ru: "Русский", uk: "Українська", en: "English" } },
-  en: { title: "Community Life · local preview", intro: "An isolated test entry point. All records and actions are synthetic; no API or external connections are used.", locale: "Language", language: { ru: "Русский", uk: "Українська", en: "English" } },
+  ru: { title: "Community Life · локальный preview", intro: "Изолированная синтетическая проверка. Создание календарных событий проходит через локальный авторизованный API.", locale: "Язык", language: { ru: "Русский", uk: "Українська", en: "English" } },
+  uk: { title: "Community Life · локальний preview", intro: "Ізольована синтетична перевірка. Створення подій календаря проходить через локальний авторизований API.", locale: "Мова", language: { ru: "Русский", uk: "Українська", en: "English" } },
+  en: { title: "Community Life · local preview", intro: "An isolated synthetic test. Calendar event creation uses the local authorized API.", locale: "Language", language: { ru: "Русский", uk: "Українська", en: "English" } },
 };
 
 function PreviewApp() {

@@ -8,10 +8,42 @@ permissions:
 jobs:
   validate:
     runs-on: ubuntu-latest
+    concurrency:
+      group: mad-pr-validate-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
+    outputs:
+      d1_metadata_required: ${{ steps.change-scope.outputs.d1_metadata_required }}
+      build_date: ${{ steps.preview-artifact.outputs.build_date }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
+      - name: Verify exact source SHA and classify D1 metadata scope
+        id: change-scope
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          IS_PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          python3 - <<'PY'
+          import os, subprocess
+          base = os.environ.get("PR_BASE_SHA", "")
+          if os.environ.get("IS_PULL_REQUEST") == "true":
+              if not base:
+                  raise SystemExit("Pull request base SHA is unavailable")
+              changed = subprocess.check_output(["git", "diff", "--name-only", f"{base}...HEAD"], text=True).splitlines()
+              required = any(
+                  path.startswith("migrations/") or path.startswith("wrangler.")
+                  or path in ("apps/api/src/index.ts", ".github/workflows/ci.yml", "tools/deploy-mad-preview.mjs")
+                  for path in changed
+              )
+          else:
+              required = False
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"d1_metadata_required={'true' if required else 'false'}\n")
+          PY
       - uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
@@ -22,26 +54,181 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run check
+      - name: Record exact Preview build identity
+        run: echo "MAD_PREVIEW_BUILD_DATE=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_ENV"
       - run: npm run build:web
+        env:
+          MAD_PREVIEW_BUILD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Install Chromium for browser-backed test suites
+        run: npx playwright install --with-deps chromium
       - name: All discovered test suites
-        run: npm test
+        run: MAD_UNIFIED_ARTIFACTS="$RUNNER_TEMP/unified" npm test
+      - name: Verify CS2 analytics in Chromium
+        run: node tools/check-cs2-analytics-browser.mjs
       - name: Check immutable migrations
         env:
           MAD_MIGRATION_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: python tools/check-migrations.py
       - run: npm run lint:openapi
+      - name: Seal the exact public build artifact
+        id: preview-artifact
+        env:
+          BUILD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/mad-preview-payload"
+          cp -a apps/web/dist "$RUNNER_TEMP/mad-preview-payload/dist"
+          node tools/preview-build-artifact.mjs seal "$RUNNER_TEMP/mad-preview-payload" "$GITHUB_RUN_ID" "$BUILD_SHA" "$MAD_PREVIEW_BUILD_DATE"
+          node tools/preview-build-artifact.mjs verify "$RUNNER_TEMP/mad-preview-payload" "$GITHUB_RUN_ID" "$BUILD_SHA" "$MAD_PREVIEW_BUILD_DATE"
+          echo "build_date=$MAD_PREVIEW_BUILD_DATE" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mad-preview-${{ github.run_id }}-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/mad-preview-payload
+          if-no-files-found: error
+          retention-days: 1
+
+  verify-isolated-d1-access:
+    name: Check existing isolated D1 access (read-only)
+    needs: validate
+    if: >-
+      needs.validate.outputs.d1_metadata_required == 'true' &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.number == 44 &&
+      github.event.pull_request.draft == true &&
+      github.event.pull_request.base.ref == 'feat/mad-03-3-connected-matches' &&
+      github.event.pull_request.head.ref == 'feat/mad-unified-application-a' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.MAD_30_PREVIEW_FREE_CONFIRMED == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: mad-30-preview
+    permissions:
+      contents: read
+    steps:
+      - name: Identify exact isolated database without reading rows
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, urllib.request, urllib.error
+          token = os.environ.get("CLOUDFLARE_API_TOKEN", "")
+          account = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "")
+          if not token or not re.fullmatch(r"[0-9a-fA-F]{32}", account):
+              raise SystemExit("Existing Cloudflare credentials unavailable")
+          req = urllib.request.Request(
+              f"https://api.cloudflare.com/client/v4/accounts/{account}/d1/database?name=mad-30-data-isolated",
+              headers={"Authorization": "Bearer " + token, "Accept": "application/json"})
+          try:
+              with urllib.request.urlopen(req, timeout=15) as response:
+                  body = json.load(response)
+          except urllib.error.HTTPError as exc:
+              raise SystemExit(f"D1 metadata request denied: HTTP {exc.code}") from None
+          except Exception:
+              raise SystemExit("D1 metadata request failed") from None
+          if not body.get("success"):
+              raise SystemExit("D1 metadata request unsuccessful")
+          result = [db for db in body.get("result", []) if db.get("name") == "mad-30-data-isolated"]
+          if len(result) != 1 or not re.fullmatch(r"[0-9a-fA-F-]{36}", result[0].get("uuid", "")):
+              raise SystemExit("Exact isolated D1 identity not verified")
+          print("Existing token can discover the exact isolated D1 target. No rows read; no writes; scoped grant not verified.")
+          PY
+
+  apply-0023-and-backfill:
+    name: Apply migration 0023 and backfill SQL projections (one-shot)
+    needs: [validate, verify-isolated-d1-access]
+    concurrency:
+      group: mad-30-isolated-d1-writer
+      cancel-in-progress: false
+    if: >-
+      always() && needs.validate.result == 'success' &&
+      (needs.verify-isolated-d1-access.result == 'success' || needs.verify-isolated-d1-access.result == 'skipped') &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.number == 44 &&
+      github.event.pull_request.draft == true &&
+      github.event.pull_request.base.ref == 'feat/mad-03-3-connected-matches' &&
+      github.event.pull_request.head.ref == 'feat/mad-unified-application-a' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.MAD_30_PREVIEW_FREE_CONFIRMED == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: mad-30-preview
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 22
+      - name: Run migration 0023, backfill projections, and drain outbox if one-shot marker present
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          MAD_D1_DATABASE_ID: 50d2ebda-2d58-4552-96c6-2dd7442fca1d
+          MAD_PROJECTION_MODE: apply
+        run: |
+          if [ ! -f tools/.mad-0023-backfill-once ]; then
+            echo "One-shot marker absent; skipping D1 migration 0023 and backfill."
+            exit 0
+          fi
+          node tools/d1-apply-0023-and-backfill-projections.mjs
+
+  check-5stack-owner-once:
+    name: Check 5Stack owner match window (read-only one-shot)
+    needs: [validate]
+    if: >-
+      needs.validate.result == 'success' &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.number == 44 &&
+      github.event.pull_request.draft == true &&
+      github.event.pull_request.base.ref == 'feat/mad-03-3-connected-matches' &&
+      github.event.pull_request.head.ref == 'feat/mad-unified-application-a' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.MAD_30_PREVIEW_FREE_CONFIRMED == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: mad-30-preview
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 22
+      - name: Run bounded read-only 5Stack owner check if one-shot marker present
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          MAD_D1_DATABASE_ID: 50d2ebda-2d58-4552-96c6-2dd7442fca1d
+          FIVESTACK_API_TOKEN: ${{ secrets.FIVESTACK_API_TOKEN }}
+        run: |
+          if [ ! -f tools/.mad-5stack-owner-check-once ]; then
+            echo "One-shot marker absent; skipping 5Stack owner check."
+            exit 0
+          fi
+          node tools/check-5stack-owner-once.mjs
 
   deploy-public-preview:
     name: Verify and publish isolated MAD Preview
-    needs: validate
+    needs: [validate, verify-isolated-d1-access, apply-0023-and-backfill]
     concurrency:
       group: mad-30-preview-deploy
       cancel-in-progress: false
     if: >-
+      always() && needs.validate.result == 'success' &&
+      (needs.verify-isolated-d1-access.result == 'success' || needs.verify-isolated-d1-access.result == 'skipped') &&
+      (needs.apply-0023-and-backfill.result == 'success' || needs.apply-0023-and-backfill.result == 'skipped') &&
       github.event_name == 'pull_request' &&
-      github.event.pull_request.number == 39 &&
-      github.event.pull_request.base.ref == 'main' &&
-      github.event.pull_request.head.ref == 'feat/mad-03-3-connected-matches' &&
+      github.event.pull_request.number == 44 &&
+      github.event.pull_request.draft == true &&
+      github.event.pull_request.base.ref == 'feat/mad-03-3-connected-matches' &&
+      github.event.pull_request.head.ref == 'feat/mad-unified-application-a' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       vars.MAD_30_PREVIEW_FREE_CONFIRMED == 'true'
     runs-on: ubuntu-latest
@@ -63,22 +250,29 @@ jobs:
         env:
           MAD_PREVIEW_EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
         run: test "$(git rev-parse HEAD)" = "$MAD_PREVIEW_EXPECTED_SHA"
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm run check
-      - name: Test exact PR source without deployment credentials
-        run: npm test
-      - name: Record Preview build date
-        run: echo "MAD_PREVIEW_BUILD_DATE=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_ENV"
-      - run: npm run build:web
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: mad-preview-${{ github.run_id }}-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/mad-preview-payload
+      - name: Verify and install exact validated web artifact
         env:
-          MAD_PREVIEW_BUILD_SHA: ${{ github.event.pull_request.head.sha }}
+          BUILD_SHA: ${{ github.event.pull_request.head.sha }}
+          MAD_PREVIEW_BUILD_DATE: ${{ needs.validate.outputs.build_date }}
+        run: |
+          node tools/preview-build-artifact.mjs verify "$RUNNER_TEMP/mad-preview-payload" "$GITHUB_RUN_ID" "$BUILD_SHA" "$MAD_PREVIEW_BUILD_DATE"
+          rm -rf apps/web/dist
+          cp -a "$RUNNER_TEMP/mad-preview-payload/dist" apps/web/dist
+      - name: Install Worker production dependencies without credentials
+        run: npm ci --omit=dev --no-audit --no-fund
+      - name: Install only the locked Wrangler CLI
+        run: npm install --prefix "$RUNNER_TEMP/mad-wrangler" --no-save --ignore-scripts --no-audit --no-fund wrangler@4.171.0
       - name: Upload, smoke, and conditionally promote mad-30-preview
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           MAD_30_PREVIEW_FREE_CONFIRMED: ${{ vars.MAD_30_PREVIEW_FREE_CONFIRMED }}
-          MAD_PREVIEW_BOOTSTRAP: ${{ secrets.MAD_PREVIEW_BOOTSTRAP_ALLOWED }}
           MAD_PREVIEW_EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+          MAD_PREVIEW_BUILD_DATE: ${{ needs.validate.outputs.build_date }}
+          MAD_PREVIEW_WRANGLER_BIN: ${{ runner.temp }}/mad-wrangler/node_modules/.bin/wrangler
           GITHUB_TOKEN: ${{ github.token }}
         run: node tools/deploy-mad-preview.mjs

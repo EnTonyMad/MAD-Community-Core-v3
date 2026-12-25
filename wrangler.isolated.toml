@@ -1,0 +1,19 @@
+# Local-only profile for the integrated application Worker.
+# Run with `wrangler dev --local`; never deploy this profile.
+name = "mad-community-core-v3-isolated"
+main = "apps/api/src/index.ts"
+compatibility_date = "2026-12-01"
+workers_dev = false
+
+[[d1_databases]]
+binding = "DB"
+database_name = "mad-community-core-v3-local"
+database_id = "local-only-placeholder"
+migrations_dir = "migrations"
+
+[assets]
+directory = "./apps/web/dist"
+binding = "ASSETS"
+run_worker_first = true
+# The integrated Worker requests `/`; map that root path to index.html.
+html_handling = "auto-trailing-slash"

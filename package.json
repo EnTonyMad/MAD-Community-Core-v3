@@ -16,6 +16,7 @@
     "build:web": "vite build --config apps/web/vite.config.ts",
     "build:mindmap": "node tools/build-markmap.mjs",
     "preview:local": "npm run build:web && wrangler dev --config wrangler.preview.toml --local --ip 0.0.0.0 --port 3000",
+    "demo:unified": "npm run build:web && MAD_UNIFIED_ARTIFACTS=${MAD_UNIFIED_ARTIFACTS:-/tmp/mad-unified-artifacts} node --test tests/unified-p0-restart.test.mjs",
     "demo:matches": "npm run build:web && node tools/demo-connected-matches.mjs"
   },
   "dependencies": {
@@ -31,6 +32,7 @@
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^5.1.2",
     "dependency-cruiser": "^17.3.8",
+    "playwright": "1.61.1",
     "typescript": "^5.9.3",
     "vite": "^7.2.2",
     "vitest": "^4.0.8",
