@@ -115,6 +115,7 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
   const [firstRef, setFirstRef] = useState('');
   const [secondRef, setSecondRef] = useState('');
   const [localPeriod, setLocalPeriod] = useState<Period>('all');
+  const [scope, setScope] = useState<'all' | 'historical' | 'strict'>('all');
   const period = periodState?.value ?? localPeriod;
   const setPeriod = periodState?.setValue ?? setLocalPeriod;
   const [localFrom, setLocalFrom] = useState('');
@@ -199,7 +200,7 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
     const controller = new AbortController(); compareAbort.current = controller;
     if (!refresh) { setProfiles(null); setCompareState('loading'); setMessage(''); }
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]);
-    const query = new URLSearchParams({ period });
+    const query = new URLSearchParams({ period, scope });
     if (period === 'custom') { query.set('from', from); query.set('to', to); }
     try {
       const refs = secondRef ? [firstRef, secondRef] : [firstRef];
@@ -388,6 +389,7 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
           <div className="analytics-control"><label htmlFor="analytics-player-a">{text.selectA}</label><select id="analytics-player-a" value={firstRef} disabled={listState !== 'ready'} onChange={event => { const value = event.target.value; setFirstRef(value); rememberAnalyticsSelection(value, secondRef); clearCompare(); }}><option value="">{text.choose}</option>{members.map((member, index) => <option key={member.profileRef} value={member.profileRef}>{member.nickname ?? `${text.selectA} ${index + 1}`}</option>)}</select></div>
           <div className="analytics-control"><label htmlFor="analytics-player-b">{text.selectB}</label><select id="analytics-player-b" value={secondRef} disabled={listState !== 'ready'} onChange={event => { const value = event.target.value; setSecondRef(value); rememberAnalyticsSelection(firstRef, value); clearCompare(); }}><option value="">{text.choose}</option>{members.map((member, index) => <option key={member.profileRef} value={member.profileRef}>{member.nickname ?? `${text.selectB} ${index + 1}`}</option>)}</select></div>
           <div className="analytics-control"><label htmlFor="analytics-period">{text.period}</label><select id="analytics-period" value={period} onChange={event => { setPeriod(event.target.value as Period); clearCompare(); }}><option value="all">{text.all}</option><option value="current-month">{text.month}</option><option value="current-year">{text.year}</option><option value="custom">{text.custom}</option></select></div>
+          <div className="analytics-control"><label htmlFor="analytics-scope">{locale === 'en' ? 'Scope' : locale === 'uk' ? 'Охоплення' : 'Охват'}</label><select id="analytics-scope" value={scope} onChange={event => { setScope(event.target.value as 'all' | 'historical' | 'strict'); clearCompare(); }}><option value="all">{locale === 'en' ? 'All history' : locale === 'uk' ? 'Вся історія' : 'Вся история'}</option><option value="historical">{locale === 'en' ? 'Historical MAD 2.2' : locale === 'uk' ? 'Історична MAD 2.2' : 'Историческая MAD 2.2'}</option><option value="strict">{locale === 'en' ? 'Strict CS2 5×5' : locale === 'uk' ? 'Строгі CS2 5×5' : 'Строгие CS2 5×5'}</option></select></div>
           {period === 'custom' && <div className="analytics-period-dates"><div className="analytics-control"><label htmlFor="analytics-from">{text.from}</label><input id="analytics-from" type="date" value={from} onChange={event => { setFrom(event.target.value); clearCompare(); }} /></div><div className="analytics-control"><label htmlFor="analytics-to">{text.to}</label><input id="analytics-to" type="date" value={to} onChange={event => { setTo(event.target.value); clearCompare(); }} /></div></div>}
           <p className="analytics-period-note">{text.timezone}</p>
           <div className="analytics-actions"><button className="button primary" type="submit" disabled={listState !== 'ready' || compareState === 'loading'}>{secondRef ? text.compareButton : individual.open}</button>{compareState === 'loading' && <span role="status">{text.loading}</span>}</div>
@@ -400,9 +402,16 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
         {compareState === 'unavailable' && <p className="analytics-state" role="status">{message}</p>}
       </section>
       {compareState === 'ready' && profiles && <section className="matches-panel analytics-results" aria-labelledby="analytics-results-heading" aria-live="polite">
-        <div className="panel-head"><h2 id="analytics-results-heading" ref={resultsHeadingRef} tabIndex={-1}>{profiles[1] ? text.compare : individual.title}</h2><span className="panel-note">{resultPeriodLabel}</span></div>
+        <div className="panel-head"><h2 id="analytics-results-heading" ref={resultsHeadingRef} tabIndex={-1}>{profiles[1] ? text.compare : individual.title}</h2><span className="panel-note">{resultPeriodLabel} · {scope === 'historical' ? (locale === 'en' ? 'Historical MAD 2.2' : locale === 'uk' ? 'Історична MAD 2.2' : 'Историческая MAD 2.2') : scope === 'strict' ? (locale === 'en' ? 'Strict CS2 5×5' : locale === 'uk' ? 'Строгі CS2 5×5' : 'Строгие CS2 5×5') : (locale === 'en' ? 'All history' : locale === 'uk' ? 'Вся історія' : 'Вся история')}</span></div>
         <div className="analytics-compare"><div className="analytics-player-heads"><div className="analytics-player-head"><strong>{firstMember?.nickname ?? text.selectA}</strong>{profiles[0].statistics?.completeness === 'incomplete' && <span>{text.incomplete}</span>}</div>{profiles[1] && <div className="analytics-player-head"><strong>{secondMember?.nickname ?? text.selectB}</strong>{profiles[1]?.statistics?.completeness === 'incomplete' && <span>{text.incomplete}</span>}</div>}</div>
           {metricRows.length > 0 ? profiles[1] ? <AnalyticsMetricGrid rows={metricRows.map(row => ({ label: row.label, leftLabel: firstMember?.nickname ?? text.selectA, left: { ...row.a, unknownLabel: row.a.unknownLabel ?? text.noData }, rightLabel: secondMember?.nickname ?? text.selectB, right: { ...row.b, unknownLabel: row.b.unknownLabel ?? text.noData } }))} /> : <InfoGrid columns={2}>{metricRows.map(row => <InfoCell key={row.label} label={row.label} value={row.a.value} unknown={row.a.unknown} unknownLabel={row.a.unknownLabel ?? text.noData} numeric />)}</InfoGrid> : <p role="status" className="analytics-state">{historyEmpty ? text.noMatches : profiles[1] ? text.noStatistics : individual.noStatistics}</p>}
+          {profiles.map((prof, idx) => {
+            const sc = prof?.statistics?.sampleCoverage;
+            if (!sc || sc.totalMatches === 0) return null;
+            const playerLabel = idx === 0 ? (firstMember?.nickname ?? text.selectA) : (secondMember?.nickname ?? text.selectB);
+            const fmt = (n: number) => new Intl.NumberFormat(locale === 'uk' ? 'uk-UA' : locale === 'ru' ? 'ru-RU' : 'en-GB').format(n);
+            return <p key={idx} className="analytics-footnote">{playerLabel}: {locale === 'en' ? 'paired K/D & +/-' : locale === 'uk' ? 'парна K/D та +/-' : 'парная K/D и +/-'} {sc.kdPairedMatches}/{sc.totalMatches} ({fmt(sc.kdPairedKills)}/{fmt(sc.kdPairedDeaths)}), K {sc.killsMatches}/{sc.totalMatches}, D {sc.deathsMatches}/{sc.totalMatches}, A {sc.assistsMatches}/{sc.totalMatches}; {locale === 'en' ? 'obs.' : locale === 'uk' ? 'спост.' : 'набл.'} ADR {sc.observedAdrMatches}/{sc.totalMatches}, HS% {sc.observedHsMatches}/{sc.totalMatches}, KAST {sc.observedKastMatches}/{sc.totalMatches}, Rating {sc.observedRatingMatches}/{sc.totalMatches}.</p>;
+          })}
           {metricRows.length > 0 && <p className="analytics-footnote">{text.periodNote}</p>}
           {metricRows.length > 0 && profiles[1] && <p className="analytics-footnote">{text.coverageNote}</p>}
         </div>

@@ -111,6 +111,7 @@ export function RosterView({ locale, mode = 'all' }: { locale: Locale; mode?: 'a
   const [profile, setProfile] = useState<RosterProfileResponseDto | null>(null);
   const [profileState, setProfileState] = useState<'idle' | 'loading' | 'ready' | 'error' | 'restricted'>('idle');
   const [period, setPeriod] = useState<Period>('all');
+  const [scope, setScope] = useState<'all' | 'historical' | 'strict'>('all');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [search, setSearch] = useState('');
@@ -200,14 +201,15 @@ export function RosterView({ locale, mode = 'all' }: { locale: Locale; mode?: 'a
     }
   };
 
-  const loadProfile = async (member: RosterMemberDto, index: number, nextPeriod: Period, nextFrom = from, nextTo = to) => {
+  const loadProfile = async (member: RosterMemberDto, index: number, nextPeriod: Period, nextFrom = from, nextTo = to, nextScope: 'all' | 'historical' | 'strict' = scope) => {
     if (!member.profileRef) return;
     const sequence = ++profileSequence.current;
     profileAbort.current?.abort();
     const controller = new AbortController(); profileAbort.current = controller;
-    setSelected({ member, index }); setProfile(null); setPeriod(nextPeriod); setFrom(nextFrom); setTo(nextTo);
+    setSelected({ member, index }); setProfile(null); setPeriod(nextPeriod); setScope(nextScope); setFrom(nextFrom); setTo(nextTo);
     const query = rosterPeriodQuery(nextPeriod === 'previous-month' || nextPeriod === 'previous-year' ? 'custom' : nextPeriod, nextFrom, nextTo);
     if (!query) { setProfileState('idle'); return; }
+    query.set('scope', nextScope);
     setProfileState('loading');
     try {
       const response = await fetch(`/api/roster/profiles/${encodeURIComponent(member.profileRef)}?${query}`, { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal: controller.signal });
@@ -339,8 +341,11 @@ export function RosterView({ locale, mode = 'all' }: { locale: Locale; mode?: 'a
       <div className="profile-period-controls"><label htmlFor="roster-period">{text.period}</label><select id="roster-period" value={period} onChange={event => {
         const nextPeriod = event.target.value as Period;
         const completed = nextPeriod === 'previous-month' || nextPeriod === 'previous-year' ? completedWrappedRange(nextPeriod) : null;
-        void loadProfile(selected.member, selected.index, nextPeriod, completed?.from ?? from, completed?.to ?? to);
-      }}><option value="all">{text.all}</option><option value="current-month">{text.month}</option><option value="current-year">{text.year}</option><option value="previous-month">{text.previousMonth}</option><option value="previous-year">{text.previousYear}</option><option value="custom">{text.custom}</option></select>{period === 'custom' && <><label htmlFor="roster-from">{text.from}</label><input id="roster-from" type="date" value={from} onChange={event => void loadProfile(selected.member, selected.index, 'custom', event.target.value, to)} /><label htmlFor="roster-to">{text.to}</label><input id="roster-to" type="date" value={to} onChange={event => void loadProfile(selected.member, selected.index, 'custom', from, event.target.value)} /></>}</div>
+        void loadProfile(selected.member, selected.index, nextPeriod, completed?.from ?? from, completed?.to ?? to, scope);
+      }}><option value="all">{text.all}</option><option value="current-month">{text.month}</option><option value="current-year">{text.year}</option><option value="previous-month">{text.previousMonth}</option><option value="previous-year">{text.previousYear}</option><option value="custom">{text.custom}</option></select><label htmlFor="roster-scope">{locale === 'en' ? 'Scope' : locale === 'uk' ? 'Охоплення' : 'Охват'}</label><select id="roster-scope" value={scope} onChange={event => {
+        const nextScope = event.target.value as 'all' | 'historical' | 'strict';
+        void loadProfile(selected.member, selected.index, period, from, to, nextScope);
+      }}><option value="all">{locale === 'en' ? 'All history' : locale === 'uk' ? 'Вся історія' : 'Вся история'}</option><option value="historical">{locale === 'en' ? 'Historical MAD 2.2' : locale === 'uk' ? 'Історична MAD 2.2' : 'Историческая MAD 2.2'}</option><option value="strict">{locale === 'en' ? 'Strict CS2 5×5' : locale === 'uk' ? 'Строгі CS2 5×5' : 'Строгие CS2 5×5'}</option></select>{period === 'custom' && <><label htmlFor="roster-from">{text.from}</label><input id="roster-from" type="date" value={from} onChange={event => void loadProfile(selected.member, selected.index, 'custom', event.target.value, to, scope)} /><label htmlFor="roster-to">{text.to}</label><input id="roster-to" type="date" value={to} onChange={event => void loadProfile(selected.member, selected.index, 'custom', from, event.target.value, scope)} /></>}</div>
       {profileState === 'idle' && period === 'custom' && <p className="panel-note" role="status">{rangeHint}</p>}
       {profileState === 'loading' && <p role="status">{text.loading}</p>}
       {profileState === 'error' && <div className="state-inline" role="alert"><span>{text.profileError}</span><button className="button quiet" onClick={() => void loadProfile(selected.member, selected.index, period, from, to)}>{text.retry}</button></div>}
