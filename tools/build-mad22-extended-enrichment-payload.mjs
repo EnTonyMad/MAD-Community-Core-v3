@@ -52,6 +52,51 @@ function percentReal(value) {
   return undefined;
 }
 
+function inferPrecision(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 'unknown';
+  if (Number.isInteger(value)) return 'integer';
+  const s = String(value);
+  const dot = s.indexOf('.');
+  if (dot === -1) return 'integer';
+  return `decimal-${s.length - dot - 1}`;
+}
+
+function precisionDigits(precision) {
+  if (precision === 'integer') return 0;
+  const m = /^decimal-(\d+)$/.exec(String(precision));
+  return m ? Number(m[1]) : null;
+}
+
+function areRoundingEquivalent(aVal, aPrec, bVal, bPrec) {
+  if (typeof aVal !== 'number' || typeof bVal !== 'number' || !Number.isFinite(aVal) || !Number.isFinite(bVal)) return false;
+  if (aVal === bVal) return true;
+  const da = precisionDigits(aPrec);
+  const db = precisionDigits(bPrec);
+  if (da === null || db === null) return false;
+  if (da !== db) {
+    const coarse = Math.min(da, db);
+    const fineVal = da > db ? aVal : bVal;
+    const coarseVal = da > db ? bVal : aVal;
+    const factor = 10 ** coarse;
+    return Math.round((fineVal + Number.EPSILON) * factor) / factor === coarseVal;
+  }
+  return Math.abs(aVal - bVal) <= 1e-9;
+}
+
+function providerPrecedence(provider, matchPrimaryProvider) {
+  const p = String(provider || '').toLowerCase();
+  const primary = String(matchPrimaryProvider || '').toLowerCase();
+  if (primary && p === primary) return 0;
+  switch (p) {
+    case 'cstracker': return 1;
+    case 'scope': return 2;
+    case 'csstats': return 3;
+    case 'faceit': return 4;
+    case 'leetify': return 5;
+    default: return 9;
+  }
+}
+
 function normalizeResult(value) {
   if (typeof value !== 'string') return undefined;
   const v = value.trim().toLowerCase();
@@ -512,6 +557,33 @@ export function buildExtendedEnrichmentPayload({
   };
 
   const identityMethods = { bySteamId: 0, byMemberId: 0, rejectedNoIdentity: 0, rejectedSteamMismatch: 0 };
+  const metricResolution = {
+    exactMatch: { adr: 0, hsPercent: 0, kast: 0, rating: 0 },
+    roundingEquivalent: { adr: 0, hsPercent: 0, kast: 0, rating: 0 },
+    authoritativePreferred: { adr: 0, hsPercent: 0, kast: 0, rating: 0 },
+    sameProviderConflict: { adr: 0, hsPercent: 0, kast: 0, rating: 0 },
+  };
+  const controlSnapMatchIdEarly = snapshotMatchByProviderRef.get('cstracker\u000073759741') ?? null;
+  const controlObsDiag = {};
+  const recordControlObs = (provKey, provider, method, precision, resolution) => {
+    const slot = controlObsDiag[provKey] ?? {
+      totalObservations: 0,
+      exactMatch: 0,
+      roundingEquivalent: 0,
+      authoritativePreferred: 0,
+      sameProviderConflict: 0,
+      providers: new Set(),
+      methods: new Set(),
+      precisions: new Set(),
+    };
+    slot.totalObservations += 1;
+    if (resolution && resolution in slot) slot[resolution] += 1;
+    if (provider) slot.providers.add(provider);
+    if (method) slot.methods.add(method);
+    if (precision) slot.precisions.add(precision);
+    controlObsDiag[provKey] = slot;
+  };
+  const controlEvidenceByOutParticipant = new WeakMap();
   const entries = [];
   let matchesWithScore = 0;
   let matchesWithExtendedMetrics = 0;
@@ -520,8 +592,20 @@ export function buildExtendedEnrichmentPayload({
 
   for (const m of matches) {
     if (!m || typeof m.id !== 'string') continue;
+    const isControlMatch = controlSnapMatchIdEarly !== null && m.id === controlSnapMatchIdEarly;
+    const matchPrimaryProvider = typeof m.data_source === 'string' && m.data_source.trim()
+      ? m.data_source.trim().toLowerCase()
+      : (isControlMatch ? 'cstracker' : '');
     const snapParts = partsByMatchId.get(m.id) ?? [];
-    const providerDocs = providerDocsBySnapshotMatch.get(m.id) ?? [];
+    const providerDocs = [...(providerDocsBySnapshotMatch.get(m.id) ?? [])].sort((a, b) => {
+      const pa = providerPrecedence(a.provider, matchPrimaryProvider);
+      const pb = providerPrecedence(b.provider, matchPrimaryProvider);
+      if (pa !== pb) return pa - pb;
+      const aNorm = a.sourcePath === 'data/cstracker/2026-11-26/normalized.json' ? 0 : 1;
+      const bNorm = b.sourcePath === 'data/cstracker/2026-11-26/normalized.json' ? 0 : 1;
+      if (aNorm !== bNorm) return aNorm - bNorm;
+      return String(a.sourcePath || '').localeCompare(String(b.sourcePath || ''));
+    });
 
     const entry = {
       sourceId,
@@ -572,6 +656,16 @@ export function buildExtendedEnrichmentPayload({
             ...(steamId ? { steamId } : {}),
             ...(memberId ? { legacyMemberId: memberId } : {}),
           };
+      if (isControlMatch) {
+        controlEvidenceByOutParticipant.set(pOut, {
+          kills: nonNegInt(part.kills),
+          deaths: nonNegInt(part.deaths),
+          assists: nonNegInt(part.assists),
+          snapNick: typeof firstDefined(part.observed_nick, part.nickname, part.name) === 'string'
+            ? String(firstDefined(part.observed_nick, part.nickname, part.name)).trim().toLowerCase()
+            : null,
+        });
+      }
       const matchKda = kdaKey(part.kills, part.deaths, part.assists);
       if (!personId && matchKda) {
         pOut.matchKda = {
@@ -647,47 +741,102 @@ export function buildExtendedEnrichmentPayload({
           }
         }
 
-        const recordRoundedMetric = (statKey, provKey, value, precision) => {
-          const obs = { ...baseProv, rawValue: value, kind: 'source-reported-rounded', precision, confidence: 'confirmed' };
+        const recordRoundedMetric = (statKey, provKey, value) => {
+          const precision = inferPrecision(value);
+          const method = `${pDoc.provider}-${provKey}`;
+          const obs = { ...baseProv, rawValue: value, kind: 'source-reported-rounded', precision, method, confidence: 'confirmed' };
           const existingProv = provOut[provKey];
           if (existingProv && existingProv.confidence === 'ambiguous') {
             existingProv.competingObservations = [...(existingProv.competingObservations ?? []), obs];
+            if (isControlMatch) recordControlObs(provKey, obs.provider, method, precision, 'sameProviderConflict');
             return;
           }
           if (statsOut[statKey] === undefined) {
             statsOut[statKey] = value;
             provOut[provKey] = obs;
             matchHasExtended = true;
-          } else if (statsOut[statKey] !== value) {
-            const firstObs = existingProv ?? { ...baseProv, rawValue: statsOut[statKey], kind: 'source-reported-rounded', precision, confidence: 'confirmed' };
-            delete statsOut[statKey];
-            provOut[provKey] = {
-              kind: 'unknown',
-              confidence: 'ambiguous',
-              competingObservations: [firstObs, obs],
-            };
+            if (isControlMatch) recordControlObs(provKey, obs.provider, method, precision, null);
+            return;
           }
+          const existingVal = statsOut[statKey];
+          const existingPrec = existingProv?.precision ?? inferPrecision(existingVal);
+          const existingProvider = existingProv?.provider ?? '';
+          const existingMethod = existingProv?.method ?? `${existingProvider}-${provKey}`;
+
+          if (existingVal === value) {
+            metricResolution.exactMatch[provKey] += 1;
+            if (isControlMatch) recordControlObs(provKey, obs.provider, method, precision, 'exactMatch');
+            return;
+          }
+          if (areRoundingEquivalent(existingVal, existingPrec, value, precision)) {
+            metricResolution.roundingEquivalent[provKey] += 1;
+            if (existingProv) {
+              existingProv.alternateObservations = [...(existingProv.alternateObservations ?? []), obs];
+            }
+            if (isControlMatch) recordControlObs(provKey, obs.provider, method, precision, 'roundingEquivalent');
+            return;
+          }
+          if (existingProvider && existingProvider !== obs.provider) {
+            // Different provider/method: providerDocs are sorted by authoritative precedence.
+            // Preserve the authoritative scalar and record the alternate observation with full provenance.
+            metricResolution.authoritativePreferred[provKey] += 1;
+            if (existingProv) {
+              existingProv.alternateObservations = [...(existingProv.alternateObservations ?? []), obs];
+            }
+            if (isControlMatch) recordControlObs(provKey, obs.provider, method, precision, 'authoritativePreferred');
+            return;
+          }
+          // True same-provider/method conflict beyond rounding equivalence: fail closed!
+          metricResolution.sameProviderConflict[provKey] += 1;
+          const firstObs = existingProv ?? { ...baseProv, rawValue: existingVal, kind: 'source-reported-rounded', precision: existingPrec, method: existingMethod, confidence: 'confirmed' };
+          delete statsOut[statKey];
+          provOut[provKey] = {
+            kind: 'unknown',
+            confidence: 'ambiguous',
+            competingObservations: [firstObs, obs],
+          };
+          if (isControlMatch) recordControlObs(provKey, obs.provider, method, precision, 'sameProviderConflict');
         };
 
-        if (matched.adr !== undefined) recordRoundedMetric('adr', 'adr', matched.adr, 'decimal-1');
-        if (matched.hsPercent !== undefined) recordRoundedMetric('hsPercent', 'hsPercent', matched.hsPercent, 'integer');
-        if (matched.kastPercent !== undefined) recordRoundedMetric('kastPercent', 'kast', matched.kastPercent, 'integer');
+        if (matched.adr !== undefined) recordRoundedMetric('adr', 'adr', matched.adr);
+        if (matched.hsPercent !== undefined) recordRoundedMetric('hsPercent', 'hsPercent', matched.hsPercent);
+        if (matched.kastPercent !== undefined) recordRoundedMetric('kastPercent', 'kast', matched.kastPercent);
         if (matched.rating) {
+          const ratingPrecision = inferPrecision(matched.rating.value);
           const ratingObs = {
             ...baseProv,
             rawValue: matched.rating.value,
             kind: 'source-reported-rounded',
+            precision: ratingPrecision,
             method: matched.rating.method,
             version: matched.rating.version ?? null,
             confidence: 'confirmed',
           };
           if (provOut.rating?.confidence === 'ambiguous') {
             provOut.rating.competingObservations = [...(provOut.rating.competingObservations ?? []), ratingObs];
+            if (isControlMatch) recordControlObs('rating', ratingObs.provider, ratingObs.method, ratingPrecision, 'sameProviderConflict');
           } else if (!statsOut.rating) {
             statsOut.rating = matched.rating;
             provOut.rating = ratingObs;
             matchHasExtended = true;
-          } else if (statsOut.rating.value !== matched.rating.value && statsOut.rating.method === matched.rating.method) {
+            if (isControlMatch) recordControlObs('rating', ratingObs.provider, ratingObs.method, ratingPrecision, null);
+          } else if (statsOut.rating.value === matched.rating.value && statsOut.rating.method === matched.rating.method) {
+            metricResolution.exactMatch.rating += 1;
+            if (isControlMatch) recordControlObs('rating', ratingObs.provider, ratingObs.method, ratingPrecision, 'exactMatch');
+          } else if (statsOut.rating.method !== matched.rating.method || provOut.rating?.provider !== ratingObs.provider) {
+            metricResolution.authoritativePreferred.rating += 1;
+            if (provOut.rating) {
+              provOut.rating.alternateObservations = [...(provOut.rating.alternateObservations ?? []), ratingObs];
+            }
+            if (isControlMatch) recordControlObs('rating', ratingObs.provider, ratingObs.method, ratingPrecision, 'authoritativePreferred');
+          } else if (areRoundingEquivalent(statsOut.rating.value, provOut.rating?.precision ?? inferPrecision(statsOut.rating.value), matched.rating.value, ratingPrecision)) {
+            metricResolution.roundingEquivalent.rating += 1;
+            if (provOut.rating) {
+              provOut.rating.alternateObservations = [...(provOut.rating.alternateObservations ?? []), ratingObs];
+            }
+            if (isControlMatch) recordControlObs('rating', ratingObs.provider, ratingObs.method, ratingPrecision, 'roundingEquivalent');
+          } else {
+            metricResolution.sameProviderConflict.rating += 1;
             const firstObs = provOut.rating;
             delete statsOut.rating;
             provOut.rating = {
@@ -695,6 +844,7 @@ export function buildExtendedEnrichmentPayload({
               confidence: 'ambiguous',
               competingObservations: [firstObs, ratingObs],
             };
+            if (isControlMatch) recordControlObs('rating', ratingObs.provider, ratingObs.method, ratingPrecision, 'sameProviderConflict');
           }
         }
         // S.ACC: fail closed if SteamID64 is not verified for this row
@@ -774,23 +924,47 @@ export function buildExtendedEnrichmentPayload({
   }
 
   const EXPECTED_CONTROL = [
-    { adr: 76.5, hs: 50, kast: 76, rating: 1.20 },
-    { adr: 92.7, hs: 36, kast: 71, rating: 1.37 },
-    { adr: 62.3, hs: 42, kast: 94, rating: 1.38 },
-    { adr: 83.3, hs: 73, kast: 76, rating: 1.15 },
+    { nick: 'dd', kills: 12, deaths: 10, assists: 6, adr: 76.5, hs: 50, kast: 76, rating: 1.20 },
+    { nick: 'en_tony', kills: 14, deaths: 8, assists: 6, adr: 92.7, hs: 36, kast: 71, rating: 1.37 },
+    { nick: 'koval', kills: 12, deaths: 6, assists: 1, adr: 62.3, hs: 42, kast: 94, rating: 1.38 },
+    { nick: 'thrillz', kills: 11, deaths: 11, assists: 6, adr: 83.3, hs: 73, kast: 76, rating: 1.15 },
   ];
   const controlSnapMatchId = snapshotMatchByProviderRef.get('cstracker\u000073759741') ?? null;
   const controlEntry = controlSnapMatchId ? entries.find(e => e.sourceRecordId === controlSnapMatchId) ?? null : null;
   const controlParts = controlEntry?.participants ?? [];
+  const usedControlIndices = new Set();
   const expectedValuesVerified = Boolean(
     controlEntry
     && controlParts.length === 4
-    && EXPECTED_CONTROL.every(exp => controlParts.some(p =>
-      p.statistics?.adr === exp.adr
-      && p.statistics?.hsPercent === exp.hs
-      && p.statistics?.kastPercent === exp.kast
-      && p.statistics?.rating?.value === exp.rating,
-    )),
+    && EXPECTED_CONTROL.every(exp => {
+      const idx = controlParts.findIndex((p, i) => {
+        if (usedControlIndices.has(i)) return false;
+        const ev = controlEvidenceByOutParticipant.get(p);
+        const kdaBound = Boolean(ev && ev.kills === exp.kills && ev.deaths === exp.deaths && ev.assists === exp.assists);
+        if (!kdaBound) return false;
+        const nickSource = ev.snapNick || (typeof p.matchNickname === 'string' ? p.matchNickname.trim().toLowerCase() : null);
+        if (nickSource && nickSource !== exp.nick) return false;
+        return p.statistics?.adr === exp.adr
+          && p.statistics?.hsPercent === exp.hs
+          && p.statistics?.kastPercent === exp.kast
+          && p.statistics?.rating?.value === exp.rating;
+      });
+      if (idx === -1) return false;
+      usedControlIndices.add(idx);
+      return true;
+    }),
+  );
+  const observationDiagnostics = Object.fromEntries(
+    Object.entries(controlObsDiag).map(([k, v]) => [k, {
+      totalObservations: v.totalObservations,
+      exactMatch: v.exactMatch,
+      roundingEquivalent: v.roundingEquivalent,
+      authoritativePreferred: v.authoritativePreferred,
+      sameProviderConflict: v.sameProviderConflict,
+      providers: [...v.providers].sort(),
+      methods: [...v.methods].sort(),
+      precisions: [...v.precisions].sort(),
+    }]),
   );
   const controlMatch = controlEntry
     ? {
@@ -805,8 +979,9 @@ export function buildExtendedEnrichmentPayload({
         ratingPresent: controlParts.filter(p => typeof p.statistics?.rating?.value === 'number').length,
         sAccPresent: controlParts.filter(p => typeof p.statistics?.sAccPercent === 'number').length,
         expectedValuesVerified,
+        observationDiagnostics,
       }
-    : { found: false, expectedValuesVerified: false };
+    : { found: false, expectedValuesVerified: false, observationDiagnostics };
 
   return {
     payload,
@@ -821,6 +996,7 @@ export function buildExtendedEnrichmentPayload({
       matchesWithExtendedMetrics,
       opposingMatches,
       identityMethods,
+      metricResolution,
       perSource: Object.fromEntries(perSource.entries()),
       coverage: {
         adr: adrCount,

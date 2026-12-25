@@ -217,19 +217,19 @@ test('end-to-end: real CSTracker matches + CSStats + snapshot build deterministi
     sAccConfirmed: 0,
     sAccUnverified: 0,
   });
-  assert.deepEqual(run1.summary.controlMatch, {
-    found: true,
-    score: '13:4',
-    format: '5v5',
-    outcome: 'win',
-    participants: 4,
-    adrPresent: 4,
-    hsPresent: 4,
-    kastPresent: 4,
-    ratingPresent: 4,
-    sAccPresent: 0,
-    expectedValuesVerified: true,
-  });
+  assert.equal(run1.summary.controlMatch.found, true);
+  assert.equal(run1.summary.controlMatch.score, '13:4');
+  assert.equal(run1.summary.controlMatch.format, '5v5');
+  assert.equal(run1.summary.controlMatch.outcome, 'win');
+  assert.equal(run1.summary.controlMatch.participants, 4);
+  assert.equal(run1.summary.controlMatch.adrPresent, 4);
+  assert.equal(run1.summary.controlMatch.hsPresent, 4);
+  assert.equal(run1.summary.controlMatch.kastPresent, 4);
+  assert.equal(run1.summary.controlMatch.ratingPresent, 4);
+  assert.equal(run1.summary.controlMatch.sAccPresent, 0);
+  assert.equal(run1.summary.controlMatch.expectedValuesVerified, true);
+  assert.deepEqual(run1.summary.controlMatch.observationDiagnostics.adr.providers, ['cstracker']);
+  assert.deepEqual(run1.summary.controlMatch.observationDiagnostics.kast.providers, ['cstracker']);
 
   const merged = mergeExtendedMatchEnrichment(baseRecord, run1.payload.entries[0], {
     personRefBySteamId: new Map([
@@ -328,8 +328,8 @@ test('real MAD 2.2 formats: preservation envelope {data}, phase2 players[].addit
   assert.equal(dd.statistics.adr, 76.5, 'cross-linked scope additional extracted and mismatched member_id steam rejected');
   assert.equal(res.summary.identityMethods.rejectedSteamMismatch, 1);
 
-  // Conflicting ADR across two confirmed sources holds scalar as ambiguous
-  const conflictSources = [
+  // Cross-provider/method disagreement prefers authoritative primary provider (cstracker) and retains alternateObservations
+  const crossProviderSources = [
     ...providerSources,
     {
       path: 'data/diagnostics/multi-source-recovery-2026-11-28/phase2/leetify-detail-additions.jsonl',
@@ -337,15 +337,99 @@ test('real MAD 2.2 formats: preservation envelope {data}, phase2 players[].addit
         {
           source_refs: ['cstracker:73759741'],
           players: [
-            { steam_id: '76561198000000001', additional: { adr: 80.1 } },
+            { steam_id: '76561198000000001', additional: { adr: 80.1, kast_pct: 71.4 } },
           ],
         },
       ],
     },
   ];
-  const conflictRes = buildExtendedEnrichmentPayload({ snapshotTables, providerSources: conflictSources, sourceId: 's' });
-  const cp = conflictRes.payload.entries[0].participants.find(p => p.steamId === '76561198000000001');
-  assert.equal(cp.statistics.adr, undefined, 'conflicting ADR must be held (removed from scalar)');
-  assert.equal(cp.statistics.metricProvenance.adr.confidence, 'ambiguous');
-  assert.equal(cp.statistics.metricProvenance.adr.competingObservations.length, 2);
+  const crossRes = buildExtendedEnrichmentPayload({ snapshotTables, providerSources: crossProviderSources, sourceId: 's' });
+  const cp = crossRes.payload.entries[0].participants.find(p => p.steamId === '76561198000000001');
+  assert.equal(cp.statistics.adr, 92.7, 'authoritative cstracker ADR preserved over different provider');
+  assert.equal(cp.statistics.metricProvenance.adr.provider, 'cstracker');
+  assert.equal(cp.statistics.metricProvenance.adr.alternateObservations[0].provider, 'leetify');
+  assert.equal(cp.statistics.metricProvenance.adr.alternateObservations[0].rawValue, 80.1);
+  assert.equal(cp.statistics.kastPercent, 71, 'rounding-equivalent 71 vs 71.4 preserves authoritative integer KAST');
+  assert.equal(cp.statistics.metricProvenance.kast.alternateObservations[0].rawValue, 71.4);
+  assert.equal(crossRes.summary.metricResolution.authoritativePreferred.adr, 1);
+  assert.equal(crossRes.summary.metricResolution.roundingEquivalent.kast, 1);
+
+  // True SAME-provider conflict beyond rounding equivalence MUST still fail closed (ambiguous)
+  const sameProviderConflictSources = [
+    ...providerSources,
+    {
+      path: 'data/diagnostics/multi-source-recovery-2026-11-28/phase2/sources/cstracker-alt-73759741.json',
+      data: {
+        provider: 'cstracker',
+        id: 'cstracker:73759741',
+        players: [
+          { steam_id64: '76561198000000001', additional: { adr: 80.1 } },
+        ],
+      },
+    },
+  ];
+  const conflictRes = buildExtendedEnrichmentPayload({ snapshotTables, providerSources: sameProviderConflictSources, sourceId: 's' });
+  const held = conflictRes.payload.entries[0].participants.find(p => p.steamId === '76561198000000001');
+  assert.equal(held.statistics.adr, undefined, 'same-provider true conflict ADR must be held (removed from scalar)');
+  assert.equal(held.statistics.metricProvenance.adr.confidence, 'ambiguous');
+  assert.equal(held.statistics.metricProvenance.adr.competingObservations.length, 3);
+  assert.equal(conflictRes.summary.metricResolution.sameProviderConflict.adr, 1);
+
+  // Rounding-equivalent same-provider values (92.7 vs 92.72) must NOT be held
+  const roundingSameProviderSources = [
+    ...providerSources,
+    {
+      path: 'data/diagnostics/multi-source-recovery-2026-11-28/phase2/sources/cstracker-fine-73759741.json',
+      data: {
+        provider: 'cstracker',
+        id: 'cstracker:73759741',
+        players: [
+          { steam_id64: '76561198000000001', additional: { adr: 92.72 } },
+        ],
+      },
+    },
+  ];
+  const roundRes = buildExtendedEnrichmentPayload({ snapshotTables, providerSources: roundingSameProviderSources, sourceId: 's' });
+  const rp = roundRes.payload.entries[0].participants.find(p => p.steamId === '76561198000000001');
+  assert.equal(rp.statistics.adr, 92.7);
+  assert.equal(rp.statistics.metricProvenance.adr.confidence, 'confirmed');
+  assert.equal(rp.statistics.metricProvenance.adr.alternateObservations[0].rawValue, 92.72);
+});
+
+test('control gate binds expected metric tuples 1-to-1 to snapshot participant evidence and rejects swapped tuples', async () => {
+  const { buildExtendedEnrichmentPayload } = await import('../tools/build-mad22-extended-enrichment-payload.mjs');
+  const snapshotTables = {
+    matches: [{ id: 'snap-m-vertigo', map_name: 'de_vertigo', started_at: '2026-11-23T23:19:13.000Z', score_a: 13, score_b: 4, mode: 'mad', data_source: 'cstracker' }],
+    match_participants: [
+      { match_id: 'snap-m-vertigo', member_id: 'legacy-tony', steam_id64: '76561198000000001', kills: 14, deaths: 8, assists: 6, result: 'win', team_number: 1 },
+      { match_id: 'snap-m-vertigo', member_id: 'legacy-dd', steam_id64: '76561198000000002', kills: 12, deaths: 10, assists: 6, result: 'win', team_number: 1 },
+      { match_id: 'snap-m-vertigo', member_id: 'legacy-koval', steam_id64: '76561198000000003', kills: 12, deaths: 6, assists: 1, result: 'win', team_number: 1 },
+      { match_id: 'snap-m-vertigo', member_id: 'legacy-thrillz', steam_id64: '76561198000000004', kills: 11, deaths: 11, assists: 6, result: 'win', team_number: 1 },
+    ],
+    match_source_refs: [{ match_id: 'snap-m-vertigo', provider: 'cstracker', provider_match_id: '73759741' }],
+  };
+  // Swap DD's and En_Tony's metric tuples: multiset matches, participant binding MUST FAIL!
+  const swappedSources = [
+    {
+      path: 'data/cstracker/2026-11-26/normalized.json',
+      data: {
+        provider: 'cstracker',
+        matches: [
+          {
+            provider_match_id: '73759741',
+            map: 'de_vertigo',
+            format: '5v5',
+            players: [
+              { steam_id64: '76561198000000002', member_id: 'legacy-dd', observed_nick: 'DD', kills: 12, deaths: 10, assists: 6, adr: 92.7, hs_pct: 36, kast_pct: 71, rating: 1.37 },
+              { steam_id64: '76561198000000001', member_id: 'legacy-tony', observed_nick: 'En_Tony', kills: 14, deaths: 8, assists: 6, adr: 76.5, hs_pct: 50, kast_pct: 76, rating: 1.20 },
+              { steam_id64: '76561198000000003', member_id: 'legacy-koval', observed_nick: 'Koval', kills: 12, deaths: 6, assists: 1, adr: 62.3, hs_pct: 42, kast_pct: 94, rating: 1.38 },
+              { steam_id64: '76561198000000004', member_id: 'legacy-thrillz', observed_nick: 'Thrillz', kills: 11, deaths: 11, assists: 6, adr: 83.3, hs_pct: 73, kast_pct: 76, rating: 1.15 },
+            ],
+          },
+        ],
+      },
+    },
+  ];
+  const swapped = buildExtendedEnrichmentPayload({ snapshotTables, providerSources: swappedSources, sourceId: 's' });
+  assert.equal(swapped.summary.controlMatch.expectedValuesVerified, false, 'swapped control tuples must fail participant-bound verification');
 });
