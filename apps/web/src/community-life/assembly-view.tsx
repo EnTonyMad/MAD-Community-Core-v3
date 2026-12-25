@@ -459,7 +459,7 @@ export function AssemblyView({ locale }: { locale: Locale }) {
     </section>}
 
     {state === 'loading' && <section className="matches-panel"><div className="home-panel-body"><p role="status" className="home-muted">{t.loading}</p></div></section>}
-    {state === 'restricted' && <section className="matches-panel"><div className="state-card" role="status"><p>{t.restricted}</p><button type="button" className="button primary" onClick={() => setAttempt(n => n + 1)}>{t.retry}</button></div></section>}
+    {state === 'restricted' && <section className="matches-panel"><div className="state-card" role="status"><p>{t.restricted}</p>{document.querySelector('.public-preview-banner') === null && <button type="button" className="button primary" onClick={() => setAttempt(n => n + 1)}>{t.retry}</button>}</div></section>}
     {state === 'worker-unavailable' && <section className="matches-panel"><div className="state-card" role="status"><p>{t.workerUnavailable}</p><button type="button" className="button primary" onClick={() => setAttempt(n => n + 1)}>{t.retry}</button></div></section>}
     {state === 'error' && <section className="matches-panel"><div className="state-card" role="alert"><p>{t.error}</p><button type="button" className="button primary" onClick={() => setAttempt(n => n + 1)}>{t.retry}</button></div></section>}
     {state === 'empty' && <section className="matches-panel"><div className="state-card"><h2>{t.emptyTitle}</h2><p>{t.emptyBody}</p></div></section>}

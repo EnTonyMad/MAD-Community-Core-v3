@@ -110,9 +110,9 @@ async function startPublicPreviewServer() {
 }
 
 const LOCALE_CHECKS = [
-  { locale: 'ru', restrictedRe: /ограничен/i, retryNames: ['Повторить загрузку', 'Повторить проверку'] },
-  { locale: 'uk', restrictedRe: /обмежен/i, retryNames: ['Повторити завантаження', 'Повторити перевірку'] },
-  { locale: 'en', restrictedRe: /restricted/i, retryNames: ['Retry Community Life', 'Retry check'] },
+  { locale: 'ru', restrictedRe: /ограничен/i, retryNames: ['Повторить загрузку', 'Повторить проверку', 'Проверить снова'] },
+  { locale: 'uk', restrictedRe: /обмежен/i, retryNames: ['Повторити завантаження', 'Повторити перевірку', 'Перевірити знову'] },
+  { locale: 'en', restrictedRe: /restricted/i, retryNames: ['Retry Community Life', 'Retry check', 'Check again'] },
 ];
 
 const PROTECTED_ROUTES = [
