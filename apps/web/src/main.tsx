@@ -182,9 +182,12 @@ const homeTargetOutsideFilterCopy: Record<Locale, string> = {
 type TextKey = Exclude<keyof typeof copy.ru, "pageCount" | "loadedResults" | "dateUncertainCount">;
 
 function CommunityLifeRoute({ title, locale, children }: { title: string; locale: Locale; children: React.ReactNode }) {
-  const synthetic = locale === "en" ? "Synthetic local view" : locale === "uk" ? "Синтетичний локальний перегляд" : "Синтетический локальный просмотр";
+  const isPublicPreview = typeof document !== "undefined" && document.getElementById("root")?.dataset.roster === "public";
+  const badge = isPublicPreview
+    ? (locale === "en" ? "Guest mode · restricted" : locale === "uk" ? "Гостьовий режим · доступ обмежено" : "Гостевой режим · доступ ограничен")
+    : (locale === "en" ? "Synthetic local view" : locale === "uk" ? "Синтетичний локальний перегляд" : "Синтетический локальный просмотр");
   return <section className="community-life-route" aria-labelledby="community-life-heading">
-    <div className="page-heading"><h1 id="community-life-heading">{title}</h1><span className="demo-badge"><span className="demo-dot" />{synthetic}</span></div>
+    <div className="page-heading"><h1 id="community-life-heading">{title}</h1><span className="demo-badge"><span className="demo-dot" />{badge}</span></div>
     {children}
   </section>;
 }
