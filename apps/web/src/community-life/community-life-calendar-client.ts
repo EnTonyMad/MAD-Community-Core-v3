@@ -37,6 +37,40 @@ function isLocaleText(value: unknown): value is CalendarCurrentEvent['title'] {
   return typeof text.ru === 'string' && typeof text.uk === 'string' && typeof text.en === 'string';
 }
 
+export type CalendarCreationCapabilityResult =
+  | Readonly<{ status: 'ready'; audiences: readonly string[] }>
+  | Readonly<{ status: 'disabled' | 'restricted' | 'unavailable' }>;
+
+/** Read server-approved audiences for calendar creation; never trust client-side grants. */
+export async function readCalendarCreationCapability(
+  options: { fetcher?: typeof fetch } = {},
+): Promise<CalendarCreationCapabilityResult> {
+  const fetcher = options.fetcher ?? fetch;
+  try {
+    const response = await fetcher('/api/community-life/calendar/events', {
+      method: 'GET',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { accept: 'application/json' },
+    });
+    if (response.status === 401 || response.status === 403) return { status: 'restricted' };
+    if (response.status === 404 || response.status === 405) return { status: 'disabled' };
+    if (!response.ok) return { status: 'unavailable' };
+    const body = await response.json() as Record<string, unknown>;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return { status: 'unavailable' };
+    if (body.allowed !== true || !Array.isArray(body.audiences)) return { status: 'disabled' };
+    const audiences = [...new Set(
+      body.audiences
+        .filter((item): item is string => typeof item === 'string')
+        .map(item => item.trim())
+        .filter(item => item.length > 0 && item.length <= 120),
+    )];
+    return audiences.length > 0 ? { status: 'ready', audiences } : { status: 'disabled' };
+  } catch {
+    return { status: 'unavailable' };
+  }
+}
+
 /** Re-read the existing protected calendar projection after a stale edit; never trust a write response to resolve a conflict. */
 export async function readCalendarProjection(
   eventId: string,

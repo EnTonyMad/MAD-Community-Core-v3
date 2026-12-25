@@ -13,6 +13,7 @@ import { Cs2AnalyticsView } from "./cs2-analytics-view";
 import { ArchiveSummaryPanel } from "./archive-summary";
 import { ArchiveCoveragePanel } from "./archive-coverage";
 import { CommunityLifeHomeWidgets, type CommunityLifeHomeFeed } from "./community-life/community-life";
+import { createCalendarEvent, readCalendarCreationCapability } from "./community-life/community-life-calendar-client";
 import { CharterView } from "./community-life/charter-view";
 import { MediaView } from "./community-life/media-view";
 import { AssemblyView } from "./community-life/assembly-view";
@@ -383,9 +384,74 @@ function HomeConnectedView({ locale, onOpenMatch, onOpenAnniversary }: { locale:
 }
 function CommunityLifeFeedView({ locale, area }: { locale: Locale; area: "chronicle" | "calendar" | "assembly" }) {
   const { feed, retry, refreshing } = useCommunityLifeFeed();
-  // Calendar edits are offered only for records carrying a server-owned revision;
-  // the Worker independently rechecks organizer rights and the current revision.
-  return <><CommunityLifeHomeWidgets locale={locale} feed={feed} area={area} onAccessDenied={retry} /><CommunityLifeRetry feed={feed} locale={locale} onRetry={retry} refreshing={refreshing} /></>;
+  const [createAudiences, setCreateAudiences] = useState<readonly string[]>([]);
+  const capabilitySequence = useRef(0);
+  const publicPreview = typeof document !== "undefined" && !!document.querySelector(".public-preview-banner");
+
+  const refreshCreationCapability = React.useCallback(async () => {
+    if (area !== "calendar" || publicPreview) {
+      setCreateAudiences([]);
+      return;
+    }
+    const sequence = ++capabilitySequence.current;
+    const capability = await readCalendarCreationCapability();
+    if (sequence !== capabilitySequence.current) return;
+    if (capability.status === "ready") {
+      setCreateAudiences(capability.audiences);
+    } else {
+      setCreateAudiences([]);
+    }
+  }, [area, publicPreview]);
+
+  useEffect(() => {
+    if (area !== "calendar" || publicPreview || feed.calendar.status === "restricted") {
+      capabilitySequence.current++;
+      setCreateAudiences([]);
+      return;
+    }
+    if (feed.calendar.status !== "ready" && feed.calendar.status !== "empty") return;
+    void refreshCreationCapability();
+  }, [area, publicPreview, feed.calendar.status, refreshCreationCapability]);
+
+  const handleRetry = React.useCallback(() => {
+    retry();
+    if (area === "calendar" && !publicPreview) void refreshCreationCapability();
+  }, [area, publicPreview, retry, refreshCreationCapability]);
+
+  const handleAccessDenied = React.useCallback(() => {
+    capabilitySequence.current++;
+    setCreateAudiences([]);
+    retry();
+  }, [retry]);
+
+  const handleCreate = React.useCallback(async (input: { title: string; description: string; time: string; audience: string; idempotencyKey: string }) => {
+    const result = await createCalendarEvent(
+      { title: input.title, description: input.description, time: input.time, audience: input.audience },
+      { idempotencyKey: input.idempotencyKey },
+    );
+    if (result.status === "denied" || result.status === "unauthenticated") {
+      capabilitySequence.current++;
+      setCreateAudiences([]);
+    }
+    return result;
+  }, []);
+
+  const canOfferCreate = area === "calendar" && !publicPreview
+    && (feed.calendar.status === "ready" || feed.calendar.status === "empty")
+    && createAudiences.length > 0;
+
+  // Calendar creation and edits are offered only with server-owned capability/revision;
+  // the Worker independently rechecks organizer rights, audience policy, and current revision.
+  return <>
+    <CommunityLifeHomeWidgets
+      locale={locale}
+      feed={feed}
+      area={area}
+      {...(canOfferCreate ? { createAudiences, onCreate: handleCreate, onCreated: retry } : {})}
+      onAccessDenied={handleAccessDenied}
+    />
+    <CommunityLifeRetry feed={feed} locale={locale} onRetry={handleRetry} refreshing={refreshing} />
+  </>;
 }
 
 function App() {

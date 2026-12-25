@@ -13,7 +13,7 @@ import {
 import type { AssemblyThread, CalendarEvent, CalendarPeriod, ChronicleEntry, Locale } from "./community-life-model.mjs";
 import type { CommunityLobbyIntentDto, CommunityLobbyResponseDto } from "../../../../packages/contracts/src/community-lobby-http.js";
 import { parseRetryAfterDeadline } from "../retry-after";
-import { createCalendarEvent, readCalendarProjection, updateCalendarEvent, type CalendarCurrentEvent } from "./community-life-calendar-client";
+import { createCalendarEvent, readCalendarProjection, updateCalendarEvent, type CalendarCreateResult, type CalendarCurrentEvent } from "./community-life-calendar-client";
 import { LobbyGroupPanel } from "./lobby-group-panel.tsx";
 import "./community-life.css";
 
@@ -139,7 +139,15 @@ export function ChronicleWidget({ locale = "ru", entries: sourceEntries = chroni
   </Widget>;
 }
 
-type CalendarProps = { locale: Locale; events: CalendarEvent[]; loadState: FeedStatus; onCreate?: (input: { title: string; description: string; time: string }) => Promise<void>; onAccessDenied?: () => void };
+type CalendarProps = {
+  locale: Locale;
+  events: CalendarEvent[];
+  loadState: FeedStatus;
+  createAudiences?: readonly string[];
+  onCreate?: (input: { title: string; description: string; time: string; audience: string; idempotencyKey: string }) => Promise<CalendarCreateResult>;
+  onCreated?: () => void;
+  onAccessDenied?: () => void;
+};
 const localDay = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Kyiv", year: "numeric", month: "2-digit", day: "2-digit" });
 const kyivDateTime = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Kyiv", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const upcomingTimeLocale: Record<Locale, string> = { ru: "ru-RU", uk: "uk-UA", en: "en-GB" };
@@ -231,14 +239,18 @@ function UpcomingEvents({ locale, events, loadState }: CalendarProps) {
   </Widget>;
 }
 
-export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarEvents, loadState = "ready", onCreate, onAccessDenied }: Partial<CalendarProps>) {
-  // Hide write UI in the explicitly labelled public read-only Preview. This is not an authorization grant;
-  // the calendar command endpoint remains the authority for every submitted operation.
-  const showCreateForm = !!onCreate && !document.querySelector(".public-preview-banner");
+export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarEvents, loadState = "ready", createAudiences, onCreate, onCreated, onAccessDenied }: Partial<CalendarProps>) {
+  // Hide write UI in the explicitly labelled public read-only Preview or when the server
+  // has not supplied approved audiences. The calendar command endpoint remains the authority.
+  const approvedAudiences = useMemo(() => [...new Set(
+    (createAudiences ?? []).filter(item => typeof item === "string" && item.trim().length > 0 && item.trim().length <= 120).map(item => item.trim()),
+  )], [createAudiences]);
+  const publicPreview = !!document.querySelector(".public-preview-banner");
+  const showCreateForm = !!onCreate && !publicPreview && approvedAudiences.length > 0;
   const t = copy[locale];
   const [createdEvents, setCreatedEvents] = useState<CalendarEvent[]>([]);
   const [updatedEvents, setUpdatedEvents] = useState<Record<string, CalendarEvent>>({});
-  const [submitState, setSubmitState] = useState<"idle" | "sending" | "saved" | "denied" | "conflict" | "error">("idle");
+  const [submitState, setSubmitState] = useState<"idle" | "sending" | "saved" | "denied" | "conflict" | "error" | "invalid_time">("idle");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editExpected, setEditExpected] = useState<{ revision: string; title: string; description: string; time: string } | null>(null);
   const [editTitle, setEditTitle] = useState("");
@@ -252,14 +264,19 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
   const [writeNotice, setWriteNotice] = useState<"denied" | "missing" | null>(null);
   const editSequence = useRef(0);
   const writeSequence = useRef(0);
+  const createDraftKey = useRef<{ signature: string; key: string } | null>(null);
   const loadStateRef = useRef(loadState);
   loadStateRef.current = loadState;
   const editLabels = editCopy[locale];
-  const publicPreview = !!document.querySelector(".public-preview-banner");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [time, setTime] = useState("");
-  const events = [...sourceEvents.map(event => updatedEvents[event.id] ?? event), ...createdEvents];
+  const [audience, setAudience] = useState(() => approvedAudiences[0] ?? "");
+  useEffect(() => {
+    setAudience(current => approvedAudiences.includes(current) ? current : (approvedAudiences[0] ?? ""));
+  }, [approvedAudiences]);
+  const sourceEventIds = useMemo(() => new Set(sourceEvents.map(event => event.id)), [sourceEvents]);
+  const events = [...sourceEvents.map(event => updatedEvents[event.id] ?? event), ...createdEvents.filter(event => !sourceEventIds.has(event.id))];
   const sourceProjectionKey = JSON.stringify(sourceEvents.map(event => [event.id, event.date, event.revision ?? null, event.title, event.description, event.time]));
   const sourceProjectionKeyRef = useRef(sourceProjectionKey);
   const updatedEventsRef = useRef(updatedEvents);
@@ -270,18 +287,20 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
     writeSequence.current++;
     editSequence.current++;
     projectionReadSequence.current++;
+    createDraftKey.current = null;
     setCreatedEvents([]); setUpdatedEvents({}); setEditingId(null); setEditExpected(null);
     setEditTitle(""); setEditDescription(""); setEditTime(""); setEditTimeBaseline(""); setConflictEvent(null); setConflictLoading(false);
-    setTitle(""); setDescription(""); setTime(""); setSubmitState("denied"); setEditState("denied");
+    setTitle(""); setDescription(""); setTime(""); setAudience(""); setSubmitState("denied"); setEditState("denied");
     setWriteRestricted(true); setWriteNotice("denied");
   }, [loadState]);
   function clearProtectedWriteState(notice: "denied" | "missing") {
     writeSequence.current++;
     editSequence.current++;
     projectionReadSequence.current++;
+    createDraftKey.current = null;
     setCreatedEvents([]); setUpdatedEvents({}); setEditingId(null); setEditExpected(null);
     setEditTitle(""); setEditDescription(""); setEditTime(""); setEditTimeBaseline(""); setConflictEvent(null); setConflictLoading(false);
-    setTitle(""); setDescription(""); setTime(""); setSubmitState("denied"); setEditState("denied");
+    setTitle(""); setDescription(""); setTime(""); setAudience(""); setSubmitState("denied"); setEditState("denied");
     setWriteRestricted(true); setWriteNotice(notice);
   }
   useEffect(() => {
@@ -373,12 +392,62 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!showCreateForm || writeRestricted || !onCreate || submitState === "sending") return;
+    const selectedAudience = approvedAudiences.includes(audience) ? audience : "";
+    if (!selectedAudience) { setSubmitState("error"); return; }
+    const instant = kyivInputInstant(time);
+    if (!instant) { setSubmitState("invalid_time"); return; }
+    const normalizedTitle = title.trim();
+    const normalizedDescription = description.trim();
+    const submittedTime = instant.replace(/\.000Z$/, "Z");
+    const signature = JSON.stringify([normalizedTitle, normalizedDescription, submittedTime, selectedAudience]);
+    const idempotencyKey = createDraftKey.current?.signature === signature
+      ? createDraftKey.current.key
+      : crypto.randomUUID();
+    createDraftKey.current = { signature, key: idempotencyKey };
     const sequence = writeSequence.current;
     setSubmitState("sending");
     try {
-      await onCreate({ title: title.trim(), description: description.trim(), time: new Date(time).toISOString().replace(/\.000Z$/, "Z") });
+      const result = await onCreate({
+        title: normalizedTitle,
+        description: normalizedDescription,
+        time: submittedTime,
+        audience: selectedAudience,
+        idempotencyKey,
+      });
       if (sequence !== writeSequence.current || loadStateRef.current === "restricted") return;
-      setSubmitState("saved"); setTitle(""); setDescription(""); setTime("");
+      if (result.status === "denied" || result.status === "unauthenticated") {
+        clearProtectedWriteState("denied");
+        onAccessDenied?.();
+        return;
+      }
+      if (result.status === "conflict") {
+        setSubmitState("conflict");
+        return;
+      }
+      if (result.status !== "created" && result.status !== "replayed") {
+        setSubmitState("error");
+        return;
+      }
+      const date = localDay.format(new Date(result.event.time));
+      const canonical: CalendarEvent = {
+        id: result.event.id,
+        date,
+        revision: result.event.revision,
+        title: localizedText(result.event.title),
+        description: localizedText(result.event.description),
+        time: { status: "confirmed", value: result.event.time },
+      };
+      setCreatedEvents(current => current.some(item => item.id === canonical.id)
+        ? current.map(item => item.id === canonical.id ? canonical : item)
+        : [...current, canonical]);
+      setRequested({ year: Number(date.slice(0, 4)), month: Number(date.slice(5, 7)) - 1 });
+      setSelectedDay(date);
+      createDraftKey.current = null;
+      setSubmitState("saved");
+      setTitle("");
+      setDescription("");
+      setTime("");
+      onCreated?.();
     } catch (error) {
       if (sequence !== writeSequence.current || loadStateRef.current === "restricted") return;
       if (error instanceof Error && (error.message === "denied" || error.message === "unauthenticated")) {
@@ -579,11 +648,16 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
       {showCreateForm && !writeRestricted && <section className="matches-panel community-life__event-details" aria-labelledby="calendar-create-heading">
         <div className="panel-head"><h2 id="calendar-create-heading">{locale === "en" ? "Add event" : locale === "uk" ? "Додати подію" : "Добавить событие"}</h2></div>
         <form className="community-life__body community-life__create-form" onSubmit={submit}>
-          <label>{locale === "en" ? "Title" : locale === "uk" ? "Назва" : "Название"}<input required maxLength={160} value={title} onChange={event => setTitle(event.target.value)} /></label>
-          <label>{locale === "en" ? "Description" : locale === "uk" ? "Опис" : "Описание"}<textarea required maxLength={1000} value={description} onChange={event => setDescription(event.target.value)} /></label>
-          <label>{locale === "en" ? "Date and time" : locale === "uk" ? "Дата і час" : "Дата и время"}<input required type="datetime-local" value={time} onChange={event => setTime(event.target.value)} /></label>
+          <label>{editLabels.title}<input required maxLength={160} value={title} onChange={event => { setTitle(event.target.value); if (submitState !== "idle" && submitState !== "sending") setSubmitState("idle"); }} /></label>
+          <label>{editLabels.description}<textarea required maxLength={1000} value={description} onChange={event => { setDescription(event.target.value); if (submitState !== "idle" && submitState !== "sending") setSubmitState("idle"); }} /></label>
+          <label title="Europe/Kyiv">{locale === "en" ? "Date and time" : locale === "uk" ? "Дата і час" : "Дата и время"}<input required type="datetime-local" value={time} onChange={event => { setTime(event.target.value); if (submitState !== "idle" && submitState !== "sending") setSubmitState("idle"); }} /></label>
+          <label>{locale === "en" ? "Audience" : locale === "uk" ? "Аудиторія" : "Аудитория"}
+            <select required value={audience} onChange={event => { setAudience(event.target.value); if (submitState !== "idle" && submitState !== "sending") setSubmitState("idle"); }}>
+              {approvedAudiences.map(option => <option key={option} value={option}>{option}</option>)}
+            </select>
+          </label>
           <button className="button primary" type="submit" disabled={submitState === "sending"}>{submitState === "sending" ? (locale === "en" ? "Saving…" : locale === "uk" ? "Збереження…" : "Сохранение…") : (locale === "en" ? "Save event" : locale === "uk" ? "Зберегти подію" : "Сохранить событие")}</button>
-          {submitState !== "idle" && <p role={submitState === "denied" || submitState === "conflict" || submitState === "error" ? "alert" : "status"}>{submitState === "saved" ? (locale === "en" ? "Saved" : locale === "uk" ? "Збережено" : "Сохранено") : submitState === "denied" ? (locale === "en" ? "Access denied. Nothing was saved." : locale === "uk" ? "Доступ заборонено. Зміни не збережено." : "Доступ запрещён. Запись не сохранена.") : submitState === "conflict" ? (locale === "en" ? "Calendar revision changed. Reload before retrying." : locale === "uk" ? "Версія календаря змінилася. Оновіть дані." : "Ревизия календаря изменилась. Обновите данные.") : submitState === "error" ? (locale === "en" ? "Save failed. Nothing was added." : locale === "uk" ? "Не вдалося зберегти. Подію не додано." : "Не удалось сохранить. Событие не добавлено.") : ""}</p>}
+          {submitState !== "idle" && <p role={submitState === "denied" || submitState === "conflict" || submitState === "error" || submitState === "invalid_time" ? "alert" : "status"}>{submitState === "saved" ? (locale === "en" ? "Saved" : locale === "uk" ? "Збережено" : "Сохранено") : submitState === "denied" ? (locale === "en" ? "Access denied. Nothing was saved." : locale === "uk" ? "Доступ заборонено. Зміни не збережено." : "Доступ запрещён. Запись не сохранена.") : submitState === "conflict" ? (locale === "en" ? "Calendar revision changed. Your draft is kept; retry after reviewing." : locale === "uk" ? "Версія календаря змінилася. Чернетку збережено; перевірте перед повтором." : "Ревизия календаря изменилась. Черновик сохранён; проверьте перед повтором.") : submitState === "invalid_time" ? editLabels.invalidTime : submitState === "error" ? (locale === "en" ? "Save failed. Nothing was added." : locale === "uk" ? "Не вдалося зберегти. Подію не додано." : "Не удалось сохранить. Событие не добавлено.") : ""}</p>}
         </form>
       </section>}
     </div>
@@ -833,17 +907,15 @@ export function LobbyWidget({ locale = "ru", mode = "application" }: { locale?: 
 }
 
 export function CommunityLifePreview({ locale = "ru" }: { locale?: Locale }) {
-  const [events, setEvents] = useState<CalendarEvent[]>(calendarEvents);
-  async function createEvent(input: { title: string; description: string; time: string }) {
-    const result = await createCalendarEvent({ ...input, audience: "synthetic-event-audience" });
-    if (result.status === "denied" || result.status === "unauthenticated") throw new Error("denied");
-    if (result.status === "conflict") throw new Error("conflict");
-    if (result.status !== "created" && result.status !== "replayed") throw new Error("unavailable");
-    const date = result.event.time.slice(0, 10);
-    setEvents(current => current.some(item => item.id === result.event.id) ? current : [...current, { id: result.event.id, date, revision: result.event.revision, title: { ru: result.event.title, uk: result.event.title, en: result.event.title }, description: { ru: result.event.description, uk: result.event.description, en: result.event.description }, time: { status: "confirmed", value: result.event.time } }]);
+  const [events] = useState<CalendarEvent[]>(calendarEvents);
+  async function createEvent(input: { title: string; description: string; time: string; audience: string; idempotencyKey: string }): Promise<CalendarCreateResult> {
+    return createCalendarEvent(
+      { title: input.title, description: input.description, time: input.time, audience: input.audience },
+      { idempotencyKey: input.idempotencyKey },
+    );
   }
   return <div className="community-life-preview__grid">
-    <ChronicleWidget locale={locale} /><CalendarWidget locale={locale} events={events} onCreate={createEvent} /><AssemblyWidget locale={locale} /><LobbyWidget locale={locale} mode="read-only" />
+    <ChronicleWidget locale={locale} /><CalendarWidget locale={locale} events={events} createAudiences={["synthetic-event-audience"]} onCreate={createEvent} /><AssemblyWidget locale={locale} /><LobbyWidget locale={locale} mode="read-only" />
   </div>;
 }
 
@@ -856,11 +928,13 @@ type FeedWidgetProps = {
   locale: Locale;
   feed: CommunityLifeHomeFeed;
   area: "chronicle" | "calendar" | "upcoming" | "assembly" | "lobby";
+  createAudiences?: CalendarProps["createAudiences"];
   onCreate?: CalendarProps["onCreate"];
+  onCreated?: CalendarProps["onCreated"];
   onAccessDenied?: CalendarProps["onAccessDenied"];
 };
 
-export function CommunityLifeHomeWidgets({ locale, feed, area, onCreate, onAccessDenied }: FeedWidgetProps) {
+export function CommunityLifeHomeWidgets({ locale, feed, area, createAudiences, onCreate, onCreated, onAccessDenied }: FeedWidgetProps) {
   const chronicleItems = useMemo(() => (feed.chronicle.items ?? []).map(item => ({
     id: item.key, day: item.date, title: item.event, description: item.description,
   })), [feed.chronicle.items]);
@@ -882,7 +956,7 @@ export function CommunityLifeHomeWidgets({ locale, feed, area, onCreate, onAcces
         id: item.key, date: item.date, title: item.title, description: item.description, ...(item.revision ? { revision: item.revision } : {}), time: item.time,
       })).sort((a, b) => a.date.localeCompare(b.date));
       if (area === "upcoming") return <UpcomingEvents locale={locale} events={events} loadState={feed.calendar.status} />;
-      return <CalendarWidget locale={locale} events={events} loadState={feed.calendar.status} {...(onCreate ? { onCreate } : {})} {...(onAccessDenied ? { onAccessDenied } : {})} />;
+      return <CalendarWidget locale={locale} events={events} loadState={feed.calendar.status} {...(createAudiences ? { createAudiences } : {})} {...(onCreate ? { onCreate } : {})} {...(onCreated ? { onCreated } : {})} {...(onAccessDenied ? { onAccessDenied } : {})} />;
     }
   }
 }

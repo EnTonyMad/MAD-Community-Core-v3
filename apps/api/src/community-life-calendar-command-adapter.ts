@@ -11,6 +11,16 @@ export function createCommunityLifeCalendarCommandAdapter(dependencies: {
   resolveContext(request: Request): Promise<CommunityLifeCommandContext | null>;
 }): Hono {
   const app = new Hono();
+  app.get('/community-life/calendar/events', async context => {
+    const headers = { 'Cache-Control': 'private, no-store', 'Content-Type': 'application/json; charset=utf-8' };
+    let principal: CommunityLifeCommandContext | null;
+    try { principal = await dependencies.resolveContext(context.req.raw); }
+    catch { principal = null; }
+    if (!principal) return context.json({ status: 'unauthenticated' }, 401, headers);
+
+    const capability = await dependencies.application.listCreatableAudiences(principal);
+    return context.json({ allowed: capability.allowed, audiences: capability.audiences }, 200, headers);
+  });
   app.post('/community-life/calendar/events', async context => {
     const headers = { 'Cache-Control': 'private, no-store', 'Content-Type': 'application/json; charset=utf-8' };
     let principal: CommunityLifeCommandContext | null;
