@@ -225,7 +225,7 @@ jobs:
       (needs.verify-isolated-d1-access.result == 'success' || needs.verify-isolated-d1-access.result == 'skipped') &&
       (needs.apply-0023-and-backfill.result == 'success' || needs.apply-0023-and-backfill.result == 'skipped') &&
       github.event_name == 'pull_request' &&
-      github.event.pull_request.number == 70 &&
+      github.event.pull_request.number == 71 &&
       github.event.pull_request.draft == true &&
       github.event.pull_request.base.ref == 'main' &&
       github.event.pull_request.head.ref == 'feat/mad-03-3-connected-matches' &&

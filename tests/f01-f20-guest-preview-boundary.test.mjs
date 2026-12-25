@@ -109,7 +109,23 @@ async function startPublicPreviewServer() {
   };
 }
 
-test('PD-08B guest public Preview suppresses protected Community Life polling and keeps public reads live', { timeout: 60000 }, async t => {
+const LOCALE_CHECKS = [
+  { locale: 'ru', restrictedRe: /ограничен/i, retryNames: ['Повторить загрузку', 'Повторить проверку', 'Проверить снова'] },
+  { locale: 'uk', restrictedRe: /обмежен/i, retryNames: ['Повторити завантаження', 'Повторити перевірку', 'Перевірити знову'] },
+  { locale: 'en', restrictedRe: /restricted/i, retryNames: ['Retry Community Life', 'Retry check', 'Check again'] },
+];
+
+const PROTECTED_ROUTES = [
+  '#home',
+  '#calendar',
+  '#achievements',
+  '#history',
+  '#history/media',
+  '#assembly',
+  '#assembly/charter',
+];
+
+test('PD-08B/PD-08C guest public Preview issues zero protected Community Life requests across Home and all 5 direct views in RU/UK/EN', { timeout: 60000 }, async t => {
   const server = await startPublicPreviewServer();
   let browser;
   t.after(async () => {
@@ -121,28 +137,29 @@ test('PD-08B guest public Preview suppresses protected Community Life polling an
   browser = await chromium.launch({ headless: true, ...(chromiumPath ? { executablePath: chromiumPath } : {}) });
   const page = await browser.newPage({ viewport: { width: 393, height: 852 } });
 
-  // 1. Visit #home in public Preview and wait beyond the 5s poll interval.
-  await page.goto(`${server.url}/#home`, { waitUntil: 'domcontentloaded' });
-  await page.locator('.public-preview-banner').waitFor();
-  await page.waitForTimeout(6000);
-  const homeText = await page.locator('body').innerText();
-  assert.doesNotMatch(homeText, /Не удалось загрузить данные/);
-  assert.match(homeText, /Доступ ограничен/);
-  assert.match(homeText, /Сервис подбора состава пока не подключён/);
-  assert.equal(await page.getByRole('button', { name: 'Повторить загрузку' }).count(), 0);
-  assert.equal(await page.getByRole('button', { name: 'Повторить проверку' }).count(), 0);
-  assert.equal(await page.getByRole('button', { name: 'Хочу играть' }).count(), 0);
+  for (const check of LOCALE_CHECKS) {
+    await page.goto(`${server.url}/#home`, { waitUntil: 'domcontentloaded' });
+    await page.locator('.public-preview-banner').waitFor();
+    await page.evaluate(loc => {
+      try { window.localStorage.setItem('mad.ui.locale', loc); } catch {}
+    }, check.locale);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.locator('.public-preview-banner').waitFor();
 
-  // 2. Visit #calendar in public Preview: honest restricted state, no retry/create UI.
-  await page.goto(`${server.url}/#calendar`, { waitUntil: 'domcontentloaded' });
-  await page.locator('.community-life__widget').first().waitFor();
-  const calText = await page.locator('main').innerText();
-  assert.match(calText, /Доступ ограничен/);
-  assert.doesNotMatch(calText, /Не удалось загрузить данные/);
-  assert.equal(await page.locator('#calendar-create-heading').count(), 0);
-  assert.equal(await page.getByRole('button', { name: 'Повторить загрузку' }).count(), 0);
+    for (const route of PROTECTED_ROUTES) {
+      await page.goto(`${server.url}/${route}`, { waitUntil: 'domcontentloaded' });
+      await page.waitForTimeout(route === '#home' && check.locale === 'ru' ? 5600 : 120);
+      const mainText = await page.locator('main').innerText();
+      assert.match(mainText, check.restrictedRe, `${check.locale} ${route} must show localized restricted status`);
+      assert.doesNotMatch(mainText, /Не удалось загрузить данные|Не вдалося завантажити дані|Could not load data/i, `${check.locale} ${route} must not show generic failure`);
+      assert.equal(await page.locator('#calendar-create-heading').count(), 0);
+      for (const retryName of check.retryNames) {
+        assert.equal(await page.getByRole('button', { name: retryName, exact: true }).count(), 0, `${check.locale} ${route} must not show retry button ${retryName}`);
+      }
+    }
+  }
 
-  // 3. Visit #matches and #roster: public read-only API calls remain live.
+  // Real public read-only archive and roster remain live.
   await page.goto(`${server.url}/#matches`, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => document.body.innerText.includes('de_mirage') || document.body.innerText.includes('Mirage'));
   await page.goto(`${server.url}/#roster`, { waitUntil: 'domcontentloaded' });
@@ -150,11 +167,5 @@ test('PD-08B guest public Preview suppresses protected Community Life polling an
 
   assert.equal(server.publicRequests.includes('/api/matches'), true);
   assert.equal(server.publicRequests.includes('/api/roster'), true);
-  const polledProtected = server.protectedRequests.filter(entry =>
-    entry.includes('/api/community-life/home')
-    || entry.includes('/api/community-life/lobby/intent')
-    || entry.includes('/api/community-life/calendar/events'),
-  );
-  assert.deepEqual(polledProtected, [], 'guest public Preview must issue zero home/lobby/calendar protected requests');
-  assert.equal(server.protectedRequests.length, new Set(server.protectedRequests).size, 'no protected endpoint may be polled repeatedly');
+  assert.deepEqual(server.protectedRequests, [], 'guest public Preview must issue zero /api/community-life/* requests across all routes and locales');
 });

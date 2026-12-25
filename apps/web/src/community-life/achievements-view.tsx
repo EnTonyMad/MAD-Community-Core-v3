@@ -266,6 +266,11 @@ export function AchievementsView({ locale }: { locale: Locale }) {
   const seqRef = useRef(0);
 
   useEffect(() => {
+    if (document.querySelector('.public-preview-banner') !== null) {
+      seqRef.current++;
+      setState({ status: 'restricted' }); setEditing(null); setShowCreate(false); setFeedback(null);
+      return;
+    }
     const seq = ++seqRef.current;
     const controller = new AbortController();
     setState(curr => (curr.status === 'ready' || curr.status === 'empty' ? curr : { status: 'loading' }));

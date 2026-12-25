@@ -254,6 +254,10 @@ export function MediaView({ locale }: { locale: Locale }) {
   }, [clearModerationContext, clearSubmissionDraft]);
 
   useEffect(() => {
+    if (document.querySelector('.public-preview-banner') !== null) {
+      clearProtectedContext('restricted', false);
+      return;
+    }
     let disposed = false;
     const readSequence = ++readSequenceRef.current;
     const accessEpoch = accessEpochRef.current;
