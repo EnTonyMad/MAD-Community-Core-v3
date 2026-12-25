@@ -1,4 +1,4 @@
-import type { CanonicalMatchReadRecord, MatchOutcome, MatchProfilePeriod } from '../../../modules/matches/src/application.ts';
+import { accumulateChemistryPairs, finalizeChemistryPairs, type CanonicalMatchReadRecord, type ChemistryPairAccumulator, type MatchOutcome, type MatchProfilePeriod } from '../../../modules/matches/src/application.ts';
 import { aggregateMatchStatistics, kyivCalendarBounds, kyivCalendarRangeBounds, type MatchDateFact, type PlayerMatchStatistics } from '../../../modules/matches/src/domain.ts';
 import type { MatchArchiveSummaryDto, MatchCardResponseDto, MatchListItemDto, MatchListResponseDto, MatchProjectionDto, RosterProfileResponseDto } from '../../../packages/contracts/src/index.ts';
 
@@ -794,6 +794,7 @@ async function publicMatchesSummaryApi(request: Request, env: PreviewEnvironment
     let unknownOutcomeMatches = 0;
     let maxKills = -1;
     const maxHolders = new Set<string>();
+    const pairMatches: ChemistryPairAccumulator = new Map();
 
     const seenMatches = new Set<string>();
     for (const row of results) {
@@ -809,10 +810,34 @@ async function publicMatchesSummaryApi(request: Request, env: PreviewEnvironment
       }
       eligibleMatches += 1;
       const opposing = (record as { opposingResults?: unknown }).opposingResults === true;
-      if (!opposing && record.outcome === 'win') wins += 1;
-      else if (!opposing && record.outcome === 'draw') draws += 1;
-      else if (!opposing && record.outcome === 'loss') losses += 1;
+      const resolvedOutcome: MatchOutcome = !opposing && (record.outcome === 'win' || record.outcome === 'draw' || record.outcome === 'loss')
+        ? record.outcome
+        : 'unknown';
+      if (resolvedOutcome === 'win') wins += 1;
+      else if (resolvedOutcome === 'draw') draws += 1;
+      else if (resolvedOutcome === 'loss') losses += 1;
       else unknownOutcomeMatches += 1;
+
+      if (record.statisticalScope === 'eligible') {
+        accumulateChemistryPairs(
+          pairMatches,
+          record.matchId,
+          resolvedOutcome,
+          record.participants.map(participant => {
+            const publicMember = participant.identityStatus === 'confirmed' && participant.personId
+              ? membersByPersonRef.get(participant.personId)
+              : undefined;
+            return {
+              personId: participant.personId ?? null,
+              identityStatus: participant.identityStatus,
+              membershipAtMatch: participant.membershipAtMatch,
+              teamAssignment: participant.teamAssignment,
+              teamId: participant.teamId ?? null,
+              displayName: publicMember?.nickname ?? null,
+            };
+          }),
+        );
+      }
 
       for (const participant of record.participants) {
         const kills = participant.statistics?.kills;
@@ -832,6 +857,7 @@ async function publicMatchesSummaryApi(request: Request, env: PreviewEnvironment
     }
 
     const knownOutcomeMatches = wins + draws + losses;
+    const chemistry = finalizeChemistryPairs(pairMatches);
     const body: MatchArchiveSummaryDto = {
       period: query.period,
       ...(query.period === 'custom' ? { from: query.from!, to: query.to! } : {}),
@@ -846,6 +872,7 @@ async function publicMatchesSummaryApi(request: Request, env: PreviewEnvironment
       maximumKills: maxKills >= 0 && maxHolders.size > 0
         ? { status: 'confirmed', kills: maxKills, holders: [...maxHolders].sort(), coverage: 'unknown' }
         : { status: 'unknown' },
+      chemistry,
     };
     return privateJson(body, 200);
   } catch {

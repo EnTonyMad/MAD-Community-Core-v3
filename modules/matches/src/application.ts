@@ -161,6 +161,85 @@ export type MatchArchiveSummary = {
     coverage: 'unknown';
   }[];
 };
+
+export type ChemistryPairAccumulator = Map<
+  string,
+  { names: readonly [string, string]; outcomes: { win: number; draw: number; loss: number; unknown: number }; matches: Set<string> }
+>;
+
+export type ChemistryParticipantInput = {
+  personId?: string | null;
+  identityStatus?: string;
+  membershipAtMatch?: string;
+  teamAssignment?: string;
+  teamId?: string | null;
+  displayName?: string | null;
+};
+
+/**
+ * Pure F21 MAD Chemistry accumulator.
+ * Joins strictly by private personId (never emitted), confirmed membership at match,
+ * confirmed teamAssignment + teamId (never inferred), and explicitly granted current
+ * display names. Conflicting duplicate rows for the same personId are excluded.
+ */
+export function accumulateChemistryPairs(
+  pairMatches: ChemistryPairAccumulator,
+  matchId: string,
+  outcome: MatchOutcome,
+  participants: readonly ChemistryParticipantInput[],
+): void {
+  const byPerson = new Map<string, { teamId: string; name: string }>();
+  const conflictingPeople = new Set<string>();
+  for (const participant of participants) {
+    if (!participant.personId || participant.identityStatus !== 'confirmed' || participant.membershipAtMatch !== 'confirmed'
+      || participant.teamAssignment !== 'confirmed' || !participant.teamId) continue;
+    const name = typeof participant.displayName === 'string' ? participant.displayName.trim().slice(0, 80) : '';
+    if (!name) continue;
+    const current = byPerson.get(participant.personId);
+    if (current && (current.teamId !== participant.teamId || current.name !== name)) conflictingPeople.add(participant.personId);
+    else byPerson.set(participant.personId, { teamId: participant.teamId, name });
+  }
+  for (const personId of conflictingPeople) byPerson.delete(personId);
+  const members = [...byPerson.entries()].sort(([a], [b]) => a.localeCompare(b));
+  for (let left = 0; left < members.length; left++) {
+    for (let right = left + 1; right < members.length; right++) {
+      const [firstId, first] = members[left]!;
+      const [secondId, second] = members[right]!;
+      if (first.teamId !== second.teamId || first.name === second.name) continue;
+      const ids = [firstId, secondId] as const;
+      const names = [first.name, second.name].sort((a, b) => a.localeCompare(b)) as unknown as readonly [string, string];
+      const key = JSON.stringify(ids);
+      let pair = pairMatches.get(key);
+      if (!pair) {
+        pair = { names, outcomes: { win: 0, draw: 0, loss: 0, unknown: 0 }, matches: new Set() };
+        pairMatches.set(key, pair);
+      }
+      // A changing/ambiguous display name cannot be silently merged into one label.
+      if (pair.names[0] !== names[0] || pair.names[1] !== names[1]) continue;
+      if (pair.matches.has(matchId)) continue;
+      pair.matches.add(matchId);
+      if (outcome === 'win') pair.outcomes.win++;
+      else if (outcome === 'draw') pair.outcomes.draw++;
+      else if (outcome === 'loss') pair.outcomes.loss++;
+      else pair.outcomes.unknown++;
+    }
+  }
+}
+
+export function finalizeChemistryPairs(pairMatches: ChemistryPairAccumulator, minMatches = 5) {
+  return [...pairMatches.values()].filter(pair => pair.matches.size >= minMatches)
+    .map(pair => {
+      const known = pair.outcomes.win + pair.outcomes.draw + pair.outcomes.loss;
+      return {
+        members: pair.names,
+        eligibleMatches: pair.matches.size,
+        confirmedOutcomes: { wins: pair.outcomes.win, draws: pair.outcomes.draw, losses: pair.outcomes.loss },
+        unknownOutcomeMatches: pair.outcomes.unknown,
+        winPercent: known > 0 ? 100 * pair.outcomes.win / known : null,
+        coverage: 'unknown' as const,
+      };
+    }).sort((a, b) => a.members[0].localeCompare(b.members[0]) || a.members[1].localeCompare(b.members[1]));
+}
 export type MatchArchiveSummaryResult =
   | { status: 'ok'; value: MatchArchiveSummary }
   | { status: 'restricted' | 'internal-error' | 'invalid-period' };
@@ -611,60 +690,26 @@ export class MatchReadApplication {
         // display names. personId is a private in-memory join key and is never projected.
         if (fields.includes('currentMadNickname')) {
           chemistryNamesAvailable = true;
-          const byPerson = new Map<string, { teamId: string; name: string }>();
-          const conflictingPeople = new Set<string>();
-          for (const participant of record.participants) {
-            if (!participant.personId || participant.identityStatus !== 'confirmed' || participant.membershipAtMatch !== 'confirmed'
-              || participant.teamAssignment !== 'confirmed' || !participant.teamId
-              || participant.currentMadNickname?.status !== 'confirmed') continue;
-            const name = participant.currentMadNickname.value.trim().slice(0, 80);
-            if (name) {
-              const current = byPerson.get(participant.personId);
-              if (current && (current.teamId !== participant.teamId || current.name !== name)) conflictingPeople.add(participant.personId);
-              else byPerson.set(participant.personId, { teamId: participant.teamId, name });
-            }
-          }
-          for (const personId of conflictingPeople) byPerson.delete(personId);
-          const members = [...byPerson.entries()].sort(([a], [b]) => a.localeCompare(b));
-          for (let left = 0; left < members.length; left++) for (let right = left + 1; right < members.length; right++) {
-            const [firstId, first] = members[left]!;
-            const [secondId, second] = members[right]!;
-            if (first.teamId !== second.teamId || first.name === second.name) continue;
-            const ids = [firstId, secondId] as const;
-            const names = [first.name, second.name].sort((a, b) => a.localeCompare(b)) as unknown as readonly [string, string];
-            const key = JSON.stringify(ids);
-            let pair = pairMatches.get(key);
-            if (!pair) {
-              pair = { names, outcomes: { win: 0, draw: 0, loss: 0, unknown: 0 }, matches: new Set() };
-              pairMatches.set(key, pair);
-            }
-            // A changing/ambiguous display name cannot be silently merged into one label.
-            if (pair.names[0] !== names[0] || pair.names[1] !== names[1]) continue;
-            if (pair.matches.has(record.matchId)) continue;
-            pair.matches.add(record.matchId);
-            if (record.outcome === 'win') pair.outcomes.win++;
-            else if (record.outcome === 'draw') pair.outcomes.draw++;
-            else if (record.outcome === 'loss') pair.outcomes.loss++;
-            else pair.outcomes.unknown++;
-          }
+          accumulateChemistryPairs(
+            pairMatches,
+            record.matchId,
+            record.outcome,
+            record.participants.map(participant => ({
+              personId: participant.personId ?? null,
+              identityStatus: participant.identityStatus,
+              membershipAtMatch: participant.membershipAtMatch,
+              teamAssignment: participant.teamAssignment,
+              teamId: participant.teamId ?? null,
+              displayName: participant.currentMadNickname?.status === 'confirmed' ? participant.currentMadNickname.value : null,
+            })),
+          );
         }
       }
       const knownOutcomeMatches = wins + draws + losses;
       const maximumKills = maximumKillFieldsAvailable && maximumKillsValue !== null
         ? { status: 'confirmed' as const, kills: maximumKillsValue, holders: [...maximumKillHolders.values()].sort((a, b) => a.localeCompare(b)), coverage: 'unknown' as const }
         : { status: 'unknown' as const };
-      const chemistry = [...pairMatches.values()].filter(pair => pair.matches.size >= 5)
-        .map(pair => {
-          const known = pair.outcomes.win + pair.outcomes.draw + pair.outcomes.loss;
-          return {
-            members: pair.names,
-            eligibleMatches: pair.matches.size,
-            confirmedOutcomes: { wins: pair.outcomes.win, draws: pair.outcomes.draw, losses: pair.outcomes.loss },
-            unknownOutcomeMatches: pair.outcomes.unknown,
-            winPercent: known > 0 ? 100 * pair.outcomes.win / known : null,
-            coverage: 'unknown' as const,
-          };
-        }).sort((a, b) => a.members[0].localeCompare(b.members[0]) || a.members[1].localeCompare(b.members[1]));
+      const chemistry = finalizeChemistryPairs(pairMatches);
       return { status: 'ok', value: {
         period: input.period,
         ...(input.period === 'custom' ? { from: input.from, to: input.to } : {}),
