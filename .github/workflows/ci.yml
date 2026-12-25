@@ -134,15 +134,58 @@ jobs:
           print("Existing token can discover the exact isolated D1 target. No rows read; no writes; scoped grant not verified.")
           PY
 
+  apply-0023-and-backfill:
+    name: Apply migration 0023 and backfill SQL projections (one-shot)
+    needs: [validate, verify-isolated-d1-access]
+    concurrency:
+      group: mad-30-isolated-d1-writer
+      cancel-in-progress: false
+    if: >-
+      always() && needs.validate.result == 'success' &&
+      (needs.verify-isolated-d1-access.result == 'success' || needs.verify-isolated-d1-access.result == 'skipped') &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.number == 44 &&
+      github.event.pull_request.draft == true &&
+      github.event.pull_request.base.ref == 'feat/mad-03-3-connected-matches' &&
+      github.event.pull_request.head.ref == 'feat/mad-unified-application-a' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.MAD_30_PREVIEW_FREE_CONFIRMED == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: mad-30-preview
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 22
+      - name: Run migration 0023, backfill projections, and drain outbox if one-shot marker present
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          MAD_D1_DATABASE_ID: 50d2ebda-2d58-4552-96c6-2dd7442fca1d
+          MAD_PROJECTION_MODE: apply
+        run: |
+          if [ ! -f tools/.mad-0023-backfill-once ]; then
+            echo "One-shot marker absent; skipping D1 migration 0023 and backfill."
+            exit 0
+          fi
+          node tools/d1-apply-0023-and-backfill-projections.mjs
+
   deploy-public-preview:
     name: Verify and publish isolated MAD Preview
-    needs: [validate, verify-isolated-d1-access]
+    needs: [validate, verify-isolated-d1-access, apply-0023-and-backfill]
     concurrency:
       group: mad-30-preview-deploy
       cancel-in-progress: false
     if: >-
       always() && needs.validate.result == 'success' &&
       (needs.verify-isolated-d1-access.result == 'success' || needs.verify-isolated-d1-access.result == 'skipped') &&
+      (needs.apply-0023-and-backfill.result == 'success' || needs.apply-0023-and-backfill.result == 'skipped') &&
       github.event_name == 'pull_request' &&
       github.event.pull_request.number == 44 &&
       github.event.pull_request.draft == true &&
