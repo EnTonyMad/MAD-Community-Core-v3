@@ -48,7 +48,7 @@ jobs:
       - name: Checkout exact approved writer SHA from PR #44 (without merging PR #44)
         uses: actions/checkout@v7.0.1
         with:
-          ref: e916c5cbea8b209353fe2fc230d0d5396eaf7f4e
+          ref: 2782b5a106bf1045a2a4d16118b221a3cd7397c2
       - uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
@@ -123,7 +123,8 @@ jobs:
                 .map(t => t.path)
                 .filter(p => !fetchedPaths.has(p) && p !== PINNED_SNAPSHOT_PATH)
                 .filter(p => /^(data|assets)\//i.test(p) && /\.(json|jsonl|ndjson)$/i.test(p))
-                .filter(p => /(cstracker|csstats|faceit|scope|leetify|scoreboard|match|history|backup|inbox|recovery)/i.test(p))
+                .filter(p => !/\.meta\.json$/i.test(p) && !/(excluded-not-mad|incomplete-conflicts-held|cstracker-unresolved|roster-current|baseline-verification|reconciliation-output|local-import-test|-errors\.json|scope-checkpoint|scope-faceit-gate|scope-faceit-small-batch)/i.test(p))
+                .filter(p => /(cstracker|csstats|faceit|scope|leetify|scoreboard|match|history|backup|inbox|recovery|exurew|vlodymad)/i.test(p))
                 .sort();
               const skippedPaths = [];
               for (const p of providerPaths) {
