@@ -28,6 +28,12 @@ export interface CommunityLifeCalendarCommandAccessPort {
     context: CommunityLifeCommandContext,
     event: CommunityLifeCalendarEventInput,
   ): Promise<CommunityLifeCalendarCommandDecision>;
+  /**
+   * Optional server-side audience list approved for this principal to create events in.
+   * When omitted or empty, creation UI remains fail-closed. Every POST still re-runs
+   * authorizeEventOrganization twice and checks atomically before D1 commit.
+   */
+  resolveCreatableAudiences?(context: CommunityLifeCommandContext): Promise<readonly string[]>;
 }
 
 export type CommunityLifeCalendarCommand = Readonly<{
@@ -126,6 +132,27 @@ export class CommunityLifeCalendarCommandApplication {
   ) {
     this.access = access;
     this.commands = commands;
+  }
+
+  async listCreatableAudiences(
+    context: CommunityLifeCommandContext,
+  ): Promise<Readonly<{ allowed: boolean; audiences: readonly string[]; cachePolicy: 'private-no-store' }>> {
+    if (!text(context?.principalId, 160) || !text(context?.sessionId, 160)
+      || typeof this.access.resolveCreatableAudiences !== 'function') {
+      return { allowed: false, audiences: [], cachePolicy: 'private-no-store' };
+    }
+    try {
+      const raw = await this.access.resolveCreatableAudiences(context);
+      if (!Array.isArray(raw)) return { allowed: false, audiences: [], cachePolicy: 'private-no-store' };
+      const unique = [...new Set(
+        raw
+          .map(item => text(item, 120))
+          .filter((item): item is string => item !== null),
+      )];
+      return { allowed: unique.length > 0, audiences: unique, cachePolicy: 'private-no-store' };
+    } catch {
+      return { allowed: false, audiences: [], cachePolicy: 'private-no-store' };
+    }
   }
 
   async createEvent(
