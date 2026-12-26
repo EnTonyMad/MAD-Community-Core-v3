@@ -166,6 +166,19 @@ function classifyDateInRange(record: CanonicalMatchReadRecord, range: { from: nu
   return 'uncertain';
 }
 
+function summaryRecordQuery(range: { from: number; to: number } | null): { sql: string; values: number[] } {
+  if (!range) return { sql: 'SELECT record_json FROM match_canonical_records', values: [] };
+  // date_sort_key stores the lower bound of confirmed date intervals. A 367-day
+  // lookback retains every day/month/year interval that could overlap the range;
+  // NULL keys stay included because they contribute to the existing uncertain count.
+  const maximumDateWindowMs = 367 * 24 * 60 * 60 * 1000;
+  return {
+    sql: `SELECT record_json FROM match_canonical_records
+      WHERE date_sort_key IS NULL OR (date_sort_key >= ? AND date_sort_key < ?)`,
+    values: [range.from - maximumDateWindowMs, range.to],
+  };
+}
+
 const PUBLIC_PROVENANCE_KEYS = new Set(['kda', 'adr', 'hsPercent', 'kast', 'rating', 'accuracy', 'sAcc']);
 const PUBLIC_PROVENANCE_KINDS = new Set(['exact', 'source-reported-rounded', 'computed', 'unknown', 'excluded']);
 const PUBLIC_PROVENANCE_CONFIDENCES = new Set(['confirmed', 'ambiguous', 'unverified', 'unknown']);
@@ -795,7 +808,8 @@ async function publicMatchesSummaryApi(request: Request, env: PreviewEnvironment
     if (range === 'invalid') return privateJson({ error: 'invalid_query' }, 400);
     const members = await readPublicRoster(env);
     const membersByPersonRef = new Map(members.map(m => [m.personRef, m]));
-    const { results } = await env.DB.prepare('SELECT record_json FROM match_canonical_records').all<{ record_json: string | null }>();
+    const recordQuery = summaryRecordQuery(range);
+    const { results } = await env.DB.prepare(recordQuery.sql).bind(...recordQuery.values).all<{ record_json: string | null }>();
 
     let eligibleMatches = 0;
     let dateUncertainMatches = 0;
