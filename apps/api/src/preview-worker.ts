@@ -1099,18 +1099,28 @@ function withPreviewHeaders(response: Response): Response {
 }
 
 export async function fetchPublicPreview(request: Request, env: PreviewEnvironment): Promise<Response> {
+  if (!env) return withPreviewHeaders(privateJson({ error: 'unavailable' }, 503));
   const url = new URL(request.url);
   const steamAuthPath = url.pathname === '/auth/steam/start'
     || url.pathname === '/auth/steam/callback' || url.pathname === STEAM_LOGOUT_PATH;
-  if (steamAuthPath) {
-    const isolatedAuthConfigured = env.MAD_ISOLATED_WEB_ENABLED === 'true'
-      && env.MAD_PUBLIC_ORIGIN === url.origin
-      && env.MAD_STEAM_START_PATH === '/auth/steam/start'
-      && env.MAD_STEAM_CALLBACK_PATH === '/auth/steam/callback'
-      && env.MAD_STEAM_SUCCESS_PATH === '/'
-      && env.MAD_SESSION_COOKIE_NAME === '__Host-mad_session'
-      && Boolean(env.DB);
-    if (!isolatedAuthConfigured) return withPreviewHeaders(privateJson({ error: 'unavailable' }, 503));
+  const isolatedAuthConfigured = env.MAD_ISOLATED_WEB_ENABLED === 'true'
+    && env.MAD_PUBLIC_ORIGIN === url.origin
+    && env.MAD_STEAM_START_PATH === '/auth/steam/start'
+    && env.MAD_STEAM_CALLBACK_PATH === '/auth/steam/callback'
+    && env.MAD_STEAM_SUCCESS_PATH === '/'
+    && env.MAD_SESSION_COOKIE_NAME === '__Host-mad_session'
+    && Boolean(env.DB);
+  if (steamAuthPath && !isolatedAuthConfigured) {
+    return withPreviewHeaders(privateJson({ error: 'unavailable' }, 503));
+  }
+  const safeReadMethod = request.method === 'GET' || request.method === 'HEAD';
+  const isolatedShellPath = safeReadMethod && (url.pathname === '/' || url.pathname === '/index.html');
+  const isolatedProtectedReadPath = safeReadMethod && (
+    url.pathname === '/api/matches' || url.pathname.startsWith('/api/matches/')
+    || url.pathname === '/api/roster' || url.pathname.startsWith('/api/roster/')
+  );
+  const isolatedApplicationPath = isolatedShellPath || isolatedProtectedReadPath;
+  if (isolatedAuthConfigured && (steamAuthPath || isolatedApplicationPath)) {
     return withPreviewHeaders(await apiWorker.fetch(request, env));
   }
   if (request.method !== 'GET' && request.method !== 'HEAD') return withPreviewHeaders(privateJson({ error: 'method_not_allowed' }, 405));
