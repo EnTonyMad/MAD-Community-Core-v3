@@ -138,7 +138,10 @@ test('PD-08D F22 Collective MAD Wrapped: preview-only scope selector, completed 
   await page.locator('#archive-summary-period').selectOption('previous-month');
   assert.equal((await allMonthRes).status(), 200);
   await page.locator('.archive-summary__grid').waitFor();
-  assert.match(await page.locator('.archive-summary__grid').innerText(), /15/);
+  const allText = await page.locator('.archive-summary__grid').innerText();
+  assert.match(allText, /Доступные матчи архива/);
+  assert.doesNotMatch(allText, /Пригодные MAD-матчи/);
+  assert.match(allText, /15/);
 
   // 3. Switch to historical (delayed), then immediately switch to strict before historical resolves.
   const releaseHistorical = server.delayNextHistorical();
@@ -155,6 +158,8 @@ test('PD-08D F22 Collective MAD Wrapped: preview-only scope selector, completed 
   assert.equal((await strictRes).status(), 200);
   await page.locator('.archive-summary__grid').waitFor();
   const strictText = await page.locator('.archive-summary__grid').innerText();
+  assert.match(strictText, /Подтверждённые CS2 5×5/);
+  assert.doesNotMatch(strictText, /Пригодные MAD-матчи/);
   assert.match(strictText, /\b0\b/);
   assert.doesNotMatch(strictText, /0%/);
   assert.doesNotMatch(strictText, /12/);
@@ -166,11 +171,22 @@ test('PD-08D F22 Collective MAD Wrapped: preview-only scope selector, completed 
   assert.doesNotMatch(afterLateText, /12/);
   assert.match(afterLateText, /—/);
 
-  // 4. Connected shell (index.html without .public-preview-banner) hides scope selector and sends no scope param.
+  // Verify historical label explicitly when historical resolves cleanly.
+  const histRes = page.waitForResponse(res => new URL(res.url()).searchParams.get('scope') === 'historical');
+  await page.locator('#archive-summary-scope').selectOption('historical');
+  assert.equal((await histRes).status(), 200);
+  await page.locator('.archive-summary__grid').waitFor();
+  const histText = await page.locator('.archive-summary__grid').innerText();
+  assert.match(histText, /Исторические матчи MAD 2\.2/);
+  assert.doesNotMatch(histText, /Пригодные MAD-матчи/);
+  assert.match(histText, /12/);
+
+  // 4. Connected shell (index.html without .public-preview-banner) hides scope selector, keeps existing label, and sends no scope param.
   server.summaryQueries.length = 0;
   const connectedRes = page.waitForResponse(res => new URL(res.url()).pathname === '/api/matches/summary');
   await page.goto(`${server.url}/index.html#history/wrapped`, { waitUntil: 'domcontentloaded' });
   assert.equal((await connectedRes).status(), 200);
   assert.equal(await page.locator('#archive-summary-scope').count(), 0);
+  assert.match(await page.locator('.archive-summary__grid').innerText(), /Пригодные MAD-матчи/);
   assert.equal(server.summaryQueries.every(q => q.scope === null), true);
 });

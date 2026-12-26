@@ -367,7 +367,7 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
     return <section className="matches-panel" aria-label={`${individual.wrapped}: ${label}`} key={`${label}-wrapped`}>
       <div className="panel-head"><h3>{individual.wrapped}</h3><span className="panel-note">{wrappedPeriod}</span></div>
       <InfoGrid columns={2}>
-        <InfoCell label={individual.eligibleMatches} value={number(wrapped.eligibleMatches).value} numeric unknownLabel={text.noData} />
+        <InfoCell label={scope === 'historical' ? (locale === 'en' ? 'Historical MAD 2.2 matches' : locale === 'uk' ? 'Історичні матчі MAD 2.2' : 'Исторические матчи MAD 2.2') : scope === 'strict' ? (locale === 'en' ? 'Confirmed CS2 5×5 matches' : locale === 'uk' ? 'Підтверджені CS2 5×5' : 'Подтверждённые CS2 5×5') : (locale === 'en' ? 'Available archive matches' : locale === 'uk' ? 'Доступні матчі архіву' : 'Доступные матчи архива')} value={number(wrapped.eligibleMatches).value} numeric unknownLabel={text.noData} />
         <InfoCell label={individual.knownOutcomes} value={number(wrapped.knownOutcomeMatches).value} numeric unknownLabel={text.noData} />
         <InfoCell label={individual.unknownOutcomes} value={number(wrapped.unknownOutcomeMatches).value} numeric unknownLabel={text.noData} />
         <InfoCell label={individual.wins} value={number(wrapped.confirmedOutcomes.wins).value} numeric unknownLabel={text.noData} />
