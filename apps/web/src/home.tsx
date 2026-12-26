@@ -19,6 +19,11 @@ import "./home.css";
 
 type Locale = "ru" | "uk" | "en";
 type State = "loading" | "ready" | "empty" | "error" | "restricted" | "unavailable";
+const discordOnlineCopy = {
+  ru: { title: "Discord Online", unavailable: "Недоступно: не подключены доверенный источник актуального голосового снимка и утверждённая область каналов." },
+  uk: { title: "Discord Online", unavailable: "Недоступно: не підключено довірене джерело актуального голосового знімка та затверджену область каналів." },
+  en: { title: "Discord Online", unavailable: "Unavailable: the trusted live voice snapshot source and approved channel scope are not connected." },
+} as const satisfies Record<Locale, { title: string; unavailable: string }>;
 const words = {
   ru: { title: "Жизнь MAD", intro: "Главная сообщества", activity: "Активность сообщества", analytics: "Статистика CS2", activityAnalytics: "Сравнение доступной статистики участников CS2.", matches: "Последние матчи", faces: "Лица MAD", record: "Рекорд недели", day: "В этот день", word: "Слово руководства", story: "Моя история", radio: "MAD Radio", unavailable: "Источник пока не подключён", unknown: "Нет данных", loading: "Загрузка…", empty: "Пока нет данных", error: "Не удалось загрузить", restricted: "Доступ ограничен", retry: "Проверить снова", retryWait: "Повторная проверка временно ограничена", workerUnavailable: "Worker недоступен или не сконфигурирован для чтения (503 service_unavailable). Защищённые карточки очищены.", openMatches: "Все матчи", openRoster: "Открыть ростер", radioInfo: "Радио не подключено в этой сборке" },
   uk: { title: "Життя MAD", intro: "Головна спільноти", activity: "Активність спільноти", analytics: "Статистика CS2", activityAnalytics: "Порівняння доступної статистики учасників CS2.", matches: "Останні матчі", faces: "Обличчя MAD", record: "Рекорд тижня", day: "Цього дня", word: "Слово керівництва", story: "Моя історія", radio: "MAD Radio", unavailable: "Джерело ще не підключено", unknown: "Немає даних", loading: "Завантаження…", empty: "Поки немає даних", error: "Не вдалося завантажити", restricted: "Доступ обмежено", retry: "Перевірити знову", retryWait: "Повторну перевірку тимчасово обмежено", workerUnavailable: "Worker недоступний або не сконфігурований для читання (503 service_unavailable). Захищені картки очищено.", openMatches: "Усі матчі", openRoster: "Відкрити ростер", radioInfo: "Радіо не підключено в цій збірці" },
@@ -253,6 +258,9 @@ export function HomeView({ locale, feed, retry, onOpenMatch, onOpenAnniversary }
     </header>
     <div className="home-grid">
       <div className="home-column home-column--community">
+        <HomePanel title={discordOnlineCopy[locale].title}>
+          <p className="home-muted" role="status">{discordOnlineCopy[locale].unavailable}</p>
+        </HomePanel>
         <HomeChronicleCard locale={locale} feed={feed} onOpenAnniversary={onOpenAnniversary} />
         <CommunityLifeHomeWidgets locale={locale} feed={feed} area="lobby" />
         <HomeAssemblyCard locale={locale} feed={feed} />
