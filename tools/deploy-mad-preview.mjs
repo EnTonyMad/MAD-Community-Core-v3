@@ -9,7 +9,7 @@ const workerName = 'mad-30-preview';
 const expectedRepository = 'EnTonyMad/MAD-Community-Core-v3';
 const expectedBranch = 'feat/mad-03-3-connected-matches';
 const expectedBaseBranch = 'main';
-const expectedPr = 85;
+const expectedPr = 86;
 const isolatedDatabaseId = '50d2ebda-2d58-4552-96c6-2dd7442fca1d';
 
 export function assertExistingWorker(workerAbsent) {

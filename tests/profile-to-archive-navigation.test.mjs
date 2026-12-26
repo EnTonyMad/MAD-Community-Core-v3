@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, resolve } from 'node:path';
@@ -14,6 +15,8 @@ const OFF_PAGE_CARD_REF = `preview-match-${'2'.repeat(64)}`;
 const DENIED_CARD_REF = `preview-match-${'3'.repeat(64)}`;
 const PROFILE_REF = `preview-${'a'.repeat(64)}`;
 const DIST_DIR = resolve('apps/web/dist');
+const EXPECTED_BUILD_SHA = process.env.MAD_PREVIEW_BUILD_SHA ?? execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+const EXPECTED_BUILD_DATE = process.env.MAD_PREVIEW_BUILD_DATE ?? '2026-12-27T00:00:00Z';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -233,6 +236,102 @@ test('roster-to-archive navigation waits for fresh list projection, opens off-pa
     await page.getByLabel(/Период статистики|Statistics period/i).selectOption('current-year');
     await page.getByText(/Доступ к ростеру запрещён|Profile unavailable|Профіль недоступний/i).waitFor();
     assert.equal(await page.locator('.profile-history-list').count(), 0);
+  } finally {
+    await browser.close();
+    server.close();
+  }
+});
+
+test('public Preview chrome localizes its access notice and keeps information surfaces flat at narrow widths', async () => {
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    if (url.pathname === '/api/matches') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        projectionContext: VALID_CTX,
+        items: [{
+          cardRef: PAGE1_CARD_REF,
+          revision: 'synthetic-r1',
+          result: 'win',
+          completeness: 'incomplete',
+          map: { status: 'confirmed', name: 'de_nuke' },
+          matchDate: { status: 'confirmed', precision: 'day', day: '2026-11-24' },
+          score: { status: 'confirmed', sides: [{ score: 13 }, { score: 4 }] },
+        }],
+        nextCursor: null,
+      }));
+      return;
+    }
+    if (url.pathname.startsWith('/api/')) {
+      res.writeHead(503, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'unavailable' }));
+      return;
+    }
+    const filePath = url.pathname === '/' ? join(DIST_DIR, 'public-preview.html') : join(DIST_DIR, url.pathname.slice(1));
+    try {
+      const content = await readFile(filePath);
+      res.writeHead(200, { 'content-type': MIME[extname(filePath)] ?? 'application/octet-stream' });
+      res.end(content);
+    } catch {
+      res.writeHead(404);
+      res.end('Not found');
+    }
+  });
+
+  await new Promise(resolvePromise => server.listen(0, '127.0.0.1', resolvePromise));
+  const { port } = server.address();
+  const browser = await chromium.launch({ executablePath: resolveChromiumExecutablePath(), headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'networkidle' });
+    await page.locator('.match-card').waitFor();
+    const banner = page.locator('.public-preview-banner');
+    await page.waitForFunction(() => document.querySelector('.public-preview-banner')?.textContent?.startsWith('ПУБЛИЧНЫЙ PREVIEW'));
+    assert.equal(await banner.getAttribute('lang'), 'ru');
+    assert.equal((await page.locator('.page-heading h1').textContent())?.trim(), 'Архив матчей');
+    assert.match(await banner.textContent() ?? '', /^ПУБЛИЧНЫЙ PREVIEW · MAD 3\.0 v0\.1 Preview ·/);
+    assert.match(await banner.textContent() ?? '', /v0\.1.*основа данных.*гостевой доступ.*административные функции закрыты/i);
+
+    const buildIdentity = `Build SHA ${EXPECTED_BUILD_SHA} · ${EXPECTED_BUILD_DATE} UTC`;
+    assert.equal((await page.locator('.public-preview-build').textContent())?.trim(), buildIdentity);
+    await page.getByRole('button', { name: 'UK' }).click();
+    await page.waitForFunction(() => document.querySelector('.public-preview-banner')?.textContent?.startsWith('Публічний Preview'));
+    assert.equal(await banner.getAttribute('lang'), 'uk');
+    assert.match(await banner.textContent() ?? '', /^Публічний Preview · MAD 3\.0 v0\.1 Preview ·.*основа даних.*гостьовий доступ.*адміністративні функції закриті/i);
+    assert.equal((await page.locator('.public-preview-build').textContent())?.trim(), buildIdentity);
+    await page.getByRole('button', { name: 'EN' }).click();
+    await page.waitForFunction(() => document.querySelector('.public-preview-banner')?.textContent?.startsWith('Public Preview'));
+    assert.equal(await banner.getAttribute('lang'), 'en');
+    assert.match(await banner.textContent() ?? '', /^Public Preview · MAD 3\.0 v0\.1 Preview ·.*data foundation.*guest access.*administrative features are closed/i);
+    assert.equal((await page.locator('.public-preview-build').textContent())?.trim(), buildIdentity);
+
+    const passiveAndActionStyles = await page.evaluate(() => {
+      const style = selector => {
+        const element = document.querySelector(selector);
+        return element ? getComputedStyle(element) : null;
+      };
+      const pageHeading = style('#root .page-heading');
+      const panel = style('#root .matches-panel');
+      const sectionHeading = style('#root .panel-head');
+      const matchCard = style('#root .match-card');
+      const action = style('#root .details-button');
+      const navigation = style('#root .nav-button');
+      return {
+        passiveBackgrounds: [pageHeading?.backgroundImage, panel?.backgroundImage, sectionHeading?.backgroundImage, matchCard?.backgroundImage],
+        passiveShadows: [pageHeading?.boxShadow, panel?.boxShadow, sectionHeading?.boxShadow, matchCard?.boxShadow],
+        actionBackground: action?.backgroundImage,
+        navigationBackground: navigation?.backgroundImage,
+      };
+    });
+    assert.deepEqual(passiveAndActionStyles.passiveBackgrounds, ['none', 'none', 'none', 'none']);
+    assert.deepEqual(passiveAndActionStyles.passiveShadows, ['none', 'none', 'none', 'none']);
+    assert.notEqual(passiveAndActionStyles.actionBackground, 'none');
+    assert.notEqual(passiveAndActionStyles.navigationBackground, 'none');
+
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, `no horizontal overflow at ${width}px`);
+    }
   } finally {
     await browser.close();
     server.close();

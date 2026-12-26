@@ -184,6 +184,17 @@ h3 { font-size: var(--type-widget); line-height: var(--leading-widget); }
 }
 .panel-head > * { min-width: 0; overflow-wrap: anywhere; }
 .panel-note { display: block; margin-top: 2px; }
+#root[data-roster="public"] .page-heading,
+#root[data-roster="public"] .matches-panel {
+  border-color: var(--line);
+  background: var(--panel);
+  box-shadow: none;
+}
+#root[data-roster="public"] .panel-head {
+  border-bottom-color: var(--line);
+  background: var(--panel);
+  box-shadow: none;
+}
 .match-list { padding: var(--pad); display: grid; grid-template-columns: minmax(0,1fr); gap: var(--space-sm); }
 .archive-filters { padding: var(--pad); display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-sm); border-bottom: 1px solid var(--line); }
 .archive-filters label { display: grid; gap: 4px; min-width: min(100%, 220px); color: var(--muted); font-size: var(--type-caption); }
@@ -192,6 +203,11 @@ h3 { font-size: var(--type-widget); line-height: var(--leading-widget); }
 .match-card {
   min-width: 0; border: 1px solid #4a4540; border-top-color: #6d6357;
   border-radius: var(--nested-radius); background: var(--nested); box-shadow: var(--nested-light);
+}
+#root[data-roster="public"] .match-card {
+  border-color: var(--line);
+  background: var(--panel);
+  box-shadow: none;
 }
 .match-main { min-height: 68px; padding: var(--pad); display: grid; grid-template-columns: 120px minmax(0,1fr); align-items: center; gap: var(--pad); }
 .match-title { min-width: 0; overflow-wrap: anywhere; font-weight: var(--weight-heading); }
