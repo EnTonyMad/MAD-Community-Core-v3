@@ -215,6 +215,8 @@ h3 { font-size: var(--type-widget); line-height: var(--leading-widget); }
 .match-result[data-result="loss"] { color: var(--partial); }
 .match-summary [aria-hidden="true"] { color: var(--muted); }
 .lineup { padding: var(--pad); border-top: 1px solid var(--line); }
+.composition-inline-note { margin: 0; padding: 7px var(--pad); border-bottom: 1px solid var(--line); color: var(--muted); font-size: var(--type-caption); line-height: 1.3; }
+.archive-coverage-summary { max-width: 90ch; margin: var(--space-sm) 0 0; line-height: 1.4; }
 .info-grid {
   --info-columns: 1; min-width: 0; margin: 0; padding: 0;
   display: grid; grid-template-columns: repeat(var(--info-columns),minmax(0,1fr));
@@ -235,16 +237,17 @@ h3 { font-size: var(--type-widget); line-height: var(--leading-widget); }
 .player-stats-table { width: 100%; border-collapse: collapse; color: #d7d8da; font-size: var(--type-caption); text-align: start; font-variant-numeric: tabular-nums; }
 .player-stats-table--wide { min-width: 680px; }
 .player-stats-table--compact { min-width: 0; }
+.player-stats-table--wide tbody th:first-child { width: 220px; }
 .player-stats-table th, .player-stats-table td { padding: 6px; border-bottom: 1px solid var(--line); text-align: start; vertical-align: middle; white-space: nowrap; }
 .player-stats-table tbody th { font-weight: 600; white-space: normal; overflow-wrap: anywhere; }
 .player-stats-num { text-align: end !important; }
 .player-stats-num--pos { color: var(--positive); }
 .player-stats-num--neg { color: var(--partial); }
 .player-identity { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.player-identity__text { min-width: 0; display: grid; gap: 1px; }
+.player-identity__text { min-width: 0; display: grid; gap: 1px; flex: 1 1 8rem; }
 .player-identity__name { display: block; color: var(--text); font-weight: 600; line-height: 1.2; overflow-wrap: anywhere; }
 .player-identity__meta { display: block; color: var(--muted); font-size: 11px; font-weight: 400; line-height: 1.2; }
-.player-stats-table .player-profile-button { margin-top: 3px; min-height: 22px; padding: 2px 7px; font-size: 11px; line-height: 1.2; width: fit-content; }
+.player-stats-table .player-profile-button { flex: 0 0 auto; width: fit-content; max-width: 8.5rem; white-space: normal; line-height: 1.2; }
 .player-stats-note { margin: 6px 0 0; color: var(--muted); font-size: 11px; line-height: 1.35; }
 .profile-statistics { padding: 10px 13px 14px; border-top: 1px solid var(--line); }
 .profile-statistics h3 { margin: var(--pad) 0 6px; }

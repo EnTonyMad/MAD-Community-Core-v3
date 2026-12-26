@@ -19,7 +19,6 @@ type CoverageState =
 
 const copy: Record<Locale, {
   heading: string;
-  note: string;
   loading: string;
   unavailable: string;
   availableIncomplete: string;
@@ -30,39 +29,36 @@ const copy: Record<Locale, {
 }> = {
   ru: {
     heading: 'Охват исторического архива',
-    note: 'D1 · read-only',
     loading: 'Проверяем охват архива…',
     unavailable: 'Счётчики охвата временно недоступны.',
     availableIncomplete: 'Доступны в архиве (неполные)',
     quarantined: 'В карантине (не в архиве)',
-    eligibleForStats: 'Строгие CS2 5×5 (statisticalScope)',
+    eligibleForStats: 'Подтверждены для строгой CS2 5×5',
     unknownLabel: 'Нет данных',
     summary: (incomplete, quarantined, unknownScope) =>
-      `${incomplete} матчей доступны в архиве как неполные исторические записи; ${quarantined} находятся в карантине и не показываются в каноническом архиве. Историческая сводка и подтверждённые метрики доступны; для строгой статистики CS2 5×5 statisticalScope пока не подтверждён (${unknownScope} записей).`,
+      `${incomplete} неполных исторических записей доступны в архиве. ${quarantined} записей в карантине исключены. Строгая статистика CS2 5×5 не подтверждена для ${unknownScope} записей; полнота архива неизвестна.`,
   },
   uk: {
     heading: 'Охоплення історичного архіву',
-    note: 'D1 · read-only',
     loading: 'Перевіряємо охоплення архіву…',
     unavailable: 'Лічильники охоплення тимчасово недоступні.',
     availableIncomplete: 'Доступні в архіві (неповні)',
     quarantined: 'У карантині (не в архіві)',
-    eligibleForStats: 'Строгі CS2 5×5 (statisticalScope)',
+    eligibleForStats: 'Підтверджені для суворої CS2 5×5',
     unknownLabel: 'Немає даних',
     summary: (incomplete, quarantined, unknownScope) =>
-      `${incomplete} матчів доступні в архіві як неповні історичні записи; ${quarantined} перебувають у карантині й не показуються в канонічному архіві. Історичне зведення та підтверджені метрики доступні; для строгої статистики CS2 5×5 statisticalScope поки не підтверджено (${unknownScope} записів).`,
+      `${incomplete} неповних історичних записів доступні в архіві. ${quarantined} записів у карантині виключено. Строгу статистику CS2 5×5 не підтверджено для ${unknownScope} записів; повнота архіву невідома.`,
   },
   en: {
     heading: 'Historical archive coverage',
-    note: 'D1 · read-only',
     loading: 'Checking archive coverage…',
     unavailable: 'Coverage counts are temporarily unavailable.',
     availableIncomplete: 'Available in archive (incomplete)',
     quarantined: 'Quarantined (not in archive)',
-    eligibleForStats: 'Strict CS2 5×5 (statisticalScope)',
+    eligibleForStats: 'Confirmed for strict CS2 5×5',
     unknownLabel: 'No data',
     summary: (incomplete, quarantined, unknownScope) =>
-      `${incomplete} matches are available in the archive as incomplete historical records; ${quarantined} are quarantined and excluded from the canonical archive. Historical summary and confirmed metrics are available; strict CS2 5×5 statisticalScope is not yet confirmed (${unknownScope} records).`,
+      `${incomplete} incomplete historical records are available in the archive. ${quarantined} quarantined records are excluded. Strict CS2 5×5 statistics are unconfirmed for ${unknownScope} records; archive completeness is unknown.`,
   },
 };
 
@@ -106,7 +102,6 @@ export function ArchiveCoveragePanel({ locale = 'ru' }: { locale?: Locale }) {
   return <section className="matches-panel archive-coverage-panel" aria-labelledby="archive-coverage-heading">
     <div className="panel-head">
       <h2 id="archive-coverage-heading">{t.heading}</h2>
-      <span className="panel-note">{t.note}</span>
     </div>
     <div className="home-panel-body">
       {state.status === 'loading' && <p className="analytics-state" role="status">{t.loading}</p>}
@@ -117,7 +112,7 @@ export function ArchiveCoveragePanel({ locale = 'ru' }: { locale?: Locale }) {
           <InfoCell label={t.quarantined} value={String(state.value.quarantinedMatches)} status="neutral" numeric unknownLabel={t.unknownLabel} />
           <InfoCell label={t.eligibleForStats} value={String(state.value.eligibleMatches)} status="neutral" numeric unknownLabel={t.unknownLabel} />
         </InfoGrid>
-        <p className="analytics-state">{t.summary(state.value.canonicalIncompleteMatches, state.value.quarantinedMatches, state.value.unknownScopeMatches)}</p>
+        <p className="analytics-state archive-coverage-summary">{t.summary(state.value.canonicalIncompleteMatches, state.value.quarantinedMatches, state.value.unknownScopeMatches)}</p>
       </>}
     </div>
   </section>;
