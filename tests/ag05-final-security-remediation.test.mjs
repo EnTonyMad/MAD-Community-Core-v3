@@ -37,6 +37,8 @@ const MIGRATION_FILES = [
   '0019_community_remediation_guards.sql',
   '0020_community_ag05_security_remediation.sql',
   '0021_match_read_cursor_filter_scope.sql',
+  '0022_community_membership_periods_and_roster_import.sql',
+  '0023_match_projection_typed_columns.sql',
 ];
 
 function sqliteD1(sqlite) {
