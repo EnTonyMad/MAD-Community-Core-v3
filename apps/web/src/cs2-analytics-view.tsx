@@ -1,4 +1,4 @@
-import { isRosterList, rosterUnavailable, rosterUnavailableText } from './roster-projection';
+import { isRosterList, isRosterProfile, rosterUnavailable, rosterUnavailableText } from './roster-projection';
 import React, { useEffect, useRef, useState } from 'react';
 import type { MatchProfileResponseDto, MatchProfileStatisticsDto, MetricRatioDto } from '../../../packages/contracts/src/matches-http.js';
 import type { RosterMemberDto } from '../../../packages/contracts/src/roster-http.js';
@@ -41,48 +41,17 @@ const copy: Record<Locale, Copy> = {
   en: { title: 'CS2 statistics', eyebrow: 'MAD / CS2 ANALYTICS', mock: 'Synthetic demo', intro: 'Choose one player to view statistics or two to compare over the same period.', compare: 'Player comparison', refresh: 'Refresh roster', selectA: 'Player A', selectB: 'Player B', choose: 'Choose a member', period: 'Period', all: 'All time', month: 'Current month · Europe/Kyiv', year: 'Current year · Europe/Kyiv', custom: 'Choose dates', from: 'From date', to: 'To date (exclusive)', timezone: 'The server calculates calendar boundaries in Europe/Kyiv.', noMembers: 'No members with an authorized profile reference are available.', listError: 'Could not load the roster.', restricted: 'Roster unavailable.', retry: 'Retry', loading: 'Loading…', rangeRequired: 'Enter both dates. The end must be after the start.', sameProfile: 'Choose two different members.', compareButton: 'Compare', noData: 'No data', noStatistics: 'Summary values were not returned in both authorized profile projections; a dash does not mean zero.', noMatches: 'No confirmed matches with available history exist in this period.', unavailable: 'A profile is unavailable now. Refresh the roster and select members again.', requestError: 'Could not verify the selected profiles. Retry the request.', incomplete: 'Incomplete coverage', notComparable: 'Different denominators — values are not compared', matches: 'Matches', kills: 'Kills', deaths: 'Deaths', assists: 'Assists', plusMinus: '+/-', kd: 'K/D', adr: 'ADR', hs: 'HS%', winRate: 'WIN%', kast: 'KAST', rating: 'Rating', accuracy: 'S.ACC', periodNote: 'Only matches with confirmed dates and membership fully within the selected period are included.', coverageNote: 'Only server-authorized fields are shown. Unknown values remain dashes; ratios are compared only when denominators match.', metric: 'Metric' },
 };
 
-function isRecord(value: unknown): value is Record<string, unknown> { return !!value && typeof value === 'object' && !Array.isArray(value); }
-function isRatio(value: unknown): value is MetricRatioDto {
-  return isRecord(value) && (value.status === 'unknown' ? Object.keys(value).length === 1
-    : value.status === 'confirmed' && Number.isFinite(value.numerator) && Number(value.numerator) >= 0
-      && Number.isFinite(value.denominator) && Number(value.denominator) > 0
-      && ['complete', 'incomplete'].includes(String(value.coverage)) && Object.keys(value).length === 4);
-}
-function isPersonalWrapped(value: unknown): value is NonNullable<MatchProfileStatisticsDto['wrapped']> {
-  if (!isRecord(value) || Object.keys(value).some(key => !['eligibleMatches', 'knownOutcomeMatches', 'unknownOutcomeMatches', 'confirmedOutcomes', 'winPercent', 'coverage'].includes(key))) return false;
-  if (!['eligibleMatches', 'knownOutcomeMatches', 'unknownOutcomeMatches'].every(key => Number.isSafeInteger(value[key]) && Number(value[key]) >= 0)) return false;
-  const outcomes = value.confirmedOutcomes;
-  if (!isRecord(outcomes) || Object.keys(outcomes).some(key => !['wins', 'draws', 'losses'].includes(key))
-    || !['wins', 'draws', 'losses'].every(key => Number.isSafeInteger(outcomes[key]) && Number(outcomes[key]) >= 0)) return false;
-  const known = Number(value.knownOutcomeMatches);
-  return Number(value.eligibleMatches) === known + Number(value.unknownOutcomeMatches)
-    && known === Number(outcomes.wins) + Number(outcomes.draws) + Number(outcomes.losses)
-    && value.coverage === 'unknown'
-    && (known === 0 ? value.winPercent === null : typeof value.winPercent === 'number'
-      && Number.isFinite(value.winPercent) && value.winPercent >= 0 && value.winPercent <= 100);
-}
-function isStatistics(value: unknown): value is MatchProfileStatisticsDto {
-  if (!isRecord(value)) return false;
-  const keys = ['matches', 'wins', 'draws', 'losses', 'kills', 'deaths', 'assists', 'plusMinus', 'plusMinusCoverage', 'kd', 'adr', 'headshotPercent', 'winPercent', 'kast', 'rating', 'accuracy', 'completeness', 'wrapped', 'sampleCoverage'];
-  if (Object.keys(value).some(key => !keys.includes(key)) || !['matches', 'wins', 'draws', 'losses'].every(key => Number.isSafeInteger(value[key]) && Number(value[key]) >= 0)) return false;
-  if (value.wrapped !== undefined && !isPersonalWrapped(value.wrapped)) return false;
-  if (value.sampleCoverage !== undefined && !isRecord(value.sampleCoverage)) return false;
-  if (value.sampleCoverage !== undefined && !['totalMatches', 'killsMatches', 'deathsMatches', 'assistsMatches', 'kdPairedMatches', 'kdPairedKills', 'kdPairedDeaths', 'knownOutcomeMatches', 'unknownOutcomeMatches', 'observedAdrMatches', 'observedHsMatches', 'observedKastMatches', 'observedRatingMatches', 'observedSAccMatches'].every(k => Number.isSafeInteger((value.sampleCoverage as Record<string, unknown>)[k]) && Number((value.sampleCoverage as Record<string, unknown>)[k]) >= 0)) return false;
-  if (Number(value.wins) + Number(value.draws) + Number(value.losses) > Number(value.matches)) return false;
-  if (!['complete', 'incomplete', 'unknown'].includes(String(value.plusMinusCoverage)) || !['complete', 'incomplete'].includes(String(value.completeness))) return false;
-  for (const key of ['kills', 'deaths', 'assists', 'plusMinus']) if (value[key] !== null && (typeof value[key] !== 'number' || !Number.isFinite(value[key]))) return false;
-  if (!['kd', 'adr', 'headshotPercent', 'winPercent', 'kast', 'accuracy'].every(key => isRatio(value[key]))) return false;
-  const rating = value.rating;
-  return isRecord(rating) && (rating.status === 'unknown' ? Object.keys(rating).length === 1
-    : rating.status === 'confirmed' && typeof rating.value === 'number' && Number.isFinite(rating.value)
-      && ['complete', 'incomplete'].includes(String(rating.coverage)) && Object.keys(rating).length === 3);
-}
 function readProfile(value: unknown): ProfileResult | null {
-  if (!isRecord(value) || typeof value.projectionContext !== 'string'
-    || Object.keys(value).some(key => !['projectionContext', 'nickname', 'role', 'avatar', 'history', 'membershipHistory', 'statistics'].includes(key))) return null;
-  if (value.statistics !== undefined && !isStatistics(value.statistics)) return null;
-  if (value.history !== undefined && (!Array.isArray(value.history) || value.history.some(row => !isRecord(row) || Object.keys(row).some(key => !['date', 'result', 'map'].includes(key))))) return null;
-  return { projectionContext: value.projectionContext, ...(value.statistics === undefined ? {} : { statistics: value.statistics }), ...(value.history === undefined ? {} : { history: value.history as MatchProfileResponseDto['history'] }) };
+  if (!isRosterProfile(value)) return null;
+  const statistics = value.statistics;
+  if (statistics && (statistics.wins + statistics.draws + statistics.losses > statistics.matches
+    || [statistics.kd, statistics.adr, statistics.headshotPercent, statistics.winPercent, statistics.kast, statistics.accuracy]
+      .some(ratio => ratio.status === 'confirmed' && (!Number.isFinite(ratio.numerator) || !Number.isFinite(ratio.denominator))))) return null;
+  return {
+    projectionContext: value.projectionContext,
+    ...(value.statistics === undefined ? {} : { statistics: value.statistics }),
+    ...(value.history === undefined ? {} : { history: value.history }),
+  };
 }
 
 type TextValue = { value: string; unknown: boolean; unknownLabel?: string };
