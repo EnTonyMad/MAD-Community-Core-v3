@@ -267,7 +267,7 @@ export function HomeView({ locale, feed, retry, onOpenMatch, onOpenAnniversary }
         {retry}
       </div>
       <div className="home-column home-column--personal">
-        <ArchiveSummaryPanel locale={locale} onAccessStateChange={setSummaryAccessDenied} />
+        <ArchiveSummaryPanel locale={locale} mode="home-compact" onAccessStateChange={setSummaryAccessDenied} />
         <HomePanel title={t.activity} action={<a className="home-text-link" href="#analytics">{t.analytics}</a>}><p className="home-muted">{t.activityAnalytics}</p></HomePanel>
         <Faces locale={locale} />
         <HomeMediaCard locale={locale} />

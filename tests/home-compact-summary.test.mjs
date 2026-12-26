@@ -1,0 +1,134 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { readFile, stat } from 'node:fs/promises';
+import { extname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import { chromium } from 'playwright';
+import { resolveChromiumExecutablePath } from './support/chromium-executable.mjs';
+
+const projectionContext = '00000000-0000-4000-8000-000000000081';
+function summary(url) {
+  const period = url.searchParams.get('period') ?? 'all';
+  const from = url.searchParams.get('from');
+  const to = url.searchParams.get('to');
+  const scope = url.searchParams.get('scope') ?? 'all';
+  const values = scope === 'strict'
+    ? { eligibleMatches: 0, knownOutcomeMatches: 0, unknownOutcomeMatches: 0, wins: 0, draws: 0, losses: 0, winPercent: null }
+    : scope === 'historical'
+      ? { eligibleMatches: 2, knownOutcomeMatches: 1, unknownOutcomeMatches: 1, wins: 1, draws: 0, losses: 0, winPercent: 100 }
+      : { eligibleMatches: 3, knownOutcomeMatches: 2, unknownOutcomeMatches: 1, wins: 1, draws: 0, losses: 1, winPercent: 50 };
+  return {
+    eligibleMatches: values.eligibleMatches,
+    knownOutcomeMatches: values.knownOutcomeMatches,
+    unknownOutcomeMatches: values.unknownOutcomeMatches,
+    dateUncertainMatches: 1,
+    confirmedOutcomes: { wins: values.wins, draws: values.draws, losses: values.losses },
+    winPercent: values.winPercent,
+    metrics: { kd: 'unknown', adr: 'unknown', headshotPercent: 'unknown', rating: 'unknown' },
+    coverage: 'unknown',
+    maximumKills: { status: 'unknown' },
+    period,
+    ...(period === 'custom' ? { from, to } : {}),
+  };
+}
+
+async function startServer() {
+  const webRoot = resolve(fileURLToPath(new URL('../apps/web/dist/', import.meta.url)));
+  let summaryDenied = false;
+  const summaryCalls = [];
+  const server = createServer(async (incoming, outgoing) => {
+    const url = new URL(incoming.url ?? '/', 'http://127.0.0.1');
+    const json = (status, value) => {
+      outgoing.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'private, no-store' });
+      outgoing.end(JSON.stringify(value));
+    };
+    if (url.pathname === '/api/matches/summary') {
+      summaryCalls.push({ period: url.searchParams.get('period'), scope: url.searchParams.get('scope') ?? 'all' });
+      if (summaryDenied) return json(403, { error: 'restricted' });
+      return json(200, summary(url));
+    }
+    if (url.pathname === '/api/matches/coverage') return json(503, { error: 'unavailable' });
+    if (url.pathname === '/api/matches') return json(200, {
+      projectionContext, items: [{ cardRef: 'synthetic-home-match', revision: 'fixture-r1',
+        matchDate: { status: 'confirmed', precision: 'day', day: '2026-12-20' },
+        map: { status: 'confirmed', name: 'Fixture Map' }, result: 'unknown',
+        score: { status: 'unknown' }, completeness: 'incomplete' }], nextCursor: null,
+    });
+    if (url.pathname === '/api/roster') return json(200, { projectionContext, items: [{ profileRef: 'fixture-profile', nickname: 'Fixture Member', role: 'Member' }] });
+    if (url.pathname.startsWith('/api/')) return json(503, { error: 'unavailable' });
+
+    let filename = resolve(webRoot, `.${decodeURIComponent(url.pathname === '/' ? '/public-preview.html' : url.pathname)}`);
+    if (!filename.startsWith(`${webRoot}/`)) { outgoing.writeHead(404); outgoing.end(); return; }
+    try { if ((await stat(filename)).isDirectory()) filename = join(filename, 'index.html'); }
+    catch { outgoing.writeHead(404); outgoing.end(); return; }
+    outgoing.writeHead(200, { 'content-type': new Map([['.html', 'text/html; charset=utf-8'], ['.js', 'text/javascript; charset=utf-8'], ['.css', 'text/css; charset=utf-8'], ['.svg', 'image/svg+xml']]).get(extname(filename)) ?? 'application/octet-stream' });
+    outgoing.end(await readFile(filename));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Home test server did not bind');
+  return {
+    url: `http://127.0.0.1:${address.port}`,
+    summaryCalls,
+    setSummaryDenied(value) { summaryDenied = value; },
+    close: () => new Promise(resolveClose => server.close(resolveClose)),
+  };
+}
+
+test('Home compact summary keeps scope, unknowns, denied state and responsive layout (synthetic fixture)', { timeout: 30000 }, async t => {
+  const server = await startServer();
+  let browser;
+  t.after(async () => { await browser?.close(); await server.close(); });
+  const chromiumPath = resolveChromiumExecutablePath(chromium);
+  browser = await chromium.launch({ headless: true, ...(chromiumPath ? { executablePath: chromiumPath } : {}) });
+  const page = await browser.newPage({ viewport: { width: 1363, height: 936 } });
+  await page.goto(`${server.url}/public-preview.html#home`, { waitUntil: 'domcontentloaded' });
+  const compact = page.locator('.archive-summary--home-compact');
+  await compact.locator('.archive-summary__home-grid').waitFor();
+  assert.equal(await compact.locator('#archive-summary-period').inputValue(), 'all');
+  assert.equal(await compact.locator('#archive-summary-scope').inputValue(), 'all');
+  assert.match(await compact.innerText(), /3/);
+  assert.match(await compact.innerText(), /1 \/ 0 \/ 1/);
+  assert.ok(await compact.getByRole('link', { name: 'Подробная статистика и разбор' }).count());
+  assert.match(await page.locator('.home-match-list').innerText(), /Fixture Map/, 'latest match remains visible in the separate Home panel');
+  await page.screenshot({ path: '/tmp/mad-home-compact-desktop.png', fullPage: true });
+
+  const historicalResponse = page.waitForResponse(response => {
+    const url = new URL(response.url()); return url.pathname === '/api/matches/summary' && url.searchParams.get('scope') === 'historical';
+  });
+  await compact.locator('#archive-summary-scope').selectOption('historical');
+  assert.equal((await historicalResponse).status(), 200);
+  await page.waitForFunction(() => document.querySelector('.archive-summary--home-compact .archive-summary__grid')?.innerText.includes('100'));
+
+  const strictResponse = page.waitForResponse(response => {
+    const url = new URL(response.url()); return url.pathname === '/api/matches/summary' && url.searchParams.get('scope') === 'strict';
+  });
+  await compact.locator('#archive-summary-scope').selectOption('strict');
+  assert.equal((await strictResponse).status(), 200);
+  await page.waitForFunction(() => {
+    const cells = [...document.querySelectorAll('.archive-summary--home-compact .archive-summary__grid .info-cell')];
+    return cells.some(cell => cell.querySelector('.info-cell__label')?.textContent === 'WIN%' && cell.querySelector('.info-cell__value')?.textContent?.includes('—'));
+  });
+  assert.match(await compact.innerText(), /0/);
+
+  server.setSummaryDenied(true);
+  const deniedResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/matches/summary' && response.status() === 403);
+  await compact.locator('#archive-summary-period').selectOption('current-month');
+  assert.equal((await deniedResponse).status(), 403);
+  await compact.getByText('Сводка недоступна для текущего доступа.', { exact: true }).waitFor();
+  assert.equal(await compact.locator('.archive-summary__home-grid').count(), 0, 'a denied response clears summary values');
+  server.setSummaryDenied(false);
+  const retryResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/matches/summary' && response.status() === 200 && new URL(response.url()).searchParams.get('period') === 'current-month');
+  await compact.getByRole('button', { name: 'Повторить', exact: true }).click();
+  assert.equal((await retryResponse).status(), 200);
+  await compact.locator('.archive-summary__home-grid').waitFor();
+
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, `Home has no horizontal overflow at ${width}px`);
+    if (width === 320) await page.screenshot({ path: '/tmp/mad-home-compact-320.png', fullPage: true });
+  }
+});
