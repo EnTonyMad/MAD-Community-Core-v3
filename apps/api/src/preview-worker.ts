@@ -1099,6 +1099,7 @@ function withPreviewHeaders(response: Response): Response {
 }
 
 export async function fetchPublicPreview(request: Request, env: PreviewEnvironment): Promise<Response> {
+  if (!env) return withPreviewHeaders(privateJson({ error: 'unavailable' }, 503));
   const url = new URL(request.url);
   const steamAuthPath = url.pathname === '/auth/steam/start'
     || url.pathname === '/auth/steam/callback' || url.pathname === STEAM_LOGOUT_PATH;
