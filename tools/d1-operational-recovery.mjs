@@ -877,7 +877,9 @@ export function reconcileRestoredD1Database(
         ) VALUES (?, 'automation_control', 'community_recovery_gate', ?, ?, 'locked_pending_reconciliation', ?, ?, ?)
       `).run(
         makeAuditId('recaudit'),
-        nextGateState === 'open' ? 'reconcile_restore' : 'reconcile_restore_pending_reconciliation',
+        nextGateState === 'open' ? 'reconcile_restore'
+          : unresolvedObligations.length > 0 ? 'reconcile_restore_pending_obligations'
+            : 'reconcile_restore_pending_suppression_erasure',
         confirmedByRef,
         nextGateState,
         `FG-05/DP-07 source=${parsedLedger.sourceId} ledger=${verifiedLedgerSha256.slice(0, 12)} auth=${authorityKeyFingerprint.slice(0, 12)} revocations=${appliedRevocations} grantRevocations=${appliedTechnicalGrantRevocations} media=${appliedMediaRemovals} chronicle=${appliedChronicleArchives} achievements=${appliedAchievementArchives} policies=${appliedPolicies} restrictions=${appliedProcessingRestrictions} obligations=${appliedObligations} pendingObligations=${unresolvedObligations.length} rosterSuppressions=${appliedRosterImportSuppressions} pendingSuppressionErasures=${pendingSuppressionErasures}`,
