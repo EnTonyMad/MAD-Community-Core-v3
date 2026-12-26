@@ -263,3 +263,104 @@ test('date-scoped summary uses the existing recency index without changing outpu
     sqlite.close();
   }
 });
+
+test('strict summary uses typed scope index with canonical recheck and falls back on pre-0023 schema', async () => {
+  const makeRecord = (matchId, statisticalScope, matchDate) => ({
+    matchId,
+    revision: 'rev-1',
+    completeness: 'incomplete',
+    statisticalScope,
+    historicalEligibility: 'unknown',
+    outcome: 'unknown',
+    matchDate,
+    participants: [],
+  });
+  const inRangeDate = { status: 'confirmed', precision: 'day', day: '2026-11-15', evidenceRef: 'synthetic-day' };
+  const records = Array.from({ length: 600 }, (_, index) => makeRecord(
+    `non-strict-${index}`, index % 2 ? 'unknown' : 'excluded', inRangeDate,
+  ));
+  records.push(
+    makeRecord('strict-inside', 'eligible', inRangeDate),
+    makeRecord('strict-year-overlap', 'eligible', { status: 'confirmed', precision: 'year', year: 2026, evidenceRef: 'synthetic-year' }),
+    makeRecord('strict-unknown-date', 'eligible', { status: 'unknown' }),
+    makeRecord('strict-after-range', 'eligible', { status: 'confirmed', precision: 'day', day: '2027-01-15', evidenceRef: 'synthetic-future' }),
+    makeRecord('typed-positive-json-recheck', 'unknown', inRangeDate),
+  );
+
+  const createSqlite = withTypedScope => {
+    const sqlite = new DatabaseSync(':memory:');
+    sqlite.exec(withTypedScope
+      ? `CREATE TABLE match_canonical_records (match_id TEXT PRIMARY KEY, date_sort_key INTEGER, record_json TEXT NOT NULL,
+          completeness TEXT NOT NULL DEFAULT 'incomplete', statistical_scope TEXT NOT NULL DEFAULT 'unknown', historical_eligibility TEXT NOT NULL DEFAULT 'unknown');
+         CREATE INDEX match_canonical_records_scope_recent ON match_canonical_records(statistical_scope, historical_eligibility, date_sort_key DESC);`
+      : `CREATE TABLE match_canonical_records (match_id TEXT PRIMARY KEY, date_sort_key INTEGER, record_json TEXT NOT NULL,
+          completeness TEXT NOT NULL DEFAULT 'incomplete');`);
+    const insert = withTypedScope
+      ? sqlite.prepare('INSERT INTO match_canonical_records(match_id, date_sort_key, record_json, statistical_scope, historical_eligibility) VALUES (?, ?, ?, ?, ?)')
+      : sqlite.prepare('INSERT INTO match_canonical_records(match_id, date_sort_key, record_json) VALUES (?, ?, ?)');
+    for (const record of records) {
+      const typedScope = record.matchId === 'typed-positive-json-recheck' ? 'eligible' : record.statisticalScope;
+      if (withTypedScope) insert.run(record.matchId, canonicalMatchRecencyKey(record), JSON.stringify(record), typedScope, 'unknown');
+      else insert.run(record.matchId, canonicalMatchRecencyKey(record), JSON.stringify(record));
+    }
+    return sqlite;
+  };
+  const makeDb = (sqlite, ignoreFilters) => {
+    let selectedRows = 0;
+    return {
+      get selectedRows() { return selectedRows; },
+      prepare(sql) {
+        let values = [];
+        return {
+          bind(...bound) { values = bound; return this; },
+          async first() {
+            if (sql.includes('community_recovery_gate')) return { state: 'open' };
+            if (sql.includes('match_read_state')) return { revision: 1 };
+            return null;
+          },
+          async all() {
+            if (sql.includes('PRAGMA table_info')) return { results: sqlite.prepare(sql).all() };
+            if (sql.includes('community_roster_members')) return { results: [] };
+            if (!sql.includes('FROM match_canonical_records')) return { results: [] };
+            const selected = ignoreFilters
+              ? sqlite.prepare('SELECT record_json FROM match_canonical_records').all()
+              : sqlite.prepare(sql).all(...values);
+            selectedRows += selected.length;
+            return { results: selected };
+          },
+        };
+      },
+    };
+  };
+
+  const request = new Request('https://preview.example/api/matches/summary?period=custom&from=2026-11-01&to=2026-12-01&scope=strict');
+  const typedSqlite = createSqlite(true);
+  const legacySqlite = createSqlite(false);
+  try {
+    const fullScanDb = makeDb(typedSqlite, true);
+    const indexedDb = makeDb(typedSqlite, false);
+    const legacyDb = makeDb(legacySqlite, false);
+    const fullScan = await fetchPublicPreview(request, { ASSETS: { fetch: async () => new Response('ok') }, DB: fullScanDb });
+    const indexed = await fetchPublicPreview(request, { ASSETS: { fetch: async () => new Response('ok') }, DB: indexedDb });
+    const legacy = await fetchPublicPreview(request, { ASSETS: { fetch: async () => new Response('ok') }, DB: legacyDb });
+    assert.equal(fullScan.status, 200);
+    assert.equal(indexed.status, 200);
+    assert.equal(legacy.status, 200);
+    const fullBody = await fullScan.json();
+    assert.deepEqual(await indexed.json(), fullBody);
+    assert.deepEqual(await legacy.json(), fullBody);
+    assert.equal(fullBody.eligibleMatches, 1);
+    assert.equal(fullBody.dateUncertainMatches, 2);
+    assert.equal(fullScanDb.selectedRows, 605);
+    assert.equal(indexedDb.selectedRows, 4);
+    assert.equal(legacyDb.selectedRows, 604, 'pre-0023 schema falls back to date-only selection and canonical JSON recheck');
+
+    const explain = typedSqlite.prepare(`EXPLAIN QUERY PLAN SELECT record_json FROM match_canonical_records
+      WHERE statistical_scope = 'eligible' AND (date_sort_key IS NULL OR (date_sort_key >= ? AND date_sort_key < ?))`)
+      .all(Date.parse('2026-11-01T00:00:00Z') - 367 * 24 * 60 * 60 * 1000, Date.parse('2026-12-01T00:00:00Z'));
+    assert.ok(explain.some(row => String(row.detail).includes('match_canonical_records_scope_recent')));
+  } finally {
+    typedSqlite.close();
+    legacySqlite.close();
+  }
+});

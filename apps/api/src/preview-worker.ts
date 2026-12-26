@@ -166,16 +166,37 @@ function classifyDateInRange(record: CanonicalMatchReadRecord, range: { from: nu
   return 'uncertain';
 }
 
-function summaryRecordQuery(range: { from: number; to: number } | null): { sql: string; values: number[] } {
-  if (!range) return { sql: 'SELECT record_json FROM match_canonical_records', values: [] };
-  // date_sort_key stores the lower bound of confirmed date intervals. A 367-day
-  // lookback retains every day/month/year interval that could overlap the range;
-  // NULL keys stay included because they contribute to the existing uncertain count.
-  const maximumDateWindowMs = 367 * 24 * 60 * 60 * 1000;
+async function summaryRecordQuery(
+  db: D1Database,
+  range: { from: number; to: number } | null,
+  scope: StatsScopeMode,
+): Promise<{ sql: string; values: number[] }> {
+  const conditions: string[] = [];
+  const values: number[] = [];
+  if (scope === 'strict') {
+    const schema = await db.prepare('PRAGMA table_info(match_canonical_records)').all<{ name?: unknown }>();
+    if (!Array.isArray(schema.results) || schema.results.some(column => !column || typeof column.name !== 'string')) {
+      throw new Error('canonical match scope projection schema could not be verified');
+    }
+    const names = new Set(schema.results.map(column => column.name as string));
+    const hasStatisticalScope = names.has('statistical_scope');
+    const hasHistoricalEligibility = names.has('historical_eligibility');
+    if (hasStatisticalScope !== hasHistoricalEligibility) {
+      throw new Error('canonical match scope projection schema is incomplete');
+    }
+    if (hasStatisticalScope) conditions.push("statistical_scope = 'eligible'");
+  }
+  if (range) {
+    // date_sort_key stores the lower bound of confirmed date intervals. A 367-day
+    // lookback retains every day/month/year interval that could overlap the range;
+    // NULL keys stay included because they contribute to the existing uncertain count.
+    const maximumDateWindowMs = 367 * 24 * 60 * 60 * 1000;
+    conditions.push('(date_sort_key IS NULL OR (date_sort_key >= ? AND date_sort_key < ?))');
+    values.push(range.from - maximumDateWindowMs, range.to);
+  }
   return {
-    sql: `SELECT record_json FROM match_canonical_records
-      WHERE date_sort_key IS NULL OR (date_sort_key >= ? AND date_sort_key < ?)`,
-    values: [range.from - maximumDateWindowMs, range.to],
+    sql: `SELECT record_json FROM match_canonical_records${conditions.length ? ` WHERE ${conditions.join(' AND ')}` : ''}`,
+    values,
   };
 }
 
@@ -808,7 +829,7 @@ async function publicMatchesSummaryApi(request: Request, env: PreviewEnvironment
     if (range === 'invalid') return privateJson({ error: 'invalid_query' }, 400);
     const members = await readPublicRoster(env);
     const membersByPersonRef = new Map(members.map(m => [m.personRef, m]));
-    const recordQuery = summaryRecordQuery(range);
+    const recordQuery = await summaryRecordQuery(env.DB, range, query.scope);
     const { results } = await env.DB.prepare(recordQuery.sql).bind(...recordQuery.values).all<{ record_json: string | null }>();
 
     let eligibleMatches = 0;
