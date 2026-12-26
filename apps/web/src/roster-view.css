@@ -12,11 +12,18 @@
 .roster-member-identity .match-title { display: block; }
 .roster-member-identity .panel-note { color: var(--muted); }
 .roster-member-row > .button { justify-self: end; }
+.match-list--roster .roster-member-row { min-height: 58px; padding: var(--space-sm); gap: var(--space-sm); }
+.match-list--roster .roster-member-row > .button { min-height: var(--button-height-compact); padding-inline: var(--button-pad-compact); font-size: var(--button-type-compact); }
+.profile-history-toggle { margin-top: var(--space-sm); }
 .roster-junior-summary { margin-bottom: var(--gap); }
 .roster-junior-notice { margin: var(--pad) 0 0; color: var(--muted); font-size: var(--type-secondary); }
 
 @media (max-width: 700px) {
   .roster-member-row { min-height: 60px; }
+}
+
+@media (min-width: 701px) {
+  .match-list--roster { grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); align-items: start; }
 }
 
 .roster-member-identity--avatar, .roster-profile-identity { display: flex; align-items: center; gap: 12px; min-width: 0; }

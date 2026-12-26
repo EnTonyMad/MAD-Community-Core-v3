@@ -73,6 +73,7 @@ test('profile history cardRef validation accepts exact opaque ref and missing re
 
 test('roster-to-archive navigation waits for fresh list projection, opens off-page card, and clears stale state on 403', async () => {
   const events = [];
+  let denyRosterProfile = false;
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     const path = url.pathname;
@@ -80,34 +81,32 @@ test('roster-to-archive navigation waits for fresh list projection, opens off-pa
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({
         projectionContext: VALID_CTX,
-        items: [{ profileRef: PROFILE_REF, nickname: 'PlayerOne', role: 'Member' }],
+        items: [
+          ...Array.from({ length: 28 }, (_, index) => ({ profileRef: `preview-${String(index + 1).padStart(64, '0')}`, nickname: `Synthetic ${index + 1}`, role: 'Member' })),
+          { profileRef: PROFILE_REF, nickname: 'PlayerOne', role: 'Member' },
+        ],
       }));
       return;
     }
     if (path.startsWith(`/api/roster/profiles/${PROFILE_REF}`)) {
+      if (denyRosterProfile) {
+        res.writeHead(403, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'restricted' }));
+        return;
+      }
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({
         projectionContext: VALID_CTX,
         nickname: 'PlayerOne',
         role: 'Member',
         history: [
-          {
-            cardRef: OFF_PAGE_CARD_REF,
-            date: { status: 'confirmed', precision: 'day', day: '2026-11-23' },
-            result: 'win',
-            map: { status: 'confirmed', name: 'de_vertigo' },
-          },
-          {
-            cardRef: DENIED_CARD_REF,
-            date: { status: 'confirmed', precision: 'day', day: '2026-11-22' },
-            result: 'loss',
-            map: { status: 'confirmed', name: 'de_mirage' },
-          },
-          {
-            date: { status: 'confirmed', precision: 'day', day: '2026-11-21' },
-            result: 'unknown',
-            map: { status: 'unknown' },
-          },
+          ...Array.from({ length: 25 }, (_, index) => ({
+            date: { status: 'confirmed', precision: 'day', day: `2026-11-${String(1 + index).padStart(2, '0')}` },
+            result: 'unknown', map: { status: 'unknown' },
+          })),
+          { cardRef: OFF_PAGE_CARD_REF, date: { status: 'confirmed', precision: 'day', day: '2026-10-31' }, result: 'win', map: { status: 'confirmed', name: 'de_vertigo' } },
+          { cardRef: DENIED_CARD_REF, date: { status: 'confirmed', precision: 'day', day: '2026-10-30' }, result: 'loss', map: { status: 'confirmed', name: 'de_mirage' } },
+          { date: { status: 'unknown' }, result: 'unknown', map: { status: 'unknown' } },
         ],
       }));
       return;
@@ -178,12 +177,34 @@ test('roster-to-archive navigation waits for fresh list projection, opens off-pa
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     await page.goto(`${baseUrl}/#roster`, { waitUntil: 'networkidle' });
-    await page.getByRole('button', { name: /Открыть профиль|Open profile|Відкрити профіль/i }).first().click();
+    assert.equal(await page.locator('.match-list--roster .match-card').count(), 29);
+    const desktopColumns = await page.locator('.match-list--roster').evaluate(node => getComputedStyle(node).gridTemplateColumns.split(' ').length);
+    assert.ok(desktopColumns >= 2);
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, `no horizontal overflow at ${width}px`);
+    }
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.getByRole('searchbox', { name: /Поиск по текущему нику|Search current nickname|Пошук за поточним ніком/i }).fill('PlayerOne');
+    await page.getByRole('button', { name: /Открыть профиль|Open profile|Відкрити профіль/i }).click();
+    await page.getByRole('status').filter({ hasText: /25 из 28|25 of 28|25 із 28/i }).waitFor();
+    assert.equal(await page.locator('.profile-history-link').count(), 0);
+    assert.equal(await page.locator('.profile-history-list li').count(), 25);
+    await page.getByRole('button', { name: /Показать все матчи: 28|Show all 28 matches|Показати всі матчі: 28/i }).click();
     await page.waitForSelector(`[data-history-card-ref="${OFF_PAGE_CARD_REF}"]`);
 
-    // Row without cardRef remains plain noninteractive <li>.
+    // Expanding exposes every authorized history row; the unknown row stays noninteractive.
     const buttons = await page.locator('.profile-history-link').count();
     assert.equal(buttons, 2);
+    assert.equal(await page.locator('.profile-history-list li').count(), 28);
+    assert.match(await page.locator('.profile-history-list').textContent() ?? '', /Исход неизвестен|Outcome unknown|Результат невідомий/i);
+
+    // The roster's own back action restores focus to the filtered profile trigger.
+    await page.getByRole('button', { name: /Вернуться к ростеру|Return to roster|Повернутися до ростеру/i }).click();
+    await page.waitForFunction(() => document.activeElement?.getAttribute('data-roster-profile-trigger') === '0');
+    await page.getByRole('button', { name: /Открыть профиль|Open profile|Відкрити профіль/i }).click();
+    await page.getByRole('button', { name: /Показать все матчи: 28|Show all 28 matches|Показати всі матчі: 28/i }).click();
+    await page.waitForSelector(`[data-history-card-ref="${OFF_PAGE_CARD_REF}"]`);
 
     // Click off-page history match: must reload list FIRST, then fetch exact off-page card.
     await page.locator(`[data-history-card-ref="${OFF_PAGE_CARD_REF}"]`).click();
@@ -194,12 +215,24 @@ test('roster-to-archive navigation waits for fresh list projection, opens off-pa
 
     // Now navigate back to roster and click denied (403) match: stale card details must be cleared.
     await page.goto(`${baseUrl}/#roster`, { waitUntil: 'networkidle' });
-    await page.getByRole('button', { name: /Открыть профиль|Open profile|Відкрити профіль/i }).first().click();
+    await page.getByRole('searchbox', { name: /Поиск по текущему нику|Search current nickname|Пошук за поточним ніком/i }).fill('PlayerOne');
+    await page.getByRole('button', { name: /Открыть профиль|Open profile|Відкрити профіль/i }).click();
+    await page.getByRole('button', { name: /Показать все матчи: 28|Show all 28 matches|Показати всі матчі: 28/i }).click();
     await page.waitForSelector(`[data-history-card-ref="${DENIED_CARD_REF}"]`);
     await page.locator(`[data-history-card-ref="${DENIED_CARD_REF}"]`).click();
     await page.waitForSelector('.state-card');
     assert.equal(await page.locator('#details-direct').count(), 0);
     assert.equal(events.includes('card:denied'), true);
+
+    // A profile revocation clears the previously authorized history projection.
+    await page.goto(`${baseUrl}/#roster`, { waitUntil: 'networkidle' });
+    await page.getByRole('searchbox', { name: /Поиск по текущему нику|Search current nickname|Пошук за поточним ніком/i }).fill('PlayerOne');
+    await page.getByRole('button', { name: /Открыть профиль|Open profile|Відкрити профіль/i }).click();
+    await page.getByRole('button', { name: /Показать все матчи: 28|Show all 28 matches|Показати всі матчі: 28/i }).click();
+    denyRosterProfile = true;
+    await page.getByLabel(/Период статистики|Statistics period/i).selectOption('current-year');
+    await page.getByText(/Доступ к ростеру запрещён|Profile unavailable|Профіль недоступний/i).waitFor();
+    assert.equal(await page.locator('.profile-history-list').count(), 0);
   } finally {
     await browser.close();
     server.close();

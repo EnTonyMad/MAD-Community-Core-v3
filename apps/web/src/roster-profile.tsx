@@ -148,7 +148,8 @@ export function MatchParticipantTable({ participants, labels, onOpenProfile, tri
   </>;
 }
 
-export function MatchProfileDisplay({ profile, locale, period, periodRange, scope, labels, onOpenMatch }: { profile: MatchProfileResponseDto; locale: "ru" | "uk" | "en"; period: "all" | "current-month" | "current-year" | "previous-month" | "previous-year" | "custom"; periodRange?: { from: string; to: string }; scope?: "all" | "historical" | "strict"; onOpenMatch?: (cardRef: string) => void; labels: { noData: string; incomplete: string; matches: string; wins: string; draws: string; losses: string; kills: string; deaths: string; assists: string; plusMinus: string; kd: string; adr: string; hs: string; winRate: string; kast: string; rating: string; accuracy: string; history: string; membershipHistory: string; present: string; win: string; draw: string; loss: string; unknownOutcome: string; openMatch?: string } }) {
+export function MatchProfileDisplay({ profile, locale, period, periodRange, scope, labels, onOpenMatch, boundedHistory = false }: { profile: MatchProfileResponseDto; locale: "ru" | "uk" | "en"; period: "all" | "current-month" | "current-year" | "previous-month" | "previous-year" | "custom"; periodRange?: { from: string; to: string }; scope?: "all" | "historical" | "strict"; onOpenMatch?: (cardRef: string) => void; boundedHistory?: boolean; labels: { noData: string; incomplete: string; matches: string; wins: string; draws: string; losses: string; kills: string; deaths: string; assists: string; plusMinus: string; kd: string; adr: string; hs: string; winRate: string; kast: string; rating: string; accuracy: string; history: string; membershipHistory: string; present: string; win: string; draw: string; loss: string; unknownOutcome: string; openMatch?: string } }) {
+  const [showAllHistory, setShowAllHistory] = useState(false);
   const stats = profile.statistics;
   const fraction = (value: NonNullable<NonNullable<MatchProfileResponseDto["statistics"]>["kd"]>, scale: number, digits: number) => value.status === "confirmed" && value.denominator > 0
     ? `${((value.numerator / value.denominator) * scale).toFixed(digits)}${scale === 100 ? "%" : ""}${value.coverage === "incomplete" ? ` · ${labels.incomplete}` : ""}` : "—";
@@ -207,6 +208,21 @@ export function MatchProfileDisplay({ profile, locale, period, periodRange, scop
   const winValue = wrapped?.winPercent !== null && wrapped?.winPercent !== undefined && Number.isFinite(wrapped.winPercent)
     ? `${wrapped.winPercent.toFixed(1)}%` : "—";
   const formatCount = (value: number | undefined) => value === undefined ? "—" : new Intl.NumberFormat(locale === "uk" ? "uk-UA" : locale === "ru" ? "ru-RU" : "en-GB").format(value);
+  const history = profile.history ?? [];
+  const historyLimit = 25;
+  const visibleHistory = boundedHistory && !showAllHistory ? history.slice(0, historyLimit) : history;
+  const historyCountText = boundedHistory && history.length > historyLimit
+    ? locale === "en"
+      ? showAllHistory ? `Showing all ${history.length} matches.` : `Showing ${visibleHistory.length} of ${history.length} matches.`
+      : locale === "uk"
+        ? showAllHistory ? `Показано всі матчі: ${history.length}.` : `Показано ${visibleHistory.length} із ${history.length} матчів.`
+        : showAllHistory ? `Показаны все матчи: ${history.length}.` : `Показаны ${visibleHistory.length} из ${history.length} матчей.`
+    : null;
+  const historyToggleText = locale === "en"
+    ? showAllHistory ? `Show first ${historyLimit}` : `Show all ${history.length} matches`
+    : locale === "uk"
+      ? showAllHistory ? `Показати перші ${historyLimit}` : `Показати всі матчі: ${history.length}`
+      : showAllHistory ? `Показать первые ${historyLimit}` : `Показать все матчи: ${history.length}`;
   return <section className="profile-statistics" aria-label={labels.history}>
     {stats && <><InfoGrid columns={4} className="profile-stats-grid">{cells.map(cell => <InfoCell key={cell.label} label={cell.label} value={cell.value} unknown={cell.unknown ?? cell.value === "—"} unknownLabel={labels.noData} numeric />)}</InfoGrid>{stats.completeness === "incomplete" && <p className="panel-note">{labels.incomplete}</p>}{pairedNote && <p className="panel-note">{pairedNote}</p>}{aggNote && <p className="panel-note">{aggNote}</p>}</>}
     {showWrapped && wrapped && <section className="matches-panel profile-wrapped" aria-label={wrappedText.title}>
@@ -233,14 +249,18 @@ export function MatchProfileDisplay({ profile, locale, period, periodRange, scop
       <p className="archive-summary__note">{wrappedText.scope}</p>
     </section>}
     <h3>{labels.history}</h3>
-    {profile.history?.length ? <ul className="profile-history-list">{profile.history.map((row, index) => {
+    {history.length ? <>
+      {historyCountText && <p className="panel-note" role="status">{historyCountText}</p>}
+      <ul className="profile-history-list">{visibleHistory.map((row, index) => {
       const label = `${row.date ? formatMatchDate(row.date, locale) : "—"} · ${row.result === "win" ? labels.win : row.result === "draw" ? labels.draw : row.result === "loss" ? labels.loss : row.result === "unknown" ? labels.unknownOutcome : "—"} · ${row.map?.status === "confirmed" ? row.map.name : "—"}`;
       return <li key={row.cardRef ?? index}>
         {row.cardRef && onOpenMatch
           ? <button type="button" className="button quiet profile-history-link" data-history-card-ref={row.cardRef} aria-label={labels.openMatch ? `${label} — ${labels.openMatch}` : label} onClick={() => onOpenMatch(row.cardRef!)}>{label}</button>
           : label}
       </li>;
-    })}</ul> : <p>— · {labels.noData}</p>}
+      })}</ul>
+      {boundedHistory && history.length > historyLimit && <button type="button" className="button quiet compact profile-history-toggle" aria-expanded={showAllHistory} onClick={() => setShowAllHistory(value => !value)}>{historyToggleText}</button>}
+    </> : <p>— · {labels.noData}</p>}
     <h3>{labels.membershipHistory}</h3>
     {profile.membershipHistory === "unknown" || profile.membershipHistory === undefined ? <p>— · {labels.noData}</p> : <ul>{profile.membershipHistory.map((period, index) => <li key={index}>{formatMatchDate(period.from, locale)} — {period.to ? formatMatchDate(period.to, locale) : labels.present}</li>)}</ul>}
   </section>;
@@ -305,8 +325,8 @@ export function RosterAvatar({ profileRef, large = false, compact = false }: { p
   </span>;
 }
 
-export function ActiveMemberRoster({ members, labels, onSelect }: { members: readonly RosterMemberDto[]; labels: { roster: string; unknown: string; role: string; open: string }; onSelect: (member: RosterMemberDto, index: number) => void }) {
-  return <div className="match-list" aria-label={labels.roster}>
+export function ActiveMemberRoster({ members, labels, onSelect, compact = false }: { members: readonly RosterMemberDto[]; labels: { roster: string; unknown: string; role: string; open: string }; onSelect: (member: RosterMemberDto, index: number) => void; compact?: boolean }) {
+  return <div className={`match-list${compact ? " match-list--roster" : ""}`} aria-label={labels.roster}>
     {members.map((member, index) => <article className="match-card" key={member.profileRef ?? `member-${index}`}>
       <div className="roster-member-row">
         <div className="roster-member-identity roster-member-identity--avatar">
