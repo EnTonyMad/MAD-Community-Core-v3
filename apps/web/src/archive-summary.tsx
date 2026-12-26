@@ -23,13 +23,16 @@ const completedPeriodText: Record<Locale, { month: string; year: string }> = {
   uk: { month: 'Завершений місяць', year: 'Завершений рік' },
   en: { month: 'Completed month', year: 'Completed year' },
 };
-const scopeText: Record<Locale, { label: string; all: string; historical: string; strict: string; note: string }> = {
+const scopeText: Record<Locale, { label: string; all: string; historical: string; strict: string; note: string; matchesAll: string; matchesHistorical: string; matchesStrict: string }> = {
   ru: {
     label: 'Выборка статистики',
     all: 'Вся доступная история (all)',
     historical: 'Историческая MAD 2.2 (historical)',
     strict: 'Строгие CS2 5×5 (strict)',
     note: 'Выборки all, historical и strict не смешиваются. Если строгих матчей нет — показано 0 и WIN% «—».',
+    matchesAll: 'Доступные матчи архива',
+    matchesHistorical: 'Исторические матчи MAD 2.2',
+    matchesStrict: 'Подтверждённые CS2 5×5',
   },
   uk: {
     label: 'Вибірка статистики',
@@ -37,6 +40,9 @@ const scopeText: Record<Locale, { label: string; all: string; historical: string
     historical: 'Історична MAD 2.2 (historical)',
     strict: 'Суворі CS2 5×5 (strict)',
     note: 'Вибірки all, historical та strict не змішуються. Якщо суворих матчів немає — показано 0 і WIN% «—».',
+    matchesAll: 'Доступні матчі архіву',
+    matchesHistorical: 'Історичні матчі MAD 2.2',
+    matchesStrict: 'Підтверджені CS2 5×5',
   },
   en: {
     label: 'Statistics scope',
@@ -44,6 +50,9 @@ const scopeText: Record<Locale, { label: string; all: string; historical: string
     historical: 'Historical MAD 2.2 (historical)',
     strict: 'Strict CS2 5×5 (strict)',
     note: 'Scopes all, historical, and strict are kept distinct. When no strict matches exist, counts are 0 and WIN% is “—”.',
+    matchesAll: 'Available archive matches',
+    matchesHistorical: 'Historical MAD 2.2 matches',
+    matchesStrict: 'Confirmed CS2 5×5 matches',
   },
 };
 const retryWaitText: Record<Locale, string> = {
@@ -338,7 +347,7 @@ export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', 
       {state.status === 'error' && !waitingForRetry && <p className="analytics-state" role="alert">{t.error}</p>}
       {state.status === 'ready' && state.key === key && <>
         {mode === 'summary' && <InfoGrid columns={2} className="archive-summary__grid">
-          <InfoCell label={t.matches} value={number(state.value.eligibleMatches)} numeric unknownLabel={t.unknownNote} />
+          <InfoCell label={supportsScope ? (effectiveScope === 'historical' ? scopeText[locale].matchesHistorical : effectiveScope === 'strict' ? scopeText[locale].matchesStrict : scopeText[locale].matchesAll) : t.matches} value={number(state.value.eligibleMatches)} numeric unknownLabel={t.unknownNote} />
           <InfoCell label={t.known} value={number(state.value.knownOutcomeMatches)} numeric unknownLabel={t.unknownNote} />
           <InfoCell label={t.unknownOutcomes} value={number(state.value.unknownOutcomeMatches)} numeric unknownLabel={t.unknownNote} />
           <InfoCell label={t.dateUncertain} value={number(state.value.dateUncertainMatches)} numeric unknownLabel={t.dateNote} />

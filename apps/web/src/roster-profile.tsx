@@ -148,7 +148,7 @@ export function MatchParticipantTable({ participants, labels, onOpenProfile, tri
   </>;
 }
 
-export function MatchProfileDisplay({ profile, locale, period, periodRange, labels, onOpenMatch }: { profile: MatchProfileResponseDto; locale: "ru" | "uk" | "en"; period: "all" | "current-month" | "current-year" | "previous-month" | "previous-year" | "custom"; periodRange?: { from: string; to: string }; onOpenMatch?: (cardRef: string) => void; labels: { noData: string; incomplete: string; matches: string; wins: string; draws: string; losses: string; kills: string; deaths: string; assists: string; plusMinus: string; kd: string; adr: string; hs: string; winRate: string; kast: string; rating: string; accuracy: string; history: string; membershipHistory: string; present: string; win: string; draw: string; loss: string; unknownOutcome: string; openMatch?: string } }) {
+export function MatchProfileDisplay({ profile, locale, period, periodRange, scope, labels, onOpenMatch }: { profile: MatchProfileResponseDto; locale: "ru" | "uk" | "en"; period: "all" | "current-month" | "current-year" | "previous-month" | "previous-year" | "custom"; periodRange?: { from: string; to: string }; scope?: "all" | "historical" | "strict"; onOpenMatch?: (cardRef: string) => void; labels: { noData: string; incomplete: string; matches: string; wins: string; draws: string; losses: string; kills: string; deaths: string; assists: string; plusMinus: string; kd: string; adr: string; hs: string; winRate: string; kast: string; rating: string; accuracy: string; history: string; membershipHistory: string; present: string; win: string; draw: string; loss: string; unknownOutcome: string; openMatch?: string } }) {
   const stats = profile.statistics;
   const fraction = (value: NonNullable<NonNullable<MatchProfileResponseDto["statistics"]>["kd"]>, scale: number, digits: number) => value.status === "confirmed" && value.denominator > 0
     ? `${((value.numerator / value.denominator) * scale).toFixed(digits)}${scale === 100 ? "%" : ""}${value.coverage === "incomplete" ? ` · ${labels.incomplete}` : ""}` : "—";
@@ -188,6 +188,13 @@ export function MatchProfileDisplay({ profile, locale, period, periodRange, labe
     uk: { title: "Особистий MAD Wrapped", summaryTitle: "Результати за вибраний період", eligible: "Придатні матчі", known: "Матчі з відомим результатом", unknown: "Невідомий результат", wdl: "Перемоги / нічиї / поразки", coverage: "Охоплення доступної історії", coverageUnknown: "Невідоме", noKnownOutcomes: "Немає відомих результатів для розрахунку WIN%", scope: "Лічильники стосуються лише дозволених матчів профілю; повнота історії невідома." },
     en: { title: "Personal MAD Wrapped", summaryTitle: "Outcomes for selected period", eligible: "Eligible matches", known: "Matches with known outcome", unknown: "Unknown outcome", wdl: "Wins / draws / losses", coverage: "Available history coverage", coverageUnknown: "Unknown", noKnownOutcomes: "No known outcomes to calculate WIN%", scope: "Counts cover only authorized profile matches; completeness of the history is unknown." },
   }[locale];
+  const wrappedEligibleLabel = scope === "historical"
+    ? (locale === "en" ? "Historical MAD 2.2 matches" : locale === "uk" ? "Історичні матчі MAD 2.2" : "Исторические матчи MAD 2.2")
+    : scope === "strict"
+      ? (locale === "en" ? "Confirmed CS2 5×5 matches" : locale === "uk" ? "Підтверджені CS2 5×5" : "Подтверждённые CS2 5×5")
+      : scope === "all"
+        ? (locale === "en" ? "Available archive matches" : locale === "uk" ? "Доступні матчі архіву" : "Доступные матчи архива")
+        : wrappedText.eligible;
   const wrapped = stats?.wrapped;
   const isWrappedPeriod = period === "current-month" || period === "current-year" || period === "previous-month" || period === "previous-year";
   const showWrapped = isWrappedPeriod && wrapped !== undefined;
@@ -205,7 +212,7 @@ export function MatchProfileDisplay({ profile, locale, period, periodRange, labe
     {showWrapped && wrapped && <section className="matches-panel profile-wrapped" aria-label={wrappedText.title}>
       <div className="panel-head"><h3>{wrappedText.title}</h3><span className="panel-note">{wrappedPeriodLabel}{(period === "previous-month" || period === "previous-year") && periodRange && <><br />{periodRange.from} — {periodRange.to} · {exclusiveEndText}</>}</span></div>
       {stats ? <><InfoGrid columns={2}>
-        <InfoCell label={wrappedText.eligible} value={formatCount(wrapped.eligibleMatches)} numeric unknownLabel={labels.noData} />
+        <InfoCell label={wrappedEligibleLabel} value={formatCount(wrapped.eligibleMatches)} numeric unknownLabel={labels.noData} />
         <InfoCell label={wrappedText.known} value={formatCount(wrapped.knownOutcomeMatches)} numeric unknownLabel={labels.noData} />
         <InfoCell label={wrappedText.unknown} value={formatCount(wrapped.unknownOutcomeMatches)} numeric unknownLabel={labels.noData} />
         <InfoCell label={wrappedText.wdl} value={`${formatCount(wrapped.confirmedOutcomes.wins)} / ${formatCount(wrapped.confirmedOutcomes.draws)} / ${formatCount(wrapped.confirmedOutcomes.losses)}`} numeric unknownLabel={labels.noData} />
@@ -216,7 +223,7 @@ export function MatchProfileDisplay({ profile, locale, period, periodRange, labe
     {showOutcomeSummary && wrapped && <section className="matches-panel profile-outcome-summary" aria-label={wrappedText.summaryTitle}>
       <div className="panel-head"><h3>{wrappedText.summaryTitle}</h3></div>
       <InfoGrid columns={2}>
-        <InfoCell label={wrappedText.eligible} value={formatCount(wrapped.eligibleMatches)} numeric unknownLabel={labels.noData} />
+        <InfoCell label={wrappedEligibleLabel} value={formatCount(wrapped.eligibleMatches)} numeric unknownLabel={labels.noData} />
         <InfoCell label={wrappedText.known} value={formatCount(wrapped.knownOutcomeMatches)} numeric unknownLabel={labels.noData} />
         <InfoCell label={wrappedText.unknown} value={formatCount(wrapped.unknownOutcomeMatches)} numeric unknownLabel={labels.noData} />
         <InfoCell label={wrappedText.wdl} value={`${formatCount(wrapped.confirmedOutcomes.wins)} / ${formatCount(wrapped.confirmedOutcomes.draws)} / ${formatCount(wrapped.confirmedOutcomes.losses)}`} numeric unknownLabel={labels.noData} />
