@@ -5,7 +5,8 @@ import {
   createD1HistoricalArchiveRunner,
   digestKdaCorrectionEnvelope,
   KDA_CORRECTION_TARGET,
-} from '../apps/api/src/ops/d1-historical-archive-runner.ts';
+} from '../tools/trusted-historical-runner/entry.mjs';
+import { verifyTrustedRunnerBundle } from '../tools/historical-archive-owner-guard.mjs';
 import { extractTypedColumns, projectCanonicalMatchContributions } from '../modules/matches/src/persistence/d1-match-statistics-contributions.ts';
 
 function createDatabase({ beforeBatch } = {}) {
@@ -177,6 +178,7 @@ const counts = sqlite => ({
 });
 
 test('protected KDA correction batch is atomic, projection-consistent, and replay-safe', async () => {
+  assert.equal(await verifyTrustedRunnerBundle(process.cwd()), true, 'correction adapter is part of the pinned operator bundle');
   const staleDb = createDatabase({ beforeBatch(sqlite, call) {
     if (call === 1) sqlite.prepare(`UPDATE match_canonical_records SET revision = 'revision:concurrent-stale'
       WHERE match_id = 'match:synthetic-4'`).run();

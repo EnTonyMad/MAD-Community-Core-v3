@@ -19,7 +19,9 @@ export const TRUSTED_RUNNER_FILES = Object.freeze([
   'modules/matches/src/domain.ts',
   'modules/matches/src/persistence/d1-historical-import-position-reader.ts',
   'modules/matches/src/persistence/d1-historical-import-transaction.ts',
+  'modules/matches/src/persistence/d1-match-statistics-contributions.ts',
   'modules/matches/src/persistence/historical-import-repository.ts',
+  'modules/matches/src/persistence/statistics-contribution-repository.ts',
   'packages/contracts/src/matches-http.ts',
   'packages/contracts/src/roster-http.ts',
   'migrations/0002_matches_d1_core.sql',
@@ -28,7 +30,8 @@ export const TRUSTED_RUNNER_FILES = Object.freeze([
   'migrations/0019_community_remediation_guards.sql',
   'migrations/0020_community_ag05_security_remediation.sql',
 ]);
-export const TRUSTED_RUNNER_MANIFEST_BLOB = '370756c288d5f1c75df231d64aec90a345ca4a1e';
+export const TRUSTED_RUNNER_SOURCE_COMMIT = '69141cac85716c3b85436a503889a8a549963619';
+export const TRUSTED_RUNNER_MANIFEST_BLOB = 'c343cf8d5072c35d3db4abde8b5b4c294212aa6d';
 
 function gitBlobSha(bytes) {
   return createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
@@ -40,7 +43,7 @@ export async function verifyTrustedRunnerBundle(root) {
     const manifestBytes = await readFile(join(bundleRoot, 'manifest.json'));
     if (gitBlobSha(manifestBytes) !== TRUSTED_RUNNER_MANIFEST_BLOB) return false;
     const manifest = JSON.parse(manifestBytes.toString('utf8'));
-    if (manifest?.sourceCommit !== OPERATOR_PIN.headSha || !manifest.files || typeof manifest.files !== 'object') return false;
+    if (manifest?.sourceCommit !== TRUSTED_RUNNER_SOURCE_COMMIT || !manifest.files || typeof manifest.files !== 'object') return false;
     const actualPaths = Object.keys(manifest.files).sort();
     if (actualPaths.length !== TRUSTED_RUNNER_FILES.length
       || actualPaths.some((path, index) => path !== [...TRUSTED_RUNNER_FILES].sort()[index])) return false;
@@ -50,6 +53,8 @@ export async function verifyTrustedRunnerBundle(root) {
     }
     const entry = await import(`${pathToFileURL(join(bundleRoot, 'entry.mjs')).href}?preflight=${Date.now()}`);
     return typeof entry.createD1HistoricalArchiveRunner === 'function'
+      && typeof entry.digestKdaCorrectionEnvelope === 'function'
+      && typeof entry.KDA_CORRECTION_TARGET === 'object'
       && typeof entry.D1HistoricalImportPositionReader === 'function'
       && typeof entry.createD1SteamCommunityReaders === 'function'
       && typeof entry.deriveTargetConfirmedCrosswalk === 'function'
