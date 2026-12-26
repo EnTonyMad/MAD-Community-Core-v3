@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { projectCanonicalScopeColumns } from '../modules/matches/src/persistence/d1-historical-import-transaction.ts';
 
 export const DEFAULT_TARGET_NAME = 'mad-30-data-isolated';
 export const DEFAULT_TARGET_ID = '50d2ebda-2d58-4552-96c6-2dd7442fca1d';
@@ -41,10 +42,9 @@ function sqlLiteral(value) {
 
 export function extractCanonicalColumns(record, fallbackDateSortKey) {
   const completeness = record?.completeness === 'complete' ? 'complete' : 'incomplete';
-  const scopeRaw = record?.statisticalScope;
-  const statistical_scope = scopeRaw === 'eligible' || scopeRaw === 'excluded' ? scopeRaw : 'unknown';
-  const histRaw = record?.historicalEligibility;
-  const historical_eligibility = histRaw === 'eligible' || histRaw === 'excluded' ? histRaw : 'unknown';
+  const scopeProjection = projectCanonicalScopeColumns(record ?? {});
+  const statistical_scope = scopeProjection.statisticalScope;
+  const historical_eligibility = scopeProjection.historicalEligibility;
   const outcomeRaw = record?.outcome;
   const outcome = outcomeRaw === 'win' || outcomeRaw === 'draw' || outcomeRaw === 'loss' ? outcomeRaw : 'unknown';
   const opposing_results = record?.opposingResults === true ? 1 : 0;
