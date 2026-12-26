@@ -21,9 +21,11 @@ async function startPublicPreviewServer() {
   const webRoot = resolve(fileURLToPath(new URL('../apps/web/dist/', import.meta.url)));
   const protectedRequests = [];
   const publicRequests = [];
+  const discordRequests = [];
 
   const server = createServer(async (incoming, outgoing) => {
     const url = new URL(incoming.url ?? '/', 'http://127.0.0.1');
+    if (url.pathname.startsWith('/api/discord')) discordRequests.push(`${incoming.method} ${url.pathname}`);
     if (url.pathname.startsWith('/api/community-life/')) {
       protectedRequests.push(`${incoming.method} ${url.pathname}`);
       outgoing.writeHead(503, { 'content-type': 'application/json', 'cache-control': 'private, no-store' });
@@ -105,14 +107,15 @@ async function startPublicPreviewServer() {
     url: `http://127.0.0.1:${address.port}`,
     protectedRequests,
     publicRequests,
+    discordRequests,
     close: () => new Promise(res => server.close(() => res())),
   };
 }
 
 const LOCALE_CHECKS = [
-  { locale: 'ru', restrictedRe: /ограничен/i, retryNames: ['Повторить загрузку', 'Повторить проверку', 'Проверить снова'] },
-  { locale: 'uk', restrictedRe: /обмежен/i, retryNames: ['Повторити завантаження', 'Повторити перевірку', 'Перевірити знову'] },
-  { locale: 'en', restrictedRe: /restricted/i, retryNames: ['Retry Community Life', 'Retry check', 'Check again'] },
+  { locale: 'ru', restrictedRe: /ограничен/i, discordUnavailableRe: /не подключены доверенный источник актуального голосового снимка/i, retryNames: ['Повторить загрузку', 'Повторить проверку', 'Проверить снова'] },
+  { locale: 'uk', restrictedRe: /обмежен/i, discordUnavailableRe: /не підключено довірене джерело актуального голосового знімка/i, retryNames: ['Повторити завантаження', 'Повторити перевірку', 'Перевірити знову'] },
+  { locale: 'en', restrictedRe: /restricted/i, discordUnavailableRe: /trusted live voice snapshot source and approved channel scope are not connected/i, retryNames: ['Retry Community Life', 'Retry check', 'Check again'] },
 ];
 
 const PROTECTED_ROUTES = [
@@ -150,6 +153,11 @@ test('PD-08B/PD-08C guest public Preview issues zero protected Community Life re
       await page.goto(`${server.url}/${route}`, { waitUntil: 'domcontentloaded' });
       await page.waitForTimeout(route === '#home' && check.locale === 'ru' ? 5600 : 120);
       const mainText = await page.locator('main').innerText();
+      if (route === '#home') {
+        const discordCard = page.getByRole('region', { name: 'Discord Online', exact: true });
+        await discordCard.waitFor({ state: 'visible' });
+        assert.match(await discordCard.innerText(), check.discordUnavailableRe, `${check.locale} Home must state the missing trusted Discord input`);
+      }
       assert.match(mainText, check.restrictedRe, `${check.locale} ${route} must show localized restricted status`);
       assert.doesNotMatch(mainText, /Не удалось загрузить данные|Не вдалося завантажити дані|Could not load data/i, `${check.locale} ${route} must not show generic failure`);
       assert.equal(await page.locator('#calendar-create-heading').count(), 0);
@@ -167,5 +175,6 @@ test('PD-08B/PD-08C guest public Preview issues zero protected Community Life re
 
   assert.equal(server.publicRequests.includes('/api/matches'), true);
   assert.equal(server.publicRequests.includes('/api/roster'), true);
+  assert.deepEqual(server.discordRequests, [], 'Home unavailable state must not make a guest Discord request');
   assert.deepEqual(server.protectedRequests, [], 'guest public Preview must issue zero /api/community-life/* requests across all routes and locales');
 });
