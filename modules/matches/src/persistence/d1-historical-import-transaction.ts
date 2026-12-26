@@ -58,7 +58,7 @@ export type KdaCorrectionInput = Readonly<{
   }>[];
 }>;
 
-export type KdaCorrectionBatchResult = Readonly<{ status: 'applied' | 'replay'; revisions: 4 }>;
+export type KdaCorrectionBatchResult = Readonly<{ status: 'planned' | 'applied' | 'replay'; revisions: 4 }>;
 
 type CanonicalCorrectionRow = {
   revision: string;
@@ -289,7 +289,10 @@ export class D1HistoricalImportTransactionBoundary implements HistoricalImportTr
    * is created or changed. The private operator supplies the four normalized corrections only
    * after its existing owner admission has been re-read.
    */
-  async correctKdaBatch(corrections: readonly KdaCorrectionInput[]): Promise<KdaCorrectionBatchResult> {
+  async correctKdaBatch(
+    corrections: readonly KdaCorrectionInput[],
+    mode: 'dry-run' | 'apply' = 'apply',
+  ): Promise<KdaCorrectionBatchResult> {
     validateKdaCorrectionShape(corrections);
     if (!await this.hasCanonicalScopeProjection()) throw new Error('canonical correction requires the typed 0023 projection');
     await this.assertStatisticsProjectionSchema();
@@ -453,27 +456,48 @@ export class D1HistoricalImportTransactionBoundary implements HistoricalImportTr
         contribution,
         typed: extractTypedColumns({ ...contribution, dateSortKey }),
       }));
-      const contributionChecks = currentContributions.map(() => `EXISTS (
-          SELECT 1 FROM match_statistics_contributions c WHERE c.match_id = ? AND c.person_id = ?
-            AND c.revision = ? AND c.contribution_json = ?
-            AND c.kills IS ? AND c.deaths IS ? AND c.assists IS ? AND c.result IS ? AND c.team_number IS ?
-            AND c.damage IS ? AND c.rounds_played IS ? AND c.adr IS ? AND c.headshot_kills IS ?
-            AND c.hs_percent IS ? AND c.kast_percent IS ? AND c.kast_numerator IS ? AND c.kast_denominator IS ?
-            AND c.rating IS ? AND c.rating_version IS ? AND c.shots_fired IS ? AND c.shots_hit IS ?
-            AND c.s_acc_percent IS ? AND c.historical_eligible IS ? AND c.strict_eligible IS ?
-            AND c.date_sort_key IS ? AND c.stats_source IS ? AND c.calc_method IS ?
-            AND c.source_evidence_ref IS ? AND c.metrics_coverage IS ?
-        )`).join(' AND ');
-      const contributionBindings = currentContributions.flatMap(({ contribution, typed }) => [
-        input.matchId, contribution.personId, input.expectedRevision, JSON.stringify(contribution),
-        typed.kills, typed.deaths, typed.assists, typed.result, typed.team_number,
-        typed.damage, typed.rounds_played, typed.adr, typed.headshot_kills,
-        typed.hs_percent, typed.kast_percent, typed.kast_numerator, typed.kast_denominator,
-        typed.rating, typed.rating_version, typed.shots_fired, typed.shots_hit,
-        typed.s_acc_percent, typed.historical_eligible, typed.strict_eligible, typed.date_sort_key,
-        typed.stats_source, typed.calc_method, typed.source_evidence_ref, typed.metrics_coverage,
-      ]);
-      const contributionGuard = `(SELECT COUNT(*) FROM match_statistics_contributions c WHERE c.match_id = ?) = ?${contributionChecks ? ` AND ${contributionChecks}` : ''}`;
+      const contributionSnapshot = JSON.stringify(currentContributions.map(({ contribution, typed }) => ({
+        personId: contribution.personId,
+        revision: input.expectedRevision,
+        contributionJson: JSON.stringify(contribution),
+        typed,
+      })));
+      const contributionGuard = `(SELECT COUNT(*) FROM match_statistics_contributions c WHERE c.match_id = ?) = ?
+        AND NOT EXISTS (
+          SELECT 1 FROM json_each(?) expected
+          WHERE NOT EXISTS (
+            SELECT 1 FROM match_statistics_contributions c
+             WHERE c.match_id = r.match_id
+               AND c.person_id = json_extract(expected.value, '$.personId')
+               AND c.revision = json_extract(expected.value, '$.revision')
+               AND c.contribution_json = json_extract(expected.value, '$.contributionJson')
+               AND c.kills IS json_extract(expected.value, '$.typed.kills')
+               AND c.deaths IS json_extract(expected.value, '$.typed.deaths')
+               AND c.assists IS json_extract(expected.value, '$.typed.assists')
+               AND c.result IS json_extract(expected.value, '$.typed.result')
+               AND c.team_number IS json_extract(expected.value, '$.typed.team_number')
+               AND c.damage IS json_extract(expected.value, '$.typed.damage')
+               AND c.rounds_played IS json_extract(expected.value, '$.typed.rounds_played')
+               AND c.adr IS json_extract(expected.value, '$.typed.adr')
+               AND c.headshot_kills IS json_extract(expected.value, '$.typed.headshot_kills')
+               AND c.hs_percent IS json_extract(expected.value, '$.typed.hs_percent')
+               AND c.kast_percent IS json_extract(expected.value, '$.typed.kast_percent')
+               AND c.kast_numerator IS json_extract(expected.value, '$.typed.kast_numerator')
+               AND c.kast_denominator IS json_extract(expected.value, '$.typed.kast_denominator')
+               AND c.rating IS json_extract(expected.value, '$.typed.rating')
+               AND c.rating_version IS json_extract(expected.value, '$.typed.rating_version')
+               AND c.shots_fired IS json_extract(expected.value, '$.typed.shots_fired')
+               AND c.shots_hit IS json_extract(expected.value, '$.typed.shots_hit')
+               AND c.s_acc_percent IS json_extract(expected.value, '$.typed.s_acc_percent')
+               AND c.historical_eligible IS json_extract(expected.value, '$.typed.historical_eligible')
+               AND c.strict_eligible IS json_extract(expected.value, '$.typed.strict_eligible')
+               AND c.date_sort_key IS json_extract(expected.value, '$.typed.date_sort_key')
+               AND c.stats_source IS json_extract(expected.value, '$.typed.stats_source')
+               AND c.calc_method IS json_extract(expected.value, '$.typed.calc_method')
+               AND c.source_evidence_ref IS json_extract(expected.value, '$.typed.source_evidence_ref')
+               AND c.metrics_coverage IS json_extract(expected.value, '$.typed.metrics_coverage')
+          )
+        )`;
       const participantValues = [input.personRef, input.expected.kills, input.expected.deaths, input.expected.assists];
       const validState = `EXISTS (
           SELECT 1 FROM match_canonical_records r
@@ -498,7 +522,8 @@ export class D1HistoricalImportTransactionBoundary implements HistoricalImportTr
         )`;
       const guardBindings = [input.sourceId, input.sourceRecordId, input.sourceRecordVersion, input.sourcePayloadDigest,
         input.matchId, input.expectedRevision, recordJson, ...confirmedPeople, ...suppressionBindings,
-        input.personRef, input.matchId, currentContributions.length, ...contributionBindings, ...participantValues];
+        input.personRef, input.matchId, currentContributions.length, contributionSnapshot, ...participantValues];
+      if (guardBindings.length + 3 > 100) throw new Error('canonical correction guard exceeds D1 binding limit');
       // A duplicate of the existing expected revision deliberately fails the full D1 batch
       // when any in-batch state guard is false. This makes four-row CAS all-or-nothing.
       statements.push(this.database.prepare(`
@@ -548,6 +573,7 @@ export class D1HistoricalImportTransactionBoundary implements HistoricalImportTr
         JSON.stringify({ matchId: input.matchId, revision: newRevision })));
       expectedChanges.push(1);
     }
+    if (mode === 'dry-run') return { status: 'planned', revisions: 4 };
     const batchResults = await this.database.batch(statements) as Array<{ success?: unknown; meta?: { changes?: unknown } }>;
     if (!Array.isArray(batchResults) || batchResults.length !== expectedChanges.length
       || batchResults.some((result, index) => result?.success !== true

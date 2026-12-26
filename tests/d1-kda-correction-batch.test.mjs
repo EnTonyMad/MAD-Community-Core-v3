@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { createD1HistoricalArchiveRunner } from '../apps/api/src/ops/d1-historical-archive-runner.ts';
+import {
+  createD1HistoricalArchiveRunner,
+  digestKdaCorrectionEnvelope,
+  KDA_CORRECTION_TARGET,
+} from '../apps/api/src/ops/d1-historical-archive-runner.ts';
 import { extractTypedColumns, projectCanonicalMatchContributions } from '../modules/matches/src/persistence/d1-match-statistics-contributions.ts';
 
 function createDatabase({ beforeBatch } = {}) {
@@ -46,6 +50,7 @@ function createDatabase({ beforeBatch } = {}) {
     INSERT INTO community_recovery_gate(gate_id, state) VALUES ('primary', 'open');
   `);
   let batchCalls = 0;
+  let maxBoundParameters = 0;
   const db = {
     async batch(statements) {
       batchCalls += 1;
@@ -67,7 +72,12 @@ function createDatabase({ beforeBatch } = {}) {
   db.prepare = sql => {
     let values = [];
     const statement = {
-      bind(...bound) { values = bound; return this; },
+      bind(...bound) {
+        maxBoundParameters = Math.max(maxBoundParameters, bound.length);
+        assert.ok(bound.length <= 100, 'each D1 statement stays within the bound-parameter limit');
+        values = bound;
+        return this;
+      },
       async first() { return sqlite.prepare(sql).get(...values) ?? null; },
       async all() { return { success: true, results: sqlite.prepare(sql).all(...values) }; },
       run() { return sqlite.prepare(sql).run(...values); },
@@ -75,7 +85,7 @@ function createDatabase({ beforeBatch } = {}) {
     Object.defineProperties(statement, { sql: { value: sql }, values: { get: () => values } });
     return statement;
   };
-  return { db, sqlite };
+  return { db, sqlite, get maxBoundParameters() { return maxBoundParameters; }, get batchCalls() { return batchCalls; } };
 }
 
 function seed(sqlite) {
@@ -88,15 +98,22 @@ function seed(sqlite) {
     const sourceRecordId = `record:synthetic-${index + 1}`;
     const sourcePayloadDigest = `sha256:${String(index + 1).repeat(64)}`;
     const expected = { kills: index === 0 ? null : index === 1 ? 0 : 3, deaths: index === 2 ? null : 2, assists: 1 };
+    const participants = Array.from({ length: 4 }, (_, participantIndex) => {
+      const participantRef = participantIndex === 0 ? personRef : `person:synthetic-${index + 1}-peer-${participantIndex}`;
+      const stats = participantIndex === 0 ? {
+        ...(expected.kills === null ? {} : { kills: expected.kills }),
+        ...(expected.deaths === null ? {} : { deaths: expected.deaths }), assists: expected.assists, damage: 88,
+      } : { kills: participantIndex + 2, deaths: participantIndex + 1, assists: participantIndex, damage: 55 };
+      return { personId: participantRef, identityStatus: 'confirmed', teamId: null, teamAssignment: 'unknown',
+        membershipAtMatch: 'unknown', statistics: stats };
+    });
     const original = {
       matchId, revision: 'revision:old', statisticalScope: 'eligible', historicalEligibility: 'eligible',
       playedAt: { status: 'unknown' }, matchDate: { status: 'unknown' }, format: { status: 'unknown' },
       map: { status: 'unknown' }, outcome: 'unknown', completeness: 'incomplete', statistics: 'unknown',
       teams: { status: 'unknown' }, concession: { status: 'unknown' },
       sourceAssociations: [{ sourceId, sourceRecordId, sourceRecordVersion: 'source-version-1', payloadDigest: sourcePayloadDigest }],
-      participants: [{ personId: personRef, identityStatus: 'confirmed', teamId: null, teamAssignment: 'unknown',
-        membershipAtMatch: 'unknown', statistics: { ...(expected.kills === null ? {} : { kills: expected.kills }),
-          ...(expected.deaths === null ? {} : { deaths: expected.deaths }), assists: expected.assists, damage: 88 } }],
+      participants,
     };
     const recordJson = JSON.stringify(original);
     sqlite.prepare(`INSERT INTO match_canonical_revisions(match_id, revision, expected_revision, record_json, evidence_ref)
@@ -106,16 +123,19 @@ function seed(sqlite) {
       VALUES (?, 'revision:old', NULL, ?, 'incomplete', 'eligible', 'eligible')`).run(matchId, recordJson);
     sqlite.prepare(`INSERT INTO match_source_associations(source_id, source_record_id, match_id, source_record_version, payload_digest)
       VALUES (?, ?, ?, 'source-version-1', ?)`).run(sourceId, sourceRecordId, matchId, sourcePayloadDigest);
-    sqlite.prepare('INSERT INTO match_participations(match_id, person_id) VALUES (?, ?)').run(matchId, personRef);
+    for (const participant of participants) {
+      sqlite.prepare('INSERT INTO match_participations(match_id, person_id) VALUES (?, ?)').run(matchId, participant.personId);
+    }
     const contribution = projectCanonicalMatchContributions(original);
     assert.equal(contribution.status, 'classified');
-    const contributionRow = contribution.contributions[0];
-    const typed = extractTypedColumns({ ...contributionRow, dateSortKey: null });
-    const typedColumns = Object.keys(typed);
-    sqlite.prepare(`INSERT INTO match_statistics_contributions
-      (match_id, revision, person_id, contribution_json, ${typedColumns.join(', ')})
-      VALUES (?, ?, ?, ?, ${typedColumns.map(() => '?').join(', ')})`)
-      .run(matchId, 'revision:old', personRef, JSON.stringify(contributionRow), ...Object.values(typed));
+    for (const contributionRow of contribution.contributions) {
+      const typed = extractTypedColumns({ ...contributionRow, dateSortKey: null });
+      const typedColumns = Object.keys(typed);
+      sqlite.prepare(`INSERT INTO match_statistics_contributions
+        (match_id, revision, person_id, contribution_json, ${typedColumns.join(', ')})
+        VALUES (?, ?, ?, ?, ${typedColumns.map(() => '?').join(', ')})`)
+        .run(matchId, 'revision:old', contributionRow.personId, JSON.stringify(contributionRow), ...Object.values(typed));
+    }
     sqlite.prepare('INSERT INTO match_import_receipts(receipt_key, source_id, source_record_id, payload_digest) VALUES (?, ?, ?, ?)')
       .run(`receipt:${index + 1}`, sourceId, sourceRecordId, sourcePayloadDigest);
     corrections.push({
@@ -124,7 +144,13 @@ function seed(sqlite) {
       corrected: [{ kills: 1, deaths: 2, assists: 3 }, { kills: 2, deaths: 3, assists: 4 },
         { kills: 3, deaths: 4, assists: 5 }, { kills: 4, deaths: 3, assists: 2 }][index],
       evidenceRef: `evidence:synthetic-correction-${index + 1}`, correctionEvidenceDigest: evidenceDigest,
-      suppressionSubjects: [{ personRef, digests: [{ digestKind: 'legacy-source-id', subjectDigest: `sha256:${String(index + 5).repeat(64)}` }]}],
+      suppressionSubjects: participants.map((participant, participantIndex) => ({
+        personRef: participant.personId,
+        digests: [
+          { digestKind: 'legacy-source-id', subjectDigest: `sha256:${String(index + 5).repeat(64)}` },
+          { digestKind: 'steam-id64', subjectDigest: `sha256:${String(index + participantIndex + 1).padStart(2, '0').repeat(32)}` },
+        ],
+      })),
     });
   }
   return { sourceId, corrections };
@@ -158,37 +184,49 @@ test('protected KDA correction batch is atomic, projection-consistent, and repla
   const staleSeed = seed(staleDb.sqlite);
   try {
     const before = counts(staleDb.sqlite);
-    await assert.rejects(makeRunner(staleDb.db).correctKdaBatch(staleSeed.corrections), /UNIQUE constraint failed/);
+    const stalePayload = { sourceId: staleSeed.sourceId, target: KDA_CORRECTION_TARGET, corrections: staleSeed.corrections };
+    const staleEnvelope = { ...stalePayload, digest: await digestKdaCorrectionEnvelope(stalePayload) };
+    await assert.rejects(makeRunner(staleDb.db).runKdaCorrection(staleEnvelope, 'apply', staleEnvelope.digest), /UNIQUE constraint failed/);
     const after = counts(staleDb.sqlite);
     assert.deepEqual(after, { ...before, revisions: before.revisions, outbox: 0 }, 'no correction writes survive stale CAS');
     assert.equal(staleDb.sqlite.prepare("SELECT COUNT(*) AS n FROM match_canonical_records WHERE revision LIKE 'sha256:kda-correction-v1:%'").get().n, 0);
     assert.equal(staleDb.sqlite.prepare("SELECT COUNT(*) AS n FROM match_canonical_records WHERE revision = 'revision:old'").get().n, 3);
   } finally { staleDb.sqlite.close(); }
 
-  const { db, sqlite } = createDatabase();
+  const fixture = createDatabase();
+  const { db, sqlite } = fixture;
   const seeded = seed(sqlite);
   try {
     const initial = counts(sqlite);
     const denied = makeRunner(db, false);
-    await assert.rejects(denied.correctKdaBatch(seeded.corrections), /admission unavailable/);
+    const payload = { sourceId: seeded.sourceId, target: KDA_CORRECTION_TARGET, corrections: seeded.corrections };
+    const envelope = { ...payload, digest: await digestKdaCorrectionEnvelope(payload) };
+    await assert.deepEqual(await makeRunner(db).runKdaCorrection(envelope, 'dry-run'), { status: 'planned', revisions: 4 });
+    assert.equal(fixture.batchCalls, 0, 'dry-run never calls D1 batch');
+    assert.deepEqual(counts(sqlite), initial, 'dry-run does not write');
+    const tampered = { ...envelope, digest: `sha256:${'0'.repeat(64)}` };
+    await assert.rejects(makeRunner(db).runKdaCorrection(tampered, 'apply', tampered.digest), /envelope is invalid/);
+    await assert.rejects(makeRunner(db).runKdaCorrection(envelope, 'apply', `sha256:${'0'.repeat(64)}`), /approval digest mismatch/);
+    await assert.rejects(denied.runKdaCorrection(envelope, 'apply', envelope.digest), /admission unavailable/);
     assert.deepEqual(counts(sqlite), initial, 'missing trusted admission performs no writes');
 
     sqlite.prepare(`INSERT INTO community_roster_import_suppressions(digest_kind, subject_digest)
       VALUES ('legacy-source-id', ?)`).run(seeded.corrections[1].suppressionSubjects[0].digests[0].subjectDigest);
-    await assert.rejects(makeRunner(db).correctKdaBatch(seeded.corrections), /blocked by suppression/);
+    await assert.rejects(makeRunner(db).runKdaCorrection(envelope, 'apply', envelope.digest), /blocked by suppression/);
     sqlite.prepare('DELETE FROM community_roster_import_suppressions').run();
     assert.deepEqual(counts(sqlite), initial, 'suppressed input performs no writes');
     sqlite.prepare("UPDATE community_recovery_gate SET state = 'locked_pending_reconciliation' WHERE gate_id = 'primary'").run();
-    await assert.rejects(makeRunner(db).correctKdaBatch(seeded.corrections), /blocked by recovery gate/);
+    await assert.rejects(makeRunner(db).runKdaCorrection(envelope, 'apply', envelope.digest), /blocked by recovery gate/);
     sqlite.prepare("UPDATE community_recovery_gate SET state = 'open' WHERE gate_id = 'primary'").run();
     sqlite.prepare(`INSERT INTO community_processing_restrictions(restriction_id, subject_ref, scope, status)
       VALUES ('restriction:synthetic', 'person:synthetic-2', 'all_non_essential', 'active')`).run();
-    await assert.rejects(makeRunner(db).correctKdaBatch(seeded.corrections), /blocked by processing restriction/);
+    await assert.rejects(makeRunner(db).runKdaCorrection(envelope, 'apply', envelope.digest), /blocked by processing restriction/);
     sqlite.prepare("DELETE FROM community_processing_restrictions WHERE restriction_id = 'restriction:synthetic'").run();
     assert.deepEqual(counts(sqlite), initial, 'recovery and processing guards perform no writes');
 
-    const applied = await makeRunner(db).correctKdaBatch(seeded.corrections);
+    const applied = await makeRunner(db).runKdaCorrection(envelope, 'apply', envelope.digest);
     assert.deepEqual(applied, { status: 'applied', revisions: 4 });
+    assert.equal(fixture.batchCalls, 1, 'all four corrections use one D1 batch');
     const afterApply = counts(sqlite);
     assert.deepEqual(afterApply, { revisions: 8, receipts: initial.receipts, associations: initial.associations,
       participations: initial.participations, contributions: initial.contributions, outbox: 4 });
@@ -215,10 +253,12 @@ test('protected KDA correction batch is atomic, projection-consistent, and repla
         [participant.statistics.kills, participant.statistics.deaths, participant.statistics.assists]);
     }
     assert.deepEqual(totals, { kills: 10, deaths: 12, assists: 14 });
-    assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM match_participations').get().n, 4);
+    assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM match_participations').get().n, 16);
     assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM match_import_receipts').get().n, 4);
+    assert.ok(fixture.maxBoundParameters <= 100, `max D1 bound parameters: ${fixture.maxBoundParameters}`);
 
-    assert.deepEqual(await makeRunner(db).correctKdaBatch(seeded.corrections), { status: 'replay', revisions: 4 });
+    assert.deepEqual(await makeRunner(db).runKdaCorrection(envelope, 'apply', envelope.digest), { status: 'replay', revisions: 4 });
+    assert.equal(fixture.batchCalls, 1, 'replay issues no D1 batch');
     assert.deepEqual(counts(sqlite), afterApply, 'identical replay adds no revision or outbox row');
   } finally { sqlite.close(); }
 });
