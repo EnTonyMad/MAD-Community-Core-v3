@@ -58,7 +58,8 @@ async function startServer() {
       calls.push({ profileRef, period: url.searchParams.get('period') });
       const profile = profiles[profileRef];
       outgoing.writeHead(profile ? 200 : 404, { 'content-type': 'application/json', 'cache-control': 'private, no-store' });
-      outgoing.end(JSON.stringify(profile ?? { error: 'not_found' }));
+      const body = JSON.stringify(profile ?? { error: 'not_found' });
+      outgoing.end(profileRef === 'profile-invalid-ratio' ? body.replace('"numerator":null', '"numerator":1e400') : body);
       return;
     }
     if (url.pathname.startsWith('/api/')) {
