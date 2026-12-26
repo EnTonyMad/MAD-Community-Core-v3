@@ -1,4 +1,4 @@
-export type AppSection = 'home' | 'roster' | 'matches' | 'analytics' | 'achievements' | 'history' | 'calendar' | 'assembly';
+export type AppSection = 'home' | 'roster' | 'matches' | 'analytics' | 'server' | 'achievements' | 'history' | 'calendar' | 'assembly';
 export type AnalyticsPeriod = 'all' | 'current-month' | 'current-year' | 'custom';
 export type AnalyticsPeriodState = Readonly<{ period: AnalyticsPeriod; from: string; to: string }>;
 export const DEFAULT_ANALYTICS_PERIOD: AnalyticsPeriodState = Object.freeze({ period: 'all', from: '', to: '' });
@@ -50,6 +50,7 @@ export function sectionFromHash(hash: string): AppSection {
     case '#roster': return 'roster';
     case '#matches': return 'matches';
     case '#analytics': return 'analytics';
+    case '#server': return 'server';
     case '#achievements': return 'achievements';
     case '#history/media':
     case '#history/wrapped':
@@ -62,7 +63,7 @@ export function sectionFromHash(hash: string): AppSection {
 }
 
 export function isCs2Section(section: AppSection): boolean {
-  return section === 'matches' || section === 'analytics';
+  return section === 'matches' || section === 'analytics' || section === 'server';
 }
 
 export const PRODUCT_SUBSECTIONS = {

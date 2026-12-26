@@ -10,6 +10,7 @@ import { Icon } from "./mad-icon";
 import { RosterView } from "./roster-view";
 import { HomeView, RadioControl } from "./home";
 import { Cs2AnalyticsView } from "./cs2-analytics-view";
+import { MadServerView } from "./mad-server-view";
 import { ArchiveSummaryPanel } from "./archive-summary";
 import { ArchiveCoveragePanel } from "./archive-coverage";
 import { CommunityLifeHomeWidgets, type CommunityLifeHomeFeed } from "./community-life/community-life";
@@ -1141,7 +1142,7 @@ function App() {
       {profileLoad?.status === "ready" && <MatchProfileDisplay profile={profileLoad.value!} locale={locale} period={profileSelection.period} onOpenMatch={openMatchFromProfile} labels={{ noData: text("noData"), incomplete: text("incompleteCoverage"), matches: text("matches"), wins: text("wins"), draws: text("draws"), losses: text("losses"), kills: text("kills"), deaths: text("deaths"), assists: text("assists"), plusMinus: text("plusMinus"), kd: text("kd"), adr: text("adr"), hs: text("hs"), winRate: text("winRate"), kast: text("kast"), rating: text("rating"), accuracy: text("accuracy"), history: text("historyLabel"), membershipHistory: text("membershipHistory"), present: text("present"), win: text("win"), draw: text("draw"), loss: text("loss"), unknownOutcome: text("unknownOutcome"), openMatch: locale === "en" ? "Open match" : locale === "uk" ? "Відкрити матч" : "Открыть матч" }} />}
     </section>}
   </>;
-  const sectionLabel = text(isCs2Section(section) ? "cs2" : section);
+  const sectionLabel = text(section === "server" || isCs2Section(section) ? "cs2" : section);
   return <div className="app-shell">
     <a className="skip-link button quiet" href={`#${section}`} onClick={event => {
       event.preventDefault();
@@ -1184,6 +1185,7 @@ function App() {
           <nav className="section-tabs" aria-label={locale === "en" ? "CS2 sections" : locale === "uk" ? "Розділи CS2" : "Разделы CS2"}>
             <a href="#matches" className="section-tab" aria-current={section === "matches" ? "page" : undefined}>{locale === "en" ? "Matches" : locale === "uk" ? "Матчі" : "Матчи"}</a>
             <a href="#analytics" className="section-tab" aria-current={section === "analytics" ? "page" : undefined}>{text("analytics")}</a>
+            <a href="#server" className="section-tab" aria-current={section === "server" ? "page" : undefined}>MAD Server</a>
           </nav>
         </div>}
         {section === "home" && <HomeConnectedView locale={locale} onOpenMatch={cardRef => {
@@ -1212,6 +1214,7 @@ function App() {
           to: analyticsTo,
           setTo: to => updateAnalyticsFilter({ ...analyticsFilter, to }),
         }} />}
+        {section === "server" && <MadServerView locale={locale} />}
         {section === "achievements" && <AchievementsView locale={locale} />}
         {section === "assembly" && !nestedView && <AssemblyView locale={locale} />}
         {section === "history" && !nestedView && <ChronicleView locale={locale}
