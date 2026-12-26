@@ -348,7 +348,11 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
           signal: controller.signal,
         });
         if (controller.signal.aborted || epoch !== accessEpoch.current) return;
-        if (!res.ok) { setAuditState('error'); return; }
+        if (!res.ok) {
+          if (res.status === 401 || res.status === 403) clearProtectedAdminState();
+          else setAuditState('error');
+          return;
+        }
         const body: unknown = await res.json().catch(() => null);
         if (controller.signal.aborted || epoch !== accessEpoch.current) return;
         if (!isCommunityAdminAuditResponse(body)) { setAuditState('error'); return; }
@@ -376,7 +380,11 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
           signal: controller.signal,
         });
         if (controller.signal.aborted || epoch !== accessEpoch.current) return;
-        if (!res.ok) { setReadinessState('error'); return; }
+        if (!res.ok) {
+          if (res.status === 401 || res.status === 403) clearProtectedAdminState();
+          else setReadinessState('error');
+          return;
+        }
         const body: unknown = await res.json().catch(() => null);
         if (controller.signal.aborted || epoch !== accessEpoch.current) return;
         if (!isCommunityAdminReadinessResponse(body)) { setReadinessState('error'); return; }
@@ -405,6 +413,7 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
 
   const handleApplyControl = async (ctrl: AutomationControlDto) => {
     if (busy || !overview.permissions.canManageAutomation || ctrl.mandatory) return;
+    const epoch = accessEpoch.current;
     const mode = draftModes[ctrl.key] ?? ctrl.mode;
     const enabled = mode !== 'disabled';
     setBusy(true);
@@ -422,7 +431,13 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
           reason: draftReasons[ctrl.key]?.trim() || undefined,
         }),
       });
+      if (epoch !== accessEpoch.current) return;
+      if (res.status === 401 || res.status === 403) {
+        clearProtectedAdminState();
+        return;
+      }
       const body = await res.json().catch(() => ({} as Record<string, unknown>)) as Record<string, unknown>;
+      if (epoch !== accessEpoch.current) return;
       if (res.status === 409) {
         setFeedback({ kind: 'error', message: t.conflictErr });
       } else if (res.status === 400 && body.error === 'critical_confirmation_required') {
@@ -438,9 +453,9 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
         setAttempt(n => n + 1);
       }
     } catch {
-      setFeedback({ kind: 'error', message: t.genericErr });
+      if (epoch === accessEpoch.current) setFeedback({ kind: 'error', message: t.genericErr });
     } finally {
-      setBusy(false);
+      if (epoch === accessEpoch.current) setBusy(false);
     }
   };
 
@@ -460,6 +475,11 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
           reason: draftReasons[ctrl.key]?.trim() || undefined,
         }),
       });
+      if (epoch !== accessEpoch.current) return;
+      if (res.status === 401 || res.status === 403) {
+        clearProtectedAdminState();
+        return;
+      }
       const body = await res.json().catch(() => ({} as Record<string, unknown>)) as Record<string, unknown>;
       if (epoch !== accessEpoch.current) return;
       if (res.status === 409) {
@@ -467,8 +487,6 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
         setFeedback({ kind: 'error', message: t.conflictErr });
         setOverviewLoading(true);
         setAttempt(n => n + 1);
-      } else if (res.status === 401 || res.status === 403) {
-        clearProtectedAdminState();
       } else if (res.status === 400 && body.error === 'critical_confirmation_required') {
         setFeedback({ kind: 'error', message: t.criticalErr });
       } else if (res.status === 400 && (String(body.error ?? '').startsWith('dependency_') || String(body.error ?? '').startsWith('dependent_'))) {
@@ -481,9 +499,9 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
         setAttempt(n => n + 1);
       }
     } catch {
-      setFeedback({ kind: 'error', message: t.genericErr });
+      if (epoch === accessEpoch.current) setFeedback({ kind: 'error', message: t.genericErr });
     } finally {
-      setBusy(false);
+      if (epoch === accessEpoch.current) setBusy(false);
     }
   };
 
@@ -509,6 +527,11 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
           note: grantNote.trim() || undefined,
         }),
       });
+      if (epoch !== accessEpoch.current) return;
+      if (res.status === 401 || res.status === 403) {
+        clearProtectedAdminState();
+        return;
+      }
       const body = await res.json().catch(() => ({} as Record<string, unknown>)) as Record<string, unknown>;
       if (epoch !== accessEpoch.current) return;
       if (res.status === 400 && body.error === 'critical_confirmation_required') {
