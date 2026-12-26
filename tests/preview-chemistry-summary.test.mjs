@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { accumulateChemistryPairs, finalizeChemistryPairs } from '../modules/matches/src/application.ts';
+import { accumulateChemistryPairs, canonicalMatchRecencyKey, finalizeChemistryPairs } from '../modules/matches/src/application.ts';
 import { fetchPublicPreview } from '../apps/api/src/preview-worker.ts';
 
 function makeFakeDb({ gateState = 'open', records = [], roster = [] } = {}) {
@@ -186,4 +187,79 @@ test('publicMatchesSummaryApi returns HTTP 200 with strict eligible F21 chemistr
     { ASSETS: { fetch: async () => new Response('ok') }, DB: makeFakeDb({ gateState: 'closed', records: qualifyingRecords, roster }) },
   );
   assert.equal(closedGateRes.status, 503);
+});
+
+test('date-scoped summary uses the existing recency index without changing output or uncertain-date counts', async () => {
+  const makeRecord = (matchId, matchDate) => ({
+    matchId,
+    revision: 'rev-1',
+    completeness: 'incomplete',
+    statisticalScope: 'unknown',
+    historicalEligibility: 'unknown',
+    outcome: 'unknown',
+    matchDate,
+    participants: [],
+  });
+  const records = Array.from({ length: 600 }, (_, index) => makeRecord(`old-${index}`, {
+    status: 'confirmed', precision: 'day', day: '2020-02-15', evidenceRef: `old-evidence-${index}`,
+  }));
+  records.push(
+    makeRecord('inside-range', { status: 'confirmed', precision: 'day', day: '2026-11-15', evidenceRef: 'inside-evidence' }),
+    makeRecord('overlapping-year', { status: 'confirmed', precision: 'year', year: 2026, evidenceRef: 'year-evidence' }),
+    makeRecord('unknown-date', { status: 'unknown' }),
+    makeRecord('after-range', { status: 'confirmed', precision: 'day', day: '2027-01-15', evidenceRef: 'future-evidence' }),
+  );
+
+  const sqlite = new DatabaseSync(':memory:');
+  sqlite.exec(`CREATE TABLE match_canonical_records (match_id TEXT PRIMARY KEY, date_sort_key INTEGER, record_json TEXT NOT NULL);
+    CREATE INDEX match_canonical_records_recent ON match_canonical_records(date_sort_key DESC, match_id ASC);`);
+  const insert = sqlite.prepare('INSERT INTO match_canonical_records(match_id, date_sort_key, record_json) VALUES (?, ?, ?)');
+  for (const record of records) insert.run(record.matchId, canonicalMatchRecencyKey(record), JSON.stringify(record));
+
+  const makeDb = ignoreDatePredicate => {
+    let selectedRows = 0;
+    return {
+      get selectedRows() { return selectedRows; },
+      prepare(sql) {
+        let values = [];
+        return {
+          bind(...bound) { values = bound; return this; },
+          async first() {
+            if (sql.includes('community_recovery_gate')) return { state: 'open' };
+            if (sql.includes('match_read_state')) return { revision: 1 };
+            return null;
+          },
+          async all() {
+            if (sql.includes('community_roster_members')) return { results: [] };
+            if (!sql.includes('FROM match_canonical_records')) return { results: [] };
+            const selected = ignoreDatePredicate
+              ? sqlite.prepare('SELECT record_json FROM match_canonical_records').all()
+              : sqlite.prepare(sql).all(...values);
+            selectedRows += selected.length;
+            return { results: selected };
+          },
+        };
+      },
+    };
+  };
+
+  try {
+    const request = new Request('https://preview.example/api/matches/summary?period=custom&from=2026-11-01&to=2026-12-01');
+    const fullScanDb = makeDb(true);
+    const indexedDb = makeDb(false);
+    const fullScanResponse = await fetchPublicPreview(request, { ASSETS: { fetch: async () => new Response('ok') }, DB: fullScanDb });
+    const indexedResponse = await fetchPublicPreview(request, { ASSETS: { fetch: async () => new Response('ok') }, DB: indexedDb });
+    assert.equal(fullScanResponse.status, 200);
+    assert.equal(indexedResponse.status, 200);
+    assert.deepEqual(await indexedResponse.json(), await fullScanResponse.json());
+    assert.equal(fullScanDb.selectedRows, 604);
+    assert.equal(indexedDb.selectedRows, 3);
+
+    const explain = sqlite.prepare(`EXPLAIN QUERY PLAN SELECT record_json FROM match_canonical_records
+      WHERE date_sort_key IS NULL OR (date_sort_key >= ? AND date_sort_key < ?)`)
+      .all(Date.parse('2026-11-01T00:00:00Z') - 367 * 24 * 60 * 60 * 1000, Date.parse('2026-12-01T00:00:00Z'));
+    assert.ok(explain.some(row => String(row.detail).includes('match_canonical_records_recent')));
+  } finally {
+    sqlite.close();
+  }
 });
