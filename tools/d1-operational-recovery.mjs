@@ -55,6 +55,7 @@ export const REQUIRED_LEDGER_CATEGORIES = Object.freeze([
   'automationPolicies',
   'processingRestrictions',
   'pendingExternalObligations',
+  'rosterImportSuppressions',
 ]);
 
 export const DEFAULT_MAX_LEDGER_AGE_MS = 15 * 60 * 1000;
@@ -444,6 +445,7 @@ function validateAndParseLedger(ledger, { expectedBackupSha256, expectedBackupCr
   return {
     ledgerSha256: digestCanonicalPayload(p),
     sourceId: p.sourceId.trim(),
+    coverageThroughMs,
     entries: p.entries,
   };
 }
@@ -550,6 +552,8 @@ export function reconcileRestoredD1Database(
   let appliedPolicies = 0;
   let appliedProcessingRestrictions = 0;
   let appliedObligations = 0;
+  let appliedRosterImportSuppressions = 0;
+  let pendingSuppressionErasures = 0;
   let unresolvedObligations = [];
   let verifiedLedgerSha256 = '';
   let authorityKeyFingerprint = '';
@@ -598,6 +602,7 @@ export function reconcileRestoredD1Database(
         automationPolicies,
         processingRestrictions,
         pendingExternalObligations,
+        rosterImportSuppressions,
       } = parsedLedger.entries;
 
       // Ensure sessions remain cleared prior to opening access.
@@ -776,6 +781,60 @@ export function reconcileRestoredD1Database(
         appliedObligations += 1;
       }
 
+      // Replay digest-only suppressions so later roster imports cannot restore deleted identities.
+      // A suppression is not proof that the restored backup has erased its personal data;
+      // keep the recovery gate locked until an existing erasure policy can prove that fact.
+      const backupCreatedAtMs = Number(gate.backup_created_at);
+      for (const entry of rosterImportSuppressions) {
+        if (!entry || typeof entry.suppressionRef !== 'string' || !entry.suppressionRef.trim()
+          || !['legacy-source-id', 'steam-id64'].includes(entry.digestKind)
+          || typeof entry.subjectDigest !== 'string' || !/^[a-f0-9]{64}$/.test(entry.subjectDigest)
+          || typeof entry.sourceRef !== 'string' || !entry.sourceRef.trim()
+          || typeof entry.evidenceRef !== 'string' || !entry.evidenceRef.trim()
+          || typeof entry.recordedBy !== 'string' || !entry.recordedBy.trim()
+          || typeof entry.recordedAt !== 'string' || !Number.isFinite(Date.parse(entry.recordedAt))
+          || Date.parse(entry.recordedAt) <= backupCreatedAtMs
+          || Date.parse(entry.recordedAt) > parsedLedger.coverageThroughMs) {
+          throw new Error('invalid_roster_import_suppression_entry');
+        }
+        const normalized = {
+          suppressionRef: entry.suppressionRef.trim(), digestKind: entry.digestKind,
+          subjectDigest: entry.subjectDigest, sourceRef: entry.sourceRef.trim(),
+          evidenceRef: entry.evidenceRef.trim(), recordedBy: entry.recordedBy.trim(),
+          recordedAt: entry.recordedAt,
+        };
+        const existing = db.prepare(`
+          SELECT suppression_ref, digest_kind, subject_digest, source_ref, evidence_ref, recorded_by, recorded_at
+          FROM community_roster_import_suppressions
+          WHERE suppression_ref = ? OR (digest_kind = ? AND subject_digest = ?)
+        `).all(normalized.suppressionRef, normalized.digestKind, normalized.subjectDigest);
+        if (existing.length > 0) {
+          const exact = existing.length === 1
+            && existing[0].suppression_ref === normalized.suppressionRef
+            && existing[0].digest_kind === normalized.digestKind
+            && existing[0].subject_digest === normalized.subjectDigest
+            && existing[0].source_ref === normalized.sourceRef
+            && existing[0].evidence_ref === normalized.evidenceRef
+            && existing[0].recorded_by === normalized.recordedBy
+            && existing[0].recorded_at === normalized.recordedAt;
+          if (!exact) throw new Error('roster_import_suppression_conflict');
+          continue;
+        }
+        db.prepare(`
+          INSERT INTO community_roster_import_suppressions (
+            suppression_ref, digest_kind, subject_digest, source_ref, evidence_ref, recorded_by, recorded_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        `).run(normalized.suppressionRef, normalized.digestKind, normalized.subjectDigest,
+          normalized.sourceRef, normalized.evidenceRef, normalized.recordedBy, normalized.recordedAt);
+        appliedRosterImportSuppressions += 1;
+      }
+      pendingSuppressionErasures = db.prepare(`
+        SELECT recorded_at FROM community_roster_import_suppressions
+      `).all().filter(row => {
+        const recordedAtMs = Date.parse(row.recorded_at);
+        return !Number.isFinite(recordedAtMs) || recordedAtMs > backupCreatedAtMs;
+      }).length;
+
       // 8. Strict completeness check on ALL mandatory MAC-06 controls (absence IS a violation!).
       for (const mandatoryKey of MANDATORY_AUTOMATION_CONTROLS) {
         const row = db.prepare(`
@@ -799,7 +858,8 @@ export function reconcileRestoredD1Database(
         ORDER BY recorded_at ASC
       `).all();
 
-      const nextGateState = unresolvedObligations.length === 0 ? 'open' : 'locked_pending_reconciliation';
+      const nextGateState = unresolvedObligations.length === 0 && pendingSuppressionErasures === 0
+        ? 'open' : 'locked_pending_reconciliation';
       db.prepare(`
         UPDATE community_recovery_gate
         SET state = ?,
@@ -817,10 +877,10 @@ export function reconcileRestoredD1Database(
         ) VALUES (?, 'automation_control', 'community_recovery_gate', ?, ?, 'locked_pending_reconciliation', ?, ?, ?)
       `).run(
         makeAuditId('recaudit'),
-        nextGateState === 'open' ? 'reconcile_restore' : 'reconcile_restore_pending_obligations',
+        nextGateState === 'open' ? 'reconcile_restore' : 'reconcile_restore_pending_reconciliation',
         confirmedByRef,
         nextGateState,
-        `FG-05/DP-07 source=${parsedLedger.sourceId} ledger=${verifiedLedgerSha256.slice(0, 12)} auth=${authorityKeyFingerprint.slice(0, 12)} revocations=${appliedRevocations} grantRevocations=${appliedTechnicalGrantRevocations} media=${appliedMediaRemovals} chronicle=${appliedChronicleArchives} achievements=${appliedAchievementArchives} policies=${appliedPolicies} restrictions=${appliedProcessingRestrictions} obligations=${appliedObligations} pendingObligations=${unresolvedObligations.length}`,
+        `FG-05/DP-07 source=${parsedLedger.sourceId} ledger=${verifiedLedgerSha256.slice(0, 12)} auth=${authorityKeyFingerprint.slice(0, 12)} revocations=${appliedRevocations} grantRevocations=${appliedTechnicalGrantRevocations} media=${appliedMediaRemovals} chronicle=${appliedChronicleArchives} achievements=${appliedAchievementArchives} policies=${appliedPolicies} restrictions=${appliedProcessingRestrictions} obligations=${appliedObligations} pendingObligations=${unresolvedObligations.length} rosterSuppressions=${appliedRosterImportSuppressions} pendingSuppressionErasures=${pendingSuppressionErasures}`,
         now,
       );
 
@@ -850,7 +910,28 @@ export function reconcileRestoredD1Database(
       appliedPolicies,
       appliedProcessingRestrictions,
       appliedObligations,
+      appliedRosterImportSuppressions,
+      pendingSuppressionErasures,
       unresolvedObligations,
+      inspection,
+    };
+  }
+  if (pendingSuppressionErasures > 0) {
+    return {
+      status: 'locked_pending_suppression_erasure',
+      ledgerSha256: verifiedLedgerSha256,
+      authorityKeyFingerprint,
+      appliedRevocations,
+      appliedTechnicalGrantRevocations,
+      appliedMediaRemovals,
+      appliedChronicleArchives,
+      appliedAchievementArchives,
+      appliedPolicies,
+      appliedProcessingRestrictions,
+      appliedObligations,
+      appliedRosterImportSuppressions,
+      pendingSuppressionErasures,
+      unresolvedObligations: [],
       inspection,
     };
   }
@@ -870,6 +951,8 @@ export function reconcileRestoredD1Database(
     appliedPolicies,
     appliedProcessingRestrictions,
     appliedObligations,
+    appliedRosterImportSuppressions,
+    pendingSuppressionErasures,
     unresolvedObligations: [],
     inspection,
   };
