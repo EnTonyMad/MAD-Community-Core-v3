@@ -5,6 +5,7 @@ import { InfoCell, InfoGrid } from './info-cell';
 import { MatchProfileDisplay, ActiveMemberRoster, RosterAvatar } from './roster-profile';
 import { completedWrappedRange } from './navigation';
 import { formatMatchDate } from './match-date';
+import { isOpaqueCardRef } from './match-projection';
 import { MemberRemovalAdmin } from './member-removal-admin';
 import { MemberAdmissionAdmin } from './member-admission-admin';
 import { SteamJourneyEntry, type SteamJourneyState } from './steam-journey-entry';
@@ -130,6 +131,27 @@ export function RosterView({ locale, mode = 'all', onOpenMatch }: { locale: Loca
   useLayoutEffect(() => { if (selectedRef) headingRef.current?.focus(); }, [selectedRef]);
   const pendingRosterFocus = useRef<{ profileRef: string | undefined } | null>(null);
 
+  const clearProtectedState = (nextState: 'unauthenticated' | 'restricted' | 'worker-unavailable' | 'error') => {
+    listSequence.current += 1;
+    listAbort.current?.abort();
+    listAbort.current = null;
+    profileSequence.current += 1;
+    profileAbort.current?.abort();
+    profileAbort.current = null;
+    activitySequence.current += 1;
+    activityAbort.current?.abort();
+    activityAbort.current = null;
+    setMembers([]);
+    setSelected(null);
+    setProfile(null);
+    setProfileState('idle');
+    setSearch('');
+    setActivityMember(null);
+    setActivityProfile(null);
+    setActivityState('idle');
+    setState(nextState);
+  };
+
   const loadRoster = async (): Promise<number | null> => {
     if (rosterUnavailable()) { setState('unavailable'); return null; }
     const sequence = ++listSequence.current;
@@ -142,12 +164,12 @@ export function RosterView({ locale, mode = 'all', onOpenMatch }: { locale: Loca
     try {
       const response = await fetch('/api/roster', { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal: controller.signal });
       if (sequence !== listSequence.current || controller.signal.aborted) return null;
-      if (response.status === 401) { setMembers([]); setSelected(null); setProfile(null); setSearch(''); setState('unauthenticated'); return null; }
-      if (response.status === 403) { setMembers([]); setSelected(null); setProfile(null); setSearch(''); setState('restricted'); return null; }
+      if (response.status === 401) { clearProtectedState('unauthenticated'); return null; }
+      if (response.status === 403) { clearProtectedState('restricted'); return null; }
       if (response.status === 503) {
         const body = await response.clone().json().catch(() => null) as Record<string, unknown> | null;
         if (sequence !== listSequence.current || controller.signal.aborted) return null;
-        if (body?.error === 'service_unavailable') { setMembers([]); setSelected(null); setProfile(null); setSearch(''); setState('worker-unavailable'); return null; }
+        if (body?.error === 'service_unavailable') { clearProtectedState('worker-unavailable'); return null; }
       }
       const body: unknown = await response.json();
       if (sequence !== listSequence.current || controller.signal.aborted) return null;
@@ -158,7 +180,7 @@ export function RosterView({ locale, mode = 'all', onOpenMatch }: { locale: Loca
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') return null;
       if (sequence !== listSequence.current || controller.signal.aborted) return null;
-      setMembers([]); setSelected(null); setProfile(null); setSearch(''); setState('error');
+      clearProtectedState('error');
       return null;
     }
   };
@@ -175,19 +197,13 @@ export function RosterView({ locale, mode = 'all', onOpenMatch }: { locale: Loca
         credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal: controller.signal,
       });
       if (sequence !== activitySequence.current || controller.signal.aborted) return;
-      if (response.status === 401) {
-        setMembers([]); setSelected(null); setProfile(null); setSearch(''); setActivityMember(null); setActivityProfile(null); setActivityState('idle'); setState('unauthenticated'); return;
-      }
-      if (response.status === 403) {
-        setMembers([]); setSelected(null); setProfile(null); setSearch(''); setActivityMember(null); setActivityProfile(null); setActivityState('idle'); setState('restricted'); return;
-      }
+      if (response.status === 401) { clearProtectedState('unauthenticated'); return; }
+      if (response.status === 403) { clearProtectedState('restricted'); return; }
       if (response.status === 404) { setActivityMember(null); setActivityProfile(null); setActivityState('unknown'); return; }
       if (response.status === 503) {
         const body = await response.clone().json().catch(() => null) as Record<string, unknown> | null;
         if (sequence !== activitySequence.current || controller.signal.aborted) return;
-        if (body?.error === 'service_unavailable') {
-          setMembers([]); setSelected(null); setProfile(null); setSearch(''); setActivityMember(null); setActivityProfile(null); setActivityState('idle'); setState('worker-unavailable'); return;
-        }
+        if (body?.error === 'service_unavailable') { clearProtectedState('worker-unavailable'); return; }
       }
       const body: unknown = await response.json();
       if (sequence !== activitySequence.current || controller.signal.aborted) return;
@@ -214,17 +230,13 @@ export function RosterView({ locale, mode = 'all', onOpenMatch }: { locale: Loca
     try {
       const response = await fetch(`/api/roster/profiles/${encodeURIComponent(member.profileRef)}?${query}`, { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal: controller.signal });
       if (sequence !== profileSequence.current || controller.signal.aborted) return;
-      if (response.status === 401) {
-        setMembers([]); setSelected(null); setProfile(null); setSearch(''); setState('unauthenticated'); return;
-      }
-      if (response.status === 403) {
-        setMembers([]); setSelected(null); setProfile(null); setSearch(''); setState('restricted'); return;
-      }
+      if (response.status === 401) { clearProtectedState('unauthenticated'); return; }
+      if (response.status === 403) { clearProtectedState('restricted'); return; }
       if (response.status === 404) { setProfileState('restricted'); return; }
       if (response.status === 503) {
         const body = await response.clone().json().catch(() => null) as Record<string, unknown> | null;
         if (sequence !== profileSequence.current || controller.signal.aborted) return;
-        if (body?.error === 'service_unavailable') { setMembers([]); setSelected(null); setProfile(null); setSearch(''); setState('worker-unavailable'); setProfileState('idle'); return; }
+        if (body?.error === 'service_unavailable') { clearProtectedState('worker-unavailable'); return; }
       }
       const body: unknown = await response.json();
       if (sequence !== profileSequence.current || controller.signal.aborted) return;
@@ -319,14 +331,15 @@ export function RosterView({ locale, mode = 'all', onOpenMatch }: { locale: Loca
             {members.filter(member => member.profileRef).map(member => <option key={member.profileRef} value={member.profileRef!}>{member.nickname ?? text.unknown}</option>)}
           </select>
         </div>}
-        {activityState === 'loading' && <p role="status">{jText.activityLoading}</p>}
-        {activityState === 'error' && <div className="state-inline" role="alert"><span>{jText.activityFailure}</span><button className="button quiet" type="button" onClick={() => void loadJuniorActivity(activityMember)}>{jText.activityRetry}</button></div>}
-        {activityState === 'unknown' && <p role="status">{jText.activityUnknown}</p>}
-        {activityState === 'empty' && <p role="status">{jText.activityEmpty}</p>}
-        {activityState === 'ready' && activityMember && activityProfile?.history && <div aria-label={jText.activityHeading}>
+        {state === 'ready' && activityState === 'loading' && <p role="status">{jText.activityLoading}</p>}
+        {state === 'ready' && activityState === 'error' && <div className="state-inline" role="alert"><span>{jText.activityFailure}</span><button className="button quiet" type="button" onClick={() => void loadJuniorActivity(activityMember)}>{jText.activityRetry}</button></div>}
+        {state === 'ready' && activityState === 'unknown' && <p role="status">{jText.activityUnknown}</p>}
+        {state === 'ready' && activityState === 'empty' && <p role="status">{jText.activityEmpty}</p>}
+        {state === 'ready' && activityState === 'ready' && activityMember && activityProfile?.history && <div aria-label={jText.activityHeading}>
           <p className="panel-note">{activityMember.nickname ?? text.unknown}</p>
           <ul>{activityProfile.history.slice(0, 5).map((row, index) => <li key={index}>
             {row.date ? formatMatchDate(row.date, locale, true) : text.noData} · {row.result === 'win' ? text.win : row.result === 'draw' ? text.draw : row.result === 'loss' ? text.loss : text.unknownOutcome} · {row.map?.status === 'confirmed' ? row.map.name : text.noData}
+            {onOpenMatch && isOpaqueCardRef(row.cardRef) && <> <button type="button" className="button quiet" onClick={() => onOpenMatch(row.cardRef!)}>{locale === 'en' ? 'Open match' : locale === 'uk' ? 'Відкрити матч' : 'Открыть матч'}</button></>}
           </li>)}</ul>
           <p className="panel-note">{jText.activityScope}</p>
         </div>}
