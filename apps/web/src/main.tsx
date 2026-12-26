@@ -34,6 +34,11 @@ const shellCopy: Record<Locale, { skipToContent: string; mainContent: string }> 
   uk: { skipToContent: "Перейти до основного вмісту", mainContent: "Основний вміст" },
   en: { skipToContent: "Skip to main content", mainContent: "Main content" },
 };
+const publicPreviewBannerCopy: Record<Locale, string> = {
+  ru: "Публичный Preview · MAD 3.0 v0.1 · основа данных · гостевой доступ: только разрешённые публичные данные; административные функции закрыты",
+  uk: "Публічний Preview · MAD 3.0 v0.1 · основа даних · гостьовий доступ: лише дозволені публічні дані; адміністративні функції закриті",
+  en: "Public Preview · MAD 3.0 v0.1 · data foundation · guest access: approved public data only; administrative features are closed",
+};
 const HOME_MATCH_AUTO_PAGE_BUDGET = 3;
 const localePreferenceKey = "mad.ui.locale";
 const archivePeriodPreferenceKey = "mad.archive.period";
@@ -466,6 +471,12 @@ function CommunityLifeFeedView({ locale, area }: { locale: Locale; area: "chroni
 
 function App() {
   const [locale, setLocale] = useState<Locale>(readLocalePreference);
+  useEffect(() => {
+    const banner = document.querySelector<HTMLElement>(".public-preview-banner");
+    if (!banner) return;
+    banner.textContent = publicPreviewBannerCopy[locale];
+    banner.lang = locale;
+  }, [locale]);
   const [hash, setHash] = useState(() => window.location.hash);
   const section = sectionFromHash(hash);
   const nestedView = productNestedView(hash, section);
