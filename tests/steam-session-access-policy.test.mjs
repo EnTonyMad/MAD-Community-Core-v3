@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { createD1SteamCommunityReaders } from '../modules/community/src/persistence/d1-steam-readers.ts';
 import { canonicalMatchRecencyKey } from '../modules/matches/src/application.ts';
 import productionWorker, { createCloudflareApiWorker, createD1SteamAccessComposition, createD1SteamMatchComposition } from '../apps/api/src/index.ts';
+import { fetchPublicPreview } from '../apps/api/src/preview-worker.ts';
 import { OPENID_2_NAMESPACE, STEAM_OPENID_ENDPOINT } from '../apps/api/src/steam-openid-adapter.ts';
 import { D1SteamIdentityStore } from '../apps/api/src/identity/steam-openid-d1-store.ts';
 import {
@@ -613,5 +614,36 @@ test('default Worker readiness is fail-closed until mounted D1 Identity, Communi
     const noSession = await productionWorker.fetch(new Request('https://mad.example/api/matches?limit=10'), bindings);
     assert.equal(noSession.status, 403, 'a ready Worker still denies protected reads without a server-owned session');
     assert.match(noSession.headers.get('cache-control') ?? '', /no-store/);
+  } finally { db.close(); }
+});
+
+test('public Preview mounts only the existing Steam start route behind the isolated server binding', async () => {
+  const db = await databaseWithMember();
+  const assets = { async fetch() { return new Response('public asset'); } };
+  const base = {
+    DB: d1Adapter(db), ASSETS: assets,
+    MAD_PUBLIC_ORIGIN: 'https://mad.example',
+    MAD_STEAM_START_PATH: '/auth/steam/start',
+    MAD_STEAM_CALLBACK_PATH: '/auth/steam/callback',
+    MAD_STEAM_SUCCESS_PATH: '/',
+    MAD_SESSION_COOKIE_NAME: '__Host-mad_session',
+  };
+  try {
+    const unconfigured = await fetchPublicPreview(new Request('https://mad.example/auth/steam/start'), base);
+    assert.equal(unconfigured.status, 503, 'the public Preview cannot start authentication without the isolated opt-in');
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM steam_sign_in_states').get().count, 0);
+
+    const mounted = await fetchPublicPreview(new Request('https://mad.example/auth/steam/start'), {
+      ...base, MAD_ISOLATED_WEB_ENABLED: 'true',
+    });
+    assert.equal(mounted.status, 303, 'the existing D1 Steam adapter handles the exact configured start route');
+    assert.match(mounted.headers.get('location') ?? '', /^https:\/\/steamcommunity\.com\/openid\/login\?/);
+    assert.match(mounted.headers.get('set-cookie') ?? '', /HttpOnly; Secure; SameSite=Lax/);
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM steam_sign_in_states').get().count, 1);
+
+    const unrelatedWrite = await fetchPublicPreview(new Request('https://mad.example/api/private', { method: 'POST' }), {
+      ...base, MAD_ISOLATED_WEB_ENABLED: 'true',
+    });
+    assert.equal(unrelatedWrite.status, 405, 'only exact Steam paths are delegated to the authenticated Worker');
   } finally { db.close(); }
 });

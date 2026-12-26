@@ -1,8 +1,19 @@
 import { accumulateChemistryPairs, finalizeChemistryPairs, type CanonicalMatchReadRecord, type ChemistryPairAccumulator, type MatchOutcome, type MatchProfilePeriod } from '../../../modules/matches/src/application.ts';
 import { aggregateMatchStatistics, kyivCalendarBounds, kyivCalendarRangeBounds, type MatchDateFact, type PlayerMatchStatistics } from '../../../modules/matches/src/domain.ts';
 import type { MatchArchiveSummaryDto, MatchCardResponseDto, MatchListItemDto, MatchListResponseDto, MatchProjectionDto, RosterProfileResponseDto } from '../../../packages/contracts/src/index.ts';
+import apiWorker from './index.ts';
+import { STEAM_LOGOUT_PATH } from './steam-openid-adapter.ts';
 
-interface PreviewEnvironment { ASSETS: Fetcher; DB?: D1Database }
+interface PreviewEnvironment {
+  ASSETS: Fetcher;
+  DB?: D1Database;
+  MAD_ISOLATED_WEB_ENABLED?: string;
+  MAD_PUBLIC_ORIGIN?: string;
+  MAD_STEAM_START_PATH?: string;
+  MAD_STEAM_CALLBACK_PATH?: string;
+  MAD_STEAM_SUCCESS_PATH?: string;
+  MAD_SESSION_COOKIE_NAME?: string;
+}
 
 function privateJson(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), { status, headers: {
@@ -1089,6 +1100,19 @@ function withPreviewHeaders(response: Response): Response {
 
 export async function fetchPublicPreview(request: Request, env: PreviewEnvironment): Promise<Response> {
   const url = new URL(request.url);
+  const steamAuthPath = url.pathname === '/auth/steam/start'
+    || url.pathname === '/auth/steam/callback' || url.pathname === STEAM_LOGOUT_PATH;
+  if (steamAuthPath) {
+    const isolatedAuthConfigured = env.MAD_ISOLATED_WEB_ENABLED === 'true'
+      && env.MAD_PUBLIC_ORIGIN === url.origin
+      && env.MAD_STEAM_START_PATH === '/auth/steam/start'
+      && env.MAD_STEAM_CALLBACK_PATH === '/auth/steam/callback'
+      && env.MAD_STEAM_SUCCESS_PATH === '/'
+      && env.MAD_SESSION_COOKIE_NAME === '__Host-mad_session'
+      && Boolean(env.DB);
+    if (!isolatedAuthConfigured) return withPreviewHeaders(privateJson({ error: 'unavailable' }, 503));
+    return withPreviewHeaders(await apiWorker.fetch(request, env));
+  }
   if (request.method !== 'GET' && request.method !== 'HEAD') return withPreviewHeaders(privateJson({ error: 'method_not_allowed' }, 405));
   if (url.pathname === '/robots.txt') return withPreviewHeaders(new Response(request.method === 'HEAD' ? null : robots, { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' } }));
   if (url.pathname === '/api' || url.pathname.startsWith('/api/')) return withPreviewHeaders(await fetchApi(request, env));
