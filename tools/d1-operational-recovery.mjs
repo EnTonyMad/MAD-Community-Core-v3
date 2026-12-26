@@ -332,6 +332,9 @@ export function restoreD1Backup(backupPath, targetPath, options = {}) {
   const stagingPath = join(stagingDirectory, 'database.sqlite');
   try {
     copyFileSync(backupPath, stagingPath);
+    if (sha256File(stagingPath) !== verification.sha256) {
+      throw new Error('Staged restore bytes do not match the verified backup');
+    }
     let revokedSessions = 0;
     let clearedSignInStates = 0;
     const restoredDb = new DatabaseSync(stagingPath);
