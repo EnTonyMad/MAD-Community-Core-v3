@@ -25,7 +25,7 @@ export type PreviewMember = {
 
 export function MatchParticipantTable({ participants, labels, onOpenProfile, triggerCardRef }: {
   participants: readonly MatchParticipantDto[];
-  labels: { participant: string; side: string; currentNickname: string; role: string; noData: string; actions: string; openProfile: string; incomplete: string };
+  labels: { participant: string; side: string; currentNickname: string; role: string; noData: string; actions: string; openProfile: string; profileAction: string; incomplete: string };
   onOpenProfile?: (profileRef: string, index: number) => void;
   triggerCardRef?: string;
 }) {
@@ -125,8 +125,8 @@ export function MatchParticipantTable({ participants, labels, onOpenProfile, tri
                   <span className="player-identity__name">{primaryName}</span>
                   {showCurrentNickname && <small className="player-identity__meta">{labels.currentNickname}: {participant.currentMadNickname}</small>}
                   {participant.organizationRole && <small className="player-identity__meta">{participant.organizationRole}</small>}
-                  {participant.profileRef && onOpenProfile && <button className="button quiet player-profile-button" type="button" data-profile-trigger={index} data-profile-trigger-card={triggerCardRef} onClick={() => onOpenProfile(participant.profileRef!, index)}>{labels.openProfile}</button>}
                 </div>
+                {participant.profileRef && onOpenProfile && <button className="button quiet compact player-profile-button" type="button" aria-label={`${labels.openProfile}: ${primaryName}`} data-profile-trigger={index} data-profile-trigger-card={triggerCardRef} onClick={() => onOpenProfile(participant.profileRef!, index)}>{labels.profileAction}</button>}
               </div>
             </th>
             {showSide && <td>{participant.side === null ? "—" : `${labels.side} ${participant.side + 1}`}</td>}
