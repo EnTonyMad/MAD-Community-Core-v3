@@ -189,6 +189,11 @@ const homeTargetOutsideFilterCopy: Record<Locale, string> = {
   uk: "Вибраний матч відкрито з картки на Головній; він не входить до поточного фільтра.",
   en: "The selected match was opened from Home and is outside the current filter.",
 };
+const directMatchOutsideFilterCopy: Record<Locale, string> = {
+  ru: "Выбранный матч открыт отдельно; он не входит в текущий список результатов.",
+  uk: "Вибраний матч відкрито окремо; він не входить до поточного списку результатів.",
+  en: "The selected match is open separately; it is outside the current results list.",
+};
 type TextKey = Exclude<keyof typeof copy.ru, "pageCount" | "loadedResults" | "dateUncertainCount">;
 
 function CommunityLifeRoute({ title, locale, children }: { title: string; locale: Locale; children: React.ReactNode }) {
@@ -1291,7 +1296,9 @@ function App() {
                   ...(directValue.score !== undefined ? { score: directValue.score } : {}),
                 }
                 : { cardRef: expanded, revision: "" };
-              return <article className="match-card expanded" key={`direct-${expanded}`}>
+              return <>
+                <section className="archive-filter-status" role="status" aria-label={locale === "en" ? "Selected match" : locale === "uk" ? "Вибраний матч" : "Выбранный матч"}>{directMatchOutsideFilterCopy[locale]}</section>
+                <article className="match-card expanded" key={`direct-${expanded}`}>
                 <div className="match-overview">
                   <MatchSummary id="summary-direct" locale={locale} match={directItem} />
                   <button type="button" className="button quiet details-button" onClick={() => toggleCard(directItem)} aria-expanded="true" aria-controls="details-direct">{text("hide")}</button>
@@ -1303,7 +1310,8 @@ function App() {
                   </div>}
                   {directDetail?.status === "ready" && renderProjection(directDetail.value, directItem)}
                 </div>
-              </article>;
+                </article>
+              </>;
             })()}{archiveFilterActive && !archivePeriodInvalid && filteredItems.length === 0 && <p className="archive-filter-status" role="status">{text("noLoadedMatches")}</p>}{homeSelectedOutsideFilter && <p className="archive-filter-status" role="status">{homeTargetOutsideFilterCopy[locale]}</p>}{archiveBounds && !serverDateRangeActive && dateUncertainCount > 0 && <p className="archive-filter-status" role="status">{t.dateUncertainCount(dateUncertainCount)}</p>}{visibleItems.map((item, index) => {
               const expandedItem = expanded === item.cardRef;
               const detail = details[item.cardRef];

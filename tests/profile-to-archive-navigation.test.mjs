@@ -188,6 +188,11 @@ test('roster-to-archive navigation waits for fresh list projection, opens off-pa
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, `no horizontal overflow at ${width}px`);
     }
     await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(`${baseUrl}/#matches`, { waitUntil: 'networkidle' });
+    await page.getByRole('searchbox', { name: /Поиск по карте|Search map|Пошук мапи/i }).fill('de_nuke');
+    await page.locator('.archive-filters select').last().selectOption('loss');
+    await page.getByText(/Совпадений среди загруженных матчей: 1 из 1|Matches among loaded records: 1 of 1|Збігів серед завантажених матчів: 1 з 1/i).waitFor();
+    await page.goto(`${baseUrl}/#roster`, { waitUntil: 'networkidle' });
     await page.getByRole('searchbox', { name: /Поиск по текущему нику|Search current nickname|Пошук за поточним ніком/i }).fill('PlayerOne');
     await page.getByRole('button', { name: /Открыть профиль|Open profile|Відкрити профіль/i }).click();
     await page.getByRole('status').filter({ hasText: /25 из 28|25 of 28|25 із 28/i }).waitFor();
@@ -214,7 +219,10 @@ test('roster-to-archive navigation waits for fresh list projection, opens off-pa
     await page.waitForSelector('#details-direct');
     const directText = await page.locator('#summary-direct').textContent();
     assert.match(directText ?? '', /de_vertigo/i);
-    assert.deepEqual(events.slice(0, 2), ['list', 'card:off-page']);
+    await page.getByRole('status', { name: 'Выбранный матч' }).filter({ hasText: 'Выбранный матч открыт отдельно; он не входит в текущий список результатов.' }).waitFor();
+    assert.match(await page.locator('.match-count').innerText(), /^Совпадений среди загруженных матчей: 1 из 1$/,
+      'opening the separately selected match does not increment the saved filter result count');
+    assert.deepEqual(events.slice(-2), ['list', 'card:off-page']);
 
     // Now navigate back to roster and click denied (403) match: stale card details must be cleared.
     await page.goto(`${baseUrl}/#roster`, { waitUntil: 'networkidle' });
