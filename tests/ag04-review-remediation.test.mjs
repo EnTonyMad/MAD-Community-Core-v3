@@ -277,6 +277,7 @@ test('AG-04 #1 & #2: FG-05 / DP-07 / ML-19 safe restore locks internal access un
       automationPolicies: [{ controlKey: 'cs2_daily_reports', enabled: false, mode: 'disabled', reason: 'post_backup_policy' }],
       processingRestrictions: [],
       pendingExternalObligations: [],
+      rosterImportSuppressions: [],
     },
   }, ledgerPrivateKeyPem);
 
@@ -319,6 +320,7 @@ test('AG-04 #1 & #2: FG-05 / DP-07 / ML-19 safe restore locks internal access un
       automationPolicies: [{ controlKey: 'security_access_revocation_guard', enabled: false, mode: 'disabled', reason: 'attempt_disable' }],
       processingRestrictions: [],
       pendingExternalObligations: [],
+      rosterImportSuppressions: [],
     },
   }, ledgerPrivateKeyPem);
   const disableMandatoryAttestation = signReconciliationAuthorityAttestation({

@@ -99,7 +99,7 @@ const SITE_ADMIN_GRANTOR_KEYS = new Set(['mad-dad', 'president', 'vp']);
 const AUDIT_AND_READINESS_KEYS = new Set(['mad-dad', 'president', 'member-sa']);
 const ACHIEVEMENTS_MANAGER_KEYS = new Set(['mad-dad', 'president']);
 
-test('AG-03 convergence: sequential 0001-0018 migrations, full role matrix across AG-01/AG-02, and F13 backup/verify/safe-restore', async t => {
+test('AG-03 convergence: sequential migrations, full role matrix, and F13 backup/restore reconciliation', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'mad-ag03-convergence-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const dbPath = join(dir, 'mad-core.sqlite');
@@ -370,10 +370,111 @@ test('AG-03 convergence: sequential 0001-0018 migrations, full role matrix acros
     assert.equal(inspectedRestored.tableRowCounts.community_achievements, 2);
     assert.equal(inspectedRestored.tableRowCounts.community_technical_grants, 1);
 
-    // Explicit leadership reconciliation with signed complete ledger & independent trusted authority
     const ledgerKeys = generateKeyPairSync('ed25519');
     const authorityKeys = generateKeyPairSync('ed25519');
     const reconcileNow = Date.parse(backupManifest.createdAt) + 60_000;
+
+    // Missing signed suppression scope must fail closed; exact replay is idempotent and keeps
+    // recovery locked because the existing path cannot prove local erasure from a backup.
+    const suppressionRestoredPath = join(dir, 'suppression-restored.sqlite');
+    restoreD1Backup(backupPath, suppressionRestoredPath, { manifestPath });
+    const incompleteLedger = signReconciliationLedger({
+      schemaVersion: 'mad-reconciliation-ledger-v1',
+      sourceId: 'mad-audit-ledger-suppression-fixture',
+      backupSha256: backupManifest.backupSha256,
+      backupCreatedAt: backupManifest.createdAt,
+      coverageFrom: backupManifest.createdAt,
+      coverageThrough: new Date(reconcileNow).toISOString(),
+      completenessAttested: true,
+      entries: {
+        membershipRevocations: [], technicalGrantRevocations: [], mediaRemovals: [],
+        chronicleArchives: [], achievementArchives: [], automationPolicies: [],
+        processingRestrictions: [], pendingExternalObligations: [],
+      },
+    }, ledgerKeys.privateKey.export({ type: 'pkcs8', format: 'pem' }));
+    assert.throws(() => reconcileRestoredD1Database(suppressionRestoredPath, {
+      confirmedByRef: 'person:mad-dad', ledger: incompleteLedger,
+      authorityAttestation: {},
+      trustedLedgerPublicKeyPem: ledgerKeys.publicKey.export({ type: 'spki', format: 'pem' }),
+      trustedAuthorityPublicKeyPem: authorityKeys.publicKey.export({ type: 'spki', format: 'pem' }),
+      now: reconcileNow,
+    }), /reconciliation_ledger_missing_category:rosterImportSuppressions/);
+    assert.equal(inspectD1Database(suppressionRestoredPath).recoveryGateState, 'locked_pending_reconciliation');
+
+    const suppressionEntry = {
+      suppressionRef: 'suppression:synthetic-f13', digestKind: 'legacy-source-id',
+      subjectDigest: 'a'.repeat(64), sourceRef: 'source:synthetic-f13',
+      evidenceRef: 'evidence:synthetic-f13', recordedBy: 'person:mad-dad',
+      recordedAt: new Date(reconcileNow - 1).toISOString(),
+    };
+    const suppressionLedger = signReconciliationLedger({
+      schemaVersion: 'mad-reconciliation-ledger-v1',
+      sourceId: 'mad-audit-ledger-suppression-fixture',
+      backupSha256: backupManifest.backupSha256,
+      backupCreatedAt: backupManifest.createdAt,
+      coverageFrom: backupManifest.createdAt,
+      coverageThrough: new Date(reconcileNow).toISOString(),
+      completenessAttested: true,
+      entries: {
+        membershipRevocations: [], technicalGrantRevocations: [], mediaRemovals: [],
+        chronicleArchives: [], achievementArchives: [], automationPolicies: [],
+        processingRestrictions: [], pendingExternalObligations: [], rosterImportSuppressions: [suppressionEntry],
+      },
+    }, ledgerKeys.privateKey.export({ type: 'pkcs8', format: 'pem' }));
+    const suppressionAuthority = signReconciliationAuthorityAttestation({
+      schemaVersion: 'mad-reconciliation-authority-v1',
+      backupSha256: backupManifest.backupSha256,
+      ledgerSha256: suppressionLedger.ledgerSha256,
+      confirmedByRef: 'person:mad-dad', confirmedRole: 'MAD DAD', membershipStatus: 'active',
+      issuedAt: new Date(reconcileNow).toISOString(),
+      expiresAt: new Date(reconcileNow + 10 * 60_000).toISOString(),
+    }, authorityKeys.privateKey.export({ type: 'pkcs8', format: 'pem' }));
+    const suppressionOptions = {
+      confirmedByRef: 'person:mad-dad', ledger: suppressionLedger,
+      authorityAttestation: suppressionAuthority,
+      trustedLedgerPublicKeyPem: ledgerKeys.publicKey.export({ type: 'spki', format: 'pem' }),
+      trustedAuthorityPublicKeyPem: authorityKeys.publicKey.export({ type: 'spki', format: 'pem' }),
+      now: reconcileNow,
+    };
+    const suppressionFirst = reconcileRestoredD1Database(suppressionRestoredPath, suppressionOptions);
+    assert.equal(suppressionFirst.status, 'locked_pending_suppression_erasure');
+    assert.equal(suppressionFirst.appliedRosterImportSuppressions, 1);
+    assert.equal(suppressionFirst.pendingSuppressionErasures, 1);
+    const suppressionRetry = reconcileRestoredD1Database(suppressionRestoredPath, suppressionOptions);
+    assert.equal(suppressionRetry.status, 'locked_pending_suppression_erasure');
+    assert.equal(suppressionRetry.appliedRosterImportSuppressions, 0);
+
+    const conflictEntry = { ...suppressionEntry, evidenceRef: 'evidence:conflicting-f13' };
+    const conflictLedger = signReconciliationLedger({
+      schemaVersion: 'mad-reconciliation-ledger-v1',
+      sourceId: 'mad-audit-ledger-suppression-fixture',
+      backupSha256: backupManifest.backupSha256,
+      backupCreatedAt: backupManifest.createdAt,
+      coverageFrom: backupManifest.createdAt,
+      coverageThrough: new Date(reconcileNow).toISOString(),
+      completenessAttested: true,
+      entries: {
+        membershipRevocations: [], technicalGrantRevocations: [], mediaRemovals: [],
+        chronicleArchives: [], achievementArchives: [], automationPolicies: [],
+        processingRestrictions: [], pendingExternalObligations: [], rosterImportSuppressions: [conflictEntry],
+      },
+    }, ledgerKeys.privateKey.export({ type: 'pkcs8', format: 'pem' }));
+    const conflictAuthority = signReconciliationAuthorityAttestation({
+      schemaVersion: 'mad-reconciliation-authority-v1', backupSha256: backupManifest.backupSha256,
+      ledgerSha256: conflictLedger.ledgerSha256, confirmedByRef: 'person:mad-dad',
+      confirmedRole: 'MAD DAD', membershipStatus: 'active',
+      issuedAt: new Date(reconcileNow).toISOString(), expiresAt: new Date(reconcileNow + 10 * 60_000).toISOString(),
+    }, authorityKeys.privateKey.export({ type: 'pkcs8', format: 'pem' }));
+    assert.throws(() => reconcileRestoredD1Database(suppressionRestoredPath, {
+      ...suppressionOptions, ledger: conflictLedger, authorityAttestation: conflictAuthority,
+    }), /roster_import_suppression_conflict/);
+    assert.equal(inspectD1Database(suppressionRestoredPath).recoveryGateState, 'locked_pending_reconciliation');
+    const suppressionDb = new DatabaseSync(suppressionRestoredPath, { readOnly: true });
+    try {
+      assert.equal(suppressionDb.prepare('SELECT COUNT(*) AS count FROM community_roster_import_suppressions').get().count, 1);
+    } finally { suppressionDb.close(); }
+
+    // Explicit leadership reconciliation with signed complete ledger & independent trusted authority
     const signedLedger = signReconciliationLedger({
       schemaVersion: 'mad-reconciliation-ledger-v1',
       sourceId: 'mad-audit-ledger-primary',
@@ -391,6 +492,7 @@ test('AG-03 convergence: sequential 0001-0018 migrations, full role matrix acros
         automationPolicies: [],
         processingRestrictions: [],
         pendingExternalObligations: [],
+        rosterImportSuppressions: [],
       },
     }, ledgerKeys.privateKey.export({ type: 'pkcs8', format: 'pem' }));
     const authorityAttestation = signReconciliationAuthorityAttestation({

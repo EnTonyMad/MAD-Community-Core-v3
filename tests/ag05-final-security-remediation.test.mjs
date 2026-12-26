@@ -108,6 +108,7 @@ function makeEmptyEntries(overrides = {}) {
     automationPolicies: [],
     processingRestrictions: [],
     pendingExternalObligations: [],
+    rosterImportSuppressions: [],
     ...overrides,
   };
 }
