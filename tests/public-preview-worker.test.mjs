@@ -837,24 +837,24 @@ test('uploaded Preview candidate confirmation retries only the read-only listing
   assert.equal(lateClock, 2500, 'the single deadline bounds all read-only retries');
 });
 
-test('exact PR validation accepts only the current open same-repository Draft #86 head', () => {
+test('exact PR validation accepts only the current open same-repository Draft #87 head', () => {
   const sha = 'a'.repeat(40);
-  const event = { pull_request: { number: 86, draft: true, head: { ref: 'feat/mad-03-3-connected-matches', sha, repo: { full_name: 'EnTonyMad/MAD-Community-Core-v3' } }, base: { ref: 'main' } } };
+  const event = { pull_request: { number: 87, draft: true, head: { ref: 'feat/mad-03-3-connected-matches', sha, repo: { full_name: 'EnTonyMad/MAD-Community-Core-v3' } }, base: { ref: 'main' } } };
   const current = { state: 'open', draft: true, base: { ref: 'main' }, head: { ref: event.pull_request.head.ref, sha, repo: { full_name: 'EnTonyMad/MAD-Community-Core-v3' } } };
   assert.doesNotThrow(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event, current }));
-  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event, current: { ...current, head: { ...current.head, sha: 'b'.repeat(40) } } }), /PR #86/);
-  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event: { pull_request: { ...event.pull_request, number: 67 } }, current }), /PR #86/);
-  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event: { pull_request: { ...event.pull_request, draft: false } }, current }), /PR #86/);
-  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event, current: { ...current, draft: false } }), /PR #86/);
-  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event, current: { ...current, base: { ref: 'feat/mad-03-3-connected-matches' } } }), /PR #86/);
-  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event: { pull_request: { ...event.pull_request, base: { ref: 'feat/mad-03-3-connected-matches' } } }, current }), /PR #86/);
-  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event: { pull_request: { ...event.pull_request, base: { ref: 'release' } } }, current }), /PR #86/);
-  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event: { pull_request: { ...event.pull_request, head: { ...event.pull_request.head, ref: 'other-branch' } } }, current }), /PR #86/);
-  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event: { pull_request: { ...event.pull_request, head: { ...event.pull_request.head, repo: { full_name: 'attacker/MAD-Community-Core-v3' } } } }, current }), /PR #86/);
-  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event, current: { ...current, head: { ...current.head, repo: { full_name: 'attacker/MAD-Community-Core-v3' } } } }), /PR #86/);
-  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event, current: { ...current, head: { ...current.head, ref: 'other-branch' } } }), /PR #86/);
-  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event: { pull_request: { ...event.pull_request, head: { ...event.pull_request.head, sha: 'c'.repeat(40) } } }, current }), /PR #86/);
-  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: 'b'.repeat(40), repository: 'EnTonyMad/MAD-Community-Core-v3', event, current }), /PR #86/);
+  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event, current: { ...current, head: { ...current.head, sha: 'b'.repeat(40) } } }), /PR #87/);
+  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event: { pull_request: { ...event.pull_request, number: 67 } }, current }), /PR #87/);
+  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event: { pull_request: { ...event.pull_request, draft: false } }, current }), /PR #87/);
+  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event, current: { ...current, draft: false } }), /PR #87/);
+  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event, current: { ...current, base: { ref: 'feat/mad-03-3-connected-matches' } } }), /PR #87/);
+  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event: { pull_request: { ...event.pull_request, base: { ref: 'feat/mad-03-3-connected-matches' } } }, current }), /PR #87/);
+  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event: { pull_request: { ...event.pull_request, base: { ref: 'release' } } }, current }), /PR #87/);
+  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event: { pull_request: { ...event.pull_request, head: { ...event.pull_request.head, ref: 'other-branch' } } }, current }), /PR #87/);
+  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event: { pull_request: { ...event.pull_request, head: { ...event.pull_request.head, repo: { full_name: 'attacker/MAD-Community-Core-v3' } } } }, current }), /PR #87/);
+  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event, current: { ...current, head: { ...current.head, repo: { full_name: 'attacker/MAD-Community-Core-v3' } } } }), /PR #87/);
+  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event, current: { ...current, head: { ...current.head, ref: 'other-branch' } } }), /PR #87/);
+  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: sha, repository: 'EnTonyMad/MAD-Community-Core-v3', event: { pull_request: { ...event.pull_request, head: { ...event.pull_request.head, sha: 'c'.repeat(40) } } }, current }), /PR #87/);
+  assert.throws(() => assertCurrentPullRequest({ expectedSha: sha, checkedOutSha: 'b'.repeat(40), repository: 'EnTonyMad/MAD-Community-Core-v3', event, current }), /PR #87/);
 });
 
 test('Preview HTTP smoke diagnostics identify the phase and classify errors without printing response bodies', () => {

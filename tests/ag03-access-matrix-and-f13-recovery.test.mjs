@@ -370,6 +370,26 @@ test('AG-03 convergence: sequential migrations, full role matrix, and F13 backup
     assert.equal(inspectedRestored.tableRowCounts.community_achievements, 2);
     assert.equal(inspectedRestored.tableRowCounts.community_technical_grants, 1);
 
+    // A valid backup whose session invalidation aborts must never publish a final target.
+    const failureSourcePath = join(dir, 'restore-failure-source.sqlite');
+    await copyFile(backupPath, failureSourcePath);
+    const failureSource = new DatabaseSync(failureSourcePath);
+    failureSource.exec(`CREATE TRIGGER abort_restore_session_delete
+      BEFORE DELETE ON access_sessions BEGIN SELECT RAISE(ABORT, 'synthetic restore failure'); END`);
+    failureSource.close();
+    const failureBackupPath = join(dir, 'restore-failure-backup.sqlite');
+    const failureManifestPath = join(dir, 'restore-failure.manifest.json');
+    const failureManifest = backupD1Database(failureSourcePath, failureBackupPath, failureManifestPath);
+    assert.equal(failureManifest.integrity, 'ok');
+    const failedRestorePath = join(dir, 'failed-restore.sqlite');
+    assert.throws(() => restoreD1Backup(failureBackupPath, failedRestorePath, { manifestPath: failureManifestPath }), /synthetic restore failure/);
+    await assert.rejects(readFile(failedRestorePath), { code: 'ENOENT' });
+    const preservedTargetPath = join(dir, 'preserved-target.sqlite');
+    const preservedTargetBytes = Buffer.from('existing target must not be replaced');
+    await writeFile(preservedTargetPath, preservedTargetBytes);
+    assert.throws(() => restoreD1Backup(backupPath, preservedTargetPath, { manifestPath }), /Restore target already exists/);
+    assert.deepEqual(await readFile(preservedTargetPath), preservedTargetBytes);
+
     const ledgerKeys = generateKeyPairSync('ed25519');
     const authorityKeys = generateKeyPairSync('ed25519');
     const reconcileNow = Date.parse(backupManifest.createdAt) + 60_000;
