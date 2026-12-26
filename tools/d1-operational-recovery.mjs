@@ -1,5 +1,6 @@
 import { createHash, createPrivateKey, createPublicKey, randomBytes, sign as cryptoSign, verify as cryptoVerify } from 'node:crypto';
-import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, linkSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 
@@ -327,57 +328,67 @@ export function restoreD1Backup(backupPath, targetPath, options = {}) {
     throw new Error(`Refusing to restore unverified backup: ${verification.reason}`);
   }
 
-  copyFileSync(backupPath, targetPath);
-
-  let revokedSessions = 0;
-  let clearedSignInStates = 0;
-  const restoredDb = new DatabaseSync(targetPath);
+  const stagingDirectory = mkdtempSync(join(dirname(targetPath), `.${basename(targetPath)}.restore-`));
+  const stagingPath = join(stagingDirectory, 'database.sqlite');
   try {
-    restoredDb.exec('BEGIN IMMEDIATE');
+    copyFileSync(backupPath, stagingPath);
+    let revokedSessions = 0;
+    let clearedSignInStates = 0;
+    const restoredDb = new DatabaseSync(stagingPath);
     try {
-      // Mandatory AUTH-03 / DP-07 session invalidation (non-disableable).
-      revokedSessions = Number(restoredDb.prepare('DELETE FROM access_sessions').run().changes);
-      clearedSignInStates = Number(restoredDb.prepare('DELETE FROM steam_sign_in_states').run().changes);
-      // Mandatory FG-05 / DP-07 closed recovery mode until reconciliation confirms safety.
-      restoredDb.prepare(`
-        INSERT INTO community_recovery_gate (
-          gate_id, state, restored_from_sha256, backup_created_at,
-          reconciled_by_ref, reconciled_at, reconciled_ledger_sha256, authority_key_fingerprint, updated_at
-        )
-        VALUES ('primary', 'locked_pending_reconciliation', ?, ?, NULL, NULL, NULL, NULL, ?)
-        ON CONFLICT(gate_id) DO UPDATE SET
-          state = 'locked_pending_reconciliation',
-          restored_from_sha256 = excluded.restored_from_sha256,
-          backup_created_at = excluded.backup_created_at,
-          reconciled_by_ref = NULL,
-          reconciled_at = NULL,
-          reconciled_ledger_sha256 = NULL,
-          authority_key_fingerprint = NULL,
-          updated_at = excluded.updated_at
-      `).run(verification.sha256, verification.backupCreatedAtMs, now);
-      restoredDb.exec('COMMIT');
-    } catch (error) {
-      restoredDb.exec('ROLLBACK');
-      throw error;
+      restoredDb.exec('BEGIN IMMEDIATE');
+      try {
+        // Mandatory AUTH-03 / DP-07 session invalidation (non-disableable).
+        revokedSessions = Number(restoredDb.prepare('DELETE FROM access_sessions').run().changes);
+        clearedSignInStates = Number(restoredDb.prepare('DELETE FROM steam_sign_in_states').run().changes);
+        // Mandatory FG-05 / DP-07 closed recovery mode until reconciliation confirms safety.
+        restoredDb.prepare(`
+          INSERT INTO community_recovery_gate (
+            gate_id, state, restored_from_sha256, backup_created_at,
+            reconciled_by_ref, reconciled_at, reconciled_ledger_sha256, authority_key_fingerprint, updated_at
+          )
+          VALUES ('primary', 'locked_pending_reconciliation', ?, ?, NULL, NULL, NULL, NULL, ?)
+          ON CONFLICT(gate_id) DO UPDATE SET
+            state = 'locked_pending_reconciliation',
+            restored_from_sha256 = excluded.restored_from_sha256,
+            backup_created_at = excluded.backup_created_at,
+            reconciled_by_ref = NULL,
+            reconciled_at = NULL,
+            reconciled_ledger_sha256 = NULL,
+            authority_key_fingerprint = NULL,
+            updated_at = excluded.updated_at
+        `).run(verification.sha256, verification.backupCreatedAtMs, now);
+        restoredDb.exec('COMMIT');
+      } catch (error) {
+        restoredDb.exec('ROLLBACK');
+        throw error;
+      }
+      // Close the database into a single self-contained file before it can be published.
+      restoredDb.exec('PRAGMA journal_mode = DELETE');
+    } finally {
+      restoredDb.close();
     }
-  } finally {
-    restoredDb.close();
-  }
 
-  const postRestore = inspectD1Database(targetPath);
-  if (postRestore.integrity !== 'ok' || postRestore.foreignKeyViolations !== 0
-    || postRestore.missingTables.length > 0 || postRestore.recoveryGateState !== 'locked_pending_reconciliation') {
-    throw new Error('Post-restore verification failed');
+    const postRestore = inspectD1Database(stagingPath);
+    if (postRestore.integrity !== 'ok' || postRestore.foreignKeyViolations !== 0
+      || postRestore.missingTables.length > 0 || postRestore.recoveryGateState !== 'locked_pending_reconciliation'
+      || postRestore.tableRowCounts.access_sessions !== 0 || postRestore.tableRowCounts.steam_sign_in_states !== 0) {
+      throw new Error('Post-restore verification failed');
+    }
+    // Hard-link creation is atomic and exclusive: it never overwrites a concurrently-created target.
+    linkSync(stagingPath, targetPath);
+    return {
+      status: 'restored_locked_pending_reconciliation',
+      verifiedBackupSha256: verification.sha256,
+      backupCreatedAt: verification.backupCreatedAt,
+      revokedSessions,
+      clearedSignInStates,
+      recoveryGateState: postRestore.recoveryGateState,
+      inspection: postRestore,
+    };
+  } finally {
+    rmSync(stagingDirectory, { recursive: true, force: true });
   }
-  return {
-    status: 'restored_locked_pending_reconciliation',
-    verifiedBackupSha256: verification.sha256,
-    backupCreatedAt: verification.backupCreatedAt,
-    revokedSessions,
-    clearedSignInStates,
-    recoveryGateState: postRestore.recoveryGateState,
-    inspection: postRestore,
-  };
 }
 
 function validateAndParseLedger(ledger, { expectedBackupSha256, expectedBackupCreatedAtMs, trustedLedgerPublicKeyPem, now, maxLedgerAgeMs }) {
