@@ -20,6 +20,8 @@ const profiles = {
     history: [{ cardRef: 'preview_match_opaque_beta', date: { status: 'confirmed', precision: 'day', day: '2026-12-02' }, result: 'loss', map: { status: 'confirmed', name: 'Synthetic Map' } }],
     statistics: statistics(7),
   },
+  'profile-invalid-wdl': { projectionContext, statistics: { ...statistics(1), losses: 1 } },
+  'profile-invalid-ratio': { projectionContext, statistics: { ...statistics(1), winPercent: { status: 'confirmed', numerator: Infinity, denominator: 1, coverage: 'complete' } } },
 };
 function statistics(matches) {
   return {
@@ -46,6 +48,8 @@ async function startServer() {
       outgoing.end(JSON.stringify({ projectionContext, items: [
         { profileRef: 'profile-alpha', nickname: 'Alpha', role: 'Member' },
         { profileRef: 'profile-beta', nickname: 'Beta', role: 'Member' },
+        { profileRef: 'profile-invalid-wdl', nickname: 'Invalid WDL', role: 'Member' },
+        { profileRef: 'profile-invalid-ratio', nickname: 'Invalid ratio', role: 'Member' },
       ] }));
       return;
     }
@@ -101,4 +105,15 @@ test('CS2 analytics accepts the public Preview profile DTO for one and two all-t
   assert.equal(server.calls.length, beforeSingle + 1, 'one-player view fetched only the selected authorized profile');
   assert.equal(await page.locator('#analytics-results-heading').innerText(), 'Статистика игрока');
   assert.match(await page.locator('.analytics-results').first().innerText(), /18\/11/);
+
+  for (const [index, invalidRef] of ['profile-invalid-wdl', 'profile-invalid-ratio'].entries()) {
+    if (index > 0) {
+      await page.reload();
+      await page.waitForFunction(() => document.querySelector('#analytics-player-a')?.disabled === false);
+    }
+    await page.locator('#analytics-player-a').selectOption(invalidRef);
+    await page.getByRole('button', { name: 'Показать статистику', exact: true }).click();
+    await page.getByText('Не удалось проверить выбранные профили. Повторите запрос.', { exact: true }).waitFor();
+    assert.equal(await page.locator('.analytics-results').count(), 0, `invalid projection ${invalidRef} is rejected without rendering metrics`);
+  }
 });

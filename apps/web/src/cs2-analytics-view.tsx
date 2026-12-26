@@ -43,6 +43,10 @@ const copy: Record<Locale, Copy> = {
 
 function readProfile(value: unknown): ProfileResult | null {
   if (!isRosterProfile(value)) return null;
+  const statistics = value.statistics;
+  if (statistics && (statistics.wins + statistics.draws + statistics.losses > statistics.matches
+    || [statistics.kd, statistics.adr, statistics.headshotPercent, statistics.winPercent, statistics.kast, statistics.accuracy]
+      .some(ratio => ratio.status === 'confirmed' && (!Number.isFinite(ratio.numerator) || !Number.isFinite(ratio.denominator))))) return null;
   return {
     projectionContext: value.projectionContext,
     ...(value.statistics === undefined ? {} : { statistics: value.statistics }),
