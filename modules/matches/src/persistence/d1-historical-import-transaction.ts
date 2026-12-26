@@ -33,6 +33,21 @@ const decode = <T>(value: string): T => JSON.parse(value) as T;
 const savedReceiptKey = (identity: SourceReceiptIdentity): string => String(receiptKey(identity));
 const savedSourceKey = (identity: SourceReceiptIdentity): string => String(sourceRecordKey(identity));
 
+export type CanonicalScopeSqlProjection = {
+  statisticalScope: 'eligible' | 'excluded' | 'unknown';
+  historicalEligibility: 'eligible' | 'excluded' | 'unknown';
+};
+
+/** Keep the typed 0023 scope projection identical to the existing canonical backfill mapping. */
+export function projectCanonicalScopeColumns(record: Pick<CanonicalMatchReadRecord, 'statisticalScope'> & { historicalEligibility?: unknown }): CanonicalScopeSqlProjection {
+  const statisticalScope = record.statisticalScope;
+  const historicalEligibility = record.historicalEligibility;
+  return {
+    statisticalScope: statisticalScope === 'eligible' || statisticalScope === 'excluded' ? statisticalScope : 'unknown',
+    historicalEligibility: historicalEligibility === 'eligible' || historicalEligibility === 'excluded' ? historicalEligibility : 'unknown',
+  };
+}
+
 type ConfirmedMatchDate = Extract<NonNullable<CanonicalMatchReadRecord['matchDate']>, { status: 'confirmed' }>;
 
 function confirmedDate(record: CanonicalMatchReadRecord): ConfirmedMatchDate | null {
@@ -92,6 +107,24 @@ export class D1HistoricalImportTransactionBoundary implements HistoricalImportTr
 
   constructor(database: D1Database) {
     this.database = database;
+  }
+
+  private async hasCanonicalScopeProjection(): Promise<boolean> {
+    const schema = await this.database.prepare('PRAGMA table_info(match_canonical_records)').all<{ name?: unknown }>();
+    if (!Array.isArray(schema.results) || schema.results.some(column => !column || typeof column.name !== 'string')) {
+      throw new Error('canonical match projection schema could not be verified');
+    }
+    const names = new Set(schema.results.map(column => column.name as string));
+    if (['match_id', 'revision', 'date_sort_key', 'record_json'].some(name => !names.has(name))) {
+      throw new Error('canonical match base schema could not be verified');
+    }
+    const hasStatisticalScope = names.has('statistical_scope');
+    const hasHistoricalEligibility = names.has('historical_eligibility');
+    const hasProjectionMarker = names.has('completeness');
+    if (hasStatisticalScope !== hasHistoricalEligibility || hasStatisticalScope !== hasProjectionMarker) {
+      throw new Error('canonical match scope projection schema is incomplete');
+    }
+    return hasStatisticalScope;
   }
 
   async run<T>(work: (transaction: HistoricalImportTransactionPort) => Promise<T>): Promise<T> {
@@ -276,6 +309,8 @@ export class D1HistoricalImportTransactionBoundary implements HistoricalImportTr
         };
         const json = JSON.stringify(persistedRecord);
         const dateSortKey = canonicalMatchRecencyKey(record);
+        const scopeColumns = projectCanonicalScopeColumns(record);
+        const hasScopeProjection = await this.hasCanonicalScopeProjection();
         const statements: D1PreparedStatement[] = [];
         if (confirmedPeople.length) {
           // community_processing_restrictions is the canonical Core policy table. Keep this
@@ -304,12 +339,20 @@ export class D1HistoricalImportTransactionBoundary implements HistoricalImportTr
             VALUES(?, ?, ?, ?, ?)`).bind(matchId, input.canonicalRevision, input.association.expectedRevision, json, input.association.evidenceRef),
         );
         if (actualRevision === null) {
-          statements.push(this.database.prepare(`INSERT INTO match_canonical_records(match_id, revision, date_sort_key, record_json) VALUES(?, ?, ?, ?)`)
-            .bind(matchId, input.canonicalRevision, dateSortKey, json));
+          statements.push(hasScopeProjection
+            ? this.database.prepare(`INSERT INTO match_canonical_records(match_id, revision, date_sort_key, record_json, statistical_scope, historical_eligibility) VALUES(?, ?, ?, ?, ?, ?)`)
+              .bind(matchId, input.canonicalRevision, dateSortKey, json, scopeColumns.statisticalScope, scopeColumns.historicalEligibility)
+            : this.database.prepare(`INSERT INTO match_canonical_records(match_id, revision, date_sort_key, record_json) VALUES(?, ?, ?, ?)`)
+              .bind(matchId, input.canonicalRevision, dateSortKey, json));
         } else {
-          statements.push(this.database.prepare(`UPDATE match_canonical_records SET revision = ?, date_sort_key = ?, record_json = ?
-            WHERE match_id = ? AND revision = ?`)
-            .bind(input.canonicalRevision, dateSortKey, json, matchId, actualRevision));
+          statements.push(hasScopeProjection
+            ? this.database.prepare(`UPDATE match_canonical_records
+              SET revision = ?, date_sort_key = ?, record_json = ?, statistical_scope = ?, historical_eligibility = ?
+              WHERE match_id = ? AND revision = ?`)
+              .bind(input.canonicalRevision, dateSortKey, json, scopeColumns.statisticalScope, scopeColumns.historicalEligibility, matchId, actualRevision)
+            : this.database.prepare(`UPDATE match_canonical_records SET revision = ?, date_sort_key = ?, record_json = ?
+              WHERE match_id = ? AND revision = ?`)
+              .bind(input.canonicalRevision, dateSortKey, json, matchId, actualRevision));
           // D1 treats a zero-row UPDATE as success. Force the entire batch to fail if a concurrent
           // writer won between the preflight read and this CAS update.
           statements.push(this.database.prepare(`INSERT INTO match_read_state(view_id, revision)

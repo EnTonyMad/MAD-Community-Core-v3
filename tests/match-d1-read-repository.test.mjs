@@ -10,6 +10,7 @@ import { aggregateMatchStatistics, assessMatch } from '../modules/matches/src/do
 import { D1HistoricalImportTransactionBoundary } from '../modules/matches/src/persistence/d1-historical-import-transaction.ts';
 import { D1MatchReadRepository } from '../modules/matches/src/persistence/d1-match-read-repository.ts';
 import { D1StatisticsRebuildOutboxConsumer } from '../modules/matches/src/persistence/d1-match-statistics-contributions.ts';
+import { extractCanonicalColumns } from '../tools/d1-apply-0023-and-backfill-projections.mjs';
 import { createMatchReadHttpAdapter } from '../apps/api/src/matches-read-adapter.ts';
 import { importInput } from './support/persistence/historical-import-fixtures.mjs';
 
@@ -860,6 +861,77 @@ function statisticsImport({ matchId, revision, sourceVersion, digest, sequence, 
     sourcePosition: { sourceId, sequence },
   });
 }
+
+test('D1 canonical writer keeps 0023 scope columns aligned on insert and revision update, and supports pre-0023 schema', async t => {
+  const path = await mkdtemp(join(tmpdir(), 'mad-d1-scope-projection-'));
+  t.after(() => rm(path, { recursive: true, force: true }));
+  let miniflare;
+  t.after(async () => { await miniflare?.dispose(); });
+  const opened = await openD1(path);
+  miniflare = opened.miniflare;
+  const { database } = opened;
+  const migrationNames = [
+    '0001_foundation_event_receipts.sql', '0002_matches_d1_core.sql', '0003_matches_read_view_revision.sql',
+    '0004_identity_sessions.sql', '0005_community_identity_reads.sql', '0007_community_calendar_creations.sql',
+    '0008_matches_statistics_contributions.sql', '0016_community_admin_controls.sql', '0017_community_lobby_invitations.sql',
+    '0019_community_remediation_guards.sql', '0020_community_ag05_security_remediation.sql',
+  ];
+  for (const name of migrationNames) await applyMigration(database, await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
+
+  let nextReceipt = 0;
+  const createRepository = () => new HistoricalImportRepository(
+    new D1HistoricalImportTransactionBoundary(database),
+    () => `scope-projection-receipt-${++nextReceipt}`,
+  );
+  const repository = createRepository();
+  const pre0023 = statisticsImport({
+    matchId: 'match-scope-pre-0023', revision: 'pre-r1', sourceVersion: 'pre-v1', digest: 'sha256:pre-v1', sequence: 1,
+  });
+  assert.equal((await repository.ingest(pre0023)).status, 'accepted', 'writer keeps its supported pre-0023 schema path');
+  const oldColumns = await database.prepare('PRAGMA table_info(match_canonical_records)').all();
+  assert.equal(oldColumns.results.some(column => column.name === 'statistical_scope' || column.name === 'historical_eligibility'), false);
+
+  await applyMigration(database, await readFile(new URL('../migrations/0023_match_projection_typed_columns.sql', import.meta.url), 'utf8'));
+  const currentColumns = await database.prepare('PRAGMA table_info(match_canonical_records)').all();
+  assert.equal(currentColumns.results.some(column => column.name === 'statistical_scope'), true);
+  assert.equal(currentColumns.results.some(column => column.name === 'historical_eligibility'), true);
+
+  const makeScopeImport = ({ revision, sourceVersion, digest, sequence, expectedRevision, statisticalScope, historicalEligibility }) => {
+    const input = statisticsImport({
+      matchId: 'match-scope-transition', revision, sourceVersion, digest, sequence,
+      outcome: statisticalScope === 'unknown' ? 'unknown' : 'win', unknownTeams: statisticalScope === 'unknown',
+    });
+    input.association = { ...input.association, expectedRevision };
+    input.canonicalReadRecord = {
+      ...input.canonicalReadRecord,
+      revision,
+      statisticalScope,
+      historicalEligibility,
+      ...(statisticalScope === 'excluded' ? { statistics: 'excluded' } : {}),
+    };
+    return input;
+  };
+  const transitions = [
+    { revision: 'scope-r1', sourceVersion: 'scope-v1', digest: 'sha256:scope-v1', sequence: 1, expectedRevision: null, statisticalScope: 'unknown', historicalEligibility: 'unknown' },
+    { revision: 'scope-r2', sourceVersion: 'scope-v2', digest: 'sha256:scope-v2', sequence: 2, expectedRevision: 'scope-r1', statisticalScope: 'eligible', historicalEligibility: 'eligible' },
+    { revision: 'scope-r3', sourceVersion: 'scope-v3', digest: 'sha256:scope-v3', sequence: 3, expectedRevision: 'scope-r2', statisticalScope: 'excluded', historicalEligibility: 'excluded' },
+  ];
+  for (const transition of transitions) {
+    const input = makeScopeImport(transition);
+    const result = await repository.ingest(input);
+    assert.ok(result.status === 'accepted' || result.status === 'incomplete');
+    const stored = await database.prepare(`SELECT statistical_scope, historical_eligibility, record_json
+      FROM match_canonical_records WHERE match_id = ?`).bind('match-scope-transition').first();
+    assert.equal(stored.statistical_scope, transition.statisticalScope);
+    assert.equal(stored.historical_eligibility, transition.historicalEligibility);
+    const canonical = JSON.parse(stored.record_json);
+    assert.equal(canonical.statisticalScope, transition.statisticalScope);
+    assert.equal(canonical.historicalEligibility, transition.historicalEligibility);
+    const backfillProjection = extractCanonicalColumns(canonical, null);
+    assert.equal(backfillProjection.statistical_scope, transition.statisticalScope);
+    assert.equal(backfillProjection.historical_eligibility, transition.historicalEligibility);
+  }
+});
 
 test('D1 statistics outbox publishes current classified contributions once and resumes after restart', async t => {
   const path = await mkdtemp(join(tmpdir(), 'mad-d1-statistics-outbox-'));
