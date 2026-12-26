@@ -10,8 +10,13 @@ export const CANONICAL_D1_TABLES = Object.freeze([
   'community_roster_members',
   'match_read_state',
   'match_read_cursors',
+  'match_import_receipts',
+  'match_source_positions',
+  'match_source_associations',
+  'match_canonical_revisions',
   'match_canonical_records',
   'match_participations',
+  'match_outbox',
   'match_opaque_references',
   'community_lobby_play_intents',
   'community_nickname_periods',
@@ -31,6 +36,9 @@ export const CANONICAL_D1_TABLES = Object.freeze([
   'community_recovery_gate',
   'community_processing_restrictions',
   'community_recovery_obligations',
+  'community_membership_periods',
+  'community_roster_import_receipts',
+  'community_roster_import_suppressions',
 ]);
 
 export const MANDATORY_AUTOMATION_CONTROLS = Object.freeze([

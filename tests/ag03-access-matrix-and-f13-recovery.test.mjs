@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -41,6 +41,8 @@ const MIGRATION_FILES = [
   '0019_community_remediation_guards.sql',
   '0020_community_ag05_security_remediation.sql',
   '0021_match_read_cursor_filter_scope.sql',
+  '0022_community_membership_periods_and_roster_import.sql',
+  '0023_match_projection_typed_columns.sql',
 ];
 
 function sqliteD1(sqlite) {
@@ -106,6 +108,22 @@ test('AG-03 convergence: sequential 0001-0018 migrations, full role matrix acros
   try {
     for (const file of MIGRATION_FILES) {
       sqlite.exec(await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+    }
+
+    const completeSchema = inspectD1Database(dbPath);
+    assert.deepEqual(completeSchema.missingTables, [], 'the current canonical schema passes recovery completeness');
+    for (const missingTable of ['match_canonical_revisions', 'community_roster_import_suppressions']) {
+      const incompletePath = join(dir, `missing-${missingTable}.sqlite`);
+      await copyFile(dbPath, incompletePath);
+      const incomplete = new DatabaseSync(incompletePath);
+      try {
+        incomplete.exec(`DROP TABLE ${missingTable}`);
+      } finally {
+        incomplete.close();
+      }
+      const inspection = inspectD1Database(incompletePath);
+      assert.deepEqual(inspection.missingTables, [missingTable], `missing ${missingTable} fails recovery completeness`);
+      assert.equal(inspection.mandatoryGuardsEnforced, false, `missing ${missingTable} cannot report mandatory recovery guards as enforced`);
     }
 
     const db = sqliteD1(sqlite);
