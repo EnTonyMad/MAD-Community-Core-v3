@@ -286,8 +286,10 @@ test('public Preview chrome localizes its access notice and keeps information su
     await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'networkidle' });
     await page.locator('.match-card').waitFor();
     const banner = page.locator('.public-preview-banner');
-    await page.waitForFunction(() => document.querySelector('.public-preview-banner')?.textContent?.startsWith('Публичный Preview'));
+    await page.waitForFunction(() => document.querySelector('.public-preview-banner')?.textContent?.startsWith('ПУБЛИЧНЫЙ PREVIEW'));
     assert.equal(await banner.getAttribute('lang'), 'ru');
+    assert.equal((await page.locator('.page-heading h1').textContent())?.trim(), 'Архив матчей');
+    assert.match(await banner.textContent() ?? '', /^ПУБЛИЧНЫЙ PREVIEW · MAD 3\.0 v0\.1 Preview ·/);
     assert.match(await banner.textContent() ?? '', /v0\.1.*основа данных.*гостевой доступ.*административные функции закрыты/i);
 
     const buildIdentity = `Build SHA ${EXPECTED_BUILD_SHA} · ${EXPECTED_BUILD_DATE} UTC`;
@@ -295,12 +297,12 @@ test('public Preview chrome localizes its access notice and keeps information su
     await page.getByRole('button', { name: 'UK' }).click();
     await page.waitForFunction(() => document.querySelector('.public-preview-banner')?.textContent?.startsWith('Публічний Preview'));
     assert.equal(await banner.getAttribute('lang'), 'uk');
-    assert.match(await banner.textContent() ?? '', /v0\.1.*основа даних.*гостьовий доступ.*адміністративні функції закриті/i);
+    assert.match(await banner.textContent() ?? '', /^Публічний Preview · MAD 3\.0 v0\.1 Preview ·.*основа даних.*гостьовий доступ.*адміністративні функції закриті/i);
     assert.equal((await page.locator('.public-preview-build').textContent())?.trim(), buildIdentity);
     await page.getByRole('button', { name: 'EN' }).click();
     await page.waitForFunction(() => document.querySelector('.public-preview-banner')?.textContent?.startsWith('Public Preview'));
     assert.equal(await banner.getAttribute('lang'), 'en');
-    assert.match(await banner.textContent() ?? '', /v0\.1.*data foundation.*guest access.*administrative features are closed/i);
+    assert.match(await banner.textContent() ?? '', /^Public Preview · MAD 3\.0 v0\.1 Preview ·.*data foundation.*guest access.*administrative features are closed/i);
     assert.equal((await page.locator('.public-preview-build').textContent())?.trim(), buildIdentity);
 
     const passiveAndActionStyles = await page.evaluate(() => {

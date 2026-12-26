@@ -35,9 +35,9 @@ const shellCopy: Record<Locale, { skipToContent: string; mainContent: string }> 
   en: { skipToContent: "Skip to main content", mainContent: "Main content" },
 };
 const publicPreviewBannerCopy: Record<Locale, string> = {
-  ru: "Публичный Preview · MAD 3.0 v0.1 · основа данных · гостевой доступ: только разрешённые публичные данные; административные функции закрыты",
-  uk: "Публічний Preview · MAD 3.0 v0.1 · основа даних · гостьовий доступ: лише дозволені публічні дані; адміністративні функції закриті",
-  en: "Public Preview · MAD 3.0 v0.1 · data foundation · guest access: approved public data only; administrative features are closed",
+  ru: "ПУБЛИЧНЫЙ PREVIEW · MAD 3.0 v0.1 Preview · основа данных · гостевой доступ: только разрешённые публичные данные; административные функции закрыты",
+  uk: "Публічний Preview · MAD 3.0 v0.1 Preview · основа даних · гостьовий доступ: лише дозволені публічні дані; адміністративні функції закриті",
+  en: "Public Preview · MAD 3.0 v0.1 Preview · data foundation · guest access: approved public data only; administrative features are closed",
 };
 const HOME_MATCH_AUTO_PAGE_BUDGET = 3;
 const localePreferenceKey = "mad.ui.locale";
