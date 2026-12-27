@@ -12,7 +12,7 @@ export function createCommunityLifeCalendarCommandAdapter(dependencies: {
 }): Hono {
   const app = new Hono();
   app.get('/community-life/calendar/events', async context => {
-    const headers = { 'Cache-Control': 'private, no-store', 'Vary': 'Cookie', 'X-Content-Type-Options': 'nosniff', 'Content-Type': 'application/json; charset=utf-8' };
+    const headers = { 'Cache-Control': 'private, no-store, no-cache, max-age=0, must-revalidate', 'Vary': 'authorization, cookie', 'X-Content-Type-Options': 'nosniff', 'Content-Type': 'application/json; charset=utf-8' };
     let principal: CommunityLifeCommandContext | null;
     try { principal = await dependencies.resolveContext(context.req.raw); }
     catch { principal = null; }
@@ -24,7 +24,7 @@ export function createCommunityLifeCalendarCommandAdapter(dependencies: {
     return context.json({ allowed: capability.allowed, audiences: capability.audiences }, 200, headers);
   });
   app.post('/community-life/calendar/events', async context => {
-    const headers = { 'Cache-Control': 'private, no-store', 'Vary': 'Cookie', 'X-Content-Type-Options': 'nosniff', 'Content-Type': 'application/json; charset=utf-8' };
+    const headers = { 'Cache-Control': 'private, no-store, no-cache, max-age=0, must-revalidate', 'Vary': 'authorization, cookie', 'X-Content-Type-Options': 'nosniff', 'Content-Type': 'application/json; charset=utf-8' };
     let principal: CommunityLifeCommandContext | null;
     try { principal = await dependencies.resolveContext(context.req.raw); }
     catch { principal = null; }
@@ -45,7 +45,7 @@ export function createCommunityLifeCalendarCommandAdapter(dependencies: {
     }
   });
   app.patch('/community-life/calendar/events/:eventId', async context => {
-    const headers = { 'Cache-Control': 'private, no-store', 'Vary': 'Cookie', 'X-Content-Type-Options': 'nosniff', 'Content-Type': 'application/json; charset=utf-8' };
+    const headers = { 'Cache-Control': 'private, no-store, no-cache, max-age=0, must-revalidate', 'Vary': 'authorization, cookie', 'X-Content-Type-Options': 'nosniff', 'Content-Type': 'application/json; charset=utf-8' };
     let principal: CommunityLifeCommandContext | null;
     try { principal = await dependencies.resolveContext(context.req.raw); }
     catch { principal = null; }

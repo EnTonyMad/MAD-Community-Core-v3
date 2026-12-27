@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import type { CommunityLobbyApplication, CommunityLobbyContext } from '../../../modules/community/src/community-lobby.ts';
 import type { CommunityLobbyErrorDto, CommunityLobbyResponseDto } from '../../../packages/contracts/src/community-lobby-http.ts';
 
-const headers = { 'Cache-Control': 'private, no-store, no-cache, max-age=0, must-revalidate', 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff' };
+const headers = { 'Cache-Control': 'private, no-store, no-cache, max-age=0, must-revalidate', 'Vary': 'authorization, cookie', 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff' };
 type PrincipalResolver = (request: Request) => Promise<CommunityLobbyContext | null>;
 function response(status: number, body: CommunityLobbyResponseDto | CommunityLobbyErrorDto): Response {
   return new Response(JSON.stringify(body), { status, headers });
