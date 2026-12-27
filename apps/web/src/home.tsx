@@ -237,19 +237,21 @@ function LatestMatches({ locale, onOpenMatch }: { locale: Locale; onOpenMatch: (
   </HomePanel>;
 }
 
-function Faces({ locale }: { locale: Locale }) {
+function Faces({ locale, onOpenProfile }: { locale: Locale; onOpenProfile: (profileRef: string) => void }) {
   const t = words[locale];
   const { result, retry } = useHomeList<RosterListResponseDto>(rosterUnavailable() ? null : "/api/roster", isRosterList);
   return <HomePanel title={t.faces} action={<a className="home-text-link" href="#roster">{t.openRoster}</a>}>
     {result.state === "ready" ? <ul className="home-faces">
       {result.value.items.slice(0, 8).map((person, index) => <li key={person.profileRef ?? index}>
-        {person.nickname || <span aria-label={t.unknown}>—</span>}{person.role && <small>{person.role}</small>}
+        {person.profileRef
+          ? <button className="home-face-link" type="button" onClick={() => onOpenProfile(person.profileRef!)}>{person.nickname || <span aria-label={t.unknown}>—</span>}</button>
+          : person.nickname || <span aria-label={t.unknown}>—</span>}{person.role && <small>{person.role}</small>}
       </li>)}
     </ul> : <ListMessage state={result.state} locale={locale} retry={retry} />}
   </HomePanel>;
 }
 
-export function HomeView({ locale, feed, retry, onOpenMatch, onOpenAnniversary }: { locale: Locale; feed: CommunityLifeHomeFeed; retry: React.ReactNode; onOpenMatch: (cardRef: string) => void; onOpenAnniversary: (entryId: string) => void }) {
+export function HomeView({ locale, feed, retry, onOpenMatch, onOpenAnniversary, onOpenProfile }: { locale: Locale; feed: CommunityLifeHomeFeed; retry: React.ReactNode; onOpenMatch: (cardRef: string) => void; onOpenAnniversary: (entryId: string) => void; onOpenProfile: (profileRef: string) => void }) {
   const t = words[locale];
   const [summaryAccessDenied, setSummaryAccessDenied] = useState(false);
   return <div className="home-page">
@@ -269,7 +271,7 @@ export function HomeView({ locale, feed, retry, onOpenMatch, onOpenAnniversary }
       <div className="home-column home-column--personal">
         <ArchiveSummaryPanel locale={locale} mode="home-compact" onAccessStateChange={setSummaryAccessDenied} />
         <HomePanel title={t.activity} action={<a className="home-text-link" href="#analytics">{t.analytics}</a>}><p className="home-muted">{t.activityAnalytics}</p></HomePanel>
-        <Faces locale={locale} />
+        <Faces locale={locale} onOpenProfile={onOpenProfile} />
         <HomeMediaCard locale={locale} />
         <HomePanel title={t.radio}><p className="home-muted">{t.radioInfo}</p></HomePanel>
       </div>

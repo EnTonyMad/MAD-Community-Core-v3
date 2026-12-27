@@ -1,0 +1,92 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { readFile, stat } from 'node:fs/promises';
+import { extname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import { chromium } from 'playwright';
+import { resolveChromiumExecutablePath } from './support/chromium-executable.mjs';
+
+const webRoot = resolve(fileURLToPath(new URL('../apps/web/dist/', import.meta.url)));
+const contentTypes = new Map([['.html', 'text/html; charset=utf-8'], ['.js', 'text/javascript; charset=utf-8'], ['.css', 'text/css; charset=utf-8'], ['.svg', 'image/svg+xml']]);
+const projectionContext = '123e4567-e89b-42d3-a456-426614174000';
+const profileRef = `preview-${'a'.repeat(64)}`;
+const rosterItem = { profileRef, nickname: 'Synthetic Face', role: 'Synthetic Member' };
+
+async function startServer() {
+  const server = createServer(async (request, response) => {
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    const requested = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname);
+    const filename = resolve(webRoot, `.${requested}`);
+    if (!filename.startsWith(`${webRoot}/`)) { response.writeHead(404).end(); return; }
+    try { await stat(filename); }
+    catch { response.writeHead(404).end(); return; }
+    response.writeHead(200, { 'content-type': contentTypes.get(extname(filename)) ?? 'application/octet-stream' });
+    response.end(await readFile(filename));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Local test server did not bind');
+  return { url: `http://127.0.0.1:${address.port}`, close: () => new Promise(done => server.close(done)) };
+}
+
+const listResponse = items => ({ projectionContext, items });
+
+test('Home Faces opens only the profile confirmed by a fresh roster and falls back safely', { timeout: 60000 }, async t => {
+  const server = await startServer();
+  const chromiumPath = resolveChromiumExecutablePath(chromium);
+  const browser = await chromium.launch({ headless: true, ...(chromiumPath ? { executablePath: chromiumPath } : {}) });
+  t.after(async () => { await browser.close(); await server.close(); });
+
+  async function visit(mode) {
+    const context = await browser.newContext({ viewport: { width: 393, height: 844 } });
+    const page = await context.newPage();
+    let rosterReads = 0;
+    const profilePaths = [];
+    await page.route('**/api/**', async route => {
+      const url = new URL(route.request().url());
+      if (url.pathname === '/api/roster') {
+        rosterReads++;
+        const items = rosterReads === 1 || mode !== 'missing' ? [rosterItem] : [];
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(listResponse(items)) });
+      }
+      if (url.pathname.startsWith('/api/roster/profiles/')) {
+        profilePaths.push(url.pathname);
+        if (mode === 'denied') return route.fulfill({ status: 403, contentType: 'application/json', body: '{"error":"restricted"}' });
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ projectionContext, nickname: 'Synthetic authorized profile', role: 'Synthetic Member', history: [], membershipHistory: 'unknown' }) });
+      }
+      return route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"unavailable"}' });
+    });
+    await page.goto(`${server.url}/index.html#home`, { waitUntil: 'domcontentloaded' });
+    const face = page.getByRole('button', { name: 'Synthetic Face', exact: true });
+    await face.waitFor();
+    await face.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => location.hash === '#roster');
+    await page.getByRole('heading', { name: 'Ростер', exact: true }).waitFor();
+    return { context, page, profilePaths, get rosterReads() { return rosterReads; } };
+  }
+
+  const allowed = await visit('allowed');
+  await allowed.page.getByRole('heading', { name: 'Synthetic authorized profile', exact: true }).waitFor();
+  assert.equal(allowed.rosterReads, 2, 'the profile is matched against the fresh roster response');
+  assert.equal(allowed.profilePaths.length, 1, 'a confirmed reference uses the existing protected profile endpoint');
+  assert.equal(await allowed.page.evaluate(ref => !location.href.includes(ref), profileRef), true, 'the opaque ref is not placed in the URL');
+  await allowed.context.close();
+
+  const missing = await visit('missing');
+  await missing.page.locator('#roster-list-heading').waitFor();
+  assert.equal(missing.profilePaths.length, 0, 'a ref absent from the fresh roster never triggers a profile request');
+  assert.equal(await missing.page.getByRole('heading', { name: 'Synthetic authorized profile', exact: true }).count(), 0);
+  await missing.context.close();
+
+  const denied = await visit('denied');
+  await denied.page.locator('.match-list').waitFor();
+  assert.equal(denied.profilePaths.length, 1, 'the selected ref is checked once and is not retried after denial');
+  assert.equal(denied.rosterReads, 3, 'after profile denial, a fresh authorized roster restores the generic view');
+  assert.equal(await denied.page.getByRole('heading', { name: 'Synthetic authorized profile', exact: true }).count(), 0);
+  assert.equal(await denied.page.evaluate(ref => !location.href.includes(ref), profileRef), true);
+  await denied.context.close();
+});

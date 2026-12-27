@@ -272,8 +272,16 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
   const [description, setDescription] = useState("");
   const [time, setTime] = useState("");
   const [audience, setAudience] = useState(() => approvedAudiences[0] ?? "");
+  const approvedAudiencesRef = useRef(approvedAudiences);
   useEffect(() => {
+    const hadApprovedAudience = approvedAudiencesRef.current.length > 0;
+    approvedAudiencesRef.current = approvedAudiences;
     setAudience(current => approvedAudiences.includes(current) ? current : (approvedAudiences[0] ?? ""));
+    if (hadApprovedAudience && approvedAudiences.length === 0) {
+      writeSequence.current++;
+      createDraftKey.current = null;
+      setTitle(""); setDescription(""); setTime(""); setSubmitState("idle");
+    }
   }, [approvedAudiences]);
   const sourceEventIds = useMemo(() => new Set(sourceEvents.map(event => event.id)), [sourceEvents]);
   const events = [...sourceEvents.map(event => updatedEvents[event.id] ?? event), ...createdEvents.filter(event => !sourceEventIds.has(event.id))];
