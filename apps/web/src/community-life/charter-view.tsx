@@ -10,6 +10,7 @@ type LoadState = 'loading' | 'ready' | 'empty' | 'restricted' | 'worker-unavaila
 const copy: Record<Locale, {
   eyebrow: string; title: string; authorityNote: string; noData: string;
   currentVersion: string; effectiveDate: string; sectionsCount: string; revisionsCount: string;
+  selectedVersion: string; selectedEffectiveDate: string;
   loading: string; retry: string; restricted: string; workerUnavailable: string; previewUnavailable: string; notFound: string; transientError: string; error: string;
   emptyTitle: string; emptyBody: string;
   revisionsHeading: string; currentBadge: string; modeRead: string; modeCompare: string;
@@ -27,6 +28,8 @@ const copy: Record<Locale, {
     noData: 'Нет данных',
     currentVersion: 'Действующая редакция',
     effectiveDate: 'Дата вступления в силу',
+    selectedVersion: 'Просматриваемая редакция',
+    selectedEffectiveDate: 'Дата вступления в силу просматриваемой редакции',
     sectionsCount: 'Разделов',
     revisionsCount: 'Редакций в истории',
     loading: 'Загружаем редакции Хартии…',
@@ -70,6 +73,8 @@ const copy: Record<Locale, {
     noData: 'Немає даних',
     currentVersion: 'Чинна редакція',
     effectiveDate: 'Дата набуття чинності',
+    selectedVersion: 'Редакція, яку переглядають',
+    selectedEffectiveDate: 'Дата набуття чинності редакції, яку переглядають',
     sectionsCount: 'Розділів',
     revisionsCount: 'Редакцій в історії',
     loading: 'Завантажуємо редакції Хартії…',
@@ -113,6 +118,8 @@ const copy: Record<Locale, {
     noData: 'No data',
     currentVersion: 'Current revision',
     effectiveDate: 'Effective date',
+    selectedVersion: 'Selected revision',
+    selectedEffectiveDate: 'Selected revision effective date',
     sectionsCount: 'Sections',
     revisionsCount: 'Revisions in history',
     loading: 'Loading Charter revisions…',
@@ -177,15 +184,43 @@ export function CharterView({ locale }: { locale: Locale }) {
   const [search, setSearch] = useState('');
   const [attempt, setAttempt] = useState(0);
   const sectionRefs = useRef(new Map<string, HTMLElement | null>());
+  const clearCharterState = (nextState: LoadState) => {
+    setRevisions([]);
+    setCurrentRevisionId(null);
+    setSelectedRevisionId(null);
+    setMode('read');
+    setFromRevisionId('');
+    setToRevisionId('');
+    setSearch('');
+    setState(nextState);
+  };
 
   useEffect(() => {
     if (document.querySelector('.public-preview-banner') !== null) {
-      setRevisions([]); setCurrentRevisionId(null); setSelectedRevisionId(null); setState('restricted');
+      clearCharterState('restricted');
       return;
     }
     let disposed = false;
+    let wasHidden = document.visibilityState !== 'visible';
     const controller = new AbortController();
     setState('loading');
+    const resume = () => {
+      if (!wasHidden || document.visibilityState !== 'visible') return;
+      wasHidden = false;
+      clearCharterState('loading');
+      setAttempt(value => value + 1);
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        wasHidden = true;
+        controller.abort();
+      } else resume();
+    };
+    const onBlur = () => { wasHidden = true; controller.abort(); };
+    const onFocus = () => resume();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('focus', onFocus);
     void (async () => {
       try {
         const response = await fetch('/api/community-life/charter', {
@@ -197,7 +232,7 @@ export function CharterView({ locale }: { locale: Locale }) {
         });
         if (disposed || controller.signal.aborted) return;
         if (response.status === 401 || response.status === 403) {
-          setRevisions([]); setCurrentRevisionId(null); setSelectedRevisionId(null); setState('restricted'); return;
+          clearCharterState('restricted'); return;
         }
         if (response.status === 404) {
           setRevisions([]); setCurrentRevisionId(null); setSelectedRevisionId(null);
@@ -234,9 +269,16 @@ export function CharterView({ locale }: { locale: Locale }) {
         }
       }
     })();
-    return () => { disposed = true; controller.abort(); };
+    return () => {
+      disposed = true;
+      controller.abort();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', onFocus);
+    };
   }, [attempt]);
 
+  const currentRevision = revisions.find(r => r.revisionId === currentRevisionId) ?? null;
   const activeRevision = useMemo(
     () => revisions.find(r => r.revisionId === selectedRevisionId) ?? revisions.find(r => r.revisionId === currentRevisionId) ?? null,
     [revisions, selectedRevisionId, currentRevisionId],
@@ -259,6 +301,8 @@ export function CharterView({ locale }: { locale: Locale }) {
     if (!fromRev || !toRev || fromRev.revisionId === toRev.revisionId) return null;
     return compareCharterRevisions(fromRev, toRev);
   }, [mode, revisions, fromRevisionId, toRevisionId]);
+  const historicalSelection = activeRevision !== null && currentRevision !== null
+    && activeRevision.revisionId !== currentRevision.revisionId;
 
   const jumpToSection = (sectionId: string) => {
     const node = sectionRefs.current.get(sectionId);
@@ -275,8 +319,12 @@ export function CharterView({ locale }: { locale: Locale }) {
     <section className="matches-panel charter-meta-panel" aria-label={t.title}>
       <div className="home-panel-body">
         <InfoGrid columns={4}>
-          <InfoCell label={t.currentVersion} value={activeRevision ? activeRevision.versionLabel : '—'} unknown={!activeRevision} unknownLabel={t.noData} />
-          <InfoCell label={t.effectiveDate} value={activeRevision ? formatKyivDate(activeRevision.effectiveAt, locale) : '—'} unknown={!activeRevision} unknownLabel={t.noData} />
+          <InfoCell label={t.currentVersion} value={currentRevision ? currentRevision.versionLabel : '—'} unknown={!currentRevision} unknownLabel={t.noData} />
+          <InfoCell label={t.effectiveDate} value={currentRevision ? formatKyivDate(currentRevision.effectiveAt, locale) : '—'} unknown={!currentRevision} unknownLabel={t.noData} />
+          {historicalSelection && activeRevision && <>
+            <InfoCell label={t.selectedVersion} value={activeRevision.versionLabel} unknownLabel={t.noData} />
+            <InfoCell label={t.selectedEffectiveDate} value={formatKyivDate(activeRevision.effectiveAt, locale)} unknownLabel={t.noData} />
+          </>}
           <InfoCell label={t.sectionsCount} value={activeRevision ? String(activeRevision.sections.length) : '—'} unknown={!activeRevision} unknownLabel={t.noData} numeric />
           <InfoCell label={t.revisionsCount} value={state === 'ready' || state === 'empty' ? String(revisions.length) : '—'} unknown={state !== 'ready' && state !== 'empty'} unknownLabel={t.noData} numeric />
         </InfoGrid>
