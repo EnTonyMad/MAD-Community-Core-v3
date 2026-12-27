@@ -2,9 +2,9 @@ import type { MatchListItemDto } from "../../../packages/contracts/src/index.js"
 import { formatMatchDate } from "./match-date";
 
 const labels = {
-  ru: { match: "Матч", score: "Счёт", map: "Карта", date: "Дата", teams: "Команды", win: "Победа", draw: "Ничья", loss: "Поражение", result: "Исход", concession: "Капитуляция", complete: "Полные данные", incomplete: "Неполные данные", unknown: "Нет данных", unknownOutcome: "исход неизвестен", unknownComposition: "состав не подтверждён", unknownPlayerMetrics: "часть личной статистики неизвестна" },
-  uk: { match: "Матч", score: "Рахунок", map: "Мапа", date: "Дата", teams: "Команди", win: "Перемога", draw: "Нічия", loss: "Поразка", result: "Результат", concession: "Капітуляція", complete: "Повні дані", incomplete: "Неповні дані", unknown: "Немає даних", unknownOutcome: "результат невідомий", unknownComposition: "склад не підтверджено", unknownPlayerMetrics: "частина особистої статистики невідома" },
-  en: { match: "Match", score: "Score", map: "Map", date: "Date", teams: "Teams", win: "Win", draw: "Draw", loss: "Loss", result: "Outcome", concession: "Concession", complete: "Complete data", incomplete: "Incomplete data", unknown: "No data", unknownOutcome: "outcome unknown", unknownComposition: "line-up unconfirmed", unknownPlayerMetrics: "some player statistics are unknown" },
+  ru: { match: "Матч", score: "Счёт", map: "Карта", date: "Дата", teams: "Команды", win: "Победа", draw: "Ничья", loss: "Поражение", result: "Исход", concession: "Капитуляция", complete: "Полные данные", incomplete: "Неполные данные", unknown: "Нет данных", unknownOutcome: "исход неизвестен", unknownComposition: "состав не подтверждён", unknownPlayerMetrics: "часть доступной личной статистики неизвестна", openDetails: "Откройте карточку матча для доступных подробностей" },
+  uk: { match: "Матч", score: "Рахунок", map: "Мапа", date: "Дата", teams: "Команди", win: "Перемога", draw: "Нічия", loss: "Поразка", result: "Результат", concession: "Капітуляція", complete: "Повні дані", incomplete: "Неповні дані", unknown: "Немає даних", unknownOutcome: "результат невідомий", unknownComposition: "склад не підтверджено", unknownPlayerMetrics: "частина доступної особистої статистики невідома", openDetails: "Відкрийте картку матчу для доступних подробиць" },
+  en: { match: "Match", score: "Score", map: "Map", date: "Date", teams: "Teams", win: "Win", draw: "Draw", loss: "Loss", result: "Outcome", concession: "Concession", complete: "Complete data", incomplete: "Incomplete data", unknown: "No data", unknownOutcome: "outcome unknown", unknownComposition: "line-up unconfirmed", unknownPlayerMetrics: "some available player statistics are unknown", openDetails: "Open the match card for available details" },
 };
 
 function incompleteReasons(match: MatchListItemDto, t: (typeof labels)[keyof typeof labels]): string[] {
@@ -12,11 +12,16 @@ function incompleteReasons(match: MatchListItemDto, t: (typeof labels)[keyof typ
   if (match.result === "unknown") reasons.push(t.unknownOutcome);
   if (match.composition?.status === "unknown") reasons.push(t.unknownComposition);
   // An omitted format may be withheld by access policy, so it is not evidence that the format is unknown.
-  const hasExplicitUnknownPlayerMetrics = match.participants?.some(({ statistics }) => statistics !== undefined && (
-    statistics.kills === null || statistics.deaths === null || statistics.assists === null
-    || statistics.kast.status === "unknown" || statistics.rating.status === "unknown" || statistics.accuracy.status === "unknown"
-  ));
-  if (hasExplicitUnknownPlayerMetrics) reasons.push(t.unknownPlayerMetrics);
+  if (match.participants === undefined) {
+    reasons.push(t.openDetails);
+  } else {
+    const hasExplicitUnknownPlayerMetrics = match.participants.some(({ statistics }) => statistics !== undefined && (
+      statistics.kills === null || statistics.deaths === null || statistics.assists === null
+      || statistics.damage === null || statistics.roundsPlayed === null || statistics.headshotKills === null
+      || statistics.kast.status === "unknown" || statistics.rating.status === "unknown" || statistics.accuracy.status === "unknown"
+    ));
+    if (hasExplicitUnknownPlayerMetrics) reasons.push(t.unknownPlayerMetrics);
+  }
   return reasons;
 }
 

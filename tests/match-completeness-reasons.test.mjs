@@ -10,12 +10,22 @@ import { resolveChromiumExecutablePath } from './support/chromium-executable.mjs
 
 const rows = [
   { cardRef: 'synthetic-unknown-result', revision: 'r1', result: 'unknown', completeness: 'incomplete', composition: { status: 'unknown' } },
-  { cardRef: 'synthetic-metrics-unknown', revision: 'r1', result: 'win', completeness: 'incomplete', matchFormat: '5v5', participants: [{ side: 0, kind: 'member', statistics: {
-    kills: 12, deaths: 8, assists: 3, damage: null, roundsPlayed: 16, headshotKills: 4, plusMinus: 4,
-    kast: { status: 'unknown' }, rating: { status: 'unknown' }, accuracy: { status: 'unknown' },
-  } }] },
+  { cardRef: 'synthetic-known-result', revision: 'r1', result: 'win', completeness: 'incomplete', matchFormat: '5v5' },
   { cardRef: 'synthetic-omitted-format', revision: 'r1', completeness: 'incomplete' },
 ];
+
+const cards = {
+  'synthetic-unknown-result': { revision: 'r1', result: 'unknown', completeness: 'incomplete', composition: { status: 'unknown' }, participants: [
+    { side: null, kind: 'unknown' },
+  ] },
+  'synthetic-known-result': { revision: 'r1', result: 'win', completeness: 'incomplete', participants: [
+    { side: 0, kind: 'member', statistics: {
+      kills: 12, deaths: 8, assists: 3, damage: null, roundsPlayed: 16, headshotKills: 4, plusMinus: 4,
+      kast: { status: 'unknown' }, rating: { status: 'unknown' }, accuracy: { status: 'unknown' },
+    } },
+    { side: null, kind: 'unknown' },
+  ] },
+};
 
 async function startServer() {
   const webRoot = resolve(fileURLToPath(new URL('../apps/web/dist/', import.meta.url)));
@@ -23,6 +33,12 @@ async function startServer() {
     const url = new URL(request.url ?? '/', 'http://127.0.0.1');
     const json = value => { response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'private, no-store' }); response.end(JSON.stringify(value)); };
     if (url.pathname === '/api/matches') return json({ projectionContext: '00000000-0000-4000-8000-000000000081', items: rows, nextCursor: null });
+    if (url.pathname.startsWith('/api/matches/')) {
+      const cardRef = decodeURIComponent(url.pathname.slice('/api/matches/'.length));
+      return cards[cardRef]
+        ? json({ projectionContext: '00000000-0000-4000-8000-000000000081', ...cards[cardRef] })
+        : json({ error: 'not_found' });
+    }
     if (url.pathname === '/api/roster') return json({ projectionContext: '00000000-0000-4000-8000-000000000081', items: [] });
     if (url.pathname.startsWith('/api/')) return json({ error: 'unavailable' });
     let filename = resolve(webRoot, `.${decodeURIComponent(url.pathname === '/' ? '/public-preview.html' : url.pathname)}`);
@@ -46,9 +62,9 @@ test('incomplete match cards explain only explicit unknowns in RU, UK and EN (sy
   const chromiumPath = resolveChromiumExecutablePath(chromium);
   browser = await chromium.launch({ headless: true, ...(chromiumPath ? { executablePath: chromiumPath } : {}) });
   const cases = [
-    { locale: 'ru', result: 'исход неизвестен', composition: 'состав не подтверждён', metrics: 'часть личной статистики неизвестна', format: 'формат неизвестен' },
-    { locale: 'uk', result: 'результат невідомий', composition: 'склад не підтверджено', metrics: 'частина особистої статистики невідома', format: 'формат невідомий' },
-    { locale: 'en', result: 'outcome unknown', composition: 'line-up unconfirmed', metrics: 'some player statistics are unknown', format: 'format unknown' },
+    { locale: 'ru', result: 'исход неизвестен', composition: 'состав не подтверждён', metrics: 'часть доступной личной статистики неизвестна', details: 'Откройте карточку матча для доступных подробностей', format: 'формат неизвестен' },
+    { locale: 'uk', result: 'результат невідомий', composition: 'склад не підтверджено', metrics: 'частина доступної особистої статистики невідома', details: 'Відкрийте картку матчу для доступних подробиць', format: 'формат невідомий' },
+    { locale: 'en', result: 'outcome unknown', composition: 'line-up unconfirmed', metrics: 'some available player statistics are unknown', details: 'Open the match card for available details', format: 'format unknown' },
   ];
   for (const check of cases) {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
@@ -61,9 +77,25 @@ test('incomplete match cards explain only explicit unknowns in RU, UK and EN (sy
     assert.match(await first.innerText(), new RegExp(check.result, 'i'));
     assert.match(await first.innerText(), new RegExp(check.composition, 'i'));
     const second = await list.locator('.home-match').nth(1).innerText();
-    assert.match(second, new RegExp(check.metrics, 'i'));
+    assert.match(second, new RegExp(check.details, 'i'), 'the participant-free list offers a truthful details affordance');
+    assert.doesNotMatch(second, new RegExp(check.metrics, 'i'), 'the list does not infer unknown player statistics');
     const third = await list.locator('.home-match').nth(2).innerText();
     assert.doesNotMatch(third, new RegExp(check.format, 'i'), 'an omitted format is not mislabeled as an explicit unknown');
+    assert.match(JSON.stringify(rows[1]), /"result":"win"/);
+    assert.equal('participants' in rows[1], false, 'the synthetic list response has the same participant-free shape as the real list projection');
+    await list.locator('.home-match').nth(1).locator('a').click();
+    await page.locator('#matches .match-completeness-reason').getByText(check.metrics, { exact: true }).waitFor();
+    const expanded = await page.locator('#matches').innerText();
+    assert.match(expanded, /win|победа|перемога/i, 'known outcome remains visible while permitted detail reports unknown metrics');
+    const unknownDetails = cards['synthetic-unknown-result'].participants;
+    assert.equal(unknownDetails[0].kind, 'unknown');
+    assert.equal('statistics' in unknownDetails[0], false, 'restricted rows without projected statistics do not establish metric unknowns');
+    await page.goto(`${server.url}/public-preview.html#home`, { waitUntil: 'domcontentloaded' });
+    await page.locator('.home-match-list').waitFor();
+    await page.locator('.home-match').nth(0).locator('a').click();
+    const restrictedOnlyExpanded = page.locator('#matches .match-card.expanded').first();
+    await restrictedOnlyExpanded.waitFor();
+    assert.doesNotMatch(await restrictedOnlyExpanded.innerText(), new RegExp(check.metrics, 'i'), 'unknown outcome and restricted-only detail do not imply player metrics are unknown');
     assert.match(third, /incomplete|неполные|неповні/i);
     await context.close();
   }

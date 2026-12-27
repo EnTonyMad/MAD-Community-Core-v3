@@ -1328,6 +1328,7 @@ function App() {
                   ...(directValue.composition !== undefined ? { composition: directValue.composition } : {}),
                   ...(directValue.teams !== undefined ? { teams: directValue.teams } : {}),
                   ...(directValue.score !== undefined ? { score: directValue.score } : {}),
+                  ...(directValue.participants !== undefined ? { participants: directValue.participants } : {}),
                 }
                 : { cardRef: expanded, revision: "" };
               return <>
@@ -1351,7 +1352,10 @@ function App() {
               const detail = details[item.cardRef];
               return <article className={`match-card ${expandedItem ? "expanded" : ""}`} key={item.cardRef}>
                 <div className="match-overview">
-                  <MatchSummary id={`summary-${index}`} locale={locale} match={item} />
+                  <MatchSummary id={`summary-${index}`} locale={locale}
+                    match={detail?.status === "ready" && detail.value.participants !== undefined
+                      ? { ...item, participants: detail.value.participants }
+                      : item} />
                   <button type="button" className="button quiet details-button" onClick={() => toggleCard(item)}
                     aria-describedby={`summary-${index}`} aria-expanded={expandedItem} aria-controls={expandedItem ? `details-${index}` : undefined}>
                     {expandedItem ? text("hide") : text("show")}
