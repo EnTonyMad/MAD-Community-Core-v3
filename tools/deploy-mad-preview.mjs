@@ -9,7 +9,7 @@ const workerName = 'mad-30-preview';
 const expectedRepository = 'EnTonyMad/MAD-Community-Core-v3';
 const expectedBranch = 'feat/mad-unified-application-a';
 const expectedBaseBranch = 'main';
-const expectedPr = 101;
+const expectedPr = 102;
 const isolatedDatabaseId = '50d2ebda-2d58-4552-96c6-2dd7442fca1d';
 
 export function assertExistingWorker(workerAbsent) {
@@ -478,7 +478,7 @@ export function stableUrlFromVersionUrl(versionUrl) {
 }
 
 function classifyHttpErrorBody(body) {
-  if (/(?:error\s*code\s*:?\s*1101|error\s+1101\b)/i.test(body)) return 'cloudflare-worker-exception-1101';
+  if (/(?:error\s*code\s*:?\s*1102|error\s+1102\b)/i.test(body)) return 'cloudflare-worker-exception-1102';
   if (/(?:error\s*code\s*:?\s*1102|error\s+1102\b)/i.test(body)) return 'cloudflare-worker-limit-1102';
   if (/worker threw exception/i.test(body)) return 'cloudflare-worker-exception';
   if (/internal server error/i.test(body)) return 'generic-internal-server-error';
