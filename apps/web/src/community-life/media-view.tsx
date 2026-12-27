@@ -315,6 +315,31 @@ export function MediaView({ locale }: { locale: Locale }) {
     return () => { disposed = true; controller.abort(); };
   }, [category, attempt, clearModerationContext, clearProtectedContext, clearSubmissionDraft]);
 
+  useEffect(() => {
+    let active = document.visibilityState === 'visible';
+    let queued = false;
+    let timer: number | undefined;
+    const revalidate = () => {
+      const nowVisible = document.visibilityState === 'visible';
+      if (!nowVisible) { active = false; return; }
+      if (active) return;
+      active = true;
+      if (queued) return;
+      queued = true;
+      timer = window.setTimeout(() => { queued = false; if (active) setAttempt(value => value + 1); }, 0);
+    };
+    const onBlur = () => { active = false; };
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('focus', revalidate);
+    document.addEventListener('visibilitychange', revalidate);
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', revalidate);
+      document.removeEventListener('visibilitychange', revalidate);
+    };
+  }, []);
+
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!canSubmit || submitStatus === 'sending') return;
