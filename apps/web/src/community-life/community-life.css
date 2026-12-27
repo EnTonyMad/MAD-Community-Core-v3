@@ -86,6 +86,15 @@
 .charter-diff-line--added { border-inline-start: 3px solid var(--positive); background: var(--panel); }
 .charter-diff-line--removed { border-inline-start: 3px solid var(--accent); background: var(--panel); color: var(--muted); }
 .charter-diff-marker { font-weight: var(--weight-heading); }
+.charter-publish-panel { min-width: 0; overflow: hidden; }
+.charter-publish-panel > summary { cursor: pointer; }
+.charter-publish-form { min-width: 0; }
+.charter-publish-form label { min-width: 0; }
+.charter-publish-form input:not([type="checkbox"]), .charter-publish-form textarea { box-sizing: border-box; width: 100%; min-width: 0; max-width: 100%; }
+.charter-publish-localized { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-sm); min-width: 0; margin: 0; padding: var(--space-sm); border: 1px solid var(--line); border-radius: var(--nested-radius); }
+.charter-publish-localized legend { padding: 0 var(--space-xs); color: var(--muted); font-size: var(--type-caption); }
+.charter-publish-confirm { display: flex !important; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: var(--space-sm) !important; }
+@media (max-width: 600px) { .charter-publish-localized { grid-template-columns: minmax(0, 1fr); } }
 
 @media (max-width: 820px) {
   .charter-layout { grid-template-columns: minmax(0, 1fr); }

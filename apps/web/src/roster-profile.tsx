@@ -312,16 +312,21 @@ const previewAvatarSnapshot: Readonly<Record<string, string>> = {
 };
 
 export function RosterAvatar({ profileRef, large = false, compact = false }: { profileRef: string | undefined; large?: boolean; compact?: boolean }) {
+  const publicPreview = typeof document !== "undefined" && document.querySelector(".public-preview-banner") !== null;
+  const [failedCachedRef, setFailedCachedRef] = useState<string>();
   const [failedRef, setFailedRef] = useState<string>();
-  const [failedSnapshotRef, setFailedSnapshotRef] = useState<string>();
   if (!profileRef || !/^preview-[0-9a-f]{64}$/.test(profileRef)) return null;
   const cachedHash = previewAvatarSnapshot[profileRef.slice(8)];
   const cachedSrc = cachedHash ? `https://avatars.steamstatic.com/${cachedHash}_full.jpg` : undefined;
-  const src = failedRef === profileRef ? (failedSnapshotRef === profileRef ? undefined : cachedSrc) : `/api/roster/avatars/${profileRef}`;
+  const src = cachedSrc && failedCachedRef !== profileRef
+    ? cachedSrc
+    : publicPreview && !cachedSrc
+      ? undefined
+      : failedRef === profileRef ? undefined : `/api/roster/avatars/${profileRef}`;
   const className = large ? "roster-avatar roster-avatar--large" : compact ? "roster-avatar roster-avatar--compact" : "roster-avatar";
   return <span className={className} aria-hidden="true">
     <span className="roster-avatar-fallback">MAD</span>
-    {src && <img key={src} className="roster-avatar-image" src={src} alt="" referrerPolicy="no-referrer" loading={large ? "eager" : "lazy"} decoding="async" onError={() => failedRef === profileRef ? setFailedSnapshotRef(profileRef) : setFailedRef(profileRef)} />}
+    {src && <img key={src} className="roster-avatar-image" src={src} alt="" referrerPolicy="no-referrer" loading={large ? "eager" : "lazy"} decoding="async" onError={() => src === cachedSrc ? setFailedCachedRef(profileRef) : setFailedRef(profileRef)} />}
   </span>;
 }
 

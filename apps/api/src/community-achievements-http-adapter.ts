@@ -9,7 +9,7 @@ import type {
   CommunityAchievementsListResponseDto,
 } from '../../../packages/contracts/src/community-achievements-http.ts';
 
-const NO_STORE = { 'Cache-Control': 'no-store' } as const;
+const NO_STORE = { 'Cache-Control': 'private, no-store' } as const;
 
 export function createCommunityAchievementsHttpAdapter(
   application: CommunityAchievementsApplication,

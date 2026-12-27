@@ -20,8 +20,8 @@ export type CharterRevisionDto = Readonly<{
 
 /** Read-only official MAD Charter projection; display never alters Charter text or organizational permissions. */
 export type CommunityCharterResponseDto =
-  | Readonly<{ status: 'ready'; currentRevisionId: string; revisions: readonly CharterRevisionDto[] }>
-  | Readonly<{ status: 'empty'; currentRevisionId: null; revisions: readonly [] }>;
+  | Readonly<{ status: 'ready'; currentRevisionId: string; revisions: readonly CharterRevisionDto[]; canPublish?: boolean }>
+  | Readonly<{ status: 'empty'; currentRevisionId: null; revisions: readonly []; canPublish?: boolean }>;
 
 export type CommunityCharterErrorDto = Readonly<{
   error: 'unauthenticated' | 'restricted' | 'invalid_query' | 'invalid_request' | 'conflict' | 'method_not_allowed' | 'not_found' | 'unavailable';

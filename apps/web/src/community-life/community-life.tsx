@@ -39,6 +39,11 @@ function feedMessage(status: FeedStatus, t: ChronicleCopy): string | null {
   return null;
 }
 function title(locale: Locale, key: "chronicle" | "calendar" | "assembly" | "lobby") { return copy[locale][key]; }
+export function formatCalendarAudience(audience: string, locale: Locale): string {
+  if (audience === "community") return locale === "ru" ? "Сообщество MAD" : locale === "uk" ? "Спільнота MAD" : "MAD Community";
+  if (audience === "training") return locale === "ru" ? "Тренировка CS2" : locale === "uk" ? "Тренування CS2" : "CS2 Training";
+  return audience;
+}
 function dateLabel(day: string, locale: Locale) {
   const date = new Date(`${day}T00:00:00Z`);
   return Number.isNaN(date.getTime()) ? "—" : new Intl.DateTimeFormat(locale === "ru" ? "ru-RU" : locale === "uk" ? "uk-UA" : "en-GB", { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" }).format(date);
@@ -661,7 +666,7 @@ export function CalendarWidget({ locale = "ru", events: sourceEvents = calendarE
           <label title="Europe/Kyiv">{locale === "en" ? "Date and time" : locale === "uk" ? "Дата і час" : "Дата и время"}<input required type="datetime-local" value={time} onChange={event => { setTime(event.target.value); if (submitState !== "idle" && submitState !== "sending") setSubmitState("idle"); }} /></label>
           <label>{locale === "en" ? "Audience" : locale === "uk" ? "Аудиторія" : "Аудитория"}
             <select required value={audience} onChange={event => { setAudience(event.target.value); if (submitState !== "idle" && submitState !== "sending") setSubmitState("idle"); }}>
-              {approvedAudiences.map(option => <option key={option} value={option}>{option}</option>)}
+              {approvedAudiences.map(item => <option key={item} value={item}>{formatCalendarAudience(item, locale)}</option>)}
             </select>
           </label>
           <button className="button primary" type="submit" disabled={submitState === "sending"}>{submitState === "sending" ? (locale === "en" ? "Saving…" : locale === "uk" ? "Збереження…" : "Сохранение…") : (locale === "en" ? "Save event" : locale === "uk" ? "Зберегти подію" : "Сохранить событие")}</button>

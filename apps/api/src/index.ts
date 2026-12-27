@@ -432,7 +432,12 @@ function createD1CommunityCharterRouteMount(
   const charterApplication = new CommunityCharterApplication({
     async authorizeCharterRead(context) {
       const resolved = await resolveConfirmedInternalSession(database, community, binding, context, now());
-      return resolved ? { allowed: true, accessRevision: resolved.accessRevision } : { allowed: false };
+      return resolved ? {
+        allowed: true,
+        accessRevision: resolved.accessRevision,
+        role: resolved.role,
+        canPublish: resolved.role === 'MAD DAD' || resolved.role === 'President',
+      } : { allowed: false };
     },
   }, charterStore);
   return { basePath: '/api', application: createCommunityCharterHttpAdapter(charterApplication, binding.resolvePrincipal) };
