@@ -478,7 +478,7 @@ export function stableUrlFromVersionUrl(versionUrl) {
 }
 
 function classifyHttpErrorBody(body) {
-  if (/(?:error\s*code\s*:?\s*1102|error\s+1102\b)/i.test(body)) return 'cloudflare-worker-exception-1102';
+  if (/(?:error\s*code\s*:?\s*1101|error\s+1101\b)/i.test(body)) return 'cloudflare-worker-exception-1101';
   if (/(?:error\s*code\s*:?\s*1102|error\s+1102\b)/i.test(body)) return 'cloudflare-worker-limit-1102';
   if (/worker threw exception/i.test(body)) return 'cloudflare-worker-exception';
   if (/internal server error/i.test(body)) return 'generic-internal-server-error';

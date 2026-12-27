@@ -880,12 +880,12 @@ test('Preview HTTP smoke diagnostics identify the phase and classify errors with
     expectedStatus: 200,
     status: 500,
     headers: new Headers({ 'content-type': 'text/html', server: 'cloudflare', 'cf-ray': 'abc123-LHR', 'cf-cache-status': 'DYNAMIC' }),
-    body: `Error 1102: Worker threw exception ${secretMarker}`,
+    body: `Error 1101: Worker threw exception ${secretMarker}`,
     stage: 'previous stable',
   });
   assert.match(message, /^previous stable HTTP smoke expected 200 and received 500/);
   assert.match(message, /cf-ray=abc123-LHR/);
-  assert.match(message, /response-class=cloudflare-worker-exception-1102/);
+  assert.match(message, /response-class=cloudflare-worker-exception-1101/);
   assert.equal(message.includes(secretMarker), false);
 });
 
@@ -909,7 +909,7 @@ test('Preview root retries a transport failure once and reports HTTP failures wi
       response.end('Synthetic Preview');
       return;
     }
-    response.writeHead(500).end('Error 1102: private-response-content');
+    response.writeHead(500).end('Error 1101: private-response-content');
   });
   await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
   t.after(() => server.close());
@@ -927,7 +927,7 @@ test('Preview root retries a transport failure once and reports HTTP failures wi
 
   await assert.rejects(run(), error => {
     assert.match(error.stderr, /previous stable HTTP smoke expected 200 and received 500/);
-    assert.match(error.stderr, /response-class=cloudflare-worker-exception-1102/);
+    assert.match(error.stderr, /response-class=cloudflare-worker-exception-1101/);
     assert.doesNotMatch(error.stderr, /private-response-content|Retrying once/);
     return true;
   });
