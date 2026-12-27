@@ -384,7 +384,7 @@ test('ordinary Worker entry completes controlled OpenID callback, and serves aut
     assert.equal(shell.status, 200);
     assert.match(shell.headers.get('cache-control') ?? '', /no-store/);
     assert.equal(shell.headers.get('etag'), null, 'the transformed HTML cannot reuse the static cache validator');
-    assert.deepEqual(assetRequests, ['/']);
+    assert.deepEqual(assetRequests, ['/public-card.html'], 'anonymous root requests receive the standalone public card');
     const shellText = await shell.text();
     const bootstrap = shellText.match(/<script id="mad-runtime-bootstrap" type="application\/json">([^<]*)<\/script>/);
     assert.ok(bootstrap, 'the shell receives a non-executable JSON bootstrap');
@@ -400,7 +400,7 @@ test('ordinary Worker entry completes controlled OpenID callback, and serves aut
     assert.deepEqual(JSON.parse(requestFlagBootstrap[1]), { steamStartPath: '/auth/steam/start', steamLogoutPath: '/auth/steam/logout' }, 'request query cannot override the trusted routes');
     const crossOriginShell = await worker.fetch(new Request('https://attacker.example/'), bindings);
     assert.notEqual(crossOriginShell.status, 200);
-    assert.deepEqual(assetRequests, ['/', '/', '/'], 'cross-origin requests cannot reach the asset binding');
+    assert.deepEqual(assetRequests, ['/public-card.html', '/public-card.html', '/public-card.html'], 'cross-origin requests cannot reach the asset binding');
 
     const beforeLogin = await worker.fetch(new Request('https://mad.example/api/matches?limit=10', {
       headers: { 'x-mad-principal': PERSON, 'x-mad-role': 'President' },
@@ -660,6 +660,6 @@ test('public Preview mounts only the existing Steam start route behind the isola
     const unrelatedWrite = await fetchPublicPreview(new Request('https://mad.example/api/private', { method: 'POST' }), {
       ...base, MAD_ISOLATED_WEB_ENABLED: 'true',
     });
-    assert.equal(unrelatedWrite.status, 405, 'only exact Steam paths are delegated to the authenticated Worker');
+    assert.equal(unrelatedWrite.status, 404, 'mutating API requests reach the authenticated Worker and remain unavailable when no route is mounted');
   } finally { db.close(); }
 });

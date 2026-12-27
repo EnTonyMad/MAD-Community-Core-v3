@@ -1149,12 +1149,14 @@ export async function fetchPublicPreview(request: Request, env: PreviewEnvironme
     return withPreviewHeaders(privateJson({ error: 'unavailable' }, 503));
   }
   const safeReadMethod = request.method === 'GET' || request.method === 'HEAD';
-  const isolatedShellPath = safeReadMethod && (url.pathname === '/' || url.pathname === '/index.html');
+  const isolatedShellPath = safeReadMethod && (url.pathname === '/' || url.pathname === '/index.html' || url.pathname.endsWith('.html'));
   const isolatedProtectedReadPath = safeReadMethod && (
     url.pathname === '/api/matches' || url.pathname.startsWith('/api/matches/')
     || url.pathname === '/api/roster' || url.pathname.startsWith('/api/roster/')
   );
-  const isolatedApplicationPath = isolatedShellPath || isolatedProtectedReadPath;
+  const isolatedPrivateApplicationPath = url.pathname === '/api/community-life' || url.pathname.startsWith('/api/community-life/')
+    || url.pathname === '/api/admin' || url.pathname.startsWith('/api/admin/');
+  const isolatedApplicationPath = isolatedShellPath || isolatedProtectedReadPath || isolatedPrivateApplicationPath || !safeReadMethod;
   if (isolatedAuthConfigured && (steamAuthPath || isolatedApplicationPath)) {
     return withPreviewHeaders(await apiWorker.fetch(request, env));
   }

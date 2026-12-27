@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import type { MatchReadApplication, MatchReadContext, MatchListCursor, MatchReadProjection, MatchProfileProjection, MatchProfilePeriod, OpaqueMatchReference, OpaqueProfileReference } from '../../../modules/matches/src/application.ts';
+import type { MatchReadApplication, MatchReadContext, MatchListCursor, MatchReadProjection, MatchProfileProjection, MatchProfilePeriod, MatchStatisticsScope, OpaqueMatchReference, OpaqueProfileReference } from '../../../modules/matches/src/application.ts';
 import type { MatchArchiveSummaryDto, MatchCardResponseDto, MatchListItemDto, MatchListResponseDto, MatchProfileResponseDto, MatchProjectionDto, MatchReadErrorDto } from '../../../packages/contracts/src/index.ts';
 
 /** Supplied only by a trusted server composition boundary; this adapter reads no client identity headers. */
@@ -66,6 +66,9 @@ function projectHttpFields(fields: MatchReadProjection): MatchProjectionDto {
         kills: stats.kills, deaths: stats.deaths, assists: stats.assists, damage: stats.damage,
         roundsPlayed: stats.roundsPlayed, headshotKills: stats.headshotKills, plusMinus: stats.plusMinus,
         kast: stats.kast, rating: stats.rating, accuracy: stats.accuracy,
+        ...('adr' in stats ? { adr: stats.adr } : {}), ...('hsPercent' in stats ? { hsPercent: stats.hsPercent } : {}),
+        ...('kastPercent' in stats ? { kastPercent: stats.kastPercent } : {}), ...('sAccPercent' in stats ? { sAccPercent: stats.sAccPercent } : {}),
+        ...('metricProvenance' in stats ? { metricProvenance: stats.metricProvenance } : {}),
       };
     }
     return row;
@@ -73,15 +76,19 @@ function projectHttpFields(fields: MatchReadProjection): MatchProjectionDto {
   return output;
 }
 
-function projectHttpProfile(fields: MatchProfileProjection): MatchProfileResponseDto {
+function projectHttpProfile(fields: MatchProfileProjection, includeParityFields = false): MatchProfileResponseDto {
   const output: MatchProfileResponseDto = { projectionContext: '' };
   if (fields.nickname !== undefined) output.nickname = fields.nickname;
   if (fields.role !== undefined) output.role = fields.role;
   if (fields.avatar !== undefined) output.avatar = fields.avatar;
   if (fields.history) output.history = fields.history.map(row => ({
+    ...(includeParityFields ? { cardRef: row.cardRef } : {}),
     ...(row.date ? { date: row.date.status === 'unknown' ? { status: 'unknown' as const } : row.date.precision === 'date-time' ? { status: 'confirmed' as const, precision: 'date-time' as const, instant: row.date.instant } : row.date.precision === 'day' ? { status: 'confirmed' as const, precision: 'day' as const, day: row.date.day } : row.date.precision === 'month' ? { status: 'confirmed' as const, precision: 'month' as const, month: row.date.month } : { status: 'confirmed' as const, precision: 'year' as const, year: row.date.year } } : {}),
     ...(row.result !== undefined ? { result: row.result === 'conflicted' ? null : row.result } : {}),
     ...(row.map ? { map: row.map.status === 'unknown' ? { status: 'unknown' as const } : { status: 'confirmed' as const, name: row.map.name } } : {}),
+    ...(includeParityFields && 'adr' in row ? { adr: row.adr } : {}), ...(includeParityFields && 'hsPercent' in row ? { hsPercent: row.hsPercent } : {}),
+    ...(includeParityFields && 'kastPercent' in row ? { kastPercent: row.kastPercent } : {}), ...(includeParityFields && 'sAccPercent' in row ? { sAccPercent: row.sAccPercent } : {}),
+    ...(includeParityFields && 'metricProvenance' in row ? { metricProvenance: row.metricProvenance } : {}),
   }));
   if (fields.membershipHistory) output.membershipHistory = fields.membershipHistory === 'unknown' ? 'unknown' : fields.membershipHistory.map(period => ({
     from: period.from.status === 'unknown' ? { status: 'unknown' } : period.from.precision === 'date-time' ? { status: 'confirmed', precision: 'date-time', instant: period.from.instant } : period.from.precision === 'day' ? { status: 'confirmed', precision: 'day', day: period.from.day } : period.from.precision === 'month' ? { status: 'confirmed', precision: 'month', month: period.from.month } : { status: 'confirmed', precision: 'year', year: period.from.year },
@@ -96,6 +103,7 @@ function projectHttpProfile(fields: MatchProfileProjection): MatchProfileRespons
       kd: ratio(stats.kd), adr: ratio(stats.adr), headshotPercent: ratio(stats.headshotPercent), winPercent: ratio(stats.winPercent), kast: ratio(stats.kast),
       rating: stats.rating, accuracy: ratio(stats.accuracy), completeness: stats.completeness,
       ...(stats.wrapped ? { wrapped: stats.wrapped } : {}),
+      ...(includeParityFields && stats.sampleCoverage ? { sampleCoverage: stats.sampleCoverage } : {}),
     };
   }
   return output;
@@ -135,21 +143,23 @@ function parseListQuery(url: URL): { limit: number; cursor: MatchListCursor | nu
   };
 }
 
-type PeriodQuery = { period: MatchProfilePeriod; from?: string; to?: string };
+type PeriodQuery = { period: MatchProfilePeriod; scope: MatchStatisticsScope; from?: string; to?: string };
 function parsePeriodQuery(url: URL): PeriodQuery | null {
-  const allowed = new Set(['period', 'from', 'to']);
+  const allowed = new Set(['period', 'from', 'to', 'scope']);
   for (const key of url.searchParams.keys()) if (!allowed.has(key)) return null;
   const periods = url.searchParams.getAll('period');
   const froms = url.searchParams.getAll('from');
   const tos = url.searchParams.getAll('to');
-  if (periods.length > 1 || froms.length > 1 || tos.length > 1) return null;
+  const scopes = url.searchParams.getAll('scope');
+  if (periods.length > 1 || froms.length > 1 || tos.length > 1 || scopes.length > 1) return null;
   const period = periods[0] ?? 'all';
+  const scope = scopes[0] ?? 'all';
   const from = froms[0]; const to = tos[0];
-  if (!['all', 'current-month', 'current-year', 'custom'].includes(period)
+  if (!['all', 'current-month', 'current-year', 'custom'].includes(period) || !['all', 'historical', 'strict'].includes(scope)
     || (from !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(from))
     || (to !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(to))
     || (period === 'custom' ? from === undefined || to === undefined : from !== undefined || to !== undefined)) return null;
-  return { period: period as MatchProfilePeriod, ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }) };
+  return { period: period as MatchProfilePeriod, scope: scope as MatchStatisticsScope, ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }) };
 }
 
 /** Preliminary adapter only. Production auth must be supplied by an approved trusted composition. */
@@ -190,9 +200,23 @@ export function createMatchReadHttpAdapter(
     if (!principal) return errorResponse('restricted', 403);
     const result = await reads.archiveSummary(principal, range);
     if (result.status === 'invalid-period') return errorResponse('invalid_query', 400);
+    // Keep the established malformed-scope response for callers lacking the summary grant.
+    if (result.status === 'restricted' && url.searchParams.has('scope')) return errorResponse('invalid_query', 400);
     if (result.status !== 'ok') return errorResponse(result.status === 'restricted' ? 'restricted' : 'internal_error', result.status === 'restricted' ? 403 : 500);
     const body: MatchArchiveSummaryDto = result.value;
     return json(body, 200);
+  });
+
+  router.get('/matches/coverage', async context => {
+    let principal: MatchReadContext | null;
+    try { principal = await resolveTrustedPrincipal(context.req.raw); } catch { principal = null; }
+    if (!principal) return errorResponse('restricted', 403);
+    const result = await reads.archiveCoverage(principal);
+    if (result.status === 'restricted') return errorResponse('restricted', 403);
+    if (result.status !== 'ok') return json({ error: 'unavailable' }, 503);
+    const { canonicalMatches, canonicalIncompleteMatches, eligibleMatches, unknownScopeMatches, quarantinedMatches } = result.value;
+    return json({ canonicalMatches, canonicalIncompleteMatches, eligibleMatches, unknownScopeMatches, quarantinedMatches,
+      coverage: quarantinedMatches === null ? 'unknown' : canonicalIncompleteMatches > 0 || unknownScopeMatches > 0 || quarantinedMatches > 0 ? 'incomplete' : canonicalMatches > 0 ? 'complete' : 'unknown' }, 200);
   });
 
   router.get('/matches/profiles/:profileRef', async context => {
@@ -210,7 +234,7 @@ export function createMatchReadHttpAdapter(
       if (result.status === 'invalid-period') return errorResponse('invalid_query', 400);
       return errorResponse('internal_error', 500);
     }
-    const body = projectHttpProfile(result.fields);
+    const body = projectHttpProfile(result.fields, url.searchParams.has('scope'));
     body.projectionContext = result.projectionContext;
     return json(body, 200);
   });
@@ -229,6 +253,7 @@ export function createMatchReadHttpAdapter(
 
   router.all('/matches', () => errorResponse('method_not_allowed', 405, { allow: 'GET' }));
   router.all('/matches/summary', () => errorResponse('method_not_allowed', 405, { allow: 'GET' }));
+  router.all('/matches/coverage', () => errorResponse('method_not_allowed', 405, { allow: 'GET' }));
   router.all('/matches/profiles/:profileRef', () => errorResponse('method_not_allowed', 405, { allow: 'GET' }));
   router.all('/matches/:matchRef', () => errorResponse('method_not_allowed', 405, { allow: 'GET' }));
   return router;

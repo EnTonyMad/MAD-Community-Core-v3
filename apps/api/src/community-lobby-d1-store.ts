@@ -51,14 +51,23 @@ export class CommunityLobbyD1Store implements CommunityLobbyIntentPort {
     const result = await this.db.batch([
       this.db.prepare(`
         INSERT INTO community_lobby_play_intents (person_ref, created_at, expires_at, withdrawn_at)
-        VALUES (?, ?, ?, NULL)
+        SELECT ?, ?, ?, NULL
+        WHERE EXISTS (SELECT 1 FROM community_recovery_gate WHERE gate_id = 'primary' AND state = 'open')
+          AND EXISTS (
+            SELECT 1 FROM community_roster_members m_auth
+            WHERE m_auth.person_ref = ?
+              AND m_auth.identity_status = 'confirmed'
+              AND m_auth.membership_status = 'active'
+              AND m_auth.role_status = 'confirmed'
+              AND m_auth.role_value IN ('MAD DAD', 'President', 'Vice-President', 'Main Warden', 'Warden', 'Game Warden', 'Ancient', 'Legend', 'Member', 'MAD Junior')
+          )
         ON CONFLICT(person_ref) DO UPDATE SET
           created_at = excluded.created_at,
           expires_at = excluded.expires_at,
           withdrawn_at = NULL
         WHERE community_lobby_play_intents.expires_at <= excluded.created_at
           OR community_lobby_play_intents.withdrawn_at IS NOT NULL
-      `).bind(personRef, now, now + 7_200_000),
+      `).bind(personRef, now, now + 7_200_000, personRef),
       this.db.prepare(`
         SELECT person_ref, created_at, expires_at, withdrawn_at
         FROM community_lobby_play_intents WHERE person_ref = ?
@@ -67,6 +76,7 @@ export class CommunityLobbyD1Store implements CommunityLobbyIntentPort {
     if (!Array.isArray(result) || result.length !== 2) throw new Error('Lobby D1 transaction outcome is not confirmed');
     changesOf(result[0] as D1Write);
     const rows = rowsOf(result[1] as D1Rows<IntentRow>);
+    if (rows.length === 0) return null;
     if (rows.length !== 1) throw new Error('Lobby intent was not durable after write');
     return project(rows[0], now);
   }
@@ -78,6 +88,15 @@ export class CommunityLobbyD1Store implements CommunityLobbyIntentPort {
       this.db.prepare(`
         UPDATE community_lobby_play_intents SET withdrawn_at = ?
         WHERE person_ref = ? AND withdrawn_at IS NULL AND expires_at > ?
+          AND EXISTS (SELECT 1 FROM community_recovery_gate WHERE gate_id = 'primary' AND state = 'open')
+          AND EXISTS (
+            SELECT 1 FROM community_roster_members m_auth
+            WHERE m_auth.person_ref = community_lobby_play_intents.person_ref
+              AND m_auth.identity_status = 'confirmed'
+              AND m_auth.membership_status = 'active'
+              AND m_auth.role_status = 'confirmed'
+              AND m_auth.role_value IN ('MAD DAD', 'President', 'Vice-President', 'Main Warden', 'Warden', 'Game Warden', 'Ancient', 'Legend', 'Member', 'MAD Junior')
+          )
       `).bind(now, personRef, now),
       this.db.prepare(`
         SELECT person_ref, created_at, expires_at, withdrawn_at

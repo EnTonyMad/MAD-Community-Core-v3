@@ -8,6 +8,7 @@ import type {
   CommunityAdminGrantSiteAdminRequestDto,
   CommunityAdminOverviewResponseDto,
   CommunityAdminReadinessResponseDto,
+  CommunityAdminRevokeSiteAdminRequestDto,
   CommunityAdminRollbackControlRequestDto,
   CommunityAdminUpdateControlRequestDto,
   TechnicalGrantMemberDto,
@@ -272,7 +273,12 @@ export type ControlMutationStoreResult =
 export type SiteAdminGrantStoreResult =
   | Readonly<{ outcome: 'granted'; member: TechnicalGrantMemberDto }>
   | Readonly<{ outcome: 'not_found' }>
+  | Readonly<{ outcome: 'conflict' }>
   | Readonly<{ outcome: 'aborted' }>;
+
+export type SiteAdminRevokeStoreResult =
+  | Readonly<{ outcome: 'revoked'; member: TechnicalGrantMemberDto }>
+  | Readonly<{ outcome: 'not_found' | 'conflict' | 'aborted' }>;
 
 export interface CommunityAdminStorePort {
   readAutomationControls(): Promise<readonly StoredAutomationRow[]>;
@@ -300,6 +306,7 @@ export interface CommunityAdminStorePort {
     now: number,
     canCommit: () => Promise<boolean>,
   ): Promise<SiteAdminGrantStoreResult>;
+  revokeSiteAdministrator(actorRef: string, memberRef: string, idempotencyKey: string, reason: string, now: number, canCommit: () => Promise<boolean>): Promise<SiteAdminRevokeStoreResult>;
   listAuditEntries(limit: number): Promise<readonly AdminAuditEntryDto[]>;
   readOperationalReadiness(now: number): Promise<CommunityAdminReadinessResponseDto>;
 }
@@ -326,8 +333,14 @@ export type CommunityAdminGrantResult =
   | Readonly<{ status: 'granted'; member: TechnicalGrantMemberDto }>
   | Readonly<{ status: 'invalid'; reason: string }>
   | Readonly<{ status: 'not_found' }>
+  | Readonly<{ status: 'conflict' }>
   | Readonly<{ status: 'restricted' }>
   | Readonly<{ status: 'unavailable' }>;
+
+export type CommunityAdminRevokeResult =
+  | Readonly<{ status: 'revoked'; member: TechnicalGrantMemberDto }>
+  | Readonly<{ status: 'invalid'; reason: string }>
+  | Readonly<{ status: 'not_found' | 'conflict' | 'restricted' | 'unavailable' }>;
 
 export type CommunityAdminAuditResult =
   | Readonly<{ status: 'ready' | 'empty'; items: readonly AdminAuditEntryDto[] }>
@@ -449,7 +462,7 @@ export class CommunityAdminApplication {
   constructor(access: CommunityAdminAccessPort, store: CommunityAdminStorePort, now: () => number = Date.now) {
     if (!access?.authorizeAdmin || !store?.readAutomationControls || !store?.updateAutomationControl
       || !store?.rollbackAutomationControl || !store?.listTechnicalGrantMembers
-      || !store?.grantSiteAdministrator || !store?.listAuditEntries || !store?.readOperationalReadiness) {
+      || !store?.grantSiteAdministrator || !store?.revokeSiteAdministrator || !store?.listAuditEntries || !store?.readOperationalReadiness) {
       throw new TypeError('Community Admin requires trusted access and store ports');
     }
     this.access = access;
@@ -643,6 +656,7 @@ export class CommunityAdminApplication {
       );
       if (result.outcome === 'aborted') return { status: 'restricted' };
       if (result.outcome === 'not_found') return { status: 'not_found' };
+      if (result.outcome === 'conflict') return { status: 'conflict' };
       const after = await this.authorize(context);
       if (!after || !after.canGrantSiteAdmin || after.accessRevision !== before.accessRevision) {
         return { status: 'restricted' };
@@ -651,6 +665,31 @@ export class CommunityAdminApplication {
     } catch {
       return { status: 'unavailable' };
     }
+  }
+
+  async revokeSiteAdmin(context: CommunityAdminContext, idempotencyKey: string, input: unknown): Promise<CommunityAdminRevokeResult> {
+    const before = await this.authorize(context);
+    if (!before || !SITE_ADMIN_GRANTOR_ROLES.has(before.actorRole)) return { status: 'restricted' };
+    if (typeof idempotencyKey !== 'string' || !IDEMPOTENCY_PATTERN.test(idempotencyKey)) return { status: 'invalid', reason: 'invalid_idempotency_key' };
+    if (!isRecord(input)) return { status: 'invalid', reason: 'invalid_payload' };
+    const raw = input as Partial<CommunityAdminRevokeSiteAdminRequestDto>;
+    if (typeof raw.memberRef !== 'string' || !MEMBER_REF_PATTERN.test(raw.memberRef)) return { status: 'invalid', reason: 'invalid_member_ref' };
+    if (raw.confirmCritical !== true) return { status: 'invalid', reason: 'critical_confirmation_required' };
+    const reason = cleanOptionalText(raw.reason, MAX_REASON_LENGTH);
+    if (!reason) return { status: 'invalid', reason: 'reason_required' };
+    try {
+      const result = await this.store.revokeSiteAdministrator(context.principalId, raw.memberRef, idempotencyKey, reason, this.now(), async () => {
+        const check = await this.authorize(context);
+        return !!check && SITE_ADMIN_GRANTOR_ROLES.has(check.actorRole) && check.accessRevision === before.accessRevision;
+      });
+      if (result.outcome === 'aborted') return { status: 'restricted' };
+      if (result.outcome === 'not_found') return { status: 'not_found' };
+      if (result.outcome === 'conflict') return { status: 'conflict' };
+      if (result.outcome !== 'revoked') return { status: 'unavailable' };
+      const after = await this.authorize(context);
+      if (!after || !SITE_ADMIN_GRANTOR_ROLES.has(after.actorRole) || after.accessRevision !== before.accessRevision) return { status: 'restricted' };
+      return { status: 'revoked', member: result.member };
+    } catch { return { status: 'unavailable' }; }
   }
 
   async listAudit(context: CommunityAdminContext): Promise<CommunityAdminAuditResult> {

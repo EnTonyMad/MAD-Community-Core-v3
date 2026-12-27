@@ -344,6 +344,7 @@ function rosterProfileFields(fields: MatchProfileProjection): RosterProfileField
   if (fields.nickname !== undefined) output.nickname = fields.nickname;
   if (fields.role !== undefined) output.role = fields.role;
   if (fields.history) output.history = fields.history.map(row => ({
+    ...(row.cardRef === undefined ? {} : { cardRef: row.cardRef }),
     ...(row.date === undefined ? {} : { date: row.date }),
     ...(row.result === undefined ? {} : { result: row.result === 'conflicted' ? null : row.result }),
     ...(row.map === undefined ? {} : { map: row.map }),
@@ -379,14 +380,16 @@ function createD1CommunityLobbyRouteMount(
   binding: SteamPrivateRouteBinding,
   now: () => number,
 ): { basePath: string; application: Hono } {
+  const community = createD1SteamCommunityReaders(database);
   const lobbyStore = createCommunityLobbyD1Store(database);
   const lobbyApplication = new CommunityLobbyApplication({
     async authorizeMember(context) {
-      if (!(await isRecoveryGateOpen(database))) return { allowed: false };
+      const confirmed = await resolveConfirmedInternalSession(database, community, binding, context, now());
+      if (!confirmed) return { allowed: false };
       const current = await binding.sessions.resolveCurrentSessionForTrustedContext(context, now());
       if (!current || current.principalId !== context.principalId
         || (current.accessScope.system !== 'member' && current.accessScope.system !== 'full')) return { allowed: false };
-      return { allowed: true, accessRevision: current.accessRevision };
+      return { allowed: true, accessRevision: confirmed.accessRevision };
     },
   }, lobbyStore, now);
   return { basePath: '/api', application: createCommunityLobbyHttpAdapter(lobbyApplication, binding.resolvePrincipal) };
@@ -610,6 +613,19 @@ export function createD1SteamAccessComposition(
       createD1CommunityAchievementsRouteMount(database, access.binding, now),
     ],
     privateRoutes: access.binding.privateRoutes,
+    async resolveShellMode(request) {
+      try {
+        const principal = await access.binding.resolvePrincipal(request);
+        if (!principal || principal.accessScope.system === 'public-card') return 'public-card';
+        const confirmed = await resolveConfirmedInternalSession(
+          database, createD1SteamCommunityReaders(database), access.binding,
+          { principalId: principal.principalId, sessionId: principal.sessionId }, now(),
+        );
+        return confirmed ? 'internal' : 'public-card';
+      } catch {
+        return 'public-card';
+      }
+    },
   };
   return Object.freeze({ access, dependencies });
 }
@@ -781,11 +797,33 @@ export function createCloudflareApiWorker<AdditionalBindings extends object = ob
           bindings as ApiWorkerBindings<object>, runtime,
         );
         if (shell && (request.method === 'GET' || request.method === 'HEAD') && url.origin === shell.publicOrigin) {
-          const assetResponse = await shell.assets.fetch(request);
-          const shellPath = url.pathname === '/' || url.pathname === '/index.html';
-          return shellPath
-            ? withHtmlBootstrap(assetResponse, request.method, { steamStartPath: shell.steamStartPath, steamLogoutPath: shell.steamLogoutPath })
-            : assetResponse;
+          const shellHeaders = (response: Response) => {
+            const headers = new Headers(response.headers);
+            headers.set('cache-control', 'private, no-store');
+            headers.set('vary', 'cookie');
+            return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+          };
+          if (url.pathname === '/' || url.pathname === '/public-card.html') {
+            const mode = url.pathname === '/' && runtime.resolveShellMode
+              ? await runtime.resolveShellMode(request).catch(() => 'public-card' as const)
+              : 'public-card';
+            const assetUrl = new URL(request.url);
+            assetUrl.pathname = url.pathname === '/' && mode === 'internal' ? '/index.html' : '/public-card.html';
+            const assetResponse = await shell.assets.fetch(new Request(assetUrl, request));
+            return shellHeaders(await withHtmlBootstrap(assetResponse, request.method, {
+              steamStartPath: shell.steamStartPath, steamLogoutPath: shell.steamLogoutPath,
+            }));
+          }
+          if (url.pathname === '/index.html' || url.pathname === '/public-preview.html'
+            || url.pathname === '/cs2-analytics.html' || /(?:^|\/)[^/]+-preview\.html$/.test(url.pathname)) {
+            return new Response('Not found', { status: 404, headers: { 'cache-control': 'private, no-store' } });
+          }
+          if (url.pathname === '/assets' || url.pathname.startsWith('/assets/')
+            || url.pathname === '/icons' || url.pathname.startsWith('/icons/')
+            || ['/apple-touch-icon.png', '/manifest.json', '/robots.txt', '/favicon.ico'].includes(url.pathname)) {
+            return shell.assets.fetch(request);
+          }
+          return new Response('Not found', { status: 404, headers: { 'cache-control': 'private, no-store' } });
         }
       }
 

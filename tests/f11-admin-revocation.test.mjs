@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
 import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { chromium } from 'playwright';
 import { resolveChromiumExecutablePath } from './support/chromium-executable.mjs';
@@ -182,4 +183,20 @@ test('PD-10A F11 AdminPanelControl clears protected state on audit/readiness/PAT
   await page.locator('.cl-item-card button.primary').first().click();
   assert.equal((await patchDenied).status(), 403);
   await page.waitForFunction(() => !document.querySelector('[role="dialog"]') && !document.querySelector('.cl-admin-trigger'));
+});
+
+test('F11 guest preview makes zero admin overview requests and migration checks pass', { timeout: 60000 }, async t => {
+  const check = spawnSync('python3', ['tools/check-migrations.py'], { cwd: resolve(fileURLToPath(new URL('..', import.meta.url))), encoding: 'utf8' });
+  assert.equal(check.status, 0, check.stderr || check.stdout);
+  const server = await startAdminServer();
+  let browser;
+  t.after(async () => { await browser?.close(); await server.close(); });
+  const chromiumPath = resolveChromiumExecutablePath(chromium);
+  browser = await chromium.launch({ headless: true, ...(chromiumPath ? { executablePath: chromiumPath } : {}) });
+  const page = await browser.newPage();
+  let overviewCalls = 0;
+  page.on('request', request => { if (request.url().includes('/api/admin/overview')) overviewCalls += 1; });
+  await page.goto(`${server.url}/public-preview.html`, { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(150);
+  assert.equal(overviewCalls, 0);
 });

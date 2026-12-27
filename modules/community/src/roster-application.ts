@@ -28,7 +28,7 @@ export interface RosterDirectoryPort {
 }
 
 export type RosterProfilePeriod = 'all' | 'current-month' | 'current-year' | 'custom';
-export type RosterProfileRange = { period: RosterProfilePeriod; from?: string; to?: string };
+export type RosterProfileRange = { period: RosterProfilePeriod; scope?: 'all' | 'historical' | 'strict'; scopeProvided?: boolean; from?: string; to?: string };
 export type RosterAggregateProfile = {
   status: 'found';
   fields: Omit<RosterProfileResponseDto, 'projectionContext'>;
@@ -135,8 +135,22 @@ export class RosterReadApplication {
         // Match snapshots and external observations never fill an unknown current nickname.
         if (fields.includes('profileRole') && member.role.status !== 'confirmed' && value.role !== undefined) projection.role = value.role;
         if (fields.includes('membershipHistory') && value.membershipHistory !== undefined) projection.membershipHistory = value.membershipHistory;
-        if (fields.includes('matchHistory') && value.history !== undefined) projection.history = value.history;
-        if (fields.includes('profileStatistics') && value.statistics !== undefined) projection.statistics = value.statistics;
+        if (fields.includes('matchHistory') && value.history !== undefined) projection.history = value.history.map(row => {
+          const { cardRef, date, result, map } = row as { cardRef?: string; date?: NonNullable<RosterProfileResponseDto['history']>[number]['date']; result?: NonNullable<RosterProfileResponseDto['history']>[number]['result']; map?: NonNullable<RosterProfileResponseDto['history']>[number]['map'] };
+          return {
+            ...(range.scopeProvided && cardRef !== undefined ? { cardRef } : {}),
+            ...(date ? { date } : {}),
+            ...(result !== undefined ? { result } : {}),
+            ...(map ? { map } : {}),
+          };
+        });
+        if (fields.includes('profileStatistics') && value.statistics !== undefined) {
+          if (range.scopeProvided || !value.statistics.sampleCoverage) projection.statistics = value.statistics;
+          else {
+            const { sampleCoverage: _sampleCoverage, ...statistics } = value.statistics;
+            projection.statistics = statistics;
+          }
+        }
       }
 
       const latestMember = await this.directory.getMember(personId);

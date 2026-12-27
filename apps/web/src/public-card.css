@@ -1,0 +1,13 @@
+@import "./tokens.css";
+
+body{min-height:100vh;display:grid;grid-template-rows:1fr auto;place-items:center;padding:24px}
+main{width:min(100%,640px);padding:clamp(28px,7vw,56px);border:1px solid var(--line);background:var(--panel)}
+.eyebrow{margin:0 0 20px;color:var(--accent);font-size:var(--type-caption);font-weight:600;letter-spacing:.12em;text-transform:uppercase}
+h1{font-size:clamp(32px,8vw,54px);line-height:1.08;letter-spacing:-.035em}
+.meta{margin:20px 0 0;color:var(--muted);font-size:var(--type-control-emphasis);letter-spacing:.04em}
+.copy{margin:28px 0 0;color:var(--text);font-size:16px;line-height:1.65}
+.signin{margin-top:32px;min-height:var(--button-height-large);padding:0 var(--button-pad-large);border:1px solid var(--accent);border-radius:var(--control-radius);background:var(--button-rest);color:var(--text);font:var(--button-weight) var(--button-type-large)/var(--button-line-height) var(--type);text-decoration:none}
+.signin:not([hidden]){display:inline-flex;align-items:center}
+.signin:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.signin[hidden]{display:none}
+.build-meta{width:100%;padding:6px 12px;color:var(--muted);font-size:10px;text-align:center;overflow-wrap:anywhere}

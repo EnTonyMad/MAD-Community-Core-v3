@@ -76,6 +76,17 @@ export interface CommunityAdminGrantSiteAdminResponseDto {
   readonly member: TechnicalGrantMemberDto;
 }
 
+export interface CommunityAdminRevokeSiteAdminRequestDto {
+  readonly memberRef: string;
+  readonly confirmCritical: boolean;
+  readonly reason: string;
+}
+
+export interface CommunityAdminRevokeSiteAdminResponseDto {
+  readonly status: 'revoked';
+  readonly member: TechnicalGrantMemberDto;
+}
+
 export type AdminAuditSourceDto = 'automation_control' | 'technical_grant' | 'chronicle' | 'media_moderation' | 'achievements';
 
 export interface AdminAuditEntryDto {

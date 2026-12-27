@@ -9,8 +9,8 @@ type LoadState = 'loading' | 'ready' | 'empty' | 'restricted' | 'worker-unavaila
 
 const copy: Record<Locale, {
   eyebrow: string; title: string; authorityNote: string; noData: string;
-  currentVersion: string; effectiveDate: string; sectionsCount: string; revisionsCount: string;
-  selectedVersion: string; selectedEffectiveDate: string;
+  currentVersion: string; effectiveDate: string; publishedDate: string; sectionsCount: string; revisionsCount: string;
+  selectedVersion: string; selectedEffectiveDate: string; selectedPublishedDate: string;
   loading: string; retry: string; restricted: string; workerUnavailable: string; previewUnavailable: string; notFound: string; transientError: string; error: string;
   emptyTitle: string; emptyBody: string;
   revisionsHeading: string; currentBadge: string; modeRead: string; modeCompare: string;
@@ -28,8 +28,10 @@ const copy: Record<Locale, {
     noData: 'Нет данных',
     currentVersion: 'Действующая редакция',
     effectiveDate: 'Дата вступления в силу',
+    publishedDate: 'Опубликовано',
     selectedVersion: 'Просматриваемая редакция',
     selectedEffectiveDate: 'Дата вступления в силу просматриваемой редакции',
+    selectedPublishedDate: 'Дата публикации просматриваемой редакции',
     sectionsCount: 'Разделов',
     revisionsCount: 'Редакций в истории',
     loading: 'Загружаем редакции Хартии…',
@@ -73,8 +75,10 @@ const copy: Record<Locale, {
     noData: 'Немає даних',
     currentVersion: 'Чинна редакція',
     effectiveDate: 'Дата набуття чинності',
+    publishedDate: 'Опубліковано',
     selectedVersion: 'Редакція, яку переглядають',
     selectedEffectiveDate: 'Дата набуття чинності редакції, яку переглядають',
+    selectedPublishedDate: 'Дата публікації редакції, яку переглядають',
     sectionsCount: 'Розділів',
     revisionsCount: 'Редакцій в історії',
     loading: 'Завантажуємо редакції Хартії…',
@@ -118,8 +122,10 @@ const copy: Record<Locale, {
     noData: 'No data',
     currentVersion: 'Current revision',
     effectiveDate: 'Effective date',
+    publishedDate: 'Published',
     selectedVersion: 'Selected revision',
     selectedEffectiveDate: 'Selected revision effective date',
+    selectedPublishedDate: 'Selected revision published date',
     sectionsCount: 'Sections',
     revisionsCount: 'Revisions in history',
     loading: 'Loading Charter revisions…',
@@ -321,9 +327,11 @@ export function CharterView({ locale }: { locale: Locale }) {
         <InfoGrid columns={4}>
           <InfoCell label={t.currentVersion} value={currentRevision ? currentRevision.versionLabel : '—'} unknown={!currentRevision} unknownLabel={t.noData} />
           <InfoCell label={t.effectiveDate} value={currentRevision ? formatKyivDate(currentRevision.effectiveAt, locale) : '—'} unknown={!currentRevision} unknownLabel={t.noData} />
+          <InfoCell label={t.publishedDate} value={currentRevision ? formatKyivDate(currentRevision.publishedAt, locale) : '—'} unknown={!currentRevision} unknownLabel={t.noData} />
           {historicalSelection && activeRevision && <>
             <InfoCell label={t.selectedVersion} value={activeRevision.versionLabel} unknownLabel={t.noData} />
             <InfoCell label={t.selectedEffectiveDate} value={formatKyivDate(activeRevision.effectiveAt, locale)} unknownLabel={t.noData} />
+            <InfoCell label={t.selectedPublishedDate} value={formatKyivDate(activeRevision.publishedAt, locale)} unknownLabel={t.noData} />
           </>}
           <InfoCell label={t.sectionsCount} value={activeRevision ? String(activeRevision.sections.length) : '—'} unknown={!activeRevision} unknownLabel={t.noData} numeric />
           <InfoCell label={t.revisionsCount} value={state === 'ready' || state === 'empty' ? String(revisions.length) : '—'} unknown={state !== 'ready' && state !== 'empty'} unknownLabel={t.noData} numeric />
@@ -365,7 +373,7 @@ export function CharterView({ locale }: { locale: Locale }) {
                 aria-pressed={selected}
                 onClick={() => { setSelectedRevisionId(rev.revisionId); setMode('read'); }}>
                 <span>{rev.versionLabel}</span>
-                <span className="charter-revision-date">{formatKyivDate(rev.effectiveAt, locale)}{isCurrent ? ` · ${t.currentBadge}` : ''}</span>
+                <span className="charter-revision-date">{formatKyivDate(rev.effectiveAt, locale)} · {formatKyivDate(rev.publishedAt, locale)}{isCurrent ? ` · ${t.currentBadge}` : ''}</span>
               </button>;
             })}
           </div>

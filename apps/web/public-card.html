@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en" data-mad-shell="public-card">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101113">
+  <meta name="robots" content="noindex,nofollow,noarchive">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="MAD">
+  <link rel="apple-touch-icon" type="image/png" sizes="180x180" href="/apple-touch-icon.png?v=mad-pwa-2">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="stylesheet" href="/src/public-card.css">
+  <title>MAD Gaming Community</title>
+</head>
+<body>
+  <main>
+    <p class="eyebrow">MAD Gaming Community</p>
+    <h1>Play together.<br>Stay MAD.</h1>
+    <p class="meta">Since 2018 <span aria-hidden="true">·</span> CS2</p>
+    <p class="copy" lang="ru">Сообщество игроков, история и общие матчи.</p>
+    <a class="signin" id="mad-steam-signin" href="#" hidden>Sign in with Steam · Войти через Steam</a>
+  </main>
+  <footer class="build-meta">Build SHA <code>__MAD_PREVIEW_SHA__</code> · <time>__MAD_PREVIEW_BUILD_DATE__</time> UTC</footer>
+  <script>
+    (()=>{const bootstrap=document.getElementById('mad-runtime-bootstrap');const link=document.getElementById('mad-steam-signin');if(!bootstrap||!link)return;try{const config=JSON.parse(bootstrap.textContent||'');if(typeof config.steamStartPath==='string'&&config.steamStartPath.startsWith('/')&&!config.steamStartPath.startsWith('//')){link.href=config.steamStartPath;link.hidden=false;}}catch{link.hidden=true;}})();
+  </script>
+</body>
+</html>

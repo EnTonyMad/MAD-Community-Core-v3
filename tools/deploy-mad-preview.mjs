@@ -9,7 +9,7 @@ const workerName = 'mad-30-preview';
 const expectedRepository = 'EnTonyMad/MAD-Community-Core-v3';
 const expectedBranch = 'feat/mad-unified-application-a';
 const expectedBaseBranch = 'main';
-const expectedPr = 100;
+const expectedPr = 101;
 const isolatedDatabaseId = '50d2ebda-2d58-4552-96c6-2dd7442fca1d';
 
 export function assertExistingWorker(workerAbsent) {
@@ -224,6 +224,28 @@ function parsePreviewBuildIdentity(body) {
   return { buildSha: match[1], buildDate: match[2] };
 }
 
+export function isPublicCardShell(body) {
+  return typeof body === 'string'
+    && body.includes('data-mad-shell="public-card"')
+    && body.includes('MAD Gaming Community')
+    && body.includes('noindex,nofollow,noarchive')
+    && !body.includes('/assets/main-')
+    && !body.includes('public-preview-banner');
+}
+
+export function assertPublicCardShellContract(body, status, expectedIdentity) {
+  const actual = parsePreviewBuildIdentity(body);
+  if (status !== 200 || !isPublicCardShell(body) || !body.includes('noindex,nofollow,noarchive')
+    || !body.includes('name="apple-mobile-web-app-capable" content="yes"')
+    || !body.includes('name="apple-mobile-web-app-title" content="MAD"')
+    || !body.includes('href="/apple-touch-icon.png?v=mad-pwa-2"')
+    || !body.includes('href="/manifest.json"')
+    || !samePreviewIdentity(actual, expectedIdentity)) {
+    throw new Error('Isolated-auth public-card shell did not match the exact HTTP, isolation, shell, and build identity contract.');
+  }
+  return actual;
+}
+
 function safePreviewError(error) {
   if (error instanceof StablePreviewIdentityError) return error.safeDiagnostic;
   if (error?.safeDiagnostic && typeof error.safeDiagnostic === 'string') return error.safeDiagnostic;
@@ -431,8 +453,10 @@ function stablePreviewIdentity(baseUrl, timeoutMs, expected, previous) {
   if (response.status !== 200) {
     throw new StablePreviewIdentityError({ stage: 'stable propagation', expected, actual, status: response.status, headers: response.headers, reason: 'canonical / returned an unexpected HTTP status' });
   }
-  if (!/public preview/i.test(response.body) || !response.body.includes('noindex,nofollow,noarchive') || !actual) {
-    throw new StablePreviewIdentityError({ stage: 'stable propagation', expected, actual, status: response.status, headers: response.headers, reason: 'canonical / failed guest-preview identity or isolation checks' });
+  const guestShell = /public preview/i.test(response.body);
+  const publicCardShell = isPublicCardShell(response.body);
+  if ((!guestShell && !publicCardShell) || !response.body.includes('noindex,nofollow,noarchive') || !actual) {
+    throw new StablePreviewIdentityError({ stage: 'stable propagation', expected, actual, status: response.status, headers: response.headers, reason: 'canonical / failed guest-preview or public-card identity and isolation checks' });
   }
   if (!samePreviewIdentity(actual, expected) && !samePreviewIdentity(actual, previous)) {
     throw new StablePreviewIdentityError({ stage: 'stable propagation', expected, actual, status: response.status, headers: response.headers, reason: 'canonical / returned an unknown SHA/date' });
@@ -529,7 +553,7 @@ export function requestPreviewRoot(baseUrl, stage, retryTransport = false) {
   }
 }
 
-function runChromium(baseUrl, expectedIdentity = null, stage = 'Preview Chromium', legacyBaseline = false) {
+function runChromium(baseUrl, expectedIdentity = null, stage = 'Preview Chromium', legacyBaseline = false, publicCard = false) {
   const candidates = ['google-chrome', 'chromium', 'chromium-browser'];
   const binary = candidates.find(candidate => spawnSync('sh', ['-c', `command -v ${candidate}`], { encoding: 'utf8' }).status === 0);
   if (!binary) throw new Error('A headless Chromium executable is required for Preview smoke.');
@@ -541,16 +565,24 @@ function runChromium(baseUrl, expectedIdentity = null, stage = 'Preview Chromium
       `--user-data-dir=${path.join(profile, 'profile')}`, '--timeout=20000', '--virtual-time-budget=5000', '--dump-dom', `${baseUrl}/#matches`,
     ], { encoding: 'utf8', timeout: 30_000, maxBuffer: 8 * 1024 * 1024, env: { PATH: process.env.PATH, HOME: profile, XDG_CONFIG_HOME: profile } });
     const dom = result.stdout ?? '';
-    try { assertPreviewLabel(dom, { requireFoundation: !legacyBaseline }); }
-    catch { throw new Error('Headless Chromium did not render the expected Preview shell label.'); }
-    if (result.error || result.status !== 0 || !dom.includes('ПУБЛИЧНЫЙ PREVIEW') || !dom.includes('Архив матчей')
-      || (legacyBaseline && !dom.includes('Synthetic MAD'))) {
-      throw new Error('Headless Chromium did not render the expected Preview shell and archive entry point.');
+    if (publicCard) {
+      if (result.error || result.status !== 0 || !dom.includes('MAD Gaming Community') || !dom.includes('Play together.')
+        || dom.includes('Архив матчей')) throw new Error('Headless Chromium did not render the expected isolated public-card shell.');
+    } else {
+      try { assertPreviewLabel(dom, { requireFoundation: !legacyBaseline }); }
+      catch { throw new Error('Headless Chromium did not render the expected Preview shell label.'); }
+      if (result.error || result.status !== 0 || !dom.includes('ПУБЛИЧНЫЙ PREVIEW') || !dom.includes('Архив матчей')
+        || (legacyBaseline && !dom.includes('Synthetic MAD'))) {
+        throw new Error('Headless Chromium did not render the expected Preview shell and archive entry point.');
+      }
     }
     if (expectedIdentity) {
       const actual = parsePreviewBuildIdentity(dom);
       if (!samePreviewIdentity(actual, expectedIdentity)) {
         throw new StablePreviewIdentityError({ stage, expected: expectedIdentity, actual, status: result.status === 0 ? 200 : null, reason: 'ordinary / rendered an identity other than the exact expected SHA/date' });
+      }
+      if (publicCard && (!dom.includes(expectedIdentity.buildSha) || !dom.includes(expectedIdentity.buildDate))) {
+        throw new StablePreviewIdentityError({ stage, expected: expectedIdentity, actual, status: result.status === 0 ? 200 : null, reason: 'public-card did not render the exact build SHA/date' });
       }
     }
   } finally {
@@ -570,9 +602,12 @@ function smoke(baseUrl, expectedIdentity = null, { candidateStableUrl, stage = '
     }
     throw error;
   }
-  try { assertPreviewLabel(rootResponse.body, { requireFoundation: !!expectedIdentity }); }
-  catch {
-    throw new StablePreviewIdentityError({ stage, expected: expectedIdentity, actual: parsePreviewBuildIdentity(rootResponse.body), status: rootResponse.status, headers: rootResponse.headers, reason: 'ordinary / guest Preview label was invalid' });
+  const publicCard = isPublicCardShell(rootResponse.body);
+  if (!publicCard) {
+    try { assertPreviewLabel(rootResponse.body, { requireFoundation: !!expectedIdentity }); }
+    catch {
+      throw new StablePreviewIdentityError({ stage, expected: expectedIdentity, actual: parsePreviewBuildIdentity(rootResponse.body), status: rootResponse.status, headers: rootResponse.headers, reason: 'ordinary / guest Preview label was invalid' });
+    }
   }
   if (!rootResponse.body.includes('noindex,nofollow,noarchive')) {
     throw new StablePreviewIdentityError({ stage, expected: expectedIdentity, actual: parsePreviewBuildIdentity(rootResponse.body), status: rootResponse.status, headers: rootResponse.headers, reason: 'ordinary / guest or crawler isolation marker was invalid' });
@@ -593,6 +628,7 @@ function smoke(baseUrl, expectedIdentity = null, { candidateStableUrl, stage = '
   if (expectedIdentity && !samePreviewIdentity(buildIdentity, expectedIdentity)) {
     throw new StablePreviewIdentityError({ stage, expected: expectedIdentity, actual: buildIdentity, status: rootResponse.status, headers: rootResponse.headers });
   }
+  if (publicCard) assertPublicCardShellContract(rootResponse.body, rootResponse.status, expectedIdentity ?? buildIdentity);
   assertPreviewRobotsHeader(baseUrl, rootResponse.headers, { candidateStableUrl });
 
   const appleIcon = get(iconRoute);
@@ -627,7 +663,7 @@ function smoke(baseUrl, expectedIdentity = null, { candidateStableUrl, stage = '
     if (card.projectionContext !== matches.projectionContext || 'participants' in card) throw new Error('Legacy stable baseline match card is inconsistent.');
     request(`${baseUrl}/api/roster`, 404, ['X-Mad-Role: Admin']);
     request(`${baseUrl}/api/matches/profiles/preview-profile-disabled?period=all`, 404, ['X-Mad-Role: Admin']);
-  } else {
+  } else if (!publicCard) {
     const publicRoster = rootResponse.body.includes('data-roster="public"');
     if (publicRoster) {
       const response = get('/api/roster');
@@ -672,7 +708,15 @@ function smoke(baseUrl, expectedIdentity = null, { candidateStableUrl, stage = '
       if (!/unavailable/i.test(response.body)) throw new Error(`Unavailable data route returned an unexpected body for ${route}.`);
     }
   }
-  runChromium(baseUrl, buildIdentity, `${stage} Chromium`, statusMode === 'legacy-synthetic-baseline');
+  if (publicCard) {
+    for (const route of ['/api/matches?limit=2', '/api/roster', '/api/community-life/home']) {
+      const response = request(`${baseUrl}${route}`, null, [], 20_000, stage);
+      if (![401, 403, 503].includes(response.status) || !/no-store/i.test(response.headers.get('cache-control') ?? '')) {
+        throw new Error(`Isolated-auth public-card API route was not closed anonymously for ${route}.`);
+      }
+    }
+  }
+  runChromium(baseUrl, buildIdentity, `${stage} Chromium`, statusMode === 'legacy-synthetic-baseline', publicCard);
   return buildIdentity;
 }
 

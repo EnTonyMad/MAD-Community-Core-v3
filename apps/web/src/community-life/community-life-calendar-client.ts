@@ -95,7 +95,7 @@ export async function readCalendarProjection(
     const time = item.time;
     if (typeof item.key !== 'string' || typeof item.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(item.date)
       || !isLocaleText(item.title) || !isLocaleText(item.description)
-      || typeof item.revision !== 'string' || !/^synthetic-r[1-9][0-9]*$/.test(item.revision)
+      || typeof item.revision !== 'string' || !/^(?:synthetic-)?r[1-9][0-9]*$/.test(item.revision)
       || !time || typeof time !== 'object' || (time as Record<string, unknown>).status !== 'confirmed'
       || typeof (time as Record<string, unknown>).value !== 'string'
       || !Number.isFinite(Date.parse((time as Record<string, unknown>).value as string))) return { status: 'unavailable' };
@@ -124,7 +124,7 @@ export async function createCalendarEvent(
       && (body.status === 'created' || body.status === 'replayed')
       && body.event && typeof body.event === 'object') {
       const event = body.event as Record<string, unknown>;
-      if (typeof event.id === 'string' && typeof event.revision === 'string' && /^synthetic-r[1-9][0-9]*$/.test(event.revision)
+      if (typeof event.id === 'string' && /^(?:calendar|synthetic)-[a-z0-9-]{1,80}$/.test(event.id) && typeof event.revision === 'string' && /^(?:synthetic-)?r[1-9][0-9]*$/.test(event.revision)
         && typeof event.title === 'string'
         && typeof event.description === 'string' && typeof event.time === 'string') {
         return { status: body.status, event: { id: event.id, revision: event.revision, title: event.title, description: event.description, time: event.time } };
@@ -163,7 +163,7 @@ export async function updateCalendarEvent(
     if (response.status === 200 && (body.status === 'updated' || body.status === 'replayed')
       && body.event && typeof body.event === 'object') {
       const event = body.event as Record<string, unknown>;
-      if (event.id === input.eventId && typeof event.revision === 'string' && /^synthetic-r[1-9][0-9]*$/.test(event.revision)
+      if (event.id === input.eventId && typeof event.revision === 'string' && /^(?:synthetic-)?r[1-9][0-9]*$/.test(event.revision)
         && typeof event.title === 'string'
         && typeof event.description === 'string' && typeof event.time === 'string') {
         return { status: body.status, event: { id: input.eventId, revision: event.revision, title: event.title, description: event.description, time: event.time } };
