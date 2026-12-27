@@ -146,6 +146,86 @@ test('missing-only enrichment adds only provenance-complete absent metrics and r
   assert.equal(merged.changed, true);
 });
 
+test('missing-only enrichment preserves metrics derivable from primary components and holds conflicting candidates', () => {
+  const provenance = (metric, value) => ({
+    source: 'synthetic-source.json', provider: 'synthetic-provider', sourceRecordId: `synthetic-${metric}`,
+    evidenceRef: `synthetic-evidence-${metric}`, sourceReported: true, rawValue: value,
+    kind: 'source-reported-rounded', method: `synthetic-${metric}-method`, precision: 'decimal-2', confidence: 'confirmed',
+  });
+  const existing = {
+    ...baseRecord,
+    participants: [
+      {
+        personId: 'person-en-tony',
+        identityStatus: 'confirmed',
+        statistics: {
+          kills: 14,
+          deaths: 8,
+          assists: 6,
+          damage: 1600,
+          roundsPlayed: 20, // ADR = 80
+          headshotKills: 7, // HS% = 50
+          kast: { numerator: 15, denominator: 20, method: 'exact' }, // KAST% = 75
+        },
+      },
+      {
+        personId: 'person-dd',
+        identityStatus: 'confirmed',
+        statistics: {
+          kills: 0,
+          deaths: 10,
+          assists: 2,
+          damage: 0,
+          roundsPlayed: 0, // denominator 0 -> ADR not derivable
+          headshotKills: 0, // kills 0 -> HS% not derivable
+          kast: { numerator: 0, denominator: 0, method: 'exact' }, // denominator 0 -> KAST% not derivable
+        },
+      },
+    ],
+  };
+  const entry = {
+    participants: [
+      {
+        personId: 'person-en-tony',
+        statistics: {
+          adr: 70, // conflicts with component-derived 80
+          hsPercent: 50, // matches component-derived 50 (no write, no conflict)
+          kastPercent: 60, // conflicts with component-derived 75
+          rating: { value: 1.25, method: 'hltv-rating', version: null }, // genuinely missing
+          metricProvenance: {
+            adr: provenance('adr', 70),
+            hsPercent: provenance('hsPercent', 50),
+            kast: provenance('kast', 60),
+            rating: provenance('rating', 1.25),
+          },
+        },
+      },
+      {
+        personId: 'person-dd',
+        statistics: {
+          adr: 45.5, // allowed because roundsPlayed === 0 cannot derive ADR
+          metricProvenance: { adr: provenance('adr', 45.5) },
+        },
+      },
+    ],
+  };
+
+  const merged = mergeExtendedMatchEnrichment(existing, entry, { missingOnly: true });
+  assert.equal(merged.changed, true);
+  const tony = merged.nextRecord.participants[0].statistics;
+  assert.equal(tony.adr, undefined, 'incoming conflicting ADR must not override damage/roundsPlayed');
+  assert.equal(tony.hsPercent, undefined, 'matching HS% already derived from headshotKills/kills must not be duplicated');
+  assert.equal(tony.kastPercent, undefined, 'incoming conflicting KAST% must not override kast numerator/denominator');
+  assert.equal(tony.rating?.value, 1.25, 'genuinely missing rating is still filled');
+  assert.equal(merged.nextRecord.participants[1].statistics.adr, 45.5, 'zero-denominator components remain missing and fillable');
+
+  const plan = merged.stats.missingOnlyMetrics;
+  assert.deepEqual(plan.adr, { baselinePresent: 1, candidateOnMissing: 1, verifiedRecoverable: 1, conflictHeld: 1, unmatched: 0, projectedAfter: 2, remaining: 0 });
+  assert.deepEqual(plan.hsPercent, { baselinePresent: 1, candidateOnMissing: 0, verifiedRecoverable: 0, conflictHeld: 0, unmatched: 0, projectedAfter: 1, remaining: 1 });
+  assert.deepEqual(plan.kast, { baselinePresent: 1, candidateOnMissing: 0, verifiedRecoverable: 0, conflictHeld: 1, unmatched: 0, projectedAfter: 1, remaining: 1 });
+  assert.deepEqual(plan.rating, { baselinePresent: 0, candidateOnMissing: 1, verifiedRecoverable: 1, conflictHeld: 0, unmatched: 0, projectedAfter: 1, remaining: 1 });
+});
+
 test('extended enrichment preserves existing K/D/A, adds source-reported metrics without fabricating components, and is idempotent', () => {
   const entry = {
     sourceId: 'EnTonyMad/MAD-Community-Core@11fa8732',
