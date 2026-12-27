@@ -16,6 +16,8 @@ export type UnifiedApplicationCompositionDependencies = {
   };
   routeMounts?: readonly UnifiedApplicationRouteMount[];
   privateRoutes?: UnifiedApplicationPrivateRoutes;
+  /** Optional server-only shell policy. It must resolve current trusted session state. */
+  resolveShellMode?(request: Request): Promise<'internal' | 'public-card'>;
 };
 
 /**
@@ -58,6 +60,7 @@ export function createUnifiedApplicationComposition(dependencies: UnifiedApplica
   return Object.freeze({
     app,
     privatePaths: Object.freeze([...privateRouteMap.keys()]),
+    ...(dependencies.resolveShellMode ? { resolveShellMode: dependencies.resolveShellMode } : {}),
     async fetch(request: Request): Promise<Response> {
       const privateFetch = privateRouteMap.get(new URL(request.url).pathname);
       return privateFetch ? privateFetch(request) : app.fetch(request);
