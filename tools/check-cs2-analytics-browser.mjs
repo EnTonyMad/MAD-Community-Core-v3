@@ -86,7 +86,7 @@ try {
       .locator('xpath=..')
       .locator('.info-cell__value')
       .filter({ hasText: new RegExp(`^${String(value)}$`) });
-    await cell(archiveMetrics, 'Пригодные MAD-матчи', 5).waitFor();
+    await cell(archiveMetrics, 'Доступные матчи архива', 5).waitFor();
     await cell(archiveMetrics, 'Неизвестный исход', 1).waitFor();
     const chemistry = archive.getByRole('region', { name: 'MAD Chemistry' });
     const chemistryCopy = {
@@ -205,7 +205,7 @@ try {
     await archive.getByLabel('Период архива').selectOption('custom');
     await archive.getByLabel('С даты (включительно)').fill('2026-12-01');
     await archive.getByLabel('По дату (не включая)').fill('2026-12-03');
-    await cell(archiveMetrics, 'Пригодные MAD-матчи', 3).waitFor();
+    await cell(archiveMetrics, 'Доступные матчи архива', 3).waitFor();
 
     await page.getByLabel('Игрок A', { exact: true }).selectOption({ label: 'CurrentNickA' });
     await page.getByRole('button', { name: 'Показать статистику' }).click();

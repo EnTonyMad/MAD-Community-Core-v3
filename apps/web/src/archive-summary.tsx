@@ -137,7 +137,8 @@ export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', 
   const period = periodState?.value ?? localPeriod;
   const from = periodState?.from ?? localFrom;
   const to = periodState?.to ?? localTo;
-  const supportsScope = typeof document !== 'undefined' && document.querySelector('.public-preview-banner') !== null;
+  const publicPreview = typeof document !== 'undefined' && document.querySelector('.public-preview-banner') !== null;
+  const supportsScope = true;
   const [scope, setScopeState] = useState<StatsScope>('all');
   const effectiveScope: StatsScope = supportsScope ? scope : 'all';
   const [chemistryQuery, setChemistryQuery] = useState('');
@@ -198,7 +199,7 @@ export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', 
       try {
         const query = new URLSearchParams({ period: requestPeriod });
         if (requestPeriod === 'custom') { query.set('from', requestFrom); query.set('to', requestTo); }
-        if (supportsScope) query.set('scope', effectiveScope);
+        if (publicPreview || effectiveScope !== 'all') query.set('scope', effectiveScope);
         const response = await fetch(`/api/matches/summary?${query}`, { method: 'GET', credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' }, signal: AbortSignal.any([request.signal, AbortSignal.timeout(8000)]) });
         if (disposed || request.signal.aborted || current !== sequence) return;
         if (response.status === 429) {
@@ -287,7 +288,7 @@ export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', 
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [attempt, period, requestPeriod, requestFrom, requestTo, key, supportsScope, effectiveScope]);
+  }, [attempt, period, requestPeriod, requestFrom, requestTo, key, supportsScope, effectiveScope, publicPreview]);
 
   const number = (value: number) => value.toLocaleString(locale === 'uk' ? 'uk-UA' : locale === 'ru' ? 'ru-RU' : 'en-GB');
   const chemistryRows = state.status === 'ready' && state.key === key ? state.value.chemistry : undefined;

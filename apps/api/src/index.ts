@@ -53,6 +53,8 @@ import {
   type D1SteamAccessBindingOptions,
 } from './identity/steam-session-access-policy.ts';
 import {
+  CALENDAR_APPROVED_AUDIENCES,
+  CALENDAR_ORGANIZER_ROLES,
   composeCommunityLifeCalendarCommandApplication,
   type CommunityLifeCalendarCommandAccessPort,
   type CommunityLifeCalendarEventInput,
@@ -597,21 +599,84 @@ export function createD1SteamAccessComposition(
   const matchApplication = new MatchReadApplication(gatedMatchAccess, matchRepository);
   const rosterFeature = createD1SteamRosterFeature(database, matchApplication, matchRepository, gatedMatchAccess, access.binding.resolvePrincipal);
   const now = options.now ?? Date.now;
+  const community = createD1SteamCommunityReaders(database);
+  const calendarContext = async (context: CommunityLifeCommandContext | CommunityLifeReadContext) => {
+    const confirmed = await resolveConfirmedInternalSession(database, community, access.binding, context, now());
+    if (!confirmed) return null;
+    const current = await access.binding.sessions.resolveCurrentSessionForTrustedContext(context, now());
+    if (!current || current.principalId !== context.principalId || current.sessionId !== context.sessionId) return null;
+    if (current.accessScope.system !== 'member' && current.accessScope.system !== 'full'
+      && !CALENDAR_ORGANIZER_ROLES.has(confirmed.role)) return null;
+    return { role: confirmed.role, accessRevision: confirmed.accessRevision };
+  };
+  const calendarCommandAccess: CommunityLifeCalendarCommandAccessPort = {
+    async authorizeEventOrganization(context, event) {
+      const current = await calendarContext(context);
+      const allowed = current !== null && CALENDAR_ORGANIZER_ROLES.has(current.role)
+        && (CALENDAR_APPROVED_AUDIENCES as readonly string[]).includes(event.audience);
+      return { allowed, accessRevision: current?.accessRevision ?? 'calendar-access-denied' };
+    },
+    async resolveCreatableAudiences(context) {
+      const current = await calendarContext(context);
+      return current && CALENDAR_ORGANIZER_ROLES.has(current.role) ? CALENDAR_APPROVED_AUDIENCES : [];
+    },
+  };
+  const baseContent: CommunityLifeContentPort = {
+    async readSnapshot() {
+      return {
+        revision: 'live-calendar-base-r1',
+        value: { chronicle: [], calendar: [], assembly: [], lobby: { status: 'unavailable' } },
+      };
+    },
+  };
+  const canReadAudience = (audience: string) => (CALENDAR_APPROVED_AUDIENCES as readonly string[]).includes(audience);
+  const calendarStore = createCommunityLifeCalendarD1Store({
+    db: database, baseContent, canReadAudience,
+    ...(options.now ? { now: options.now } : {}),
+    async canCommit(command) {
+      const decision = await calendarCommandAccess.authorizeEventOrganization(
+        { principalId: command.actorId, sessionId: command.sessionId }, command.event,
+      );
+      return decision.allowed && decision.accessRevision === command.accessRevision;
+    },
+  });
+  const communityLifeAccess: CommunityLifeAccessPort = {
+    async authorize(context) {
+      const current = await calendarContext(context);
+      return current
+        ? { allowed: true, accessRevision: current.accessRevision, fields: ['date', 'title', 'description', 'time'] }
+        : { allowed: false, accessRevision: 'calendar-access-denied' };
+    },
+  };
+  const lifeApplication = composeCommunityLifeReadApplication({
+    access: communityLifeAccess, content: calendarStore, freshness: new CommunityLifeFreshnessFence(),
+  });
+  const lifeRouter = new Hono();
+  lifeRouter.route('/', createCommunityLifeCalendarCommandAdapter({
+    application: composeCommunityLifeCalendarCommandApplication({ access: calendarCommandAccess, commands: calendarStore }),
+    resolveContext: access.binding.resolvePrincipal as (request: Request) => Promise<CommunityLifeCommandContext | null>,
+  }));
+  const routeMounts = [
+    createD1CommunityLobbyRouteMount(database, access.binding, now),
+    createD1CommunityLobbyGroupRouteMount(database, access.binding, now),
+    createD1CommunityCharterRouteMount(database, access.binding, now),
+    createD1CommunityMediaRouteMount(database, access.binding, now),
+    createD1CommunityAssemblyRouteMount(database, access.binding, now),
+    createD1CommunityChronicleRouteMount(database, access.binding, now),
+    createD1CommunityAdminRouteMount(database, access.binding, now),
+    createD1CommunityAchievementsRouteMount(database, access.binding, now),
+    { basePath: '/api', application: lifeRouter },
+  ];
   const dependencies: UnifiedApplicationCompositionDependencies = {
     reads: {
       matches: { application: matchApplication, resolvePrincipal: access.binding.resolvePrincipal },
       roster: rosterFeature,
+      communityLife: {
+        application: lifeApplication,
+        resolvePrincipal: access.binding.resolvePrincipal as (request: Request) => Promise<CommunityLifeReadContext | null>,
+      },
     },
-    routeMounts: [
-      createD1CommunityLobbyRouteMount(database, access.binding, now),
-      createD1CommunityLobbyGroupRouteMount(database, access.binding, now),
-      createD1CommunityCharterRouteMount(database, access.binding, now),
-      createD1CommunityMediaRouteMount(database, access.binding, now),
-      createD1CommunityAssemblyRouteMount(database, access.binding, now),
-      createD1CommunityChronicleRouteMount(database, access.binding, now),
-      createD1CommunityAdminRouteMount(database, access.binding, now),
-      createD1CommunityAchievementsRouteMount(database, access.binding, now),
-    ],
+    routeMounts,
     privateRoutes: access.binding.privateRoutes,
     async resolveShellMode(request) {
       try {

@@ -12,21 +12,23 @@ export function createCommunityLifeCalendarCommandAdapter(dependencies: {
 }): Hono {
   const app = new Hono();
   app.get('/community-life/calendar/events', async context => {
-    const headers = { 'Cache-Control': 'private, no-store', 'Content-Type': 'application/json; charset=utf-8' };
+    const headers = { 'Cache-Control': 'private, no-store', 'Vary': 'Cookie', 'X-Content-Type-Options': 'nosniff', 'Content-Type': 'application/json; charset=utf-8' };
     let principal: CommunityLifeCommandContext | null;
     try { principal = await dependencies.resolveContext(context.req.raw); }
     catch { principal = null; }
-    if (!principal) return context.json({ status: 'unauthenticated' }, 401, headers);
+    if (!principal) return context.req.header('Cookie')
+      ? context.json({ allowed: false, audiences: [] }, 200, headers)
+      : context.json({ status: 'unauthenticated' }, 401, headers);
 
     const capability = await dependencies.application.listCreatableAudiences(principal);
     return context.json({ allowed: capability.allowed, audiences: capability.audiences }, 200, headers);
   });
   app.post('/community-life/calendar/events', async context => {
-    const headers = { 'Cache-Control': 'private, no-store', 'Content-Type': 'application/json; charset=utf-8' };
+    const headers = { 'Cache-Control': 'private, no-store', 'Vary': 'Cookie', 'X-Content-Type-Options': 'nosniff', 'Content-Type': 'application/json; charset=utf-8' };
     let principal: CommunityLifeCommandContext | null;
     try { principal = await dependencies.resolveContext(context.req.raw); }
     catch { principal = null; }
-    if (!principal) return context.json({ status: 'unauthenticated' }, 401, headers);
+    if (!principal) return context.json({ status: context.req.header('Cookie') ? 'denied' : 'unauthenticated' }, context.req.header('Cookie') ? 403 : 401, headers);
 
     let body: unknown;
     try { body = await context.req.json(); }
@@ -43,11 +45,11 @@ export function createCommunityLifeCalendarCommandAdapter(dependencies: {
     }
   });
   app.patch('/community-life/calendar/events/:eventId', async context => {
-    const headers = { 'Cache-Control': 'private, no-store', 'Content-Type': 'application/json; charset=utf-8' };
+    const headers = { 'Cache-Control': 'private, no-store', 'Vary': 'Cookie', 'X-Content-Type-Options': 'nosniff', 'Content-Type': 'application/json; charset=utf-8' };
     let principal: CommunityLifeCommandContext | null;
     try { principal = await dependencies.resolveContext(context.req.raw); }
     catch { principal = null; }
-    if (!principal) return context.json({ status: 'unauthenticated' }, 401, headers);
+    if (!principal) return context.json({ status: context.req.header('Cookie') ? 'denied' : 'unauthenticated' }, context.req.header('Cookie') ? 403 : 401, headers);
 
     let body: unknown;
     try { body = await context.req.json(); }
