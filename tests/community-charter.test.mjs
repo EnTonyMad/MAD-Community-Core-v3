@@ -129,6 +129,8 @@ test('F15 response validation requires strict zoned ISO timestamps and exposes p
   };
   const response = { status: 'ready', currentRevisionId: 'strict-v1', revisions: [revision] };
   assert.equal(isCommunityCharterResponse(response), true);
+  assert.equal(isCommunityCharterResponse({ ...response, canPublish: true }), true);
+  assert.equal(isCommunityCharterResponse({ ...response, canPublish: 'yes' }), false);
   assert.equal(response.revisions[0].publishedAt, '2026-02-28T10:30:00Z');
   for (const effectiveAt of ['2026', '2026-02-28T12:30:00', '2026-02-30T12:30:00Z', '2026-13-01T00:00:00Z']) {
     assert.equal(isCommunityCharterResponse({ ...response, revisions: [{ ...revision, effectiveAt }] }), false, effectiveAt);
@@ -230,7 +232,7 @@ test('F15 MAD Charter serves empty until verified revisions are loaded, enforces
     assert.match(emptyResponse.headers.get('cache-control') ?? '', /no-store/);
     const emptyBody = await emptyResponse.json();
     assert.equal(isCommunityCharterResponse(emptyBody), true);
-    assert.deepEqual(emptyBody, { status: 'empty', currentRevisionId: null, revisions: [] });
+    assert.deepEqual(emptyBody, { status: 'empty', currentRevisionId: null, revisions: [], canPublish: false });
 
     // Insert verified test revisions and confirm ordered read + current revision + revocation.
     const insertRevision = (id, label, order, effectiveAt, isCurrent, sections) => {

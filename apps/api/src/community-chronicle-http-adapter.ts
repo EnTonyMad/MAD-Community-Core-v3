@@ -9,7 +9,7 @@ import type {
   CommunityChronicleMutationResponseDto,
 } from '../../../packages/contracts/src/community-chronicle-http.ts';
 
-const NO_STORE = { 'Cache-Control': 'no-store' } as const;
+const NO_STORE = { 'Cache-Control': 'private, no-store' } as const;
 
 export function createCommunityChronicleHttpAdapter(
   application: CommunityChronicleApplication,

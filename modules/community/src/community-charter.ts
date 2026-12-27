@@ -8,7 +8,7 @@ import type {
 /** Read-only F15 MAD Charter boundary. Displaying the Charter never alters its text or organizational permissions. */
 export type CommunityCharterContext = Readonly<{ principalId: string; sessionId: string }>;
 export type CommunityCharterAccessDecision =
-  | Readonly<{ allowed: true; accessRevision: string; role?: string }>
+  | Readonly<{ allowed: true; accessRevision: string; role?: string; canPublish?: boolean }>
   | Readonly<{ allowed: false }>;
 
 export interface CommunityCharterAccessPort {
@@ -137,7 +137,9 @@ function validRevision(value: unknown): CharterRevisionDto | null {
 export function isCommunityCharterResponse(value: unknown): value is CommunityCharterResponseDto {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const candidate = value as Record<string, unknown>;
-  if (Object.keys(candidate).length !== 3) return false;
+  const hasCanPublish = Object.hasOwn(candidate, 'canPublish');
+  if (Object.keys(candidate).length !== (hasCanPublish ? 4 : 3)) return false;
+  if (hasCanPublish && typeof candidate.canPublish !== 'boolean') return false;
   if (candidate.status === 'empty') {
     return candidate.currentRevisionId === null && Array.isArray(candidate.revisions) && candidate.revisions.length === 0;
   }
@@ -313,12 +315,12 @@ export class CommunityCharterApplication {
         return { status: 'restricted', cachePolicy: 'private-no-store' };
       }
       if (revisions.length === 0) {
-        return { status: 'ok', cachePolicy: 'private-no-store', value: Object.freeze({ status: 'empty' as const, currentRevisionId: null, revisions: Object.freeze([] as const) }) };
+        return { status: 'ok', cachePolicy: 'private-no-store', value: Object.freeze({ status: 'empty' as const, currentRevisionId: null, revisions: Object.freeze([] as const), canPublish: before.canPublish === true }) };
       }
       return {
         status: 'ok',
         cachePolicy: 'private-no-store',
-        value: Object.freeze({ status: 'ready', currentRevisionId: snapshot.currentRevisionId!, revisions: Object.freeze(revisions) }),
+        value: Object.freeze({ status: 'ready', currentRevisionId: snapshot.currentRevisionId!, revisions: Object.freeze(revisions), canPublish: before.canPublish === true }),
       };
     } catch {
       return { status: 'unavailable', cachePolicy: 'private-no-store' };

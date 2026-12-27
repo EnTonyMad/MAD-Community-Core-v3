@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import type { CharterRevisionDto } from '../../../../packages/contracts/src/community-charter-http.js';
 import { compareCharterRevisions, isCommunityCharterResponse } from '../../../../modules/community/src/community-charter';
 import { InfoCell, InfoGrid } from '../info-cell';
@@ -20,6 +20,10 @@ const copy: Record<Locale, {
   added: string; removed: string; changed: string; unchanged: string;
   diffAddedPrefix: string; diffRemovedPrefix: string;
   previousValue: string; currentValue: string;
+  publishHeading: string; revisionId: string; versionLabel: string; effectiveAtInput: string;
+  localizedTitle: string; localizedSummary: string; sectionKey: string; sectionTitle: string; sectionParagraph: string;
+  confirmation: string; publishAction: string; publishing: string; published: string; publishConflict: string;
+  publishRestricted: string; publishInvalid: string; publishFailed: string; required: string;
 }> = {
   ru: {
     eyebrow: 'MAD ASSEMBLY / ХАРТИЯ',
@@ -67,6 +71,10 @@ const copy: Record<Locale, {
     diffRemovedPrefix: 'Удалено',
     previousValue: 'Было',
     currentValue: 'Стало',
+    publishHeading: 'Опубликовать новую редакцию', revisionId: 'ID редакции', versionLabel: 'Метка версии', effectiveAtInput: 'Вступает в силу (ISO-8601 UTC)',
+    localizedTitle: 'Название', localizedSummary: 'Краткое содержание', sectionKey: 'Стабильный ключ раздела', sectionTitle: 'Название раздела', sectionParagraph: 'Текст пункта',
+    confirmation: 'Подтверждаю публикацию новой редакции Хартии', publishAction: 'Опубликовать редакцию', publishing: 'Публикуем…', published: 'Редакция опубликована. Обновляем историю…', publishConflict: 'Редакция с таким ID или конфликтующей версией уже существует (409).',
+    publishRestricted: 'Публикация недоступна для этой сессии (403).', publishInvalid: 'Проверьте обязательные поля и дату ISO-8601 UTC (400).', publishFailed: 'Не удалось опубликовать редакцию. Повторите попытку.', required: 'Обязательное поле',
   },
   uk: {
     eyebrow: 'MAD ASSEMBLY / ХАРТІЯ',
@@ -114,6 +122,10 @@ const copy: Record<Locale, {
     diffRemovedPrefix: 'Вилучено',
     previousValue: 'Було',
     currentValue: 'Стало',
+    publishHeading: 'Опублікувати нову редакцію', revisionId: 'ID редакції', versionLabel: 'Мітка версії', effectiveAtInput: 'Набуває чинності (ISO-8601 UTC)',
+    localizedTitle: 'Назва', localizedSummary: 'Короткий опис', sectionKey: 'Стабільний ключ розділу', sectionTitle: 'Назва розділу', sectionParagraph: 'Текст пункту',
+    confirmation: 'Підтверджую публікацію нової редакції Хартії', publishAction: 'Опублікувати редакцію', publishing: 'Публікуємо…', published: 'Редакцію опубліковано. Оновлюємо історію…', publishConflict: 'Редакція з таким ID або конфліктною версією вже існує (409).',
+    publishRestricted: 'Публікація недоступна для цієї сесії (403).', publishInvalid: 'Перевірте обов’язкові поля та дату ISO-8601 UTC (400).', publishFailed: 'Не вдалося опублікувати редакцію. Спробуйте ще раз.', required: 'Обов’язкове поле',
   },
   en: {
     eyebrow: 'MAD ASSEMBLY / CHARTER',
@@ -161,6 +173,10 @@ const copy: Record<Locale, {
     diffRemovedPrefix: 'Removed',
     previousValue: 'Before',
     currentValue: 'After',
+    publishHeading: 'Publish a new revision', revisionId: 'Revision ID', versionLabel: 'Version label', effectiveAtInput: 'Effective at (ISO-8601 UTC)',
+    localizedTitle: 'Title', localizedSummary: 'Summary', sectionKey: 'Stable section key', sectionTitle: 'Section title', sectionParagraph: 'Clause text',
+    confirmation: 'I confirm publication of a new Charter revision', publishAction: 'Publish revision', publishing: 'Publishing…', published: 'Revision published. Reloading history…', publishConflict: 'A revision with this ID or a conflicting version already exists (409).',
+    publishRestricted: 'Publishing is restricted for this session (403).', publishInvalid: 'Check required fields and the ISO-8601 UTC date (400).', publishFailed: 'Could not publish the revision. Try again.', required: 'Required field',
   },
 };
 
@@ -189,6 +205,9 @@ export function CharterView({ locale }: { locale: Locale }) {
   const [toRevisionId, setToRevisionId] = useState<string>('');
   const [search, setSearch] = useState('');
   const [attempt, setAttempt] = useState(0);
+  const [canPublish, setCanPublish] = useState(false);
+  const [publishStatus, setPublishStatus] = useState('');
+  const [publishing, setPublishing] = useState(false);
   const sectionRefs = useRef(new Map<string, HTMLElement | null>());
   const clearCharterState = (nextState: LoadState) => {
     setRevisions([]);
@@ -198,6 +217,7 @@ export function CharterView({ locale }: { locale: Locale }) {
     setFromRevisionId('');
     setToRevisionId('');
     setSearch('');
+    setCanPublish(false);
     setState(nextState);
   };
 
@@ -258,8 +278,9 @@ export function CharterView({ locale }: { locale: Locale }) {
           setRevisions([]); setCurrentRevisionId(null); setSelectedRevisionId(null); setState('error'); return;
         }
         if (body.status === 'empty') {
-          setRevisions([]); setCurrentRevisionId(null); setSelectedRevisionId(null); setState('empty'); return;
+          setCanPublish(body.canPublish === true); setRevisions([]); setCurrentRevisionId(null); setSelectedRevisionId(null); setState('empty'); return;
         }
+        setCanPublish(body.canPublish === true);
         setRevisions(body.revisions);
         setCurrentRevisionId(body.currentRevisionId);
         setSelectedRevisionId(prev => prev && body.revisions.some(r => r.revisionId === prev) ? prev : body.currentRevisionId);
@@ -317,6 +338,34 @@ export function CharterView({ locale }: { locale: Locale }) {
     node.focus({ preventScroll: true });
   };
 
+  const publishRevision = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!canPublish || document.querySelector('.public-preview-banner') !== null || publishing) return;
+    const form = new FormData(event.currentTarget);
+    const localized = (prefix: string) => ({ ru: String(form.get(`${prefix}-ru`) ?? ''), uk: String(form.get(`${prefix}-uk`) ?? ''), en: String(form.get(`${prefix}-en`) ?? '') });
+    setPublishing(true); setPublishStatus('');
+    const key = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    try {
+      const response = await fetch('/api/community-life/charter/revisions', {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'Idempotency-Key': key },
+        body: JSON.stringify({
+          revisionId: form.get('revisionId'), versionLabel: form.get('versionLabel'), effectiveAt: form.get('effectiveAt'),
+          sourceRef: `owner-published:${String(form.get('revisionId') ?? '')}`, title: localized('title'), summary: localized('summary'),
+          sections: [{ sectionId: form.get('sectionKey'), number: '1', heading: localized('sectionTitle'), paragraphs: [localized('sectionParagraph')] }], confirmCritical: form.get('confirmCritical') === 'on',
+        }),
+      });
+      if (response.status === 201) {
+        setPublishStatus(t.published);
+        setAttempt(value => value + 1);
+      } else if (response.status === 409) setPublishStatus(t.publishConflict);
+      else if (response.status === 403) setPublishStatus(t.publishRestricted);
+      else if (response.status === 400) setPublishStatus(t.publishInvalid);
+      else setPublishStatus(t.publishFailed);
+    } catch { setPublishStatus(t.publishFailed); }
+    finally { setPublishing(false); }
+  };
+
   return <section className="charter-section" aria-labelledby="charter-heading">
     <header className="page-heading">
       <div><p className="eyebrow">{t.eyebrow}</p><h1 id="charter-heading">{t.title}</h1></div>
@@ -339,6 +388,23 @@ export function CharterView({ locale }: { locale: Locale }) {
         <p className="charter-authority-note">{t.authorityNote}</p>
       </div>
     </section>
+
+    {canPublish && document.querySelector('.public-preview-banner') === null && (state === 'ready' || state === 'empty') && <details className="matches-panel charter-publish-panel">
+      <summary className="panel-head">{t.publishHeading}</summary>
+      <form className="community-life__body community-life__create-form charter-publish-form" onSubmit={publishRevision} onInvalidCapture={() => setPublishStatus(t.required)}>
+        <label>{t.revisionId}<input name="revisionId" required maxLength={80} pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,79}" placeholder="charter-v2" /></label>
+        <label>{t.versionLabel}<input name="versionLabel" required maxLength={60} placeholder="v2.0" /></label>
+        <label>{t.effectiveAtInput}<input name="effectiveAt" type="text" required pattern="\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z" placeholder="2026-12-28T00:00:00Z" /></label>
+        {(['title', 'summary', 'sectionTitle', 'sectionParagraph'] as const).map(group => <fieldset className="charter-publish-localized" key={group}>
+          <legend>{group === 'title' ? t.localizedTitle : group === 'summary' ? t.localizedSummary : group === 'sectionTitle' ? t.sectionTitle : t.sectionParagraph}</legend>
+          {(['ru', 'uk', 'en'] as const).map(language => <label key={language}>{language.toUpperCase()}<textarea name={`${group}-${language}`} required maxLength={group === 'summary' ? 600 : group === 'sectionParagraph' ? 4000 : 200} /></label>)}
+        </fieldset>)}
+        <label>{t.sectionKey}<input name="sectionKey" required maxLength={80} pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,79}" placeholder="section-1" /></label>
+        <label className="charter-publish-confirm"><input name="confirmCritical" type="checkbox" required />{t.confirmation}</label>
+        <button type="submit" className="button primary" disabled={publishing}>{publishing ? t.publishing : t.publishAction}</button>
+        {publishStatus && <p role="status" aria-live="polite">{publishStatus}</p>}
+      </form>
+    </details>}
 
     {state === 'loading' && <section className="matches-panel"><div className="home-panel-body"><p role="status" className="home-muted">{t.loading}</p></div></section>}
     {state === 'restricted' && <section className="matches-panel"><div className="state-card" role="status"><p>{t.restricted}</p></div></section>}
