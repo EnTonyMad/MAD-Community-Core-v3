@@ -378,13 +378,16 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
       }, 0);
     };
     const onBlur = () => { active = false; };
+    const onHashChange = () => setOpen(false);
     window.addEventListener('blur', onBlur);
     window.addEventListener('focus', revalidate);
+    window.addEventListener('hashchange', onHashChange);
     document.addEventListener('visibilitychange', revalidate);
     return () => {
       if (timer !== undefined) window.clearTimeout(timer);
       window.removeEventListener('blur', onBlur);
       window.removeEventListener('focus', revalidate);
+      window.removeEventListener('hashchange', onHashChange);
       document.removeEventListener('visibilitychange', revalidate);
     };
   }, [open]);

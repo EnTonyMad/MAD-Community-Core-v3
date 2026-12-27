@@ -339,7 +339,8 @@ export function CharterView({ locale }: { locale: Locale }) {
   const publishRevision = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!canPublish || document.querySelector('.public-preview-banner') !== null || publishing) return;
-    const form = new FormData(event.currentTarget);
+    const formEl = event.currentTarget;
+    const form = new FormData(formEl);
     const localized = (prefix: string) => ({ ru: String(form.get(`${prefix}-ru`) ?? ''), uk: String(form.get(`${prefix}-uk`) ?? ''), en: String(form.get(`${prefix}-en`) ?? '') });
     setPublishing(true); setPublishStatus('');
     const key = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -354,6 +355,8 @@ export function CharterView({ locale }: { locale: Locale }) {
         }),
       });
       if (response.status === 201) {
+        formEl.reset();
+        setSelectedRevisionId(null);
         setPublishStatus(t.published);
         setAttempt(value => value + 1);
       } else if (response.status === 409) setPublishStatus(t.publishConflict);
@@ -390,14 +393,14 @@ export function CharterView({ locale }: { locale: Locale }) {
     {canPublish && document.querySelector('.public-preview-banner') === null && (state === 'ready' || state === 'empty' || state === 'loading') && <details className="matches-panel charter-publish-panel">
       <summary className="panel-head">{t.publishHeading}</summary>
       <form className="community-life__body community-life__create-form charter-publish-form" onSubmit={publishRevision} onInvalidCapture={() => setPublishStatus(t.required)}>
-        <label>{t.revisionId}<input name="revisionId" required maxLength={80} pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,79}" placeholder="charter-v2" /></label>
+        <label>{t.revisionId}<input name="revisionId" required maxLength={80} pattern={'[A-Za-z0-9][A-Za-z0-9._\\-]{0,79}'} placeholder="charter-v2" /></label>
         <label>{t.versionLabel}<input name="versionLabel" required maxLength={60} placeholder="v2.0" /></label>
-        <label>{t.effectiveAtInput}<input name="effectiveAt" type="text" required pattern={'\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,3})?(?:Z|[+-]\\d{2}:\\d{2})'} placeholder="2026-12-28T00:00:00Z" /></label>
+        <label>{t.effectiveAtInput}<input name="effectiveAt" type="text" required pattern={'\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,3})?(?:Z|[+\\-]\\d{2}:\\d{2})'} placeholder="2026-12-28T00:00:00Z" /></label>
         {(['title', 'summary', 'sectionTitle', 'sectionParagraph'] as const).map(group => <fieldset className="charter-publish-localized" key={group}>
           <legend>{group === 'title' ? t.localizedTitle : group === 'summary' ? t.localizedSummary : group === 'sectionTitle' ? t.sectionTitle : t.sectionParagraph}</legend>
           {(['ru', 'uk', 'en'] as const).map(language => <label key={language}>{language.toUpperCase()}<textarea name={`${group}-${language}`} required maxLength={group === 'summary' ? 600 : group === 'sectionParagraph' ? 4000 : 200} /></label>)}
         </fieldset>)}
-        <label>{t.sectionKey}<input name="sectionKey" required maxLength={80} pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,79}" placeholder="section-1" /></label>
+        <label>{t.sectionKey}<input name="sectionKey" required maxLength={80} pattern={'[A-Za-z0-9][A-Za-z0-9._\\-]{0,79}'} placeholder="section-1" /></label>
         <label className="charter-publish-confirm"><input name="confirmCritical" type="checkbox" required />{t.confirmation}</label>
         <button type="submit" className="button primary" disabled={publishing || state === 'loading'}>{publishing ? t.publishing : t.publishAction}</button>
         {publishStatus && <p role="status" aria-live="polite">{publishStatus}</p>}

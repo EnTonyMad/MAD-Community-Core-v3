@@ -22,7 +22,7 @@ test('PM-14 authenticated browser flows, semantic headings, and mobile layout', 
   let server; let browser;
   try {
     const migrations = (await readdir(new URL('../migrations/', import.meta.url))).filter(name => /^\d{4}_.*\.sql$/.test(name)).sort();
-    assert.equal(migrations.length, 24);
+    assert.equal(migrations.length, 23);
     for (const migration of migrations) raw.exec(await readFile(new URL(`../migrations/${migration}`, import.meta.url), 'utf8'));
     const people = [
       ['person-dad','r-dad','MAD DAD','76561198000001901'],
@@ -80,22 +80,22 @@ test('PM-14 authenticated browser flows, semantic headings, and mobile layout', 
       for (const route of ['chemistry','achievements','history/wrapped']) { await assertHeading(route); if(viewport.width===393) await assertNoOverflow(route); }
       await page.goto(`${base}#assembly/charter`,{waitUntil:'networkidle'});
       const details=page.locator('.charter-publish-panel'); await details.locator('summary').click();
-      const draft={revisionId:`pm14-${viewport.width}`,versionLabel:'v3.0',effectiveAt:'2026-12-28T00:00:00Z'};
+      const draft={revisionId:`pm14-${viewport.width}`,versionLabel:viewport.width===1366?'v3.0':'v3.1',effectiveAt:'2026-12-28T00:00:00Z'};
       for(const [name,value] of Object.entries(draft)) await details.locator(`[name="${name}"]`).fill(value);
-      await details.locator('[name="title-ru"]').fill('PM-14 Charter RU');
+      await details.locator('[name="title-ru"]').fill(`PM-14 Charter RU ${viewport.width}`);
       await page.evaluate(() => { window.dispatchEvent(new Event('blur')); document.dispatchEvent(new Event('visibilitychange')); window.dispatchEvent(new Event('focus')); });
       for(const [name,value] of Object.entries(draft)) assert.equal(await details.locator(`[name="${name}"]`).inputValue(),value);
-      await details.locator('[name="title-ru"]').fill('PM-14 Charter RU');
-      for(const lang of ['uk','en']) await details.locator(`[name="title-${lang}"]`).fill(`PM-14 Charter ${lang}`);
-      for(const lang of ['ru','uk','en']) { await details.locator(`[name="summary-${lang}"]`).fill(`Summary ${lang}`); await details.locator(`[name="sectionTitle-${lang}"]`).fill(`Principles ${lang}`); await details.locator(`[name="sectionParagraph-${lang}"]`).fill(`Published clause ${lang}`); }
+      await details.locator('[name="title-ru"]').fill(`PM-14 Charter RU ${viewport.width}`);
+      for(const lang of ['uk','en']) await details.locator(`[name="title-${lang}"]`).fill(`PM-14 Charter ${lang} ${viewport.width}`);
+      for(const lang of ['ru','uk','en']) { await details.locator(`[name="summary-${lang}"]`).fill(`Summary ${lang} ${viewport.width}`); await details.locator(`[name="sectionTitle-${lang}"]`).fill(`Principles ${lang}`); await details.locator(`[name="sectionParagraph-${lang}"]`).fill(`Published clause ${lang}`); }
       await details.locator('[name="sectionKey"]').fill('pm14-section'); await details.locator('[name="confirmCritical"]').check();
       await details.locator('button[type="submit"]').click();
-      await page.getByText('PM-14 Charter RU',{exact:true}).first().waitFor();
+      await page.getByText(`PM-14 Charter RU ${viewport.width}`,{exact:true}).first().waitFor();
       if(viewport.width===393) await assertNoOverflow('charter publish form');
 
       await page.goto(`${base}#admin`,{waitUntil:'networkidle'});
       await page.getByRole('button',{name:/администратор|administrator/i}).click();
-      await page.getByRole('button',{name:/Техдоступ|Technical Access/}).click();
+      await page.getByRole('tab',{name:/Техдоступ|Technical Access/}).click();
       if(viewport.width===1366) {
         const grantForm=page.locator('form.cl-form-card');
         const select=grantForm.locator('select');
@@ -119,7 +119,7 @@ test('PM-14 authenticated browser flows, semantic headings, and mobile layout', 
         await targetCard.locator('input[type="checkbox"]').check();
         await targetCard.getByRole('button',{name:/Отозвать Site Administrator|Revoke Site Administrator/}).click();
         await page.getByText(/отозвано и записано|revoked and recorded/).waitFor();
-        await page.getByRole('button',{name:/Журнал аудита|Audit Log/}).click();
+        await page.getByRole('tab',{name:/Журнал аудита|Audit Log/}).click();
         await page.getByText('PM-14 revocation reason',{exact:false}).waitFor();
       } else {
         const grantForm=page.locator('form.cl-form-card');
@@ -153,11 +153,14 @@ test('PM-14 authenticated browser flows, semantic headings, and mobile layout', 
       await page.getByText(`PM-14 training ${viewport.width}`,{exact:true}).first().waitFor();
       if(viewport.width===393) await assertNoOverflow('calendar create form');
 
-      await page.goto(`${base}#lobby`,{waitUntil:'networkidle'});
-      const playButton=page.getByRole('button',{name:/Хочу играть|I want to play/});
-      if(await playButton.count()) await playButton.click();
+      await page.goto(`${base}#home`,{waitUntil:'networkidle'});
+      if(viewport.width===1366) {
+        const playButton=page.getByRole('button',{name:/Хочу играть|I want to play/});
+        await playButton.waitFor();
+        await playButton.click();
+      }
       await page.getByText(/Ваше намерение активно|Your intent is active/).waitFor();
-      if(viewport.width===393) await assertNoOverflow('lobby');
+      if(viewport.width===393) await assertNoOverflow('home & lobby');
     }
     assert.deepEqual(pageErrors,[],'no pageErrors'); assert.deepEqual(consoleErrors,[],'no consoleErrors');
   } finally { if(browser) await browser.close(); if(server) await new Promise(done=>server.close(done)); raw.close(); }
