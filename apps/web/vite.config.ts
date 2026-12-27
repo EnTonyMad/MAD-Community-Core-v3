@@ -16,5 +16,5 @@ const previewBuildMetadata = {
 export default defineConfig({
   root: "apps/web",
   plugins: [react(), previewBuildMetadata],
-  build: { rollupOptions: { input: { matches: `${webRoot}/index.html`, publicPreview: `${webRoot}/public-preview.html`, infoCells: `${webRoot}/info-cells-preview.html`, rosterProfile: `${webRoot}/roster-profile-preview.html`, cs2Analytics: `${webRoot}/cs2-analytics.html`, communityLifePreview: `${webRoot}/community-life-preview.html` } } },
+  build: { rollupOptions: { input: { matches: `${webRoot}/index.html`, publicCard: `${webRoot}/public-card.html`, publicPreview: `${webRoot}/public-preview.html`, infoCells: `${webRoot}/info-cells-preview.html`, rosterProfile: `${webRoot}/roster-profile-preview.html`, cs2Analytics: `${webRoot}/cs2-analytics.html`, communityLifePreview: `${webRoot}/community-life-preview.html` } } },
 });

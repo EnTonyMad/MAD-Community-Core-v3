@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFile } from 'node:fs/promises';
 import { createD1SteamCommunityReaders } from '../modules/community/src/persistence/d1-steam-readers.ts';
 import { createCloudflareApiWorker, createD1SteamAccessComposition } from '../apps/api/src/index.ts';
+import { fetchPublicPreview } from '../apps/api/src/preview-worker.ts';
 
 const PERSON = 'person:pm02-member';
 const SUBJECT = '76561198000000000';
@@ -47,7 +48,7 @@ test('PM-02 gates the isolated shell by current confirmed internal membership', 
   const database = d1Adapter(db);
   const assets = new Map([
     ['/index.html', await readFile(new URL('../apps/web/index.html', import.meta.url), 'utf8')],
-    ['/public-card.html', await readFile(new URL('../apps/web/public/public-card.html', import.meta.url), 'utf8')],
+    ['/public-card.html', await readFile(new URL('../apps/web/public-card.html', import.meta.url), 'utf8')],
   ]);
   const assetPaths = [];
   const options = {
@@ -97,6 +98,10 @@ test('PM-02 gates the isolated shell by current confirmed internal membership', 
     for (const path of ['/index.html', '/public-preview.html', '/cs2-analytics.html', '/community-life-preview.html']) {
       const response = await worker.fetch(new Request(`https://mad.example${path}`), bindings);
       assert.equal(response.status, 404, `${path} cannot bypass the root shell gate`);
+    }
+    for (const path of ['/public-preview.html', '/cs2-analytics.html']) {
+      const response = await fetchPublicPreview(new Request(`https://mad.example${path}`), bindings);
+      assert.equal(response.status, 404, `preview Worker routes ${path} through the isolated shell gate`);
     }
 
     db.prepare('UPDATE community_roster_members SET revision = ?, role_value = ? WHERE person_ref = ?')

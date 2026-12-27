@@ -1149,7 +1149,7 @@ export async function fetchPublicPreview(request: Request, env: PreviewEnvironme
     return withPreviewHeaders(privateJson({ error: 'unavailable' }, 503));
   }
   const safeReadMethod = request.method === 'GET' || request.method === 'HEAD';
-  const isolatedShellPath = safeReadMethod && (url.pathname === '/' || url.pathname === '/index.html');
+  const isolatedShellPath = safeReadMethod && (url.pathname === '/' || url.pathname === '/index.html' || url.pathname.endsWith('.html'));
   const isolatedProtectedReadPath = safeReadMethod && (
     url.pathname === '/api/matches' || url.pathname.startsWith('/api/matches/')
     || url.pathname === '/api/roster' || url.pathname.startsWith('/api/roster/')

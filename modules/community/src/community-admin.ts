@@ -250,7 +250,7 @@ export const AUTOMATION_CATALOG_BY_KEY: ReadonlyMap<string, AutomationControlDef
 /** DATA_MODEL.md MAD-01.2.2 §4 & PRODUCT.md MAC-01/MAC-07 */
 export const AUTOMATION_MANAGER_ROLES: ReadonlySet<string> = new Set(['MAD DAD', 'President']);
 /** DATA_MODEL.md MAD-01.2.2 §4 & AUTH-05 */
-export const SITE_ADMIN_GRANTOR_ROLES: ReadonlySet<string> = new Set(['MAD DAD', 'President']);
+export const SITE_ADMIN_GRANTOR_ROLES: ReadonlySet<string> = new Set(['MAD DAD', 'President', 'Vice-President']);
 /** DATA_MODEL.md MAD-01.2.2 §4 & AUTH-07 */
 export const AUDIT_VIEWER_ROLES: ReadonlySet<string> = new Set(['MAD DAD', 'President']);
 

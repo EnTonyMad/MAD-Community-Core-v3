@@ -146,7 +146,7 @@ function matchesStatisticsScope(record: CanonicalMatchReadRecord, scope: MatchSt
     const historical = (record as { historicalEligibility?: unknown }).historicalEligibility;
     return historical === 'eligible' || historical === 'eligible-historical';
   }
-  return record.statisticalScope === 'eligible';
+  return true;
 }
 
 export type MatchArchiveSummary = {
@@ -696,7 +696,7 @@ export class MatchReadApplication {
       let chemistryNamesAvailable = records.length === 0 && listDecision.fields.includes('currentMadNickname');
       for (const [index, record] of records.entries()) {
         const fields = finalCardAccess[index]?.fields;
-        if (!fields || !required.every(field => fields.includes(field)) || !matchesStatisticsScope(record, input.scope ?? 'all')) continue;
+        if (!fields || !required.every(field => fields.includes(field)) || !matchesStatisticsScope(record, input.scope ?? 'all') || record.statisticalScope !== 'eligible') continue;
         // Period membership and the uncertainty count can both disclose a protected date.
         const canReadDate = currentList.fields.includes('matchDate') && fields.includes('matchDate');
         if (bounds) {
@@ -952,7 +952,7 @@ export class MatchReadApplication {
         const contributionAvailable = record.statistics === 'eligible' || record.statistics === 'partial';
         // Scope membership is separate from game-statistics eligibility. An unknown
         // outcome remains in archive coverage, but contributes no profile match or metrics.
-        const eligible = matchesStatisticsScope(record, input.scope ?? 'all') && contributionAvailable;
+        const eligible = matchesStatisticsScope(record, input.scope ?? 'all') && record.statisticalScope === 'eligible' && contributionAvailable;
         return { canonicalMatchId: record.matchId, revision: record.revision, outcome: record.outcome, eligible, completeness: contributionAvailable ? record.completeness : 'incomplete', statistics: contributionAvailable ? participant.statistics ?? {} : {} };
       });
       const aggregate = aggregateMatchStatistics(rows);

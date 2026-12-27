@@ -182,7 +182,7 @@ test('F11 Admin Panel enforces MAC-06 mandatory security, MAC-08 dependencies, M
   });
   assert.equal(criticalOk.status, 200);
 
-  // Vice-President cannot modify automation controls or grant Site Administrator (AUTH-05).
+  // Vice-President may grant Site Administrator under AUTH-05, but cannot manage automation.
   const vpBlockedAuto = await http.request('/admin/automation/cs2_daily_reports', {
     method: 'PATCH',
     headers: { 'x-test-principal': 'person:vp', 'Content-Type': 'application/json' },
@@ -201,7 +201,7 @@ test('F11 Admin Panel enforces MAC-06 mandatory security, MAC-08 dependencies, M
     },
     body: JSON.stringify({ memberRef: memberGrantRow.memberRef, confirmCritical: true, note: 'Техподдержка сайта' }),
   });
-  assert.equal(vpGrant.status, 403);
+  assert.equal(vpGrant.status, 200);
   const presidentGrant = await http.request('/admin/technical-grants/site-administrator', {
     method: 'POST',
     headers: { 'x-test-principal': 'person:president', 'Content-Type': 'application/json', 'Idempotency-Key': 'grant-site-admin-002' },

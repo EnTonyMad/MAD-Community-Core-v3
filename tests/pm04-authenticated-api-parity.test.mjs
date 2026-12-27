@@ -97,3 +97,27 @@ test('PM-04 profile history exposes opaque card references and sanitized enriche
     await fixture.close();
   }
 });
+
+test('PM-04 all and historical profile scopes retain confirmed-member matches with unknown statistical scope', async () => {
+  const fixture = createSyntheticMatchesHttpHarness({ scenario: 'archive' });
+  const base = await fixture.start();
+  try {
+    const profileRef = await fixture.rosterProfileReference('person-private-a');
+    const record = fixture.records[0];
+    record.statisticalScope = 'unknown';
+    record.historicalEligibility = 'eligible';
+    const cardRef = await fixture.repository.referenceFor(record.matchId);
+
+    const read = async scope => {
+      const response = await requestHttp(base, `/api/matches/profiles/${encodeURIComponent(profileRef)}?scope=${scope}`);
+      assert.equal(response.status, 200);
+      return response.body.history;
+    };
+    assert.ok((await read('all')).some(item => item.cardRef === cardRef));
+    assert.ok((await read('historical')).some(item => item.cardRef === cardRef));
+    const strict = await read('strict');
+    assert.equal(strict.some(item => item.cardRef === cardRef), false);
+  } finally {
+    await fixture.close();
+  }
+});

@@ -50,7 +50,7 @@ type RawAuditRow = {
 
 const INTERNAL_ROLES_SQL = `'MAD DAD', 'President', 'Vice-President', 'Main Warden', 'Warden', 'Game Warden', 'Ancient', 'Legend', 'Member', 'MAD Junior'`;
 const AUTOMATION_MANAGER_ROLES_SQL = `'MAD DAD', 'President'`;
-const SITE_ADMIN_GRANTOR_ROLES_SQL = `'MAD DAD', 'President'`;
+const SITE_ADMIN_GRANTOR_ROLES_SQL = `'MAD DAD', 'President', 'Vice-President'`;
 const RECOVERY_GATE_OPEN_SQL = `EXISTS (SELECT 1 FROM community_recovery_gate WHERE gate_id = 'primary' AND state = 'open')`;
 const ACTIVE_AUTOMATION_MANAGER_SQL = `EXISTS (
   SELECT 1 FROM community_roster_members m_auth
@@ -133,6 +133,12 @@ export class CommunityAdminD1Store implements CommunityAdminStorePort {
       throw new TypeError('Community Admin store requires the shared D1 binding');
     }
     this.db = db;
+  }
+
+  private async technicalGrantColumns(): Promise<Set<string>> {
+    const result = await this.db.prepare('PRAGMA table_info(community_technical_grants)')
+      .all<{ name: string }>()
+    return new Set(rowsOf(result).map(column => column.name));
   }
 
   private async isAuthorizedAutomationManagerAndOpenGate(actorRef: string): Promise<boolean> {
@@ -427,6 +433,10 @@ export class CommunityAdminD1Store implements CommunityAdminStorePort {
       };
     }
 
+    const grantColumns = await this.technicalGrantColumns();
+    const revocationReset = ['revoked_by_ref', 'revoked_at', 'revocation_reason'].every(column => grantColumns.has(column))
+      ? ', revoked_by_ref = NULL, revoked_at = NULL, revocation_reason = NULL'
+      : '';
     const insertRes = await this.db.prepare(`
       INSERT INTO community_technical_grants (
         person_ref, grant_key, status, granted_by_ref, granted_at, note, idempotency_key
@@ -437,8 +447,7 @@ export class CommunityAdminD1Store implements CommunityAdminStorePort {
         AND ${ACTIVE_INTERNAL_MEMBER_SQL}
       ON CONFLICT(person_ref, grant_key) DO UPDATE SET
         status = 'active', granted_by_ref = excluded.granted_by_ref, granted_at = excluded.granted_at,
-        note = excluded.note, idempotency_key = excluded.idempotency_key,
-        revoked_by_ref = NULL, revoked_at = NULL, revocation_reason = NULL
+        note = excluded.note, idempotency_key = excluded.idempotency_key${revocationReset}
       WHERE community_technical_grants.status = 'revoked'
     `).bind(matched.person_ref, actorRef, now, note, idempotencyKey, actorRef, matched.person_ref).run();
     const inserted = changesOf(insertRes as D1Write);
@@ -484,6 +493,10 @@ export class CommunityAdminD1Store implements CommunityAdminStorePort {
 
   async revokeSiteAdministrator(actorRef: string, memberRef: string, idempotencyKey: string, reason: string, now: number, canCommit: () => Promise<boolean>): Promise<SiteAdminRevokeStoreResult> {
     if (await canCommit() !== true) return { outcome: 'aborted' };
+    const grantColumns = await this.technicalGrantColumns();
+    if (!['revoked_by_ref', 'revoked_at', 'revocation_reason'].every(column => grantColumns.has(column))) {
+      return { outcome: 'conflict' };
+    }
     const rows = rowsOf(await this.db.prepare(`
       SELECT m.person_ref, m.role_value AS organizational_role,
         COALESCE((SELECT n.nickname FROM community_nickname_periods n WHERE n.person_ref = m.person_ref AND n.status = 'confirmed' AND n.end_status = 'open' LIMIT 1), '—') AS nickname
