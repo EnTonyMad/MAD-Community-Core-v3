@@ -181,12 +181,15 @@ test('PD-08D F22 Collective MAD Wrapped: preview-only scope selector, completed 
   assert.doesNotMatch(histText, /Пригодные MAD-матчи/);
   assert.match(histText, /12/);
 
-  // 4. Connected shell (index.html without .public-preview-banner) hides scope selector, keeps existing label, and sends no scope param.
+  // 4. Connected shell (index.html without .public-preview-banner) now exposes PM-04 scope parity while keeping default query backward-compatible.
   server.summaryQueries.length = 0;
   const connectedRes = page.waitForResponse(res => new URL(res.url()).pathname === '/api/matches/summary');
   await page.goto(`${server.url}/index.html#history/wrapped`, { waitUntil: 'domcontentloaded' });
   assert.equal((await connectedRes).status(), 200);
-  assert.equal(await page.locator('#archive-summary-scope').count(), 0);
-  assert.match(await page.locator('.archive-summary__grid').innerText(), /Пригодные MAD-матчи/);
+  assert.equal(await page.locator('#archive-summary-scope').count(), 1);
   assert.equal(server.summaryQueries.every(q => q.scope === null), true);
+  const connectedHist = page.waitForResponse(res => new URL(res.url()).searchParams.get('scope') === 'historical');
+  await page.locator('#archive-summary-scope').selectOption('historical');
+  assert.equal((await connectedHist).status(), 200);
+  assert.match(await page.locator('.archive-summary__grid').innerText(), /Исторические матчи MAD 2\.2/);
 });

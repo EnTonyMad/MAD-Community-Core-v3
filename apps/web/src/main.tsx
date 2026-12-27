@@ -241,9 +241,9 @@ function isCommunityLifeFeed(value: unknown): value is CommunityLifeHomeResponse
   const calendar = (item: unknown) => isRecord(item)
     && (hasExactKeys(item, ["key", "date", "title", "description", "time"])
       || hasExactKeys(item, ["key", "date", "title", "description", "revision", "time"]))
-    && typeof item.key === "string" && /^synthetic-[a-z0-9-]{1,80}$/.test(item.key)
+    && typeof item.key === "string" && /^(?:calendar|synthetic)-[a-z0-9-]{1,80}$/.test(item.key)
     && typeof item.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(item.date)
-    && (item.revision === undefined || typeof item.revision === "string" && /^synthetic-r[1-9][0-9]*$/.test(item.revision))
+    && (item.revision === undefined || typeof item.revision === "string" && /^(?:synthetic-)?r[1-9][0-9]*$/.test(item.revision))
     && isLocalizedText(item.title) && isLocalizedText(item.description) && isRecord(item.time)
     && (item.time.status === "unknown" ? hasExactKeys(item.time, ["status"]) : item.time.status === "confirmed" && hasExactKeys(item.time, ["status", "value"]) && typeof item.time.value === "string" && item.time.value.length <= 40);
   const assembly = (item: unknown) => isRecord(item) && hasExactKeys(item, ["key", "title", "summary", "discussion"])

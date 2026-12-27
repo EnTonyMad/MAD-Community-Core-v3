@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { extname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { chromium } from 'playwright';
 import { createCloudflareApiWorker, createD1SteamAccessComposition } from '../apps/api/src/index.ts';
 import { createD1SteamCommunityReaders } from '../modules/community/src/persistence/d1-steam-readers.ts';
+import { resolveChromiumExecutablePath } from './support/chromium-executable.mjs';
 
 const NOW = Date.parse('2026-12-20T12:00:00Z');
 const PERSON = 'person:pm10-calendar';
@@ -132,6 +137,61 @@ test('Steam Access composition serves live D1 Calendar and applies session, role
     assert.equal(lockedHome.status, 403);
     assert.equal((await request('/api/community-life/calendar/events', locked, { method: 'POST', headers: { 'idempotency-key': 'pm10-locked' }, body: JSON.stringify(body()) })).status, 403);
   } finally {
+    raw.close();
+  }
+});
+
+test('frontend useCommunityLifeFeed renders persisted live calendar-* / r1 events from D1 Steam Access composition', { timeout: 25_000 }, async () => {
+  const raw = await makeDatabase('President');
+  const database = d1Adapter(raw);
+  const composition = createD1SteamAccessComposition(database, options);
+  const worker = createCloudflareApiWorker(() => composition.dependencies);
+  const identity = await createD1SteamCommunityReaders(database).accountLinks.resolveConfirmed({ provider: 'steam', subject: SUBJECT, at: NOW });
+  assert.equal(identity.status, 'confirmed');
+  const issued = await composition.access.binding.sessions.issueSession({
+    personRef: PERSON, provider: 'steam', subject: SUBJECT, authenticationMethod: 'steam-openid-2.0',
+    identityRevision: identity.identityRevision, expectedCommunityRevision: 'community-pm10-President', notAfter: NOW + 60_000,
+  });
+  assert.equal(issued.status, 'issued');
+  const createRes = await worker.fetch(new Request('https://mad.example/api/community-life/calendar/events', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'idempotency-key': 'pm10-ui-live-event', cookie: `__Host-mad_session=${issued.token}` },
+    body: JSON.stringify({ title: 'Live D1 Training Match', description: 'Persisted canonical calendar event.', time: '2026-12-22T18:00:00Z', audience: 'training' }),
+  }), { DB: database });
+  assert.equal(createRes.status, 201);
+
+  const distDir = resolve(fileURLToPath(new URL('../apps/web/dist', import.meta.url)));
+  const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.png': 'image/png', '.json': 'application/json' };
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    if (url.pathname.startsWith('/api/')) {
+      const response = await worker.fetch(new Request(`https://mad.example${url.pathname}${url.search}`, {
+        method: req.method,
+        headers: { cookie: `__Host-mad_session=${issued.token}`, accept: 'application/json' },
+      }), { DB: database });
+      res.writeHead(response.status, Object.fromEntries(response.headers.entries()));
+      res.end(Buffer.from(await response.arrayBuffer()));
+      return;
+    }
+    const target = join(distDir, url.pathname === '/' ? 'index.html' : url.pathname.slice(1));
+    try {
+      const data = await readFile(target);
+      res.writeHead(200, { 'content-type': mime[extname(target)] ?? 'application/octet-stream' });
+      res.end(data);
+    } catch {
+      res.writeHead(404); res.end('Not found');
+    }
+  });
+  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  const { port } = server.address();
+  const browser = await chromium.launch({ executablePath: resolveChromiumExecutablePath(), headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await page.goto(`http://127.0.0.1:${port}/#calendar`, { waitUntil: 'networkidle' });
+    await page.getByText('Live D1 Training Match').first().waitFor({ timeout: 10_000 });
+  } finally {
+    await browser.close();
+    await new Promise(closeDone => server.close(() => closeDone()));
     raw.close();
   }
 });
