@@ -692,8 +692,18 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/CommunityCharterError' }
+        '401':
+          description: Session is missing or could not be authenticated.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityCharterError' }
         '403':
           description: Session role does not grant Charter publication access.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommunityCharterError' }
+        '405':
+          description: Method not allowed for Charter publication.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/CommunityCharterError' }
