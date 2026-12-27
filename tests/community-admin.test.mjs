@@ -48,6 +48,7 @@ function createAdminDb() {
     '../migrations/0017_community_lobby_invitations.sql',
     '../migrations/0019_community_remediation_guards.sql',
     '../migrations/0020_community_ag05_security_remediation.sql',
+    '../migrations/0024_community_technical_grant_revocation.sql',
   ]) {
     sqlite.exec(fs.readFileSync(new URL(file, import.meta.url), 'utf8'));
   }
@@ -181,7 +182,7 @@ test('F11 Admin Panel enforces MAC-06 mandatory security, MAC-08 dependencies, M
   });
   assert.equal(criticalOk.status, 200);
 
-  // Vice-President cannot modify automation controls, but CAN grant Site Administrator (AUTH-05)
+  // Vice-President cannot modify automation controls or grant Site Administrator (AUTH-05).
   const vpBlockedAuto = await http.request('/admin/automation/cs2_daily_reports', {
     method: 'PATCH',
     headers: { 'x-test-principal': 'person:vp', 'Content-Type': 'application/json' },
@@ -200,7 +201,36 @@ test('F11 Admin Panel enforces MAC-06 mandatory security, MAC-08 dependencies, M
     },
     body: JSON.stringify({ memberRef: memberGrantRow.memberRef, confirmCritical: true, note: 'Техподдержка сайта' }),
   });
-  assert.equal(vpGrant.status, 200);
+  assert.equal(vpGrant.status, 403);
+  const presidentGrant = await http.request('/admin/technical-grants/site-administrator', {
+    method: 'POST',
+    headers: { 'x-test-principal': 'person:president', 'Content-Type': 'application/json', 'Idempotency-Key': 'grant-site-admin-002' },
+    body: JSON.stringify({ memberRef: memberGrantRow.memberRef, confirmCritical: true, note: 'Техподдержка сайта' }),
+  });
+  assert.equal(presidentGrant.status, 200);
+  assert.equal(await hasActiveSiteAdministratorGrant(db, 'person:member'), true);
+  for (const path of ['/admin/overview', '/admin/audit']) {
+    const secure = await http.request(path, { headers: { 'x-test-principal': 'person:vp' } });
+    assert.equal(secure.headers.get('cache-control'), 'private, no-store, no-cache, max-age=0, must-revalidate');
+    assert.equal(secure.headers.get('vary'), 'authorization, cookie');
+    assert.equal(secure.headers.get('x-content-type-options'), 'nosniff');
+  }
+
+  const revokeRequest = { method: 'POST', headers: { 'x-test-principal': 'person:president', 'Content-Type': 'application/json', 'Idempotency-Key': 'revoke-site-admin-001' }, body: JSON.stringify({ memberRef: memberGrantRow.memberRef, confirmCritical: true, reason: 'No longer responsible for site support' }) };
+  const revoke = await http.request('/admin/technical-grants/site-administrator/revoke', revokeRequest);
+  assert.equal(revoke.status, 200);
+  assert.equal((await revoke.json()).status, 'revoked');
+  assert.equal(await hasActiveSiteAdministratorGrant(db, 'person:member'), false);
+  const memberAccessAfterRevoke = await http.request('/admin/audit', { headers: { 'x-test-principal': 'person:member' } });
+  assert.equal(memberAccessAfterRevoke.status, 403);
+  const auditAfterRevoke = await http.request('/admin/audit', { headers: { 'x-test-principal': 'person:president' } });
+  assert.equal((await auditAfterRevoke.json()).items.some(item => item.action === 'revoke_site_administrator'), true);
+  const revokeReplay = await http.request('/admin/technical-grants/site-administrator/revoke', revokeRequest);
+  assert.equal(revokeReplay.status, 200);
+  const revokeConflict = await http.request('/admin/technical-grants/site-administrator/revoke', { ...revokeRequest, headers: { ...revokeRequest.headers, 'Idempotency-Key': 'revoke-site-admin-other' } });
+  assert.equal(revokeConflict.status, 409);
+  const grantAgain = await http.request('/admin/technical-grants/site-administrator', { method: 'POST', headers: { 'x-test-principal': 'person:president', 'Content-Type': 'application/json', 'Idempotency-Key': 'grant-site-admin-again-002' }, body: JSON.stringify({ memberRef: memberGrantRow.memberRef, confirmCritical: true }) });
+  assert.equal(grantAgain.status, 200);
   assert.equal(await hasActiveSiteAdministratorGrant(db, 'person:member'), true);
 
   // Granted Site Administrator can now view read-only Audit Log (AUTH-07), still cannot edit automation

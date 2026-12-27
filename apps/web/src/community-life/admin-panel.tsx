@@ -61,6 +61,7 @@ const copy = {
     grantConfirmTargetLabel: 'Подтверждение будет применено к',
     grantButton: 'Назначить Site Administrator',
     noEligibleGrants: 'Нет доступных участников для назначения.',
+    revokeReasonLabel: 'Причина отзыва', revokeConfirmLabel: 'Подтверждаю отзыв Site Administrator', revokeButton: 'Отозвать Site Administrator', revokedOk: 'Полномочие отозвано и записано в журнал аудита.',
     auditTitle: 'Неизменяемый технический журнал (AUTH-07)',
     auditNote: 'Записи журнала защищены от редактирования и удаления через панель управления.',
     auditFilter: 'Категория',
@@ -128,6 +129,7 @@ const copy = {
     grantConfirmTargetLabel: 'Підтвердження буде застосовано до',
     grantButton: 'Призначити Site Administrator',
     noEligibleGrants: 'Немає доступних учасників для призначення.',
+    revokeReasonLabel: 'Причина відкликання', revokeConfirmLabel: 'Підтверджую відкликання Site Administrator', revokeButton: 'Відкликати Site Administrator', revokedOk: 'Повноваження відкликано та записано в журнал аудиту.',
     auditTitle: 'Незмінний технічний журнал (AUTH-07)',
     auditNote: 'Записи журналу захищені від редагування та видалення через панель керування.',
     auditFilter: 'Категорія',
@@ -195,6 +197,7 @@ const copy = {
     grantConfirmTargetLabel: 'This confirmation applies to',
     grantButton: 'Grant Site Administrator',
     noEligibleGrants: 'No eligible members available to grant.',
+    revokeReasonLabel: 'Revocation reason', revokeConfirmLabel: 'I confirm revoking Site Administrator access', revokeButton: 'Revoke Site Administrator', revokedOk: 'Access revoked and recorded in the audit log.',
     auditTitle: 'Immutable Technical Audit Log (AUTH-07)',
     auditNote: 'Audit entries cannot be edited or deleted through the control panel.',
     auditFilter: 'Category',
@@ -247,6 +250,8 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
   const [selectedMemberRef, setSelectedMemberRef] = useState('');
   const [grantNote, setGrantNote] = useState('');
   const [grantConfirmFor, setGrantConfirmFor] = useState('');
+  const [revokeReason, setRevokeReason] = useState('');
+  const [revokeConfirmFor, setRevokeConfirmFor] = useState('');
   const [auditState, setAuditState] = useState<'idle' | 'loading' | 'ready' | 'empty' | 'error'>('idle');
   const [auditItems, setAuditItems] = useState<readonly AdminAuditEntryDto[]>([]);
   const [auditFilter, setAuditFilter] = useState<'all' | AdminAuditSourceDto>('all');
@@ -270,6 +275,8 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
     setSelectedMemberRef('');
     setGrantNote('');
     setGrantConfirmFor('');
+    setRevokeReason('');
+    setRevokeConfirmFor('');
     setAuditItems([]);
     setAuditState('idle');
     setReadinessData(null);
@@ -279,6 +286,11 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
 
   useEffect(() => {
     const epoch = accessEpoch.current;
+    if (document.querySelector('.public-preview-banner')) {
+      setOverviewLoading(false);
+      setOverview(null);
+      return;
+    }
     const controller = new AbortController();
     overviewController.current = controller;
     setOverviewLoading(true);
@@ -332,6 +344,22 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
       if (overviewController.current === controller) overviewController.current = null;
     };
   }, [attempt]);
+
+  const handleRevokeSiteAdmin = async (memberRef: string) => {
+    const epoch = accessEpoch.current;
+    const reason = revokeReason.trim();
+    if (busy || !overview?.permissions.canGrantSiteAdmin || revokeConfirmFor !== memberRef || !reason) return;
+    setBusy(true); setFeedback(null);
+    try {
+      const res = await fetch('/api/admin/technical-grants/site-administrator/revoke', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'Idempotency-Key': createIdempotencyKey('revoke-site-admin') }, body: JSON.stringify({ memberRef, confirmCritical: true, reason }) });
+      if (epoch !== accessEpoch.current) return;
+      if (res.status === 401 || res.status === 403) { clearProtectedAdminState(); return; }
+      if (res.status === 409) { setFeedback({ kind: 'error', message: t.conflictErr }); setAttempt(n => n + 1); return; }
+      if (!res.ok) { setFeedback({ kind: 'error', message: t.genericErr }); return; }
+      setRevokeReason(''); setRevokeConfirmFor(''); setFeedback({ kind: 'ok', message: t.revokedOk }); setAttempt(n => n + 1);
+    } catch { if (epoch === accessEpoch.current) setFeedback({ kind: 'error', message: t.genericErr }); }
+    finally { if (epoch === accessEpoch.current) setBusy(false); }
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -780,6 +808,11 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
                         </div>
                       </div>
                       {member.note && <p className="cl-note">{member.note}</p>}
+                      {member.hasSiteAdministrator && overview.permissions.canGrantSiteAdmin && <div className="cl-form-actions">
+                        <label className="cl-field cl-field-grow"><span>{t.revokeReasonLabel}</span><input type="text" maxLength={300} value={revokeReason} onChange={e => setRevokeReason(e.target.value)} disabled={busy} /></label>
+                        <label className="cl-checkbox"><input type="checkbox" checked={revokeConfirmFor === member.memberRef} onChange={e => setRevokeConfirmFor(e.target.checked ? member.memberRef : '')} disabled={busy} /><span>{t.revokeConfirmLabel}</span></label>
+                        <button type="button" className="button primary" disabled={busy || !revokeReason.trim() || revokeConfirmFor !== member.memberRef} onClick={() => void handleRevokeSiteAdmin(member.memberRef)}>{t.revokeButton}</button>
+                      </div>}
                     </article>
                   ))}
                 </div>

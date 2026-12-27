@@ -10,6 +10,7 @@ import {
   type CommunityAdminStorePort,
   type ControlMutationStoreResult,
   type SiteAdminGrantStoreResult,
+  type SiteAdminRevokeStoreResult,
   type StoredAutomationRow,
 } from '../../../modules/community/src/community-admin.ts';
 
@@ -49,7 +50,7 @@ type RawAuditRow = {
 
 const INTERNAL_ROLES_SQL = `'MAD DAD', 'President', 'Vice-President', 'Main Warden', 'Warden', 'Game Warden', 'Ancient', 'Legend', 'Member', 'MAD Junior'`;
 const AUTOMATION_MANAGER_ROLES_SQL = `'MAD DAD', 'President'`;
-const SITE_ADMIN_GRANTOR_ROLES_SQL = `'MAD DAD', 'President', 'Vice-President'`;
+const SITE_ADMIN_GRANTOR_ROLES_SQL = `'MAD DAD', 'President'`;
 const RECOVERY_GATE_OPEN_SQL = `EXISTS (SELECT 1 FROM community_recovery_gate WHERE gate_id = 'primary' AND state = 'open')`;
 const ACTIVE_AUTOMATION_MANAGER_SQL = `EXISTS (
   SELECT 1 FROM community_roster_members m_auth
@@ -427,13 +428,18 @@ export class CommunityAdminD1Store implements CommunityAdminStorePort {
     }
 
     const insertRes = await this.db.prepare(`
-      INSERT OR IGNORE INTO community_technical_grants (
+      INSERT INTO community_technical_grants (
         person_ref, grant_key, status, granted_by_ref, granted_at, note, idempotency_key
       )
       SELECT ?, 'site_administrator', 'active', ?, ?, ?, ?
       WHERE ${RECOVERY_GATE_OPEN_SQL}
         AND ${ACTIVE_SITE_ADMIN_GRANTOR_SQL}
         AND ${ACTIVE_INTERNAL_MEMBER_SQL}
+      ON CONFLICT(person_ref, grant_key) DO UPDATE SET
+        status = 'active', granted_by_ref = excluded.granted_by_ref, granted_at = excluded.granted_at,
+        note = excluded.note, idempotency_key = excluded.idempotency_key,
+        revoked_by_ref = NULL, revoked_at = NULL, revocation_reason = NULL
+      WHERE community_technical_grants.status = 'revoked'
     `).bind(matched.person_ref, actorRef, now, note, idempotencyKey, actorRef, matched.person_ref).run();
     const inserted = changesOf(insertRes as D1Write);
 
@@ -474,6 +480,40 @@ export class CommunityAdminD1Store implements CommunityAdminStorePort {
         note,
       }),
     };
+  }
+
+  async revokeSiteAdministrator(actorRef: string, memberRef: string, idempotencyKey: string, reason: string, now: number, canCommit: () => Promise<boolean>): Promise<SiteAdminRevokeStoreResult> {
+    if (await canCommit() !== true) return { outcome: 'aborted' };
+    const rows = rowsOf(await this.db.prepare(`
+      SELECT m.person_ref, m.role_value AS organizational_role,
+        COALESCE((SELECT n.nickname FROM community_nickname_periods n WHERE n.person_ref = m.person_ref AND n.status = 'confirmed' AND n.end_status = 'open' LIMIT 1), '—') AS nickname
+      FROM community_roster_members m
+      WHERE m.identity_status = 'confirmed' AND m.membership_status = 'active' AND m.role_status = 'confirmed'
+        AND m.role_value IN (${INTERNAL_ROLES_SQL})
+    `).all<{ person_ref: string; organizational_role: string; nickname: string }>());
+    let target: (typeof rows)[number] | undefined;
+    for (const row of rows) if (await opaqueAdminMemberRef(row.person_ref) === memberRef) { target = row; break; }
+    if (!target) return { outcome: 'not_found' };
+    const revokedAt = new Date(now).toISOString();
+    const update = this.db.prepare(`UPDATE community_technical_grants SET status = 'revoked', revoked_by_ref = ?, revoked_at = ?, revocation_reason = ?, idempotency_key = ?
+      WHERE person_ref = ? AND grant_key = 'site_administrator' AND status = 'active'
+        AND ${RECOVERY_GATE_OPEN_SQL} AND ${ACTIVE_SITE_ADMIN_GRANTOR_SQL} AND ${ACTIVE_INTERNAL_MEMBER_SQL}`)
+      .bind(actorRef, revokedAt, reason, idempotencyKey, target.person_ref, actorRef, target.person_ref);
+    const audit = this.db.prepare(`INSERT INTO community_admin_audit (audit_id, category, target_key, action, actor_ref, previous_state, next_state, reason, recorded_at)
+      SELECT ?, 'technical_grant', ?, 'revoke_site_administrator', ?, 'site_administrator:active', 'site_administrator:revoked', ?, ?
+      WHERE changes() = 1`).bind(makeId('admaudit'), target.nickname, actorRef, reason, now);
+    const results = await this.db.batch([update, audit]);
+    const changed = changesOf(results[0] as D1Write);
+    if (changed === 0) {
+      const row = await this.db.prepare(`SELECT status, revoked_by_ref, revocation_reason, idempotency_key FROM community_technical_grants WHERE person_ref = ? AND grant_key = 'site_administrator'`).bind(target.person_ref).first<{ status: string; revoked_by_ref: string | null; revocation_reason: string | null; idempotency_key: string | null }>();
+      if (!(await this.isAuthorizedSiteAdminGrantorAndOpenGate(actorRef))) return { outcome: 'aborted' };
+      if (row?.status === 'revoked' && row.revoked_by_ref === actorRef && row.revocation_reason === reason && row.idempotency_key === idempotencyKey) {
+        return { outcome: 'revoked', member: Object.freeze({ memberRef, nickname: target.nickname, organizationalRole: target.organizational_role, hasSiteAdministrator: false, grantedAt: null, note: null }) };
+      }
+      return { outcome: 'conflict' };
+    }
+    changesOf(results[1] as D1Write);
+    return { outcome: 'revoked', member: Object.freeze({ memberRef, nickname: target.nickname, organizationalRole: target.organizational_role, hasSiteAdministrator: false, grantedAt: null, note: null }) };
   }
 
   async listAuditEntries(limit: number): Promise<readonly AdminAuditEntryDto[]> {
