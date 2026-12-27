@@ -13,7 +13,7 @@ export type CommunityLifeCalendarEventInput = Readonly<{
 export type CommunityLifeCalendarEvent = Readonly<CommunityLifeCalendarEventInput & {
   id: string;
   revision: string;
-  synthetic: true;
+  synthetic?: boolean;
 }>;
 export type CommunityLifeCalendarCommandDecision =
   | Readonly<{ allowed: true; accessRevision: string }>
@@ -209,7 +209,7 @@ export class CommunityLifeCalendarCommandApplication {
     const id = text(commandId, 120);
     if (!text(context?.principalId, 160) || !text(context?.sessionId, 160)
       || !id || !/^[A-Za-z0-9._:-]+$/.test(id)
-      || typeof eventId !== 'string' || !/^synthetic-[a-z0-9-]{1,80}$/.test(eventId)
+      || typeof eventId !== 'string' || !/^(?:calendar|synthetic)-[a-z0-9-]{1,80}$/.test(eventId)
       || !raw || typeof raw !== 'object' || Array.isArray(raw)) {
       return { status: 'invalid', cachePolicy: 'private-no-store' };
     }
@@ -221,7 +221,7 @@ export class CommunityLifeCalendarCommandApplication {
     const expectedValue = value.expected as Record<string, unknown>;
     if (!hasExactKeys(expectedValue, ['revision', 'title', 'time', 'description'])) return { status: 'invalid', cachePolicy: 'private-no-store' };
     const expectedRevision = text(expectedValue.revision, 40);
-    if (!expectedRevision || !/^synthetic-r[1-9][0-9]*$/.test(expectedRevision)) return { status: 'invalid', cachePolicy: 'private-no-store' };
+    if (!expectedRevision || !/^(?:synthetic-)?r[1-9][0-9]*$/.test(expectedRevision)) return { status: 'invalid', cachePolicy: 'private-no-store' };
     const expectedTitle = text(expectedValue.title, 160);
     const expectedTime = calendarTime(expectedValue.time);
     const expectedDescription = text(expectedValue.description, 1000);

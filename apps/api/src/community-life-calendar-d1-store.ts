@@ -48,8 +48,9 @@ function kyivDate(instant: string): string | null {
 function isEvent(value: unknown): value is CommunityLifeCalendarEvent {
   if (!value || typeof value !== 'object') return false;
   const row = value as Partial<CommunityLifeCalendarEvent>;
-  return typeof row.id === 'string' && /^synthetic-[a-z0-9-]{1,80}$/.test(row.id)
-    && typeof row.revision === 'string' && /^synthetic-r[1-9][0-9]*$/.test(row.revision) && row.synthetic === true
+  return typeof row.id === 'string' && /^(?:calendar|synthetic)-[a-z0-9-]{1,80}$/.test(row.id)
+    && typeof row.revision === 'string' && /^(?:synthetic-)?r[1-9][0-9]*$/.test(row.revision)
+    && (row.synthetic === undefined || typeof row.synthetic === 'boolean')
     && typeof row.title === 'string' && row.title.length > 0 && row.title.length <= 160
     && typeof row.description === 'string' && row.description.length > 0 && row.description.length <= 1000
     && typeof row.audience === 'string' && row.audience.length > 0 && row.audience.length <= 120
@@ -57,7 +58,7 @@ function isEvent(value: unknown): value is CommunityLifeCalendarEvent {
 }
 
 function eventVersion(event: CommunityLifeCalendarEvent): number {
-  const match = /^synthetic-r([1-9][0-9]*)$/.exec(event.revision);
+  const match = /^(?:synthetic-)?r([1-9][0-9]*)$/.exec(event.revision);
   if (!match) throw new Error('Stored calendar revision is invalid');
   const value = Number(match[1]);
   if (!Number.isSafeInteger(value)) throw new Error('Stored calendar revision is invalid');
@@ -112,16 +113,15 @@ export class CommunityLifeCalendarD1Store implements CommunityLifeCalendarComman
     this.canCommit = options.canCommit;
     this.canReadAudience = options.canReadAudience;
     this.now = options.now ?? Date.now;
-    this.createId = options.createId ?? (() => `synthetic-calendar-${crypto.randomUUID()}`);
+    this.createId = options.createId ?? (() => `calendar-${crypto.randomUUID()}`);
   }
 
   async commit(command: CommunityLifeCalendarCommand): Promise<CommunityLifeCalendarCommitResult> {
     if (await this.canCommit(command) !== true) return { status: 'denied' };
+    const eventId = this.createId();
+    const synthetic = eventId.startsWith('synthetic-');
     const event: CommunityLifeCalendarEvent = {
-      ...command.event,
-      id: this.createId(),
-      revision: 'synthetic-r1',
-      synthetic: true,
+      ...command.event, id: eventId, revision: synthetic ? 'synthetic-r1' : 'r1', ...(synthetic ? { synthetic: true } : {}),
     };
     const createdAt = new Date(this.now()).toISOString();
     const results = await this.db.batch([
@@ -153,10 +153,9 @@ export class CommunityLifeCalendarD1Store implements CommunityLifeCalendarComman
       SELECT actor_id, command_id, digest, access_revision, created_at, event_json
       FROM community_calendar_creations
       WHERE json_extract(event_json, '$.id') = ?
-      ORDER BY CAST(substr(json_extract(event_json, '$.revision'), 12) AS INTEGER),
-        created_at COLLATE BINARY, actor_id COLLATE BINARY, command_id COLLATE BINARY
+      ORDER BY created_at COLLATE BINARY, actor_id COLLATE BINARY, command_id COLLATE BINARY
     `).bind(eventId).all<StoredCreation>();
-    return rowsOf(result);
+    return [...rowsOf(result)].sort((left, right) => eventVersion(eventFrom(left)) - eventVersion(eventFrom(right)));
   }
 
   private eventHistory(rows: readonly StoredCreation[], eventId: string): { ownerId: string; latest: CommunityLifeCalendarEvent } | null {
@@ -218,7 +217,7 @@ export class CommunityLifeCalendarD1Store implements CommunityLifeCalendarComman
     if (current.audience !== command.event.audience || !eventSnapshotMatches(current, command.expected)) return { status: 'conflict' };
     const version = eventVersion(current);
     if (version >= Number.MAX_SAFE_INTEGER) throw new Error('Calendar event revision is exhausted');
-    const event: CommunityLifeCalendarEvent = { ...command.event, id: current.id, revision: `synthetic-r${version + 1}`, synthetic: true };
+    const event: CommunityLifeCalendarEvent = { ...command.event, id: current.id, revision: `${current.revision.startsWith('synthetic-r') ? 'synthetic-' : ''}r${version + 1}`, ...(current.synthetic === true ? { synthetic: true } : {}) };
     const createdAt = new Date(this.now()).toISOString();
     const results = await this.db.batch([
       this.db.prepare(`
@@ -238,12 +237,12 @@ export class CommunityLifeCalendarD1Store implements CommunityLifeCalendarComman
         AND NOT EXISTS (
           SELECT 1 FROM community_calendar_creations newer
           WHERE json_extract(newer.event_json, '$.id') = ?
-            AND CAST(substr(json_extract(newer.event_json, '$.revision'), 12) AS INTEGER) > ?
+            AND json_extract(newer.event_json, '$.revision') = ?
         )
       `).bind(
         command.actorId, command.commandId, command.digest, command.accessRevision, createdAt, JSON.stringify(event),
         command.actorId, command.eventId, current.revision, command.expected.title, command.expected.time,
-        command.expected.description, current.audience, command.eventId, version,
+        command.expected.description, current.audience, command.eventId, `${current.revision.startsWith('synthetic-r') ? 'synthetic-' : ''}r${version + 1}`,
       ),
       this.db.prepare(`
         SELECT actor_id, command_id, digest, access_revision, created_at, event_json
@@ -271,11 +270,14 @@ export class CommunityLifeCalendarD1Store implements CommunityLifeCalendarComman
       SELECT actor_id, command_id, digest, access_revision, created_at, event_json
       FROM community_calendar_creations
       ORDER BY json_extract(event_json, '$.id') COLLATE BINARY,
-        CAST(substr(json_extract(event_json, '$.revision'), 12) AS INTEGER),
         created_at COLLATE BINARY, actor_id COLLATE BINARY, command_id COLLATE BINARY
     `).all<StoredCreation>();
     const latestById = new Map<string, { ownerId: string; event: CommunityLifeCalendarEvent }>();
-    for (const row of rowsOf(result)) {
+    const orderedRows = [...rowsOf(result)].sort((left, right) => {
+      const idOrder = JSON.parse(left.event_json).id.localeCompare(JSON.parse(right.event_json).id);
+      return idOrder || eventVersion(eventFrom(left)) - eventVersion(eventFrom(right));
+    });
+    for (const row of orderedRows) {
       const event = eventFrom(row);
       const previous = latestById.get(event.id);
       if (previous) {

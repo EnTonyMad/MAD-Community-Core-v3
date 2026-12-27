@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { chromium } from 'playwright';
+import { resolveChromiumExecutablePath } from './support/chromium-executable.mjs';
 import { createCloudflareApiWorker } from '../apps/api/src/index.ts';
 import { updateCalendarEvent } from '../apps/web/src/community-life/community-life-calendar-client.ts';
 import { createCommunityLifeCalendarCommandAdapter } from '../apps/api/src/community-life-calendar-command-adapter.ts';
@@ -44,7 +45,7 @@ function createApplication(db, state) {
       && command.event.audience === audience,
     canReadAudience: candidate => state.readAudience && candidate === audience,
     now: () => state.clock++,
-    createId: () => `synthetic-calendar-d1-${state.nextId++}`,
+    createId: () => `${state.canonicalIds ? 'calendar' : 'synthetic-calendar'}-d1-${state.nextId++}`,
   });
   const access = {
     async authorize(context, area) {
@@ -227,7 +228,8 @@ test('D1 calendar command and existing home read ports share authorized events a
     async close() {},
   };
   const demo = await startConnectedMatchesDemo({ port: 0, fixture: browserFixture });
-  const browser = await chromium.launch({ ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}) });
+  const chromiumPath = resolveChromiumExecutablePath(chromium);
+  const browser = await chromium.launch({ headless: true, ...(chromiumPath ? { executablePath: chromiumPath } : {}) });
   try {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, timezoneId: 'Europe/Kyiv' });
     await context.addCookies([{ name: 'calendar_test_session', value: organizer.sessionId, url: demo.url }]);
@@ -356,8 +358,30 @@ test('D1 calendar command and existing home read ports share authorized events a
     repeatedHour.time, repeatedHour.time, '2026-10-25T02:15:00Z', concurrentTime, concurrentTime, concurrentTime,
   ], 'text edit, conflict rebase, and next canonical version preserve the precise D1 moments; rejected times and revoked write add no version');
 
-  state.currentAccess = false;
+  // Canonical production IDs and revisions traverse create, protected list, edit and stale conflict.
+  state.currentAccess = true;
   state.accessRevision = 'synthetic-access-r4';
+  state.canonicalIds = true;
+  const canonicalInput = { ...base, title: 'Community practice', time: '2026-12-23T18:00:00+02:00' };
+  const canonicalCreate = await send(organizer.sessionId, '/api/community-life/calendar/events', 'POST', canonicalInput, 'calendar-canonical-create');
+  assert.equal(canonicalCreate.status, 201);
+  const canonicalEvent = (await canonicalCreate.json()).event;
+  assert.match(canonicalEvent.id, /^calendar-/);
+  assert.equal(canonicalEvent.revision, 'r1');
+  assert.equal(canonicalEvent.synthetic, undefined);
+  const canonicalFeed = await (await send(organizer.sessionId, '/api/community-life/home', 'GET')).json();
+  assert.equal(canonicalFeed.calendar.items.find(item => item.key === canonicalEvent.id).revision, 'r1');
+  const canonicalPath = `/api/community-life/calendar/events/${canonicalEvent.id}`;
+  const canonicalEdit = { expected: { revision: 'r1', title: canonicalInput.title, description: canonicalInput.description, time: canonicalInput.time }, title: 'Community practice updated', description: 'Updated community event', time: '2026-12-23T19:00:00+02:00' };
+  const canonicalUpdate = await send(organizer.sessionId, canonicalPath, 'PATCH', canonicalEdit, 'calendar-canonical-edit');
+  assert.equal(canonicalUpdate.status, 200);
+  assert.equal((await canonicalUpdate.json()).event.revision, 'r2');
+  const canonicalStale = await send(organizer.sessionId, canonicalPath, 'PATCH', { ...canonicalEdit, title: 'Stale community change' }, 'calendar-canonical-stale');
+  assert.equal(canonicalStale.status, 409);
+  state.canonicalIds = false;
+
+  state.currentAccess = false;
+  state.accessRevision = 'synthetic-access-r5';
   assert.equal((await send(organizer.sessionId, patchPath, 'PATCH', { ...change, expected: { revision: 'synthetic-r2', title: change.title, description: change.description, time: change.time }, title: 'Revoked write' }, 'calendar-revoked')).status, 403);
   response = await send(organizer.sessionId, '/api/community-life/home', 'GET');
   assert.deepEqual((await response.json()).calendar, { status: 'restricted' });

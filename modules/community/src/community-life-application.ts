@@ -89,7 +89,7 @@ function safeDate(value: unknown): string | null {
   return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null;
 }
 function safeKey(value: unknown): string | null {
-  return typeof value === 'string' && /^synthetic-[a-z0-9-]{1,80}$/.test(value) ? value : null;
+  return typeof value === 'string' && /^(?:calendar|synthetic)-[a-z0-9-]{1,80}$/.test(value) ? value : null;
 }
 function exactlyGranted(fields: readonly string[], area: CommunityLifeArea): boolean {
   const required = FIELD_ALLOWLIST[area];
@@ -109,7 +109,7 @@ function projectCalendar(rows: readonly CommunityLifeCalendarRecord[], fields: r
     const key = safeKey(row.key); const date = safeDate(row.date);
     const title = safeLocalized(row.title); const description = safeLocalized(row.description);
     const revision = row.revision === undefined ? undefined
-      : typeof row.revision === 'string' && /^synthetic-r[1-9][0-9]*$/.test(row.revision) ? row.revision : null;
+      : typeof row.revision === 'string' && /^(?:synthetic-)?r[1-9][0-9]*$/.test(row.revision) ? row.revision : null;
     const time = row.time?.status === 'confirmed' && safeText(row.time.value, 40)
       ? { status: 'confirmed' as const, value: safeText(row.time.value, 40)! }
       : { status: 'unknown' as const };
