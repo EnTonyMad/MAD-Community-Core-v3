@@ -102,6 +102,7 @@ h3 { font-size: var(--type-widget); line-height: var(--leading-widget); }
   border-bottom: 1px solid #111214; background: var(--rail); box-shadow: var(--rail-light);
 }
 .panel-head > * { min-width: 0; overflow-wrap: anywhere; }
+.panel-head :is(h1, h2) { font-size: var(--type-section); }
 .panel-note { display: block; margin-top: 2px; }
 #root[data-roster="public"] .page-heading,
 #root[data-roster="public"] .matches-panel {

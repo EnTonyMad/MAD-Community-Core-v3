@@ -123,7 +123,7 @@ function isSummary(value: unknown, period: Period, from: string, to: string): va
 }
 
 type PeriodState<T extends Period> = { value: T; setValue: (value: T) => void; from: string; setFrom: (value: string) => void; to: string; setTo: (value: string) => void };
-export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', mode = 'summary', periodState, periodOptions = ['all', 'current-month', 'current-year', 'custom'], onAccessStateChange }: { locale?: Locale; mode?: 'summary' | 'records' | 'home-compact' | 'chemistry'; periodState?: PeriodState<T>; periodOptions?: readonly Period[]; onAccessStateChange?: (denied: boolean) => void }) {
+export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', mode = 'summary', periodState, periodOptions = ['all', 'current-month', 'current-year', 'custom'], onAccessStateChange, primaryHeading = false }: { locale?: Locale; mode?: 'summary' | 'records' | 'home-compact' | 'chemistry'; periodState?: PeriodState<T>; periodOptions?: readonly Period[]; onAccessStateChange?: (denied: boolean) => void; primaryHeading?: boolean }) {
   const t = text[locale];
   const [state, setState] = useState<SummaryState>({ status: 'loading' });
   const [refreshing, setRefreshing] = useState(false);
@@ -305,7 +305,7 @@ export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', 
     <InfoCell label={t.winPercent} value={pair.winPercent === null ? '—' : `${pair.winPercent.toLocaleString(locale === 'uk' ? 'uk-UA' : locale === 'ru' ? 'ru-RU' : 'en-GB', { maximumFractionDigits: 1 })}%`} unknown={pair.winPercent === null} unknownLabel={t.unknownNote} numeric />
   </InfoGrid>;
   return <section className={`matches-panel archive-summary${mode === 'records' ? ' archive-summary--records' : mode === 'home-compact' ? ' archive-summary--home-compact' : ''}`} aria-labelledby="archive-summary-heading">
-    <div className="panel-head"><h2 id="archive-summary-heading">{mode === 'records' ? featureText[locale].title : mode === 'home-compact' ? t.homeTitle : mode === 'chemistry' ? featureText[locale].chemistry : t.title}</h2><button className="button quiet" type="button" disabled={state.status === 'loading' || refreshing} onClick={() => { if (!refreshingRef.current) setAttempt(value => value + 1); }}>{state.status === 'error' || state.status === 'restricted' ? t.retry : t.refresh}</button></div>
+    <div className="panel-head">{primaryHeading ? <h1 id="archive-summary-heading">{mode === 'records' ? featureText[locale].title : mode === 'home-compact' ? t.homeTitle : mode === 'chemistry' ? featureText[locale].chemistry : t.title}</h1> : <h2 id="archive-summary-heading">{mode === 'records' ? featureText[locale].title : mode === 'home-compact' ? t.homeTitle : mode === 'chemistry' ? featureText[locale].chemistry : t.title}</h2>}<button className="button quiet" type="button" disabled={state.status === 'loading' || refreshing} onClick={() => { if (!refreshingRef.current) setAttempt(value => value + 1); }}>{state.status === 'error' || state.status === 'restricted' ? t.retry : t.refresh}</button></div>
     <div className="archive-summary__body">
       <div className="archive-summary__period">
         <label htmlFor="archive-summary-period">{t.period}</label>

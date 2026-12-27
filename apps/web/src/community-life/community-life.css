@@ -41,7 +41,7 @@
 .calendar-agenda__day span { min-width: 0; }
 .community-life__create-form { display: grid; gap: var(--space-sm); }
 .community-life__create-form label { display: grid; gap: var(--space-xs); }
-.community-life__create-form input, .community-life__create-form textarea { width: 100%; min-width: 0; padding: var(--space-sm); color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: var(--control-radius); font: inherit; }
+.community-life__create-form input, .community-life__create-form select, .community-life__create-form textarea { width: 100%; min-width: 0; padding: var(--space-sm); color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: var(--control-radius); font: inherit; }
 .community-life__create-form textarea { min-height: 5em; resize: vertical; }
 .community-life__create-form [role="alert"] { color: var(--danger); }
 @media (max-width: 700px) {
@@ -140,7 +140,7 @@
 .cl-form-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-sm); }
 .cl-field { display: grid; gap: var(--space-xs); font-size: var(--type-caption); color: var(--muted); min-width: 0; }
 .cl-field-grow { flex: 1 1 220px; }
-.cl-field input, .cl-field select, .cl-field textarea {
+.cl-field input, .cl-field select, .cl-field textarea, .cl-lobby-block > label input {
   min-height: var(--control-h); padding: var(--space-xs) var(--pad);
   color: var(--text); background: var(--panel); border: 1px solid var(--line);
   border-radius: var(--control-radius); font: inherit; width: 100%; box-sizing: border-box;

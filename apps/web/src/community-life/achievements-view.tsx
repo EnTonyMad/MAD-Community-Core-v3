@@ -547,7 +547,7 @@ export function AchievementsView({ locale }: { locale: Locale }) {
         <div className="cl-page-head">
           <div>
             <span className="cl-eyebrow">{t.eyebrow}</span>
-            <h2 id="achievements-registry-heading">{t.title}</h2>
+            <h1 id="achievements-registry-heading">{t.title}</h1>
             <p className="cl-subtitle">{t.subtitle}</p>
           </div>
           <div className="cl-head-actions">

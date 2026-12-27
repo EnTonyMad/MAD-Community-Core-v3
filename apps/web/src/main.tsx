@@ -1229,7 +1229,7 @@ function App() {
         {(section === "roster" || section === "history" || section === "assembly") &&
           <ProductSubnavigation parent={section} nestedView={nestedView} locale={locale} />}
         {section === "history" && nestedView === "media" && <MediaView locale={locale} />}
-        {section === "history" && nestedView === "wrapped" && <ArchiveSummaryPanel locale={locale} periodOptions={["current-month", "current-year", "previous-month", "previous-year"]} periodState={{
+        {section === "history" && nestedView === "wrapped" && <ArchiveSummaryPanel locale={locale} primaryHeading periodOptions={["current-month", "current-year", "previous-month", "previous-year"]} periodState={{
           value: wrappedPeriod, from: "", to: "", setValue: value => {
             if (value === "current-month" || value === "current-year" || value === "previous-month" || value === "previous-year") updateWrappedPeriod(value);
           }, setFrom: () => {}, setTo: () => {},
@@ -1247,7 +1247,7 @@ function App() {
           setTo: to => updateAnalyticsFilter({ ...analyticsFilter, to }),
         }} />}
         {section === "server" && <MadServerView locale={locale} />}
-        {section === "chemistry" && <ArchiveSummaryPanel locale={locale} mode="chemistry" periodOptions={["all", "current-month", "current-year", "custom"]} />}
+        {section === "chemistry" && <ArchiveSummaryPanel locale={locale} mode="chemistry" primaryHeading periodOptions={["all", "current-month", "current-year", "custom"]} />}
         {section === "achievements" && <AchievementsView locale={locale} />}
         {section === "assembly" && !nestedView && <AssemblyView locale={locale} />}
         {section === "history" && !nestedView && <ChronicleView locale={locale}
