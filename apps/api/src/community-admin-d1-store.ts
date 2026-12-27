@@ -105,6 +105,27 @@ export async function opaqueAdminMemberRef(personRef: string): Promise<string> {
   return `adm-member-${hex}`;
 }
 
+async function receiptId(operation: 'grant' | 'revoke', actorRef: string, idempotencyKey: string): Promise<string> {
+  const operationName = operation === 'grant' ? 'site-admin-grant' : 'site-admin-revoke';
+  const bytes = new TextEncoder().encode(`${operationName}\0${actorRef}\0${idempotencyKey}`);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  const hex = Array.from(digest, b => b.toString(16).padStart(2, '0')).join('');
+  return `admaudit:${operation}:${hex.slice(0, 32)}`;
+}
+
+async function grantReceiptId(actorRef: string, idempotencyKey: string): Promise<string> {
+  return receiptId('grant', actorRef, idempotencyKey);
+}
+
+async function revokeReceiptId(actorRef: string, idempotencyKey: string): Promise<string> {
+  return receiptId('revoke', actorRef, idempotencyKey);
+}
+
+async function receiptTargetHash(personRef: string): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`site-admin-target\0${personRef}`)));
+  return Array.from(digest.slice(0, 16), b => b.toString(16).padStart(2, '0')).join('');
+}
+
 export async function hasActiveSiteAdministratorGrant(db: D1Database, personRef: string): Promise<boolean> {
   const row = await db.prepare(`
     SELECT status FROM community_technical_grants
@@ -418,26 +439,40 @@ export class CommunityAdminD1Store implements CommunityAdminStorePort {
     }
     if (!matched) return { outcome: 'not_found' };
 
+    const receiptId = await grantReceiptId(actorRef, idempotencyKey);
+    const targetHash = await receiptTargetHash(matched.person_ref);
+    const projectMember = (grantedAt: number, grantNote: string | null): TechnicalGrantMemberDto => Object.freeze({
+      memberRef,
+      nickname: matched!.nickname,
+      organizationalRole: matched!.organizational_role,
+      hasSiteAdministrator: true,
+      grantedAt: new Date(grantedAt).toISOString(),
+      note: grantNote,
+    });
+    const receipt = () => this.db.prepare(`SELECT action, previous_state, reason FROM community_admin_audit WHERE audit_id = ?`)
+      .bind(receiptId).first<{ action: string; previous_state: string | null; reason: string | null }>();
+    const priorReceipt = await receipt();
+    if (priorReceipt) {
+      if (!(await this.isAuthorizedSiteAdminGrantorAndOpenGate(actorRef))) return { outcome: 'aborted' };
+      const current = await this.db.prepare(`SELECT status, granted_at, note, idempotency_key FROM community_technical_grants WHERE person_ref = ? AND grant_key = 'site_administrator'`)
+        .bind(matched.person_ref).first<{ status: string; granted_at: number; note: string | null; idempotency_key: string | null }>();
+      if (priorReceipt.action === 'grant_site_administrator' && priorReceipt.previous_state === `target:${targetHash}`
+        && priorReceipt.reason === note && current?.status === 'active' && current.idempotency_key === idempotencyKey && current.note === note) {
+        return { outcome: 'granted', member: projectMember(current.granted_at, current.note) };
+      }
+      return { outcome: 'conflict' };
+    }
+
     if (matched.grant_status === 'active') {
       if (!(await this.isAuthorizedSiteAdminGrantorAndOpenGate(actorRef))) return { outcome: 'aborted' };
-      return {
-        outcome: 'granted',
-        member: Object.freeze({
-          memberRef,
-          nickname: matched.nickname,
-          organizationalRole: matched.organizational_role,
-          hasSiteAdministrator: true,
-          grantedAt: matched.granted_at !== null ? new Date(matched.granted_at).toISOString() : new Date(now).toISOString(),
-          note: matched.grant_note,
-        }),
-      };
+      return { outcome: 'granted', member: projectMember(matched.granted_at ?? now, matched.grant_note) };
     }
 
     const grantColumns = await this.technicalGrantColumns();
     const revocationReset = ['revoked_by_ref', 'revoked_at', 'revocation_reason'].every(column => grantColumns.has(column))
       ? ', revoked_by_ref = NULL, revoked_at = NULL, revocation_reason = NULL'
       : '';
-    const insertRes = await this.db.prepare(`
+    const grantWrite = this.db.prepare(`
       INSERT INTO community_technical_grants (
         person_ref, grant_key, status, granted_by_ref, granted_at, note, idempotency_key
       )
@@ -445,58 +480,48 @@ export class CommunityAdminD1Store implements CommunityAdminStorePort {
       WHERE ${RECOVERY_GATE_OPEN_SQL}
         AND ${ACTIVE_SITE_ADMIN_GRANTOR_SQL}
         AND ${ACTIVE_INTERNAL_MEMBER_SQL}
+        AND NOT EXISTS (SELECT 1 FROM community_admin_audit WHERE audit_id = ?)
       ON CONFLICT(person_ref, grant_key) DO UPDATE SET
         status = 'active', granted_by_ref = excluded.granted_by_ref, granted_at = excluded.granted_at,
         note = excluded.note, idempotency_key = excluded.idempotency_key${revocationReset}
       WHERE community_technical_grants.status = 'revoked'
-    `).bind(matched.person_ref, actorRef, now, note, idempotencyKey, actorRef, matched.person_ref).run();
-    const inserted = changesOf(insertRes as D1Write);
+    `).bind(matched.person_ref, actorRef, now, note, idempotencyKey, actorRef, matched.person_ref, receiptId);
+    const auditWrite = this.db.prepare(`
+      INSERT INTO community_admin_audit (
+        audit_id, category, target_key, action, actor_ref, previous_state, next_state, reason, recorded_at
+      ) SELECT ?, 'technical_grant', ?, 'grant_site_administrator', ?, ?, 'site_administrator:active', ?, ?
+      WHERE changes() = 1
+    `).bind(receiptId, matched.nickname, actorRef, `target:${targetHash}`, note, now);
+    const results = await this.db.batch([grantWrite, auditWrite]);
+    const inserted = changesOf(results[0] as D1Write);
 
     if (inserted === 0) {
       if (!(await this.isAuthorizedSiteAdminGrantorAndOpenGate(actorRef))) return { outcome: 'aborted' };
+      const racedReceipt = await receipt();
+      if (racedReceipt) {
+        const current = await this.db.prepare(`SELECT status, granted_at, note, idempotency_key FROM community_technical_grants WHERE person_ref = ? AND grant_key = 'site_administrator'`)
+          .bind(matched.person_ref).first<{ status: string; granted_at: number; note: string | null; idempotency_key: string | null }>();
+        if (racedReceipt.action === 'grant_site_administrator' && racedReceipt.previous_state === `target:${targetHash}` && racedReceipt.reason === note
+          && current?.status === 'active' && current.idempotency_key === idempotencyKey && current.note === note) {
+          return { outcome: 'granted', member: projectMember(current.granted_at, current.note) };
+        }
+        return { outcome: 'conflict' };
+      }
       const activeGrant = await this.db.prepare(`
         SELECT granted_at, note FROM community_technical_grants
         WHERE person_ref = ? AND grant_key = 'site_administrator' AND status = 'active'
       `).bind(matched.person_ref).first<{ granted_at: number; note: string | null }>();
       if (!activeGrant) return { outcome: 'aborted' };
-      return {
-        outcome: 'granted',
-        member: Object.freeze({
-          memberRef,
-          nickname: matched.nickname,
-          organizationalRole: matched.organizational_role,
-          hasSiteAdministrator: true,
-          grantedAt: new Date(activeGrant.granted_at).toISOString(),
-          note: activeGrant.note,
-        }),
-      };
+      return { outcome: 'granted', member: projectMember(activeGrant.granted_at, activeGrant.note) };
     }
-
-    await this.db.prepare(`
-      INSERT INTO community_admin_audit (
-        audit_id, category, target_key, action, actor_ref, previous_state, next_state, reason, recorded_at
-      ) VALUES (?, 'technical_grant', ?, 'grant_site_administrator', ?, 'none', 'site_administrator:active', ?, ?)
-    `).bind(makeId('admaudit'), matched.nickname, actorRef, note, now).run();
-
-    return {
-      outcome: 'granted',
-      member: Object.freeze({
-        memberRef,
-        nickname: matched.nickname,
-        organizationalRole: matched.organizational_role,
-        hasSiteAdministrator: true,
-        grantedAt: new Date(now).toISOString(),
-        note,
-      }),
-    };
+    changesOf(results[1] as D1Write);
+    return { outcome: 'granted', member: projectMember(now, note) };
   }
 
   async revokeSiteAdministrator(actorRef: string, memberRef: string, idempotencyKey: string, reason: string, now: number, canCommit: () => Promise<boolean>): Promise<SiteAdminRevokeStoreResult> {
     if (await canCommit() !== true) return { outcome: 'aborted' };
     const grantColumns = await this.technicalGrantColumns();
-    if (!['revoked_by_ref', 'revoked_at', 'revocation_reason'].every(column => grantColumns.has(column))) {
-      return { outcome: 'conflict' };
-    }
+    if (!['revoked_by_ref', 'revoked_at', 'revocation_reason'].every(column => grantColumns.has(column))) return { outcome: 'conflict' };
     const rows = rowsOf(await this.db.prepare(`
       SELECT m.person_ref, m.role_value AS organizational_role,
         COALESCE((SELECT n.nickname FROM community_nickname_periods n WHERE n.person_ref = m.person_ref AND n.status = 'confirmed' AND n.end_status = 'open' LIMIT 1), '—') AS nickname
@@ -507,26 +532,50 @@ export class CommunityAdminD1Store implements CommunityAdminStorePort {
     let target: (typeof rows)[number] | undefined;
     for (const row of rows) if (await opaqueAdminMemberRef(row.person_ref) === memberRef) { target = row; break; }
     if (!target) return { outcome: 'not_found' };
+
+    const receiptId = await revokeReceiptId(actorRef, idempotencyKey);
+    const targetHash = await receiptTargetHash(target.person_ref);
+    const projectMember = (): TechnicalGrantMemberDto => Object.freeze({ memberRef, nickname: target!.nickname, organizationalRole: target!.organizational_role, hasSiteAdministrator: false, grantedAt: null, note: null });
+    const readReceipt = () => this.db.prepare(`SELECT action, previous_state, reason FROM community_admin_audit WHERE audit_id = ?`)
+      .bind(receiptId).first<{ action: string; previous_state: string | null; reason: string | null }>();
+    const checkReceipt = async () => {
+      const prior = await readReceipt();
+      if (!prior) return null;
+      if (!(await this.isAuthorizedSiteAdminGrantorAndOpenGate(actorRef))) return { outcome: 'aborted' as const };
+      const row = await this.db.prepare(`SELECT status, revoked_by_ref, revocation_reason, idempotency_key FROM community_technical_grants WHERE person_ref = ? AND grant_key = 'site_administrator'`)
+        .bind(target!.person_ref).first<{ status: string; revoked_by_ref: string | null; revocation_reason: string | null; idempotency_key: string | null }>();
+      if (prior.action === 'revoke_site_administrator' && prior.previous_state === `target:${targetHash}` && prior.reason === reason
+        && row?.status === 'revoked' && row.revoked_by_ref === actorRef && row.revocation_reason === reason && row.idempotency_key === idempotencyKey) {
+        return { outcome: 'revoked' as const, member: projectMember() };
+      }
+      return { outcome: 'conflict' as const };
+    };
+    const replay = await checkReceipt();
+    if (replay) return replay;
+
     const revokedAt = new Date(now).toISOString();
     const update = this.db.prepare(`UPDATE community_technical_grants SET status = 'revoked', revoked_by_ref = ?, revoked_at = ?, revocation_reason = ?, idempotency_key = ?
       WHERE person_ref = ? AND grant_key = 'site_administrator' AND status = 'active'
-        AND ${RECOVERY_GATE_OPEN_SQL} AND ${ACTIVE_SITE_ADMIN_GRANTOR_SQL} AND ${ACTIVE_INTERNAL_MEMBER_SQL}`)
-      .bind(actorRef, revokedAt, reason, idempotencyKey, target.person_ref, actorRef, target.person_ref);
+        AND ${RECOVERY_GATE_OPEN_SQL} AND ${ACTIVE_SITE_ADMIN_GRANTOR_SQL} AND ${ACTIVE_INTERNAL_MEMBER_SQL}
+        AND NOT EXISTS (SELECT 1 FROM community_admin_audit WHERE audit_id = ?)`)
+      .bind(actorRef, revokedAt, reason, idempotencyKey, target.person_ref, actorRef, target.person_ref, receiptId);
     const audit = this.db.prepare(`INSERT INTO community_admin_audit (audit_id, category, target_key, action, actor_ref, previous_state, next_state, reason, recorded_at)
-      SELECT ?, 'technical_grant', ?, 'revoke_site_administrator', ?, 'site_administrator:active', 'site_administrator:revoked', ?, ?
-      WHERE changes() = 1`).bind(makeId('admaudit'), target.nickname, actorRef, reason, now);
+      SELECT ?, 'technical_grant', ?, 'revoke_site_administrator', ?, ?, 'site_administrator:revoked', ?, ?
+      WHERE changes() = 1`).bind(receiptId, target.nickname, actorRef, `target:${targetHash}`, reason, now);
     const results = await this.db.batch([update, audit]);
     const changed = changesOf(results[0] as D1Write);
     if (changed === 0) {
-      const row = await this.db.prepare(`SELECT status, revoked_by_ref, revocation_reason, idempotency_key FROM community_technical_grants WHERE person_ref = ? AND grant_key = 'site_administrator'`).bind(target.person_ref).first<{ status: string; revoked_by_ref: string | null; revocation_reason: string | null; idempotency_key: string | null }>();
       if (!(await this.isAuthorizedSiteAdminGrantorAndOpenGate(actorRef))) return { outcome: 'aborted' };
+      const racedReplay = await checkReceipt();
+      if (racedReplay) return racedReplay;
+      const row = await this.db.prepare(`SELECT status, revoked_by_ref, revocation_reason, idempotency_key FROM community_technical_grants WHERE person_ref = ? AND grant_key = 'site_administrator'`).bind(target.person_ref).first<{ status: string; revoked_by_ref: string | null; revocation_reason: string | null; idempotency_key: string | null }>();
       if (row?.status === 'revoked' && row.revoked_by_ref === actorRef && row.revocation_reason === reason && row.idempotency_key === idempotencyKey) {
-        return { outcome: 'revoked', member: Object.freeze({ memberRef, nickname: target.nickname, organizationalRole: target.organizational_role, hasSiteAdministrator: false, grantedAt: null, note: null }) };
+        return { outcome: 'revoked', member: projectMember() };
       }
       return { outcome: 'conflict' };
     }
     changesOf(results[1] as D1Write);
-    return { outcome: 'revoked', member: Object.freeze({ memberRef, nickname: target.nickname, organizationalRole: target.organizational_role, hasSiteAdministrator: false, grantedAt: null, note: null }) };
+    return { outcome: 'revoked', member: projectMember() };
   }
 
   async listAuditEntries(limit: number): Promise<readonly AdminAuditEntryDto[]> {

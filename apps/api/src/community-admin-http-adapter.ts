@@ -123,6 +123,9 @@ export function createCommunityAdminHttpAdapter(
     if (result.status === 'not_found') {
       return c.json<CommunityAdminErrorDto>({ status: 'not_found', error: 'member_not_found' }, 404, NO_STORE);
     }
+    if (result.status === 'conflict') {
+      return c.json<CommunityAdminErrorDto>({ status: 'conflict', error: 'grant_conflict' }, 409, NO_STORE);
+    }
     if (result.status === 'unavailable') {
       return c.json<CommunityAdminErrorDto>({ status: 'unavailable', error: 'service_unavailable' }, 503, NO_STORE);
     }

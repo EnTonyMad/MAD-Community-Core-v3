@@ -273,6 +273,7 @@ export type ControlMutationStoreResult =
 export type SiteAdminGrantStoreResult =
   | Readonly<{ outcome: 'granted'; member: TechnicalGrantMemberDto }>
   | Readonly<{ outcome: 'not_found' }>
+  | Readonly<{ outcome: 'conflict' }>
   | Readonly<{ outcome: 'aborted' }>;
 
 export type SiteAdminRevokeStoreResult =
@@ -332,6 +333,7 @@ export type CommunityAdminGrantResult =
   | Readonly<{ status: 'granted'; member: TechnicalGrantMemberDto }>
   | Readonly<{ status: 'invalid'; reason: string }>
   | Readonly<{ status: 'not_found' }>
+  | Readonly<{ status: 'conflict' }>
   | Readonly<{ status: 'restricted' }>
   | Readonly<{ status: 'unavailable' }>;
 
@@ -654,6 +656,7 @@ export class CommunityAdminApplication {
       );
       if (result.outcome === 'aborted') return { status: 'restricted' };
       if (result.outcome === 'not_found') return { status: 'not_found' };
+      if (result.outcome === 'conflict') return { status: 'conflict' };
       const after = await this.authorize(context);
       if (!after || !after.canGrantSiteAdmin || after.accessRevision !== before.accessRevision) {
         return { status: 'restricted' };

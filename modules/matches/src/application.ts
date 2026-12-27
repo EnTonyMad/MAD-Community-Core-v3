@@ -610,19 +610,55 @@ export class MatchReadApplication {
     const required = ['result', 'completeness', 'playerStatistics'] as const;
     const initial = await this.authorize(() => this.access.authorizeList(context));
     if (!initial || required.some(field => !initial.fields.includes(field))) return { status: 'restricted' };
+    if (!this.matches.readCanonicalSnapshot) return { status: 'internal-error' };
+
+    const decisionsFor = async (record: CanonicalMatchReadRecord) => {
+      try {
+        const decision = await this.access.authorizeCard(context, record.matchId);
+        return { accessRevision: decision.accessRevision, fields: normalizeFields(decision) };
+      } catch { return null; }
+    };
+    const sameDecision = (a: { accessRevision: string; fields: readonly MatchReadField[] | null } | null,
+      b: { accessRevision: string; fields: readonly MatchReadField[] | null } | null) => !!a && !!b
+      && a.accessRevision === b.accessRevision
+      && ((a.fields === null && b.fields === null) || (a.fields !== null && b.fields !== null && sameFields(a.fields, b.fields)));
+
     try {
-      const value = this.matches.readArchiveCoverage ? await this.matches.readArchiveCoverage() : this.matches.readCanonicalSnapshot
-        ? await this.matches.readCanonicalSnapshot().then(snapshot => ({
-          canonicalMatches: snapshot.items.length,
-          canonicalIncompleteMatches: snapshot.items.filter(record => record.completeness === 'incomplete').length,
-          eligibleMatches: snapshot.items.filter(record => record.statisticalScope === 'eligible').length,
-          unknownScopeMatches: snapshot.items.filter(record => record.statisticalScope === 'unknown').length,
-          quarantinedMatches: null,
-        })) : null;
-      if (!value) return { status: 'internal-error' };
-      const current = await this.authorize(() => this.access.authorizeList(context));
-      if (!current || current.accessRevision !== initial.accessRevision || !sameFields(current.fields, initial.fields)) return { status: 'restricted' };
-      return { status: 'ok', value };
+      const snapshot = await this.matches.readCanonicalSnapshot();
+      const initialCardAccess = await mapConcurrentOrdered(snapshot.items, archiveSummaryAccessBatchSize, record => decisionsFor(record));
+      if (initialCardAccess.some(decision => !decision || decision.accessRevision !== initial.accessRevision)) return { status: 'restricted' };
+      const initiallyAuthorized = snapshot.items.filter((_, index) => {
+        const fields = initialCardAccess[index]?.fields;
+        return !!fields && required.every(field => fields.includes(field));
+      });
+      const archiveCoverage = initiallyAuthorized.length === snapshot.items.length && this.matches.readArchiveCoverage
+        ? await this.matches.readArchiveCoverage()
+        : null;
+      if (this.matches.readCanonicalViewRevision) {
+        const currentViewRevision = await this.matches.readCanonicalViewRevision();
+        if (!snapshot.viewRevision || snapshot.viewRevision !== currentViewRevision) return { status: 'restricted' };
+      } else {
+        const current = await this.matches.readCanonicalSnapshot();
+        if (!snapshot.viewRevision || snapshot.viewRevision !== current.viewRevision || snapshot.items.length !== current.items.length
+          || !snapshot.items.every((record, index) => record.matchId === current.items[index]?.matchId && record.revision === current.items[index]?.revision)) return { status: 'restricted' };
+      }
+      const finalCardAccess = await mapConcurrentOrdered(snapshot.items, archiveSummaryAccessBatchSize, record => decisionsFor(record));
+      if (finalCardAccess.some((decision, index) => !sameDecision(initialCardAccess[index]!, decision))) return { status: 'restricted' };
+      const currentList = await this.authorize(() => this.access.authorizeList(context));
+      if (!currentList || currentList.accessRevision !== initial.accessRevision || !sameFields(currentList.fields, initial.fields)) return { status: 'restricted' };
+
+      const authorized = snapshot.items.filter((_, index) => {
+        const fields = finalCardAccess[index]?.fields;
+        return !!fields && required.every(field => fields.includes(field));
+      });
+      const quarantinedMatches = authorized.length === snapshot.items.length ? archiveCoverage?.quarantinedMatches ?? null : null;
+      return { status: 'ok', value: {
+        canonicalMatches: authorized.length,
+        canonicalIncompleteMatches: authorized.filter(record => record.completeness === 'incomplete').length,
+        eligibleMatches: authorized.filter(record => record.statisticalScope === 'eligible').length,
+        unknownScopeMatches: authorized.filter(record => record.statisticalScope === 'unknown').length,
+        quarantinedMatches,
+      } };
     } catch { return { status: 'internal-error' }; }
   }
 

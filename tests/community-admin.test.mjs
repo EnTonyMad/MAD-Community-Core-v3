@@ -192,7 +192,7 @@ test('F11 Admin Panel enforces MAC-06 mandatory security, MAC-08 dependencies, M
 
   const memberGrantRow = ovBody.technicalGrants.find(m => m.nickname === 'MAD_Member');
   assert.ok(memberGrantRow);
-  const vpGrant = await http.request('/admin/technical-grants/site-administrator', {
+  const vpGrantRequest = {
     method: 'POST',
     headers: {
       'x-test-principal': 'person:vp',
@@ -200,8 +200,11 @@ test('F11 Admin Panel enforces MAC-06 mandatory security, MAC-08 dependencies, M
       'Idempotency-Key': 'grant-site-admin-001',
     },
     body: JSON.stringify({ memberRef: memberGrantRow.memberRef, confirmCritical: true, note: 'Техподдержка сайта' }),
-  });
+  };
+  const vpGrant = await http.request('/admin/technical-grants/site-administrator', vpGrantRequest);
   assert.equal(vpGrant.status, 200);
+  const vpGrantReplay = await http.request('/admin/technical-grants/site-administrator', vpGrantRequest);
+  assert.equal(vpGrantReplay.status, 200);
   const presidentGrant = await http.request('/admin/technical-grants/site-administrator', {
     method: 'POST',
     headers: { 'x-test-principal': 'person:president', 'Content-Type': 'application/json', 'Idempotency-Key': 'grant-site-admin-002' },
@@ -227,10 +230,18 @@ test('F11 Admin Panel enforces MAC-06 mandatory security, MAC-08 dependencies, M
   assert.equal((await auditAfterRevoke.json()).items.some(item => item.action === 'revoke_site_administrator'), true);
   const revokeReplay = await http.request('/admin/technical-grants/site-administrator/revoke', revokeRequest);
   assert.equal(revokeReplay.status, 200);
+  const oldGrantReplay = await http.request('/admin/technical-grants/site-administrator', vpGrantRequest);
+  assert.equal(oldGrantReplay.status, 409);
+  assert.equal((await oldGrantReplay.json()).status, 'conflict');
+  assert.equal(await hasActiveSiteAdministratorGrant(db, 'person:member'), false);
   const revokeConflict = await http.request('/admin/technical-grants/site-administrator/revoke', { ...revokeRequest, headers: { ...revokeRequest.headers, 'Idempotency-Key': 'revoke-site-admin-other' } });
   assert.equal(revokeConflict.status, 409);
   const grantAgain = await http.request('/admin/technical-grants/site-administrator', { method: 'POST', headers: { 'x-test-principal': 'person:president', 'Content-Type': 'application/json', 'Idempotency-Key': 'grant-site-admin-again-002' }, body: JSON.stringify({ memberRef: memberGrantRow.memberRef, confirmCritical: true }) });
   assert.equal(grantAgain.status, 200);
+  assert.equal(await hasActiveSiteAdministratorGrant(db, 'person:member'), true);
+  const oldRevokeReplay = await http.request('/admin/technical-grants/site-administrator/revoke', revokeRequest);
+  assert.equal(oldRevokeReplay.status, 409);
+  assert.equal((await oldRevokeReplay.json()).status, 'conflict');
   assert.equal(await hasActiveSiteAdministratorGrant(db, 'person:member'), true);
 
   // Granted Site Administrator can now view read-only Audit Log (AUTH-07), still cannot edit automation

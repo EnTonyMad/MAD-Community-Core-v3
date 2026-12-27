@@ -59,6 +59,44 @@ test('PM-04 authenticated scope, coverage, and profile projection parity', async
   }
 });
 
+test('PM-04 archive coverage counts only authorized cards and hides archive-wide counts for partial access', async () => {
+  const denied = createSyntheticMatchesHttpHarness({ scenario: 'archive' });
+  const deniedBase = await denied.start();
+  try {
+    for (const record of denied.records) denied.setMatchVisible(record.matchId, false);
+    const response = await requestHttp(deniedBase, '/api/matches/coverage');
+    assert.equal(response.status, 200);
+    assert.deepEqual(response.body, {
+      canonicalMatches: 0,
+      canonicalIncompleteMatches: 0,
+      eligibleMatches: 0,
+      unknownScopeMatches: 0,
+      quarantinedMatches: null,
+      coverage: 'unknown',
+    });
+  } finally {
+    await denied.close();
+  }
+
+  const partial = createSyntheticMatchesHttpHarness({ scenario: 'archive' });
+  const partialBase = await partial.start();
+  try {
+    for (const record of partial.records.slice(1)) partial.setMatchVisible(record.matchId, false);
+    const response = await requestHttp(partialBase, '/api/matches/coverage');
+    assert.equal(response.status, 200);
+    assert.deepEqual(response.body, {
+      canonicalMatches: 1,
+      canonicalIncompleteMatches: 0,
+      eligibleMatches: 1,
+      unknownScopeMatches: 0,
+      quarantinedMatches: null,
+      coverage: 'unknown',
+    });
+  } finally {
+    await partial.close();
+  }
+});
+
 test('PM-04 profile history exposes opaque card references and sanitized enriched metrics only', async () => {
   const fixture = createSyntheticMatchesHttpHarness({ scenario: 'archive' });
   const base = await fixture.start();
