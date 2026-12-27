@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DEFAULT_TARGET_ID, DEFAULT_TARGET_NAME, mergeExtendedMatchEnrichment } from '../tools/mad22-extended-enrichment-once.mjs';
+import { DEFAULT_TARGET_ID, DEFAULT_TARGET_NAME, mergeExtendedMatchEnrichment, resolveEnrichmentPolicy } from '../tools/mad22-extended-enrichment-once.mjs';
 
 test('writer pins exact authorized isolated D1 database target', () => {
   assert.equal(DEFAULT_TARGET_NAME, 'mad-30-data-isolated');
@@ -71,6 +71,9 @@ const baseRecord = {
 };
 
 test('missing-only enrichment adds only provenance-complete absent metrics and reports a read-only plan', () => {
+  assert.equal(resolveEnrichmentPolicy(undefined), 'legacy', 'existing invocations retain the full enrichment policy by default');
+  assert.equal(resolveEnrichmentPolicy('missing-only'), 'missing-only', 'strict enrichment is explicitly selected');
+  assert.throws(() => resolveEnrichmentPolicy('unsupported'), /MAD_ENRICHMENT_POLICY must be legacy or missing-only/);
   const provenance = (metric, value, confidence = 'confirmed') => ({
     source: 'synthetic-source.json', provider: 'synthetic-provider', sourceRecordId: `synthetic-${metric}`,
     evidenceRef: `synthetic-evidence-${metric}`, sourceReported: true, rawValue: value,
@@ -103,8 +106,12 @@ test('missing-only enrichment adds only provenance-complete absent metrics and r
           kast: provenance('kast', 71), rating: provenance('rating', 1.37),
         },
       } },
-      { personId: 'person-dd', statistics: { rating: { value: 1.1, method: 'incoming-rating' }, metricProvenance: { rating: provenance('rating', 1.1, 'ambiguous') } } },
-      { personId: 'person-unmatched', statistics: { adr: 55, metricProvenance: { adr: provenance('adr', 55) } } },
+      { personId: 'person-dd', statistics: { rating: { value: 1.1, method: 'incoming-rating' }, metricProvenance: {
+        rating: provenance('rating', 1.1, 'ambiguous'), sAcc: provenance('sAcc', 24.5, 'unverified'),
+      } } },
+      { personId: 'person-unmatched', statistics: { adr: 55, metricProvenance: {
+        adr: provenance('adr', 55), sAcc: provenance('sAcc', 24.5, 'unverified'),
+      } } },
     ],
   };
 
@@ -124,13 +131,14 @@ test('missing-only enrichment adds only provenance-complete absent metrics and r
   assert.deepEqual(enriched.statistics.rating, { value: 0, method: 'existing-method', version: 'existing-version' });
   assert.equal(enriched.statistics.sAccPercent, undefined, 'generic accuracy is never converted to S.ACC');
   assert.equal(merged.nextRecord.participants[1].statistics.rating, undefined, 'ambiguous rating stays held');
+  assert.equal(merged.nextRecord.participants[1].statistics.sAccPercent, undefined, 'provenance-only unverified S.ACC stays held');
 
   const plan = merged.stats.missingOnlyMetrics;
   assert.deepEqual(plan.adr, { baselinePresent: 1, candidateOnMissing: 0, verifiedRecoverable: 0, conflictHeld: 1, unmatched: 1, projectedAfter: 1, remaining: 1 });
   assert.deepEqual(plan.hsPercent, { baselinePresent: 0, candidateOnMissing: 1, verifiedRecoverable: 1, conflictHeld: 0, unmatched: 0, projectedAfter: 1, remaining: 1 });
   assert.deepEqual(plan.rating, { baselinePresent: 1, candidateOnMissing: 1, verifiedRecoverable: 0, conflictHeld: 2, unmatched: 0, projectedAfter: 1, remaining: 1 });
   assert.deepEqual(plan.kast, { baselinePresent: 0, candidateOnMissing: 1, verifiedRecoverable: 1, conflictHeld: 0, unmatched: 0, projectedAfter: 1, remaining: 1 });
-  assert.equal(plan.sAcc.verifiedRecoverable, 0);
+  assert.deepEqual(plan.sAcc, { baselinePresent: 0, candidateOnMissing: 1, verifiedRecoverable: 0, conflictHeld: 1, unmatched: 1, projectedAfter: 0, remaining: 2 });
   assert.equal(merged.changed, true);
 });
 
