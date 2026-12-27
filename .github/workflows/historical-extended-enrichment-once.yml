@@ -11,6 +11,14 @@ on:
           - dry-run
           - apply
         default: dry-run
+      enrichment_policy:
+        description: Enrichment policy (missing-only is dry-run only)
+        required: true
+        type: choice
+        options:
+          - legacy
+          - missing-only
+        default: legacy
       source_ref:
         description: Pinned commit SHA in private EnTonyMad/MAD-Community-Core
         required: true
@@ -48,13 +56,26 @@ jobs:
       - name: Checkout exact approved writer SHA from PR #44 (without merging PR #44)
         uses: actions/checkout@v7.0.1
         with:
-          ref: 7f7eef16fe8a906ca84d2d9b80c78d8cecd4bd19
+          ref: 48872d7d260ce9b1474e9ad7dfe8f410daa23df9
       - uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
           cache: npm
       - name: Install dependencies without credentials
         run: npm ci --no-audit --no-fund
+      - name: Validate enrichment policy and reject missing-only apply
+        env:
+          ENRICHMENT_POLICY: ${{ inputs.enrichment_policy }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          case "$ENRICHMENT_POLICY" in
+            legacy|missing-only) ;;
+            *) echo "invalid enrichment_policy" >&2; exit 1 ;;
+          esac
+          if [[ "$ENRICHMENT_POLICY" == "missing-only" && "$MODE" == "apply" ]]; then
+            echo "missing-only enrichment is dry-run only" >&2
+            exit 1
+          fi
       - name: Fetch pinned snapshot and all confirmed MAD 2.2 historical JSON sources into RUNNER_TEMP
         id: private-sources
         env:
@@ -168,6 +189,7 @@ jobs:
       - name: Run protected extended historical enrichment operator
         env:
           MAD_ENRICHMENT_MODE: ${{ inputs.mode }}
+          MAD_ENRICHMENT_POLICY: ${{ inputs.enrichment_policy }}
           MAD_ENRICHMENT_PAYLOAD_FILE: ${{ steps.build-payload.outputs.file }}
           MAD_ENRICHMENT_PAYLOAD_SHA256: ${{ steps.build-payload.outputs.sha256 }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
