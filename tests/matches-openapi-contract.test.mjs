@@ -28,14 +28,14 @@ test('match read contract documents its unversioned wire path and versioned sche
   assert.deepEqual(Object.keys(paths['/api/matches'].get.responses).sort(), ['200', '400', '403', '405', '409', '500']);
   assert.deepEqual(Object.keys(paths['/api/matches/{matchRef}'].get.responses).sort(), ['200', '404', '405', '500']);
   assert.deepEqual(Object.keys(paths['/api/matches/profiles/{profileRef}'].get.responses).sort(), ['200', '400', '404', '405', '500']);
-  assert.deepEqual(paths['/api/matches/profiles/{profileRef}'].get.parameters.map(parameter => parameter.name), ['profileRef', 'period', 'from', 'to']);
+  assert.deepEqual(paths['/api/matches/profiles/{profileRef}'].get.parameters.map(parameter => parameter.name), ['profileRef', 'period', 'from', 'to', 'scope']);
   assert.equal(paths['/api/matches/{matchRef}'].get.responses['404'].$ref, '#/components/responses/NotFound');
   assert.match(components.responses.NotFound.description, /absent, hidden, or access was denied or revoked/i);
 });
 
 test('archive summary contract separates eligible scope from unknown outcomes and keeps unsupported metrics unknown', () => {
   const operation = paths['/api/matches/summary'].get;
-  assert.deepEqual(operation.parameters.map(parameter => parameter.name), ['period', 'from', 'to']);
+  assert.deepEqual(operation.parameters.map(parameter => parameter.name), ['period', 'from', 'to', 'scope']);
   assert.deepEqual(Object.keys(operation.responses).sort(), ['200', '400', '403', '405', '500']);
   const body = components.schemas.MatchArchiveSummary;
   assert.deepEqual(body.required, ['period', 'dateUncertainMatches', 'eligibleMatches', 'knownOutcomeMatches', 'unknownOutcomeMatches', 'confirmedOutcomes', 'winPercent', 'metrics', 'coverage']);

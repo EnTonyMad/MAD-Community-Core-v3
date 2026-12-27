@@ -9,7 +9,11 @@ import type {
   CommunityAchievementsListResponseDto,
 } from '../../../packages/contracts/src/community-achievements-http.ts';
 
-const NO_STORE = { 'Cache-Control': 'private, no-store' } as const;
+const NO_STORE = {
+  'Cache-Control': 'private, no-store, no-cache, max-age=0, must-revalidate',
+  Vary: 'authorization, cookie',
+  'X-Content-Type-Options': 'nosniff',
+} as const;
 
 export function createCommunityAchievementsHttpAdapter(
   application: CommunityAchievementsApplication,
