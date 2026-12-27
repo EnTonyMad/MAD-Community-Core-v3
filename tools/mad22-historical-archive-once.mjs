@@ -16,6 +16,22 @@ const runnerRoot = resolve(process.cwd(), 'tools/trusted-historical-runner/bundl
 
 function ensure(condition) { if (!condition) fail(); }
 
+async function readKdaCorrectionEnvelopeFromStdin() {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of process.stdin) {
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += bytes.length;
+    ensure(size > 0 && size <= 128 * 1024);
+    chunks.push(bytes);
+  }
+  ensure(size > 0);
+  let envelope;
+  try { envelope = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { fail(); }
+  ensure(envelope && typeof envelope === 'object' && !Array.isArray(envelope));
+  return envelope;
+}
+
 const operatorChecks = {
   dispatch_context_verified: false,
   pinned_pr_verified: false,
@@ -387,6 +403,21 @@ async function runOperator() {
       },
     };
     const runner = runnerOps.createD1HistoricalArchiveRunner(observedDatabase, admissions);
+    if (process.env.MAD22_F03_KDA_MODE !== undefined) {
+      const mode = process.env.MAD22_F03_KDA_MODE;
+      ensure(mode === 'dry-run' || mode === 'apply');
+      const envelope = await readKdaCorrectionEnvelopeFromStdin();
+      const approvedDigest = process.env.MAD22_F03_KDA_APPROVED_DIGEST;
+      if (mode === 'dry-run') ensure(approvedDigest === undefined);
+      else ensure(typeof approvedDigest === 'string' && /^sha256:[a-f0-9]{64}$/.test(approvedDigest));
+      operatorStage = 'kda_correction';
+      const correction = await runner.runKdaCorrection(envelope, mode, approvedDigest);
+      ensure(mode === 'dry-run'
+        ? correction.status === 'planned' || correction.status === 'replay'
+        : correction.status === 'applied' || correction.status === 'replay');
+      process.stdout.write(`${JSON.stringify({ status: correction.status, corrections: correction.revisions })}\n`);
+      return;
+    }
     operatorStage = 'import';
     operatorImportProgress.startingPosition = startingPosition;
     operatorImportProgress.totalRecords = tables.matches.length;

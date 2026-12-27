@@ -122,7 +122,7 @@ function percentReal(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100 ? value : null;
 }
 
-function extractTypedColumns(
+export function extractTypedColumns(
   item: MatchStatisticsContribution & {
     result?: 'win' | 'draw' | 'loss' | 'unknown' | null;
     teamNumber?: 1 | 2 | null;
