@@ -4,6 +4,8 @@
  * lifecycle is approved. No notification or external publication is implied.
  */
 export type CommunityLifeCommandContext = Readonly<{ principalId: string; sessionId: string }>;
+export const CALENDAR_ORGANIZER_ROLES: ReadonlySet<string> = new Set(['MAD DAD', 'President', 'Vice-President', 'Main Warden', 'Warden', 'Game Warden']);
+export const CALENDAR_APPROVED_AUDIENCES = ['community', 'training'] as const;
 export type CommunityLifeCalendarEventInput = Readonly<{
   title: string;
   time: string;

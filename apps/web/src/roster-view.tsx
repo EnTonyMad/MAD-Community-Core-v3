@@ -359,8 +359,8 @@ export function RosterView({ locale, mode = 'all', onOpenMatch, initialProfileRe
         <p className="roster-junior-notice">{jText.dp08Notice}</p>
       </div>
     </section>}
-    {!isJunior && !selected && !['restricted', 'unauthenticated', 'error', 'unavailable', 'worker-unavailable'].includes(state) && <MemberAdmissionAdmin locale={locale} rosterCount={members.length} rosterReady={state === 'ready' || state === 'empty'} onRefreshRoster={loadRoster} />}
-    {!isJunior && !selected && state !== 'unauthenticated' && !['restricted', 'error', 'unavailable', 'worker-unavailable'].includes(state) && <MemberRemovalAdmin locale={locale} onRefreshRoster={loadRoster} />}
+    {!isJunior && !selected && document.querySelector('.public-preview-banner') === null && !['restricted', 'unauthenticated', 'error', 'unavailable', 'worker-unavailable'].includes(state) && <MemberAdmissionAdmin locale={locale} rosterCount={members.length} rosterReady={state === 'ready' || state === 'empty'} onRefreshRoster={loadRoster} />}
+    {!isJunior && !selected && document.querySelector('.public-preview-banner') === null && state !== 'unauthenticated' && !['restricted', 'error', 'unavailable', 'worker-unavailable'].includes(state) && <MemberRemovalAdmin locale={locale} onRefreshRoster={loadRoster} />}
     {!selected && <section className="matches-panel" aria-labelledby="roster-list-heading">
       <div className="panel-head"><div><h2 id="roster-list-heading" tabIndex={-1} ref={rosterHeadingRef}>{isJunior ? jText.list : text.list}</h2><span className="panel-note">{isJunior ? 'MAD Junior · MAD Core' : 'MAD Community'}</span></div>{(state === 'ready' || state === 'empty') && <span className="panel-counter">{String(members.length).padStart(2, '0')}</span>}</div>
       {!selected && state === 'ready' && <div className="community-life__filter" role="search">
