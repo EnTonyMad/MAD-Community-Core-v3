@@ -123,7 +123,7 @@ function isSummary(value: unknown, period: Period, from: string, to: string): va
 }
 
 type PeriodState<T extends Period> = { value: T; setValue: (value: T) => void; from: string; setFrom: (value: string) => void; to: string; setTo: (value: string) => void };
-export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', mode = 'summary', periodState, periodOptions = ['all', 'current-month', 'current-year', 'custom'], onAccessStateChange }: { locale?: Locale; mode?: 'summary' | 'records' | 'home-compact'; periodState?: PeriodState<T>; periodOptions?: readonly Period[]; onAccessStateChange?: (denied: boolean) => void }) {
+export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', mode = 'summary', periodState, periodOptions = ['all', 'current-month', 'current-year', 'custom'], onAccessStateChange }: { locale?: Locale; mode?: 'summary' | 'records' | 'home-compact' | 'chemistry'; periodState?: PeriodState<T>; periodOptions?: readonly Period[]; onAccessStateChange?: (denied: boolean) => void }) {
   const t = text[locale];
   const [state, setState] = useState<SummaryState>({ status: 'loading' });
   const [refreshing, setRefreshing] = useState(false);
@@ -304,7 +304,7 @@ export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', 
     <InfoCell label={t.winPercent} value={pair.winPercent === null ? '—' : `${pair.winPercent.toLocaleString(locale === 'uk' ? 'uk-UA' : locale === 'ru' ? 'ru-RU' : 'en-GB', { maximumFractionDigits: 1 })}%`} unknown={pair.winPercent === null} unknownLabel={t.unknownNote} numeric />
   </InfoGrid>;
   return <section className={`matches-panel archive-summary${mode === 'records' ? ' archive-summary--records' : mode === 'home-compact' ? ' archive-summary--home-compact' : ''}`} aria-labelledby="archive-summary-heading">
-    <div className="panel-head"><h2 id="archive-summary-heading">{mode === 'records' ? featureText[locale].title : mode === 'home-compact' ? t.homeTitle : t.title}</h2><button className="button quiet" type="button" disabled={state.status === 'loading' || refreshing} onClick={() => { if (!refreshingRef.current) setAttempt(value => value + 1); }}>{state.status === 'error' || state.status === 'restricted' ? t.retry : t.refresh}</button></div>
+    <div className="panel-head"><h2 id="archive-summary-heading">{mode === 'records' ? featureText[locale].title : mode === 'home-compact' ? t.homeTitle : mode === 'chemistry' ? featureText[locale].chemistry : t.title}</h2><button className="button quiet" type="button" disabled={state.status === 'loading' || refreshing} onClick={() => { if (!refreshingRef.current) setAttempt(value => value + 1); }}>{state.status === 'error' || state.status === 'restricted' ? t.retry : t.refresh}</button></div>
     <div className="archive-summary__body">
       <div className="archive-summary__period">
         <label htmlFor="archive-summary-period">{t.period}</label>
@@ -372,14 +372,14 @@ export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', 
           <p className="archive-summary__note archive-summary__home-coverage">{t.compactCoverage} {t.unknownNote}</p>
           <a className="home-text-link archive-summary__home-details" href="#analytics">{t.homeDetails}</a>
         </>}
-        {mode !== 'home-compact' && <section className="archive-summary__details" aria-label={featureText[locale].maximum}>
+        {mode !== 'home-compact' && mode !== 'chemistry' && <section className="archive-summary__details" aria-label={featureText[locale].maximum}>
           <h3>{featureText[locale].maximum}</h3>
           {state.value.maximumKills?.status === 'confirmed' ? <>
             <InfoGrid columns={2}><InfoCell label={featureText[locale].maximum} value={number(state.value.maximumKills.kills)} numeric unknownLabel={featureText[locale].coverage} /><InfoCell label={featureText[locale].holders} value={state.value.maximumKills.holders.join(', ') || '—'} unknown={!state.value.maximumKills.holders.length} unknownLabel={featureText[locale].coverage} /></InfoGrid>
             <p className="archive-summary__note">{featureText[locale].coverage}</p>
           </> : <p className="analytics-state" role="status">{mode === 'records' ? featureText[locale].noRecord : `— ${featureText[locale].coverage}`}</p>}
         </section>}
-        {mode === 'summary' && <section className="archive-summary__details" aria-label={featureText[locale].chemistry}>
+        {(mode === 'summary' || mode === 'chemistry') && <section className="archive-summary__details" aria-label={featureText[locale].chemistry}>
           <h3>{featureText[locale].chemistry}</h3>
           {state.value.chemistry === undefined ? <p className="analytics-state" role="status">{featureText[locale].chemistryUnavailable}</p> : state.value.chemistry.length === 0 ? <p className="analytics-state" role="status">{featureText[locale].chemistryEmpty}</p> : <>
             <div className="archive-summary__chemistry-tools">

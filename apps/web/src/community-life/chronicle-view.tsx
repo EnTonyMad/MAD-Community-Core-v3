@@ -369,6 +369,27 @@ export function ChronicleView({
     return () => controller.abort();
   }, [attempt, clearEditorDraft, clearProtectedContext]);
 
+  useEffect(() => {
+    let active = document.visibilityState === 'visible';
+    let queued = false;
+    let timer: number | undefined;
+    const revalidate = () => {
+      const nowVisible = document.visibilityState === 'visible';
+      if (!nowVisible) { active = false; return; }
+      if (active) return;
+      active = true;
+      if (queued) return;
+      queued = true;
+      timer = window.setTimeout(() => { queued = false; if (active) setAttempt(value => value + 1); }, 0);
+    };
+    const onBlur = () => { active = false; };
+    const onFocus = () => revalidate();
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', revalidate);
+    return () => { if (timer !== undefined) window.clearTimeout(timer); window.removeEventListener('blur', onBlur); window.removeEventListener('focus', onFocus); document.removeEventListener('visibilitychange', revalidate); };
+  }, []);
+
   const items = state.status === 'ready' || state.status === 'empty' ? state.items : [];
   const canEdit = (state.status === 'ready' || state.status === 'empty') && state.canEdit;
   const currentConflictEntry = conflict?.refreshed ? items.find(item => item.id === conflict.entryId) ?? null : null;
