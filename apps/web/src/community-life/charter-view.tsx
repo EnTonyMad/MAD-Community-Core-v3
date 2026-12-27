@@ -394,7 +394,7 @@ export function CharterView({ locale }: { locale: Locale }) {
       <form className="community-life__body community-life__create-form charter-publish-form" onSubmit={publishRevision} onInvalidCapture={() => setPublishStatus(t.required)}>
         <label>{t.revisionId}<input name="revisionId" required maxLength={80} pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,79}" placeholder="charter-v2" /></label>
         <label>{t.versionLabel}<input name="versionLabel" required maxLength={60} placeholder="v2.0" /></label>
-        <label>{t.effectiveAtInput}<input name="effectiveAt" type="text" required pattern="\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z" placeholder="2026-12-28T00:00:00Z" /></label>
+        <label>{t.effectiveAtInput}<input name="effectiveAt" type="text" required pattern={'\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,3})?(?:Z|[+-]\\d{2}:\\d{2})'} placeholder="2026-12-28T00:00:00Z" /></label>
         {(['title', 'summary', 'sectionTitle', 'sectionParagraph'] as const).map(group => <fieldset className="charter-publish-localized" key={group}>
           <legend>{group === 'title' ? t.localizedTitle : group === 'summary' ? t.localizedSummary : group === 'sectionTitle' ? t.sectionTitle : t.sectionParagraph}</legend>
           {(['ru', 'uk', 'en'] as const).map(language => <label key={language}>{language.toUpperCase()}<textarea name={`${group}-${language}`} required maxLength={group === 'summary' ? 600 : group === 'sectionParagraph' ? 4000 : 200} /></label>)}
