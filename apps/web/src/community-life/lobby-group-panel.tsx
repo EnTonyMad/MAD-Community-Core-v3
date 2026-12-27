@@ -19,6 +19,9 @@ const copy = {
     emptyActive: 'Сейчас в MAD Lobby нет других активных участников.',
     youTag: 'Вы',
     invite: 'Пригласить',
+    inviteNote: 'Заметка к приглашению (необязательно)',
+    inviteNotePlaceholder: 'Например: сыграем 5×5',
+    note: 'Заметка',
     inviting: 'Отправляем…',
     activateToInvite: 'Активируйте статус «Хочу играть», чтобы отправлять приглашения.',
     invitationsHeading: 'Приглашения в состав',
@@ -48,6 +51,9 @@ const copy = {
     emptyActive: 'Зараз у MAD Lobby немає інших активних учасників.',
     youTag: 'Ви',
     invite: 'Запросити',
+    inviteNote: 'Примітка до запрошення (необов’язково)',
+    inviteNotePlaceholder: 'Наприклад: зіграємо 5×5',
+    note: 'Примітка',
     inviting: 'Надсилаємо…',
     activateToInvite: 'Активуйте статус «Хочу грати», щоб надсилати запрошення.',
     invitationsHeading: 'Запрошення до складу',
@@ -77,6 +83,9 @@ const copy = {
     emptyActive: 'No other members are currently active in MAD Lobby.',
     youTag: 'You',
     invite: 'Invite',
+    inviteNote: 'Invitation note (optional)',
+    inviteNotePlaceholder: 'For example: let’s play 5v5',
+    note: 'Note',
     inviting: 'Sending…',
     activateToInvite: 'Enable “Want to play” to send lineup invitations.',
     invitationsHeading: 'Lineup invitations',
@@ -120,6 +129,7 @@ export function LobbyGroupPanel({
   const [members, setMembers] = useState<readonly LobbyActiveMemberDto[] | null>(null);
   const [invitations, setInvitations] = useState<readonly LobbyInvitationDto[]>([]);
   const [busy, setBusy] = useState(false);
+  const [inviteNote, setInviteNote] = useState('');
   const [notice, setNotice] = useState<{ kind: 'ok' | 'error'; message: string } | null>(null);
   const [readState, setReadState] = useState<'loading' | 'ready' | 'restricted' | 'error' | 'limited'>('loading');
   const pendingRef = useRef(false);
@@ -265,7 +275,7 @@ export function LobbyGroupPanel({
           Accept: 'application/json',
           'Idempotency-Key': makeIdempotencyKey(),
         },
-        body: JSON.stringify({ targetMemberRef }),
+        body: JSON.stringify({ targetMemberRef, note: inviteNote.trim() || null }),
       });
       if (res.status === 401 || res.status === 403) {
         denied = true; denyAccess(); setNotice({ kind: 'error', message: t.restricted });
@@ -345,6 +355,13 @@ export function LobbyGroupPanel({
       )}
       <section className="cl-lobby-block" aria-label={t.activeHeading}>
         <h4>{t.activeHeading} ({members.length})</h4>
+        {ownIntentActive && members.some(m => !m.isSelf) && (
+          <label className="cl-meta-line">
+            {t.inviteNote}
+            <input type="text" maxLength={160} value={inviteNote} placeholder={t.inviteNotePlaceholder}
+              onChange={event => setInviteNote(event.currentTarget.value)} />
+          </label>
+        )}
         {members.length === 0 ? (
           <p className="community-life__note">{t.emptyActive}</p>
         ) : (
@@ -380,6 +397,7 @@ export function LobbyGroupPanel({
                   <span className="cl-meta-line">
                     {inv.direction === 'incoming' ? t.incoming : t.outgoing} · {t.status[inv.status]}
                   </span>
+                  {inv.note && <p className="community-life__note"><span className="cl-meta-line">{t.note}:</span> {inv.note}</p>}
                 </div>
                 {inv.status === 'pending' && inv.direction === 'incoming' && (
                   <div className="cl-item-actions">

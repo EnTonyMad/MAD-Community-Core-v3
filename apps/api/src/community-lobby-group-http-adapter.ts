@@ -9,7 +9,11 @@ import type {
   CommunityLobbyInvitationMutationResponseDto,
 } from '../../../packages/contracts/src/community-lobby-http.ts';
 
-const NO_STORE = { 'Cache-Control': 'no-store' } as const;
+const NO_STORE = {
+  'Cache-Control': 'private, no-store, no-cache, max-age=0, must-revalidate',
+  Vary: 'authorization, cookie',
+  'X-Content-Type-Options': 'nosniff',
+} as const;
 
 export function createCommunityLobbyGroupHttpAdapter(
   application: CommunityLobbyGroupApplication,
