@@ -2,10 +2,23 @@ import type { MatchListItemDto } from "../../../packages/contracts/src/index.js"
 import { formatMatchDate } from "./match-date";
 
 const labels = {
-  ru: { match: "Матч", score: "Счёт", map: "Карта", date: "Дата", teams: "Команды", win: "Победа", draw: "Ничья", loss: "Поражение", result: "Исход", concession: "Капитуляция", complete: "Полные данные", incomplete: "Неполные данные", unknown: "Нет данных" },
-  uk: { match: "Матч", score: "Рахунок", map: "Мапа", date: "Дата", teams: "Команди", win: "Перемога", draw: "Нічия", loss: "Поразка", result: "Результат", concession: "Капітуляція", complete: "Повні дані", incomplete: "Неповні дані", unknown: "Немає даних" },
-  en: { match: "Match", score: "Score", map: "Map", date: "Date", teams: "Teams", win: "Win", draw: "Draw", loss: "Loss", result: "Outcome", concession: "Concession", complete: "Complete data", incomplete: "Incomplete data", unknown: "No data" },
+  ru: { match: "Матч", score: "Счёт", map: "Карта", date: "Дата", teams: "Команды", win: "Победа", draw: "Ничья", loss: "Поражение", result: "Исход", concession: "Капитуляция", complete: "Полные данные", incomplete: "Неполные данные", unknown: "Нет данных", unknownOutcome: "исход неизвестен", unknownComposition: "состав не подтверждён", unknownPlayerMetrics: "часть личной статистики неизвестна" },
+  uk: { match: "Матч", score: "Рахунок", map: "Мапа", date: "Дата", teams: "Команди", win: "Перемога", draw: "Нічия", loss: "Поразка", result: "Результат", concession: "Капітуляція", complete: "Повні дані", incomplete: "Неповні дані", unknown: "Немає даних", unknownOutcome: "результат невідомий", unknownComposition: "склад не підтверджено", unknownPlayerMetrics: "частина особистої статистики невідома" },
+  en: { match: "Match", score: "Score", map: "Map", date: "Date", teams: "Teams", win: "Win", draw: "Draw", loss: "Loss", result: "Outcome", concession: "Concession", complete: "Complete data", incomplete: "Incomplete data", unknown: "No data", unknownOutcome: "outcome unknown", unknownComposition: "line-up unconfirmed", unknownPlayerMetrics: "some player statistics are unknown" },
 };
+
+function incompleteReasons(match: MatchListItemDto, t: (typeof labels)[keyof typeof labels]): string[] {
+  const reasons: string[] = [];
+  if (match.result === "unknown") reasons.push(t.unknownOutcome);
+  if (match.composition?.status === "unknown") reasons.push(t.unknownComposition);
+  // An omitted format may be withheld by access policy, so it is not evidence that the format is unknown.
+  const hasExplicitUnknownPlayerMetrics = match.participants?.some(({ statistics }) => statistics !== undefined && (
+    statistics.kills === null || statistics.deaths === null || statistics.assists === null
+    || statistics.kast.status === "unknown" || statistics.rating.status === "unknown" || statistics.accuracy.status === "unknown"
+  ));
+  if (hasExplicitUnknownPlayerMetrics) reasons.push(t.unknownPlayerMetrics);
+  return reasons;
+}
 
 /** No access is represented by an omitted field. Only explicit unknowns get a dash. */
 export function MatchSummary({ id, match, locale, compact = false }: {
@@ -16,6 +29,7 @@ export function MatchSummary({ id, match, locale, compact = false }: {
 }) {
   const t = labels[locale];
   const { teams, score, result, map, matchDate: date, matchFormat, completeness, concession } = match;
+  const reasons = completeness === "incomplete" ? incompleteReasons(match, t) : [];
   const first = score?.status === "confirmed" && score.madSide === 1 ? 1 : 0;
   const second = first === 0 ? 1 : 0;
   const unknown = <><span aria-hidden="true">—</span><span className="sr-only">{t.unknown}</span></>;
@@ -37,6 +51,7 @@ export function MatchSummary({ id, match, locale, compact = false }: {
         {!compact && matchFormat && <span>{matchFormat}</span>}
         {concession && <span>{t.concession}</span>}
         {completeness && (!compact || completeness === "incomplete") && <span>{t[completeness]}</span>}
+        {reasons.map(reason => <span className="match-completeness-reason" key={reason}>{reason}</span>)}
       </div>
     </div>
     {(score || result) && <div className="match-outcome">
