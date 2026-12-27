@@ -29,6 +29,7 @@ test('all Community API adapters enforce private no-store, cookie variation, and
 test('OpenAPI documents shipped match, admin, Charter, scope, and Lobby note contracts', () => {
   const { paths, components } = matchOpenApi;
   assert.ok(paths['/api/matches/coverage']?.get);
+  assert.deepEqual(Object.keys(paths['/api/matches/coverage'].get.responses).sort(), ['200', '403', '405', '503']);
   assert.deepEqual(components.schemas.MatchArchiveCoverage.properties.quarantinedMatches.type, ['integer', 'null']);
   assert.match(paths['/api/matches/coverage'].get.description, /each card|per-card/i);
 
@@ -39,7 +40,9 @@ test('OpenAPI documents shipped match, admin, Charter, scope, and Lobby note con
 
   const publish = paths['/api/community-life/charter/revisions'].post;
   assert.deepEqual(publish.parameters.map(parameter => parameter.name), ['Idempotency-Key']);
-  assert.deepEqual(Object.keys(publish.responses).sort(), ['200', '201', '400', '403', '409', '503']);
+  assert.deepEqual(Object.keys(publish.responses).sort(), ['200', '201', '400', '401', '403', '405', '409', '503']);
+  assert.ok(components.schemas.CommunityCharterPublishRequest.required.includes('confirmCritical'));
+  assert.equal(components.schemas.CommunityCharterPublishRequest.properties.confirmCritical.const, true);
   assert.ok(components.schemas.CharterRevision.properties.publishedAt);
   assert.equal(components.schemas.CommunityCharterResponse.properties.canPublish.type, 'boolean');
 
