@@ -130,7 +130,8 @@ test('PM-04 profile history exposes opaque card references and sanitized enriche
     assert.equal(JSON.stringify(row).includes('private-evidence'), false);
     assert.equal(JSON.stringify(row).includes('private-source'), false);
     assert.ok(response.body.statistics.sampleCoverage);
-    assert.equal(response.body.statistics.sampleCoverage.totalMatches, 5);
+    assert.equal(response.body.statistics.sampleCoverage.totalMatches, response.body.statistics.matches);
+    assert.equal(response.body.statistics.sampleCoverage.totalMatches, 4);
   } finally {
     await fixture.close();
   }
@@ -144,16 +145,20 @@ test('PM-04 all and historical profile scopes retain confirmed-member matches wi
     const record = fixture.records[0];
     record.statisticalScope = 'unknown';
     record.historicalEligibility = 'eligible';
+    record.participants[0].statistics = { ...record.participants[0].statistics, kills: 999, deaths: 5 };
     const cardRef = await fixture.repository.referenceFor(record.matchId);
 
-    const read = async scope => {
+    const readFull = async scope => {
       const response = await requestHttp(base, `/api/matches/profiles/${encodeURIComponent(profileRef)}?scope=${scope}`);
       assert.equal(response.status, 200);
-      return response.body.history;
+      return response.body;
     };
-    assert.ok((await read('all')).some(item => item.cardRef === cardRef));
-    assert.ok((await read('historical')).some(item => item.cardRef === cardRef));
-    const strict = await read('strict');
+    const allBody = await readFull('all');
+    assert.ok(allBody.history.some(item => item.cardRef === cardRef));
+    assert.equal(allBody.statistics.sampleCoverage.totalMatches, allBody.statistics.matches);
+    assert.ok(allBody.statistics.sampleCoverage.kdPairedKills < 999);
+    assert.ok((await readFull('historical')).history.some(item => item.cardRef === cardRef));
+    const strict = (await readFull('strict')).history;
     assert.equal(strict.some(item => item.cardRef === cardRef), false);
   } finally {
     await fixture.close();

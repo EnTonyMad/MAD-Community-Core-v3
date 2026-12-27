@@ -99,10 +99,8 @@ export class CommunityCharterD1Store implements CommunityCharterRepositoryPort {
           actor, command.commandKey, command.revisionId, command.versionLabel),
       this.db.prepare(`INSERT OR IGNORE INTO event_receipts (event_id, handler_id, payload_checksum, completed_at)
         SELECT ?, 'community_charter_revision_publish', ?, ?
-        WHERE ${gate} AND ${activeEditor} AND EXISTS (
-          SELECT 1 FROM community_charter_revisions WHERE revision_id = ? AND content_digest = ?
-        )`)
-        .bind(command.commandKey, command.requestDigest, command.publishedAt, actor, command.revisionId, contentDigest),
+        WHERE changes() = 1`)
+        .bind(command.commandKey, command.requestDigest, command.publishedAt),
     ];
     if (auditExists?.ok === 1) {
       statements.push(this.db.prepare(`INSERT INTO community_admin_audit (

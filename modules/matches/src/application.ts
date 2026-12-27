@@ -1019,10 +1019,31 @@ export class MatchReadApplication {
         } satisfies MatchProfileWrapped;
       })() : undefined;
       const sampleCoverage = (() => {
+        const byMatch = new Map<string, StatisticMatchInput[]>();
+        for (const item of rows) {
+          const list = byMatch.get(item.canonicalMatchId) ?? [];
+          list.push(item);
+          byMatch.set(item.canonicalMatchId, list);
+        }
+        const fingerprint = (item: StatisticMatchInput) => {
+          const s = item.statistics;
+          return JSON.stringify([item.outcome, item.eligible, item.completeness,
+            s.kills ?? null, s.deaths ?? null, s.assists ?? null, s.damage ?? null,
+            s.roundsPlayed ?? null, s.headshotKills ?? null,
+            s.kast ? [s.kast.numerator, s.kast.denominator, s.kast.method] : null,
+            s.rating ? [s.rating.value, s.rating.method] : null,
+            s.accuracy ? [s.accuracy.numerator, s.accuracy.denominator, s.accuracy.method] : null]);
+        };
+        const eligibleRows = [...byMatch.values()]
+          .flatMap(group => {
+            const first = fingerprint(group[0]!);
+            return group.every(item => fingerprint(item) === first) ? [group[0]!] : [];
+          })
+          .filter(item => item.eligible);
         let killsMatches = 0; let deathsMatches = 0; let assistsMatches = 0; let kdPairedMatches = 0;
         let kdPairedKills = 0; let kdPairedDeaths = 0; let observedAdrMatches = 0; let observedHsMatches = 0;
         let observedKastMatches = 0; let observedRatingMatches = 0; let observedSAccMatches = 0;
-        for (const row of rows) {
+        for (const row of eligibleRows) {
           const s = row.statistics as (PlayerMatchStatistics & { adr?: unknown; hsPercent?: unknown; kastPercent?: unknown; sAccPercent?: unknown; metricProvenance?: Record<string, { confidence?: unknown; kind?: unknown }> }) | undefined;
           const kills = Number.isSafeInteger(s?.kills) && s!.kills! >= 0 ? s!.kills! : null;
           const deaths = Number.isSafeInteger(s?.deaths) && s!.deaths! >= 0 ? s!.deaths! : null;
@@ -1036,7 +1057,7 @@ export class MatchReadApplication {
           const prov = s?.metricProvenance?.sAcc;
           if ((!prov || (prov.confidence !== 'unverified' && prov.confidence !== 'ambiguous' && prov.kind !== 'excluded')) && typeof s?.sAccPercent === 'number' && s.sAccPercent >= 0 && s.sAccPercent <= 100) observedSAccMatches++;
         }
-        return { totalMatches: rows.length, killsMatches, deathsMatches, assistsMatches, kdPairedMatches, kdPairedKills, kdPairedDeaths, knownOutcomeMatches: aggregate.wins + aggregate.draws + aggregate.losses, unknownOutcomeMatches: rows.length - aggregate.wins - aggregate.draws - aggregate.losses, observedAdrMatches, observedHsMatches, observedKastMatches, observedRatingMatches, observedSAccMatches };
+        return { totalMatches: eligibleRows.length, killsMatches, deathsMatches, assistsMatches, kdPairedMatches, kdPairedKills, kdPairedDeaths, knownOutcomeMatches: aggregate.wins + aggregate.draws + aggregate.losses, unknownOutcomeMatches: eligibleRows.length - aggregate.wins - aggregate.draws - aggregate.losses, observedAdrMatches, observedHsMatches, observedKastMatches, observedRatingMatches, observedSAccMatches };
       })();
       projection.statistics = { ...aggregate, rating, sampleCoverage, ...(wrapped ? { wrapped } : {}) };
     }
