@@ -121,11 +121,17 @@ function metricCandidate(statistics, metric) {
 }
 
 function metricValueFromProvenance(provenance, metric) {
-  const value = provenance?.rawValue;
-  if (metric.key === 'adr') return nonNegReal(value);
-  if (metric.key === 'hsPercent' || metric.key === 'kast' || metric.key === 'sAcc') return percentReal(value);
-  if (metric.key === 'rating') return nonNegReal(value);
-  return undefined;
+  const values = [provenance?.rawValue,
+    ...(Array.isArray(provenance?.competingObservations)
+      ? provenance.competingObservations.map(observation => observation?.rawValue)
+      : [])];
+  const validate = metric.key === 'adr' || metric.key === 'rating'
+    ? nonNegReal
+    : metric.key === 'hsPercent' || metric.key === 'kast' || metric.key === 'sAcc'
+      ? percentReal
+      : null;
+  if (!validate) return undefined;
+  return values.map(validate).find(value => value !== undefined);
 }
 
 function metricCurrentValue(statistics, metric) {
@@ -696,6 +702,20 @@ async function main() {
       matchBySourceKey.set(`${r.source_id}\u0000${r.source_record_id}`, r.match_id);
     }
 
+    if (mode === 'apply') {
+      const applyMatchIds = new Set();
+      for (const entry of payload.entries) {
+        const sourceId = typeof entry?.sourceId === 'string' ? entry.sourceId : payload.sourceId;
+        const sourceRecordId = typeof entry?.sourceRecordId === 'string' ? entry.sourceRecordId : null;
+        const matchId = sourceId && sourceRecordId
+          ? matchBySourceKey.get(`${sourceId}\u0000${sourceRecordId}`)
+          : null;
+        if (!matchId) continue;
+        ensure(!applyMatchIds.has(matchId), 'duplicate canonical match in apply payload is not allowed');
+        applyMatchIds.add(matchId);
+      }
+    }
+
     // Read-only lookup of confirmed Steam links for entries without offline personId crosswalk
     const linkRes = await db.prepare(
       "SELECT subject, person_ref FROM community_external_account_links WHERE provider = 'steam' AND status = 'confirmed'",
@@ -744,8 +764,12 @@ async function main() {
     const countUnmatchedCandidateMetrics = entry => {
       if (enrichmentPolicy !== 'missing-only') return;
       for (const participant of (Array.isArray(entry?.participants) ? entry.participants : [])) {
+        const provenance = sanitizeMetricProvenance(participant?.statistics?.metricProvenance) ?? {};
         for (const metric of MISSING_ONLY_METRICS) {
-          if (metricCandidate(participant?.statistics, metric) !== undefined) summary.missingOnlyMetrics[metric.key].unmatched += 1;
+          if (metricCandidate(participant?.statistics, metric) !== undefined
+            || metricValueFromProvenance(provenance[metric.provenanceKey], metric) !== undefined) {
+            summary.missingOnlyMetrics[metric.key].unmatched += 1;
+          }
         }
       }
     };

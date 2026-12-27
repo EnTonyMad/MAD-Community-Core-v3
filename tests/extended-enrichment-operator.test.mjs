@@ -106,8 +106,11 @@ test('missing-only enrichment adds only provenance-complete absent metrics and r
           kast: provenance('kast', 71), rating: provenance('rating', 1.37),
         },
       } },
-      { personId: 'person-dd', statistics: { rating: { value: 1.1, method: 'incoming-rating' }, metricProvenance: {
-        rating: provenance('rating', 1.1, 'ambiguous'), sAcc: provenance('sAcc', 24.5, 'unverified'),
+      { personId: 'person-dd', statistics: { metricProvenance: {
+        rating: { kind: 'unknown', confidence: 'ambiguous', competingObservations: [
+          provenance('rating', 1.1), provenance('rating', 1.2),
+        ] },
+        sAcc: provenance('sAcc', 24.5, 'unverified'),
       } } },
       { personId: 'person-unmatched', statistics: { adr: 55, metricProvenance: {
         adr: provenance('adr', 55), sAcc: provenance('sAcc', 24.5, 'unverified'),
@@ -131,6 +134,7 @@ test('missing-only enrichment adds only provenance-complete absent metrics and r
   assert.deepEqual(enriched.statistics.rating, { value: 0, method: 'existing-method', version: 'existing-version' });
   assert.equal(enriched.statistics.sAccPercent, undefined, 'generic accuracy is never converted to S.ACC');
   assert.equal(merged.nextRecord.participants[1].statistics.rating, undefined, 'ambiguous rating stays held');
+  assert.equal(entry.participants[1].statistics.metricProvenance.rating.rawValue, undefined, 'builder-shaped conflict has no scalar raw value');
   assert.equal(merged.nextRecord.participants[1].statistics.sAccPercent, undefined, 'provenance-only unverified S.ACC stays held');
 
   const plan = merged.stats.missingOnlyMetrics;
