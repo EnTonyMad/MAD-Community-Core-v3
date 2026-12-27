@@ -334,6 +334,34 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
   }, [attempt]);
 
   useEffect(() => {
+    if (!open) return;
+    let active = document.visibilityState === 'visible';
+    let queued = false;
+    let timer: number | undefined;
+    const revalidate = () => {
+      if (document.visibilityState !== 'visible') { active = false; return; }
+      if (active) return;
+      active = true;
+      if (queued) return;
+      queued = true;
+      timer = window.setTimeout(() => {
+        queued = false;
+        if (active) setAttempt(value => value + 1);
+      }, 0);
+    };
+    const onBlur = () => { active = false; };
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('focus', revalidate);
+    document.addEventListener('visibilitychange', revalidate);
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', revalidate);
+      document.removeEventListener('visibilitychange', revalidate);
+    };
+  }, [open]);
+
+  useEffect(() => {
     if (!open || tab !== 'audit' || !overview?.permissions.canViewAudit) return;
     const epoch = accessEpoch.current;
     const controller = new AbortController();

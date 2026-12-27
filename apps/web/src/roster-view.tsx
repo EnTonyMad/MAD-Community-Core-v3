@@ -14,6 +14,7 @@ import './roster-view.css';
 type Locale = 'ru' | 'uk' | 'en';
 type Period = 'all' | 'current-month' | 'current-year' | 'previous-month' | 'previous-year' | 'custom';
 type SelectedMember = { member: RosterMemberDto; index: number };
+type ProfileRestore = { profileRef: string; period: Period; from: string; to: string; scope: 'all' | 'historical' | 'strict' };
 type Copy = {
   title: string; eyebrow: string; mock: string; list: string; loading: string; empty: string; emptyBody: string;
   error: string; retry: string; restricted: string; unknown: string; role: string; open: string; back: string;
@@ -102,7 +103,7 @@ const searchCopy: Record<Locale, { label: string; clear: string; noMatches: stri
   en: { label: 'Search current nickname', clear: 'Clear', noMatches: 'No members match this nickname.' },
 };
 
-export function RosterView({ locale, mode = 'all', onOpenMatch }: { locale: Locale; mode?: 'all' | 'junior'; onOpenMatch?: (cardRef: string) => void }) {
+export function RosterView({ locale, mode = 'all', onOpenMatch, initialProfileRef, onInitialProfileComplete }: { locale: Locale; mode?: 'all' | 'junior'; onOpenMatch?: (cardRef: string) => void; initialProfileRef?: string; onInitialProfileComplete?: () => void }) {
   const isJunior = mode === 'junior';
   const text = copy[locale];
   const jText = juniorCopy[locale];
@@ -119,6 +120,7 @@ export function RosterView({ locale, mode = 'all', onOpenMatch }: { locale: Loca
   const [activityMember, setActivityMember] = useState<RosterMemberDto | null>(null);
   const [activityProfile, setActivityProfile] = useState<RosterProfileResponseDto | null>(null);
   const [activityState, setActivityState] = useState<'idle' | 'loading' | 'ready' | 'empty' | 'unknown' | 'error'>('idle');
+  const initialProfileRefRequest = useRef(initialProfileRef);
   const listSequence = useRef(0);
   const listAbort = useRef<AbortController | null>(null);
   const profileSequence = useRef(0);
@@ -132,6 +134,10 @@ export function RosterView({ locale, mode = 'all', onOpenMatch }: { locale: Loca
   const pendingRosterFocus = useRef<{ profileRef: string | undefined } | null>(null);
 
   const clearProtectedState = (nextState: 'unauthenticated' | 'restricted' | 'worker-unavailable' | 'error') => {
+    if (initialProfileRefRequest.current) {
+      initialProfileRefRequest.current = undefined;
+      onInitialProfileComplete?.();
+    }
     listSequence.current += 1;
     listAbort.current?.abort();
     listAbort.current = null;
@@ -152,7 +158,7 @@ export function RosterView({ locale, mode = 'all', onOpenMatch }: { locale: Loca
     setState(nextState);
   };
 
-  const loadRoster = async (): Promise<number | null> => {
+  const loadRoster = async (restoreProfile?: ProfileRestore): Promise<number | null> => {
     if (rosterUnavailable()) { setState('unavailable'); return null; }
     const sequence = ++listSequence.current;
     listAbort.current?.abort();
@@ -176,6 +182,22 @@ export function RosterView({ locale, mode = 'all', onOpenMatch }: { locale: Loca
       if (!response.ok || !isRosterList(body)) throw new Error('invalid-roster-response');
       const scoped = selectRosterMembersForView(body.items, mode);
       setMembers(scoped); setState(scoped.length ? 'ready' : 'empty');
+      const requestedProfileRef = initialProfileRefRequest.current;
+      const profileRefToRestore = requestedProfileRef ?? restoreProfile?.profileRef;
+      if (profileRefToRestore) {
+        pendingRosterFocus.current = { profileRef: profileRefToRestore };
+      }
+      if (requestedProfileRef) {
+        initialProfileRefRequest.current = undefined;
+        onInitialProfileComplete?.();
+      }
+      if (profileRefToRestore) {
+        const matches = scoped.filter(member => member.profileRef === profileRefToRestore);
+        const matchedMember = matches[0];
+        if (matches.length === 1 && matchedMember) {
+          void loadProfile(matchedMember, scoped.indexOf(matchedMember), restoreProfile?.period ?? 'all', restoreProfile?.from ?? '', restoreProfile?.to ?? '', restoreProfile?.scope ?? 'all', true);
+        }
+      }
       return scoped.length;
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') return null;
@@ -217,7 +239,7 @@ export function RosterView({ locale, mode = 'all', onOpenMatch }: { locale: Loca
     }
   };
 
-  const loadProfile = async (member: RosterMemberDto, index: number, nextPeriod: Period, nextFrom = from, nextTo = to, nextScope: 'all' | 'historical' | 'strict' = scope) => {
+  const loadProfile = async (member: RosterMemberDto, index: number, nextPeriod: Period, nextFrom = from, nextTo = to, nextScope: 'all' | 'historical' | 'strict' = scope, directFromHome = false) => {
     if (!member.profileRef) return;
     const sequence = ++profileSequence.current;
     profileAbort.current?.abort();
@@ -231,8 +253,15 @@ export function RosterView({ locale, mode = 'all', onOpenMatch }: { locale: Loca
       const response = await fetch(`/api/roster/profiles/${encodeURIComponent(member.profileRef)}?${query}`, { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal: controller.signal });
       if (sequence !== profileSequence.current || controller.signal.aborted) return;
       if (response.status === 401) { clearProtectedState('unauthenticated'); return; }
-      if (response.status === 403) { clearProtectedState('restricted'); return; }
-      if (response.status === 404) { setProfileState('restricted'); return; }
+      if (response.status === 403 || response.status === 404) {
+        if (directFromHome) {
+          setSelected(null); setProfile(null); setProfileState('idle');
+          void loadRoster();
+          return;
+        }
+        if (response.status === 403) { clearProtectedState('restricted'); return; }
+        setProfileState('restricted'); return;
+      }
       if (response.status === 503) {
         const body = await response.clone().json().catch(() => null) as Record<string, unknown> | null;
         if (sequence !== profileSequence.current || controller.signal.aborted) return;
@@ -254,6 +283,37 @@ export function RosterView({ locale, mode = 'all', onOpenMatch }: { locale: Loca
     profileSequence.current += 1; profileAbort.current?.abort(); profileAbort.current = null;
     void loadRoster();
   };
+
+  React.useEffect(() => {
+    let active = document.visibilityState === 'visible';
+    let queued = false;
+    let timer: number | undefined;
+    const revalidate = () => {
+      if (document.visibilityState !== 'visible') { active = false; return; }
+      if (active) return;
+      active = true;
+      if (queued) return;
+      queued = true;
+      timer = window.setTimeout(() => {
+        queued = false;
+        if (!active) return;
+        const restore = selected?.member.profileRef
+          ? { profileRef: selected.member.profileRef, period, from, to, scope }
+          : undefined;
+        void loadRoster(restore);
+      }, 0);
+    };
+    const onBlur = () => { active = false; };
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('focus', revalidate);
+    document.addEventListener('visibilitychange', revalidate);
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', revalidate);
+      document.removeEventListener('visibilitychange', revalidate);
+    };
+  }, [mode, selected, period, from, to, scope]);
   React.useEffect(() => () => { listSequence.current += 1; listAbort.current?.abort(); profileSequence.current += 1; profileAbort.current?.abort(); activitySequence.current += 1; activityAbort.current?.abort(); }, []);
   React.useEffect(() => { void loadRoster(); }, [mode]);
 

@@ -295,11 +295,17 @@ export function AchievementsView({ locale }: { locale: Locale }) {
         const body: unknown = await res.json().catch(() => null);
         if (controller.signal.aborted || seq !== seqRef.current) return;
         if (!isCommunityAchievementsListResponse(body)) { setState({ status: 'error' }); return; }
+        if ((state.status === 'ready' || state.status === 'empty') && state.canManage && !body.permissions.canManage) {
+          setEditing(null); setShowCreate(false);
+          setFeedback(current => current?.message === t.conflictBody ? current : null);
+          setTitleRu(''); setTitleUk(''); setTitleEn(''); setDescRu(''); setDescUk(''); setDescEn('');
+          setHolderMemberRef(''); setMetricValue(''); setEvidenceNote(''); setAchievedDate('');
+        }
         setState({
           status: body.status,
           items: body.items,
           canManage: body.permissions.canManage,
-          holders: body.holders ?? [],
+          holders: body.permissions.canManage ? body.holders ?? [] : [],
         });
       } catch {
         if (!controller.signal.aborted && seq === seqRef.current) setState({ status: 'error' });
@@ -307,6 +313,25 @@ export function AchievementsView({ locale }: { locale: Locale }) {
     })();
     return () => controller.abort();
   }, [attempt]);
+
+  useEffect(() => {
+    let active = document.visibilityState === 'visible';
+    let queued = false;
+    let timer: number | undefined;
+    const revalidate = () => {
+      if (document.visibilityState !== 'visible') { active = false; return; }
+      if (active) return;
+      active = true;
+      if (queued) return;
+      queued = true;
+      timer = window.setTimeout(() => { queued = false; if (active) setAttempt(value => value + 1); }, 0);
+    };
+    const onBlur = () => { active = false; };
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('focus', revalidate);
+    document.addEventListener('visibilitychange', revalidate);
+    return () => { if (timer !== undefined) window.clearTimeout(timer); window.removeEventListener('blur', onBlur); window.removeEventListener('focus', revalidate); document.removeEventListener('visibilitychange', revalidate); };
+  }, []);
 
   const items = state.status === 'ready' || state.status === 'empty' ? state.items : [];
   const canManage = (state.status === 'ready' || state.status === 'empty') && state.canManage;

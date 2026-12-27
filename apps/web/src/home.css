@@ -24,6 +24,9 @@
 .home-faces, .home-match-list { margin: 0; padding: 0; list-style: none; }
 .home-faces { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--space-sm); }
 .home-faces li { min-width: 0; overflow-wrap: anywhere; }
+.home-face-link { border: 0; padding: 0; background: transparent; color: var(--accent); font: inherit; text-align: left; cursor: pointer; }
+.home-face-link:hover { text-decoration: underline; }
+.home-face-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
 .home-faces small { display: block; color: var(--muted); font-size: var(--type-caption); }
 .home-match-list { container-type: inline-size; }
 .home-match-link { display: block; border-radius: var(--radius); }

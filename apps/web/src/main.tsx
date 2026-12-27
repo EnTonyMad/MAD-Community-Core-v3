@@ -395,12 +395,12 @@ function CommunityLifeRetry({ feed, locale, onRetry, refreshing }: { feed: Commu
   if (!needsRetry) return null;
   return <button className="button quiet" type="button" disabled={refreshing} onClick={onRetry}>{locale === "en" ? "Retry Community Life" : locale === "uk" ? "Повторити завантаження" : "Повторить загрузку"}</button>;
 }
-function HomeConnectedView({ locale, onOpenMatch, onOpenAnniversary }: { locale: Locale; onOpenMatch: (cardRef: string) => void; onOpenAnniversary: (entryId: string) => void }) {
+function HomeConnectedView({ locale, onOpenMatch, onOpenAnniversary, onOpenProfile }: { locale: Locale; onOpenMatch: (cardRef: string) => void; onOpenAnniversary: (entryId: string) => void; onOpenProfile: (profileRef: string) => void }) {
   const { feed, retry, refreshing } = useCommunityLifeFeed();
   return <>
     <SteamJourneyEntry locale={locale} home />
     <HomeView locale={locale} feed={feed}
-      retry={<CommunityLifeRetry feed={feed} locale={locale} onRetry={retry} refreshing={refreshing} />} onOpenMatch={onOpenMatch} onOpenAnniversary={onOpenAnniversary} />
+      retry={<CommunityLifeRetry feed={feed} locale={locale} onRetry={retry} refreshing={refreshing} />} onOpenMatch={onOpenMatch} onOpenAnniversary={onOpenAnniversary} onOpenProfile={onOpenProfile} />
   </>;
 }
 function CommunityLifeFeedView({ locale, area }: { locale: Locale; area: "chronicle" | "calendar" | "assembly" }) {
@@ -433,6 +433,26 @@ function CommunityLifeFeedView({ locale, area }: { locale: Locale; area: "chroni
     if (feed.calendar.status !== "ready" && feed.calendar.status !== "empty") return;
     void refreshCreationCapability();
   }, [area, publicPreview, feed.calendar.status, refreshCreationCapability]);
+
+  useEffect(() => {
+    if (area !== "calendar" || publicPreview) return;
+    let active = document.visibilityState === "visible";
+    let queued = false;
+    let timer: number | undefined;
+    const revalidate = () => {
+      if (document.visibilityState !== "visible") { active = false; return; }
+      if (active) return;
+      active = true;
+      if (queued) return;
+      queued = true;
+      timer = window.setTimeout(() => { queued = false; if (active) void refreshCreationCapability(); }, 0);
+    };
+    const onBlur = () => { active = false; };
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("focus", revalidate);
+    document.addEventListener("visibilitychange", revalidate);
+    return () => { if (timer !== undefined) window.clearTimeout(timer); window.removeEventListener("blur", onBlur); window.removeEventListener("focus", revalidate); document.removeEventListener("visibilitychange", revalidate); };
+  }, [area, publicPreview, refreshCreationCapability]);
 
   const handleRetry = React.useCallback(() => {
     retry();
@@ -490,6 +510,7 @@ function App() {
   const [chronicleYearFilter, setChronicleYearFilter] = useState("all");
   const [chronicleSearch, setChronicleSearch] = useState("");
   const [homeChronicleTargetId, setHomeChronicleTargetId] = useState<string | null>(null);
+  const [homeProfileTargetRef, setHomeProfileTargetRef] = useState<string | null>(null);
   const clearHomeChronicleTarget = React.useCallback(() => setHomeChronicleTargetId(null), []);
   const [status, setStatus] = useState<ListStatus>("loading");
   const [items, setItems] = useState<MatchListItem[]>([]);
@@ -612,6 +633,9 @@ function App() {
   }, [section]);
   useEffect(() => {
     if (section !== "history") setHomeChronicleTargetId(null);
+  }, [section]);
+  useEffect(() => {
+    if (section !== "home" && section !== "roster") setHomeProfileTargetRef(null);
   }, [section]);
 
   const updateAnalyticsFilter = (filter: AnalyticsPeriodState) => {
@@ -1189,7 +1213,11 @@ function App() {
             <a href="#chemistry" className="section-tab" aria-current={section === "chemistry" ? "page" : undefined}>{locale === "en" ? "MAD Chemistry" : locale === "uk" ? "MAD Chemistry" : "MAD Chemistry"}</a>
           </nav>
         </div>}
-        {section === "home" && <HomeConnectedView locale={locale} onOpenMatch={cardRef => {
+        {section === "home" && <HomeConnectedView locale={locale} onOpenProfile={profileRef => {
+          if (!profileRef || profileRef.length > 128) { window.location.hash = "#roster"; return; }
+          setHomeProfileTargetRef(profileRef);
+          window.location.hash = "#roster";
+        }} onOpenMatch={cardRef => {
           homeTargetCardRef.current = cardRef;
           clearHomeSelectedCard();
           homeTargetPagesRemaining.current = HOME_MATCH_AUTO_PAGE_BUDGET - 1;
@@ -1204,7 +1232,8 @@ function App() {
             if (value === "current-month" || value === "current-year" || value === "previous-month" || value === "previous-year") updateWrappedPeriod(value);
           }, setFrom: () => {}, setTo: () => {},
         }} />}
-        {section === "roster" && !nestedView && <RosterView key="all" locale={locale} mode="all" onOpenMatch={openMatchFromProfile} />}
+        {section === "roster" && !nestedView && <RosterView key="all" locale={locale} mode="all" onOpenMatch={openMatchFromProfile}
+          {...(homeProfileTargetRef ? { initialProfileRef: homeProfileTargetRef } : {})} onInitialProfileComplete={() => setHomeProfileTargetRef(null)} />}
         {section === "roster" && nestedView === "junior" && <RosterView key="junior" locale={locale} mode="junior" onOpenMatch={openMatchFromProfile} />}
         {section === "assembly" && nestedView === "charter" && <CharterView locale={locale} />}
         {section === "analytics" && <Cs2AnalyticsView locale={locale} embedded periodState={{
