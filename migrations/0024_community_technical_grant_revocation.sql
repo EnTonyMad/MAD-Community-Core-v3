@@ -1,7 +1,4 @@
 -- AUTH-05: retain technical grant rows while recording explicit revocation.
-PRAGMA foreign_keys = OFF;
-BEGIN IMMEDIATE;
-
 CREATE TABLE community_technical_grants_next (
   person_ref TEXT NOT NULL,
   grant_key TEXT NOT NULL CHECK (grant_key = 'site_administrator'),
@@ -28,6 +25,3 @@ ALTER TABLE community_technical_grants_next RENAME TO community_technical_grants
 CREATE UNIQUE INDEX idx_community_technical_grants_idempotency
   ON community_technical_grants (granted_by_ref, idempotency_key)
   WHERE idempotency_key IS NOT NULL;
-
-COMMIT;
-PRAGMA foreign_keys = ON;

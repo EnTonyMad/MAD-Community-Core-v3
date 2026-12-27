@@ -135,7 +135,15 @@ export class RosterReadApplication {
         // Match snapshots and external observations never fill an unknown current nickname.
         if (fields.includes('profileRole') && member.role.status !== 'confirmed' && value.role !== undefined) projection.role = value.role;
         if (fields.includes('membershipHistory') && value.membershipHistory !== undefined) projection.membershipHistory = value.membershipHistory;
-        if (fields.includes('matchHistory') && value.history !== undefined) projection.history = range.scopeProvided ? value.history : value.history.map(({ date, result, map }) => ({ ...(date ? { date } : {}), ...(result !== undefined ? { result } : {}), ...(map ? { map } : {}) }));
+        if (fields.includes('matchHistory') && value.history !== undefined) projection.history = value.history.map(row => {
+          const { cardRef, date, result, map } = row as { cardRef?: string; date?: NonNullable<RosterProfileResponseDto['history']>[number]['date']; result?: NonNullable<RosterProfileResponseDto['history']>[number]['result']; map?: NonNullable<RosterProfileResponseDto['history']>[number]['map'] };
+          return {
+            ...(range.scopeProvided && cardRef !== undefined ? { cardRef } : {}),
+            ...(date ? { date } : {}),
+            ...(result !== undefined ? { result } : {}),
+            ...(map ? { map } : {}),
+          };
+        });
         if (fields.includes('profileStatistics') && value.statistics !== undefined) {
           if (range.scopeProvided || !value.statistics.sampleCoverage) projection.statistics = value.statistics;
           else {

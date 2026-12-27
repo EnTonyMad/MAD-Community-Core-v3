@@ -21,5 +21,5 @@
   "0021_match_read_cursor_filter_scope.sql": "0431f5b39738b014f84cfbdb031943d1c27d0eab7736053d32893b5d3780f406",
   "0022_community_membership_periods_and_roster_import.sql": "479d7282e1c26b3141b81e53d5925a580dcbba892f503d852003089fb577cce9",
   "0023_match_projection_typed_columns.sql": "624d869a17bcf174185b0580b797b3435b06e971a69dd4c05929af9c451f0cc3",
-  "0024_community_technical_grant_revocation.sql": "2888d75e510bdadf3b3b4133052c1c425fc16c1e3c4758bf70b6ebee8d232798"
+  "0024_community_technical_grant_revocation.sql": "73c46aa27e80360d5974c0b4e472f96fe780f7f5d432caa1ccc69b956f1199a3"
 }

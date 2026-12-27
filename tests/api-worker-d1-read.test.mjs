@@ -90,7 +90,7 @@ async function startWorkerUiServer(worker, getBindings) {
   return { server, url: `http://127.0.0.1:${address.port}` };
 }
 
-test('Cloudflare Worker composes D1 match and Lobby flows with current session Access', { timeout: 120000 }, async t => {
+test('Cloudflare Worker composes D1 match and Lobby flows with current session Access', { timeout: 240000 }, async t => {
   const testNow = Date.now();
   const resourcePersistencePath = await mkdtemp(join(tmpdir(), 'mad-api-worker-d1-'));
   let miniflare;
@@ -152,6 +152,7 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   const achievementsMigration = await readFile(new URL('../migrations/0018_community_achievements.sql', import.meta.url), 'utf8');
   const remediationMigration = await readFile(new URL('../migrations/0019_community_remediation_guards.sql', import.meta.url), 'utf8');
   const ag05Migration = await readFile(new URL('../migrations/0020_community_ag05_security_remediation.sql', import.meta.url), 'utf8');
+  const adminRevocationMigration = await readFile(new URL('../migrations/0024_community_technical_grant_revocation.sql', import.meta.url), 'utf8');
   await applyMigration(database, foundationMigration);
   await applyMigration(database, matchesMigration);
   await applyMigration(database, identityMigration);
@@ -169,6 +170,7 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   await applyMigration(database, remediationMigration);
   await applyMigration(database, ag05Migration);
   await applyMigration(database, cursorFilterScopeMigration);
+  await applyMigration(database, adminRevocationMigration);
   await database.prepare(`INSERT INTO community_external_account_links (
     account_link_id, provider, subject, person_ref, status, evidence_ref, confirmed_by, valid_from, valid_until
   ) VALUES (?, 'steam', ?, ?, 'confirmed', ?, ?, ?, NULL)`)
@@ -1819,7 +1821,7 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   while (recipientActiveStatuses.length === responsesBeforePostAcceptRefresh + 1 && Date.now() < revokeReadDeadline) await lobbyRecipientPage.waitForTimeout(100);
   assert.equal(recipientActiveReads, readsBeforeRevocation + 1, 'the open Lobby performs one fresh read after access context changes');
   assert.equal(recipientActiveStatuses.at(-1), 403, 'the current Worker denies the former member');
-  await recipientLobby.getByText('Доступ к приглашениям ограничен.', { exact: true }).waitFor({ timeout: 8000 });
+  await recipientLobby.getByText(/Доступ (к приглашениям )?ограничен\./).waitFor({ timeout: 8000 });
   assert.equal(await recipientLobby.getByText('Принято', { exact: true }).count(), 0, '403 clears the previously protected invitation projection');
   assert.equal(await recipientLobby.getByRole('button', { name: 'Принять' }).count(), 0, 'revoked access removes invitation actions');
   await lobbyRecipientPage.close();

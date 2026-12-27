@@ -344,6 +344,7 @@ function rosterProfileFields(fields: MatchProfileProjection): RosterProfileField
   if (fields.nickname !== undefined) output.nickname = fields.nickname;
   if (fields.role !== undefined) output.role = fields.role;
   if (fields.history) output.history = fields.history.map(row => ({
+    ...(row.cardRef === undefined ? {} : { cardRef: row.cardRef }),
     ...(row.date === undefined ? {} : { date: row.date }),
     ...(row.result === undefined ? {} : { result: row.result === 'conflicted' ? null : row.result }),
     ...(row.map === undefined ? {} : { map: row.map }),
@@ -379,14 +380,16 @@ function createD1CommunityLobbyRouteMount(
   binding: SteamPrivateRouteBinding,
   now: () => number,
 ): { basePath: string; application: Hono } {
+  const community = createD1SteamCommunityReaders(database);
   const lobbyStore = createCommunityLobbyD1Store(database);
   const lobbyApplication = new CommunityLobbyApplication({
     async authorizeMember(context) {
-      if (!(await isRecoveryGateOpen(database))) return { allowed: false };
+      const confirmed = await resolveConfirmedInternalSession(database, community, binding, context, now());
+      if (!confirmed) return { allowed: false };
       const current = await binding.sessions.resolveCurrentSessionForTrustedContext(context, now());
       if (!current || current.principalId !== context.principalId
         || (current.accessScope.system !== 'member' && current.accessScope.system !== 'full')) return { allowed: false };
-      return { allowed: true, accessRevision: current.accessRevision };
+      return { allowed: true, accessRevision: confirmed.accessRevision };
     },
   }, lobbyStore, now);
   return { basePath: '/api', application: createCommunityLobbyHttpAdapter(lobbyApplication, binding.resolvePrincipal) };
