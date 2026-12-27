@@ -250,7 +250,7 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
   const [selectedMemberRef, setSelectedMemberRef] = useState('');
   const [grantNote, setGrantNote] = useState('');
   const [grantConfirmFor, setGrantConfirmFor] = useState('');
-  const [revokeReason, setRevokeReason] = useState('');
+  const [revokeReasons, setRevokeReasons] = useState<Record<string, string>>({});
   const [revokeConfirmFor, setRevokeConfirmFor] = useState('');
   const [auditState, setAuditState] = useState<'idle' | 'loading' | 'ready' | 'empty' | 'error'>('idle');
   const [auditItems, setAuditItems] = useState<readonly AdminAuditEntryDto[]>([]);
@@ -275,7 +275,7 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
     setSelectedMemberRef('');
     setGrantNote('');
     setGrantConfirmFor('');
-    setRevokeReason('');
+    setRevokeReasons({});
     setRevokeConfirmFor('');
     setAuditItems([]);
     setAuditState('idle');
@@ -347,7 +347,7 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
 
   const handleRevokeSiteAdmin = async (memberRef: string) => {
     const epoch = accessEpoch.current;
-    const reason = revokeReason.trim();
+    const reason = (revokeReasons[memberRef] ?? '').trim();
     if (busy || !overview?.permissions.canGrantSiteAdmin || revokeConfirmFor !== memberRef || !reason) return;
     setBusy(true); setFeedback(null);
     try {
@@ -356,7 +356,7 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
       if (res.status === 401 || res.status === 403) { clearProtectedAdminState(); return; }
       if (res.status === 409) { setFeedback({ kind: 'error', message: t.conflictErr }); setAttempt(n => n + 1); return; }
       if (!res.ok) { setFeedback({ kind: 'error', message: t.genericErr }); return; }
-      setRevokeReason(''); setRevokeConfirmFor(''); setFeedback({ kind: 'ok', message: t.revokedOk }); setAttempt(n => n + 1);
+      setRevokeReasons(current => { const next = { ...current }; delete next[memberRef]; return next; }); setRevokeConfirmFor(''); setFeedback({ kind: 'ok', message: t.revokedOk }); setAttempt(n => n + 1);
     } catch { if (epoch === accessEpoch.current) setFeedback({ kind: 'error', message: t.genericErr }); }
     finally { if (epoch === accessEpoch.current) setBusy(false); }
   };
@@ -809,9 +809,9 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
                       </div>
                       {member.note && <p className="cl-note">{member.note}</p>}
                       {member.hasSiteAdministrator && overview.permissions.canGrantSiteAdmin && <div className="cl-form-actions">
-                        <label className="cl-field cl-field-grow"><span>{t.revokeReasonLabel}</span><input type="text" maxLength={300} value={revokeReason} onChange={e => setRevokeReason(e.target.value)} disabled={busy} /></label>
+                        <label className="cl-field cl-field-grow"><span>{t.revokeReasonLabel}</span><input type="text" maxLength={300} value={revokeReasons[member.memberRef] ?? ''} onChange={e => setRevokeReasons(current => ({ ...current, [member.memberRef]: e.target.value }))} disabled={busy} /></label>
                         <label className="cl-checkbox"><input type="checkbox" checked={revokeConfirmFor === member.memberRef} onChange={e => setRevokeConfirmFor(e.target.checked ? member.memberRef : '')} disabled={busy} /><span>{t.revokeConfirmLabel}</span></label>
-                        <button type="button" className="button primary" disabled={busy || !revokeReason.trim() || revokeConfirmFor !== member.memberRef} onClick={() => void handleRevokeSiteAdmin(member.memberRef)}>{t.revokeButton}</button>
+                        <button type="button" className="button primary" disabled={busy || !(revokeReasons[member.memberRef] ?? '').trim() || revokeConfirmFor !== member.memberRef} onClick={() => void handleRevokeSiteAdmin(member.memberRef)}>{t.revokeButton}</button>
                       </div>}
                     </article>
                   ))}
