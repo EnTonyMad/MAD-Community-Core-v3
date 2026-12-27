@@ -27,6 +27,7 @@ function charterFixture(locale) {
     revisionId,
     versionLabel,
     effectiveAt,
+    publishedAt: effectiveAt,
     sourceRef: `synthetic-source-${revisionId}`,
     title: text('Тестовая Хартия', 'Тестова Хартія', 'Synthetic Charter'),
     summary: text('Тестовое резюме', 'Тестовий виклад', 'Synthetic summary'),

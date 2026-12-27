@@ -8,7 +8,7 @@ import type {
 /** Read-only F15 MAD Charter boundary. Displaying the Charter never alters its text or organizational permissions. */
 export type CommunityCharterContext = Readonly<{ principalId: string; sessionId: string }>;
 export type CommunityCharterAccessDecision =
-  | Readonly<{ allowed: true; accessRevision: string }>
+  | Readonly<{ allowed: true; accessRevision: string; role?: string }>
   | Readonly<{ allowed: false }>;
 
 export interface CommunityCharterAccessPort {
@@ -23,7 +23,14 @@ export type CommunityCharterSnapshot = Readonly<{
 
 export interface CommunityCharterRepositoryPort {
   readRevisions(): Promise<CommunityCharterSnapshot>;
+  publishRevision(command: CharterPublishCommand, canCommit: () => Promise<boolean>): Promise<'published' | 'replayed' | 'conflict' | 'denied'>;
 }
+
+export type CharterPublishCommand = Readonly<{
+  commandKey: string; requestDigest: string; actorRef: string; revisionId: string; versionLabel: string;
+  effectiveAt: string; publishedAt: string; sourceRef: string; title: CharterLocaleTextDto;
+  summary: CharterLocaleTextDto; sections: readonly CharterSectionDto[];
+}>;
 
 export type CommunityCharterReadResult =
   | Readonly<{ status: 'ok'; value: CommunityCharterResponseDto; cachePolicy: 'private-no-store' }>
@@ -58,6 +65,24 @@ function validText(value: unknown, maxLength: number): string | null {
   return trimmed.length > 0 && trimmed.length <= maxLength ? trimmed : null;
 }
 
+function validIsoTimestamp(value: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/.exec(value);
+  if (!match) return false;
+  const [, ys, mos, ds, hs, mis, ss, , zone] = match;
+  const year = Number(ys); const month = Number(mos); const day = Number(ds);
+  const hour = Number(hs); const minute = Number(mis); const second = Number(ss);
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  date.setUTCHours(0, 0, 0, 0);
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day
+      || hour > 23 || minute > 59 || second > 59) return false;
+  if (zone && zone !== 'Z') {
+    const offsetHour = Number(zone.slice(1, 3)); const offsetMinute = Number(zone.slice(4, 6));
+    if (offsetHour > 23 || offsetMinute > 59) return false;
+  }
+  return true;
+}
+
 function validLocaleText(value: unknown, maxLength: number): CharterLocaleTextDto | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const candidate = value as Record<string, unknown>;
@@ -90,11 +115,12 @@ function validRevision(value: unknown): CharterRevisionDto | null {
   const revisionId = validText(candidate.revisionId, 80);
   const versionLabel = validText(candidate.versionLabel, 60);
   const effectiveAt = validText(candidate.effectiveAt, 40);
+  const publishedAt = validText(candidate.publishedAt, 40);
   const sourceRef = validText(candidate.sourceRef, 200);
   const title = validLocaleText(candidate.title, 200);
   const summary = validLocaleText(candidate.summary, 600);
-  if (!revisionId || !/^[a-z0-9][a-z0-9._-]{0,79}$/i.test(revisionId) || !versionLabel || !effectiveAt || !sourceRef || !title || !summary) return null;
-  if (!Number.isFinite(Date.parse(effectiveAt))) return null;
+  if (!revisionId || !/^[a-z0-9][a-z0-9._-]{0,79}$/i.test(revisionId) || !versionLabel || !effectiveAt || !publishedAt || !sourceRef || !title || !summary) return null;
+  if (!validIsoTimestamp(effectiveAt) || !validIsoTimestamp(publishedAt)) return null;
   if (!Array.isArray(candidate.sections) || candidate.sections.length === 0) return null;
   const seenSections = new Set<string>();
   const sections: CharterSectionDto[] = [];
@@ -104,7 +130,7 @@ function validRevision(value: unknown): CharterRevisionDto | null {
     seenSections.add(clean.sectionId);
     sections.push(clean);
   }
-  return Object.freeze({ revisionId, versionLabel, effectiveAt, sourceRef, title, summary, sections: Object.freeze(sections) });
+  return Object.freeze({ revisionId, versionLabel, effectiveAt, publishedAt, sourceRef, title, summary, sections: Object.freeze(sections) });
 }
 
 /** Strict runtime validator shared by HTTP boundary tests and the web client. */
@@ -222,13 +248,41 @@ export function compareCharterRevisions(from: CharterRevisionDto, to: CharterRev
 export class CommunityCharterApplication {
   private readonly access: CommunityCharterAccessPort;
   private readonly repository: CommunityCharterRepositoryPort;
+  private readonly now: () => number;
 
-  constructor(access: CommunityCharterAccessPort, repository: CommunityCharterRepositoryPort) {
-    if (!access?.authorizeCharterRead || !repository?.readRevisions) {
+  constructor(access: CommunityCharterAccessPort, repository: CommunityCharterRepositoryPort, now: () => number = Date.now) {
+    if (!access?.authorizeCharterRead || !repository?.readRevisions || !repository?.publishRevision) {
       throw new TypeError('Community Charter requires trusted Access and revision repository ports');
     }
     this.access = access;
     this.repository = repository;
+    this.now = now;
+  }
+
+  async publish(context: CommunityCharterContext, idempotencyKey: string, raw: unknown): Promise<'created' | 'replayed' | 'invalid' | 'restricted' | 'conflict' | 'unavailable'> {
+    const before = await this.authorize(context);
+    if (!before || (before.role !== undefined && before.role !== 'MAD DAD' && before.role !== 'President')) return 'restricted';
+    if (!/^[A-Za-z0-9._:-]{8,128}$/.test(idempotencyKey)) return 'invalid';
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return 'invalid';
+    const input = raw as Record<string, unknown>;
+    if (Object.keys(input).length !== 8 || input.confirmCritical !== true) return 'invalid';
+    const revisionId = validText(input.revisionId, 80); const versionLabel = validText(input.versionLabel, 60);
+    const effectiveAt = validText(input.effectiveAt, 40); const sourceRef = validText(input.sourceRef, 200);
+    const title = validLocaleText(input.title, 200); const summary = validLocaleText(input.summary, 600);
+    if (!revisionId || !/^[a-z0-9][a-z0-9._-]{0,79}$/i.test(revisionId) || !versionLabel || !effectiveAt || !validIsoTimestamp(effectiveAt) || !sourceRef || !title || !summary || !Array.isArray(input.sections) || input.sections.length === 0) return 'invalid';
+    const sections: CharterSectionDto[] = []; const seen = new Set<string>();
+    for (const section of input.sections) { const clean = validSection(section); if (!clean || seen.has(clean.sectionId)) return 'invalid'; seen.add(clean.sectionId); sections.push(clean); }
+    try {
+      const publishedAt = new Date(this.now()).toISOString();
+      if (!validIsoTimestamp(publishedAt)) return 'unavailable';
+      const requestDigest = await sha256Hex([revisionId, versionLabel, effectiveAt, sourceRef, title, summary, sections]);
+      const result = await this.repository.publishRevision({ commandKey: `${context.principalId}:${idempotencyKey}`, requestDigest, actorRef: context.principalId, revisionId, versionLabel, effectiveAt, publishedAt, sourceRef, title, summary, sections }, async () => {
+        const current = await this.authorize(context);
+        return Boolean(current && current.accessRevision === before.accessRevision && (current.role === undefined || current.role === 'MAD DAD' || current.role === 'President'));
+      });
+      if (result === 'denied') return 'restricted';
+      return result === 'conflict' ? 'conflict' : result === 'replayed' ? 'replayed' : 'created';
+    } catch { return 'unavailable'; }
   }
 
   async read(context: CommunityCharterContext): Promise<CommunityCharterReadResult> {
@@ -280,4 +334,9 @@ export class CommunityCharterApplication {
       return null;
     }
   }
+}
+
+async function sha256Hex(value: readonly unknown[]): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(value)));
+  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
 }

@@ -11,6 +11,7 @@ export type CharterRevisionDto = Readonly<{
   revisionId: string;
   versionLabel: string;
   effectiveAt: string;
+  publishedAt: string;
   sourceRef: string;
   title: CharterLocaleTextDto;
   summary: CharterLocaleTextDto;
@@ -23,5 +24,5 @@ export type CommunityCharterResponseDto =
   | Readonly<{ status: 'empty'; currentRevisionId: null; revisions: readonly [] }>;
 
 export type CommunityCharterErrorDto = Readonly<{
-  error: 'unauthenticated' | 'restricted' | 'invalid_query' | 'method_not_allowed' | 'not_found' | 'unavailable';
+  error: 'unauthenticated' | 'restricted' | 'invalid_query' | 'invalid_request' | 'conflict' | 'method_not_allowed' | 'not_found' | 'unavailable';
 }>;

@@ -120,6 +120,24 @@ test('F15 detects a renamed and renumbered stable section without treating uncha
   assert.deepEqual(diff.sections[0].paragraphs, [{ kind: 'unchanged', text: to.sections[0].paragraphs[0] }]);
 });
 
+test('F15 response validation requires strict zoned ISO timestamps and exposes publishedAt', () => {
+  const revision = {
+    revisionId: 'strict-v1', versionLabel: 'v1', effectiveAt: '2026-02-28T12:30:00+02:00',
+    publishedAt: '2026-02-28T10:30:00Z', sourceRef: 'test://strict',
+    title: loc('Хартия', 'Хартія', 'Charter'), summary: loc('Сводка', 'Зведення', 'Summary'),
+    sections: [{ sectionId: 's1', number: '1', heading: loc('Раздел', 'Розділ', 'Section'), paragraphs: [loc('Текст', 'Текст', 'Text')] }],
+  };
+  const response = { status: 'ready', currentRevisionId: 'strict-v1', revisions: [revision] };
+  assert.equal(isCommunityCharterResponse(response), true);
+  assert.equal(response.revisions[0].publishedAt, '2026-02-28T10:30:00Z');
+  for (const effectiveAt of ['2026', '2026-02-28T12:30:00', '2026-02-30T12:30:00Z', '2026-13-01T00:00:00Z']) {
+    assert.equal(isCommunityCharterResponse({ ...response, revisions: [{ ...revision, effectiveAt }] }), false, effectiveAt);
+  }
+  for (const publishedAt of ['2026', '2026-02-28T12:30:00']) {
+    assert.equal(isCommunityCharterResponse({ ...response, revisions: [{ ...revision, publishedAt }] }), false, publishedAt);
+  }
+});
+
 test('F15 MAD Charter serves empty until verified revisions are loaded, enforces member Access, and reads D1 revisions', async () => {
   const db = new DatabaseSync(':memory:');
   try {
@@ -142,13 +160,17 @@ test('F15 MAD Charter serves empty until verified revisions are loaded, enforces
       INSERT INTO community_roster_members (person_ref, revision, identity_status, membership_status, role_status, role_value)
       VALUES
         ('person-member', 'rev-m1', 'confirmed', 'active', 'confirmed', 'Member'),
-        ('person-guest', 'rev-g1', 'confirmed', 'active', 'confirmed', 'Guest')
+        ('person-guest', 'rev-g1', 'confirmed', 'active', 'confirmed', 'Guest'),
+        ('person-president', 'rev-p1', 'confirmed', 'active', 'confirmed', 'President'),
+        ('person-dad', 'rev-d1', 'confirmed', 'active', 'confirmed', 'MAD DAD')
     `).run();
     db.prepare(`
       INSERT INTO community_external_account_links (account_link_id, provider, subject, person_ref, status, evidence_ref, confirmed_by, valid_from, valid_until)
       VALUES
         ('link-m', 'steam', '76561198000000101', 'person-member', 'confirmed', 'ev-m', 'person-president', NULL, NULL),
-        ('link-g', 'steam', '76561198000000102', 'person-guest', 'confirmed', 'ev-g', 'person-president', NULL, NULL)
+        ('link-g', 'steam', '76561198000000102', 'person-guest', 'confirmed', 'ev-g', 'person-president', NULL, NULL),
+        ('link-p', 'steam', '76561198000000103', 'person-president', 'confirmed', 'ev-p', 'person-dad', NULL, NULL),
+        ('link-d', 'steam', '76561198000000104', 'person-dad', 'confirmed', 'ev-d', 'person-president', NULL, NULL)
     `).run();
 
     const now = Date.parse('2026-12-17T12:00:00.000Z');
@@ -164,6 +186,8 @@ test('F15 MAD Charter serves empty until verified revisions are loaded, enforces
     const community = createD1SteamCommunityReaders(d1);
     const memberLink = await community.accountLinks.resolveConfirmed({ provider: 'steam', subject: '76561198000000101', at: now });
     const guestLink = await community.accountLinks.resolveConfirmed({ provider: 'steam', subject: '76561198000000102', at: now });
+    const presidentLink = await community.accountLinks.resolveConfirmed({ provider: 'steam', subject: '76561198000000103', at: now });
+    const dadLink = await community.accountLinks.resolveConfirmed({ provider: 'steam', subject: '76561198000000104', at: now });
     const memberSession = await composition.access.binding.sessions.issueSession({
       personRef: 'person-member', provider: 'steam', subject: '76561198000000101',
       authenticationMethod: 'steam-openid-2.0', identityRevision: memberLink.identityRevision,
@@ -174,10 +198,24 @@ test('F15 MAD Charter serves empty until verified revisions are loaded, enforces
       authenticationMethod: 'steam-openid-2.0', identityRevision: guestLink.identityRevision,
       expectedCommunityRevision: 'rev-g1', notAfter: now + 60_000,
     });
+    const presidentSession = await composition.access.binding.sessions.issueSession({
+      personRef: 'person-president', provider: 'steam', subject: '76561198000000103',
+      authenticationMethod: 'steam-openid-2.0', identityRevision: presidentLink.identityRevision,
+      expectedCommunityRevision: 'rev-p1', notAfter: now + 60_000,
+    });
+    const dadSession = await composition.access.binding.sessions.issueSession({
+      personRef: 'person-dad', provider: 'steam', subject: '76561198000000104',
+      authenticationMethod: 'steam-openid-2.0', identityRevision: dadLink.identityRevision,
+      expectedCommunityRevision: 'rev-d1', notAfter: now + 60_000,
+    });
     assert.equal(memberSession.status, 'issued');
     assert.equal(guestSession.status, 'issued');
+    assert.equal(presidentSession.status, 'issued');
+    assert.equal(dadSession.status, 'issued');
     const memberCookie = `__Host-mad_session=${memberSession.token}`;
     const guestCookie = `__Host-mad_session=${guestSession.token}`;
+    const presidentCookie = `__Host-mad_session=${presidentSession.token}`;
+    const dadCookie = `__Host-mad_session=${dadSession.token}`;
     const worker = createCloudflareApiWorker(() => composition.dependencies);
 
     // Unauthenticated & Guest denied; non-GET & query rejected.
@@ -214,13 +252,37 @@ test('F15 MAD Charter serves empty until verified revisions are loaded, enforces
       { sectionId: 's1', number: '1', heading: loc('Раздел 1', 'Розділ 1', 'Section 1'), paragraphs: [loc('Абзац A', 'Абзац A', 'Paragraph A'), loc('Абзац B', 'Абзац B', 'Paragraph B')] },
     ]);
 
+    const publishPayload = {
+      revisionId: 'test-rev-3', versionLabel: 'v3.0-test', effectiveAt: '2026-07-01T00:00:00Z',
+      sourceRef: 'test://charter/v3', title: loc('Тестовая редакция', 'Тестова редакція', 'Test revision'),
+      summary: loc('Тестовая сводка 3', 'Тестове зведення 3', 'Test summary 3'),
+      sections: [{ sectionId: 's1', number: '1', heading: loc('Раздел 1', 'Розділ 1', 'Section 1'), paragraphs: [loc('Абзац C', 'Абзац C', 'Paragraph C')] }],
+      confirmCritical: true,
+    };
+    const publishUrl = 'https://mad.example/api/community-life/charter/revisions';
+    assert.equal((await worker.fetch(new Request(publishUrl, { method: 'POST', headers: { cookie: memberCookie, 'content-type': 'application/json', 'idempotency-key': 'charter-member-key' }, body: JSON.stringify(publishPayload) }), { DB: d1 })).status, 403);
+    assert.equal((await worker.fetch(new Request(publishUrl, { method: 'POST', headers: { cookie: presidentCookie, 'content-type': 'application/json' }, body: JSON.stringify(publishPayload) }), { DB: d1 })).status, 400);
+    assert.equal((await worker.fetch(new Request(publishUrl, { method: 'POST', headers: { cookie: presidentCookie, 'content-type': 'application/json', 'idempotency-key': 'charter-no-confirm' }, body: JSON.stringify({ ...publishPayload, confirmCritical: false }) }), { DB: d1 })).status, 400);
+    const publishedResponse = await worker.fetch(new Request(publishUrl, { method: 'POST', headers: { cookie: presidentCookie, 'content-type': 'application/json', 'idempotency-key': 'charter-publish-001' }, body: JSON.stringify(publishPayload) }), { DB: d1 });
+    assert.equal(publishedResponse.status, 201);
+    assert.equal((await worker.fetch(new Request(publishUrl, { method: 'POST', headers: { cookie: dadCookie, 'content-type': 'application/json', 'idempotency-key': 'charter-publish-002' }, body: JSON.stringify({ ...publishPayload, revisionId: 'test-rev-4', versionLabel: 'v4.0-test' }) }), { DB: d1 })).status, 201);
+    assert.equal(db.prepare(`SELECT COUNT(*) AS count FROM community_charter_revisions WHERE is_current = 1`).get().count, 1);
+    assert.equal(db.prepare(`SELECT revision_id FROM community_charter_revisions WHERE is_current = 1`).get().revision_id, 'test-rev-4');
+    assert.equal((await worker.fetch(new Request(publishUrl, { method: 'POST', headers: { cookie: presidentCookie, 'content-type': 'application/json', 'idempotency-key': 'charter-publish-003' }, body: JSON.stringify({ ...publishPayload, revisionId: 'test-rev-5' }) }), { DB: d1 })).status, 409);
+    const revisionsAfterPublish = db.prepare(`SELECT revision_id, version_label FROM community_charter_revisions ORDER BY revision_order`).all();
+    assert.deepEqual(revisionsAfterPublish.map(row => row.revision_id), ['test-rev-1', 'test-rev-2', 'test-rev-3', 'test-rev-4']);
+    assert.equal((await worker.fetch(new Request(publishUrl, { method: 'POST', headers: { cookie: presidentCookie, 'content-type': 'application/json', 'idempotency-key': 'charter-publish-001' }, body: JSON.stringify(publishPayload) }), { DB: d1 })).status, 200);
+
     const loadedResponse = await worker.fetch(new Request('https://mad.example/api/community-life/charter', { headers: { cookie: memberCookie } }), { DB: d1 });
     assert.equal(loadedResponse.status, 200);
     const loadedBody = await loadedResponse.json();
     assert.equal(isCommunityCharterResponse(loadedBody), true);
     assert.equal(loadedBody.status, 'ready');
-    assert.equal(loadedBody.currentRevisionId, 'test-rev-2');
-    assert.deepEqual(loadedBody.revisions.map(r => r.revisionId), ['test-rev-2', 'test-rev-1']);
+    assert.equal(loadedBody.currentRevisionId, 'test-rev-4');
+    assert.deepEqual(loadedBody.revisions.map(r => r.revisionId), ['test-rev-4', 'test-rev-3', 'test-rev-2', 'test-rev-1']);
+    assert.match(loadedBody.revisions[0].publishedAt, /^2026-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    const publishedDiff = compareCharterRevisions(loadedBody.revisions.find(r => r.revisionId === 'test-rev-2'), loadedBody.revisions.find(r => r.revisionId === 'test-rev-3'));
+    assert.equal(publishedDiff.summary.changed, 1);
 
     // Membership revocation immediately invalidates the active session and denies Charter reads.
     db.prepare(`UPDATE community_roster_members SET membership_status = 'former', revision = 'rev-m2' WHERE person_ref = 'person-member'`).run();
