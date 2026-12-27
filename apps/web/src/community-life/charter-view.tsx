@@ -217,7 +217,7 @@ export function CharterView({ locale }: { locale: Locale }) {
     setFromRevisionId('');
     setToRevisionId('');
     setSearch('');
-    setCanPublish(false);
+    if (nextState !== 'loading') setCanPublish(false);
     setState(nextState);
   };
 
@@ -261,21 +261,19 @@ export function CharterView({ locale }: { locale: Locale }) {
           clearCharterState('restricted'); return;
         }
         if (response.status === 404) {
-          setRevisions([]); setCurrentRevisionId(null); setSelectedRevisionId(null);
-          setState(isGuestPreviewShell() ? 'preview-unavailable' : 'not-found'); return;
+          clearCharterState(isGuestPreviewShell() ? 'preview-unavailable' : 'not-found'); return;
         }
         if (response.status === 503) {
-          setRevisions([]); setCurrentRevisionId(null); setSelectedRevisionId(null); setState('worker-unavailable'); return;
+          clearCharterState('worker-unavailable'); return;
         }
         if (!response.ok) {
-          setRevisions([]); setCurrentRevisionId(null); setSelectedRevisionId(null);
           const transient = [408, 425, 429, 500, 502, 504].includes(response.status);
-          setState(transient ? 'transient-error' : 'error'); return;
+          clearCharterState(transient ? 'transient-error' : 'error'); return;
         }
         const body: unknown = await response.json();
         if (disposed || controller.signal.aborted) return;
         if (!isCommunityCharterResponse(body)) {
-          setRevisions([]); setCurrentRevisionId(null); setSelectedRevisionId(null); setState('error'); return;
+          clearCharterState('error'); return;
         }
         if (body.status === 'empty') {
           setCanPublish(body.canPublish === true); setRevisions([]); setCurrentRevisionId(null); setSelectedRevisionId(null); setState('empty'); return;
@@ -292,7 +290,7 @@ export function CharterView({ locale }: { locale: Locale }) {
         setState('ready');
       } catch {
         if (!disposed && !controller.signal.aborted) {
-          setRevisions([]); setCurrentRevisionId(null); setSelectedRevisionId(null); setState('transient-error');
+          clearCharterState('transient-error');
         }
       }
     })();
@@ -389,7 +387,7 @@ export function CharterView({ locale }: { locale: Locale }) {
       </div>
     </section>
 
-    {canPublish && document.querySelector('.public-preview-banner') === null && (state === 'ready' || state === 'empty') && <details className="matches-panel charter-publish-panel">
+    {canPublish && document.querySelector('.public-preview-banner') === null && (state === 'ready' || state === 'empty' || state === 'loading') && <details className="matches-panel charter-publish-panel">
       <summary className="panel-head">{t.publishHeading}</summary>
       <form className="community-life__body community-life__create-form charter-publish-form" onSubmit={publishRevision} onInvalidCapture={() => setPublishStatus(t.required)}>
         <label>{t.revisionId}<input name="revisionId" required maxLength={80} pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,79}" placeholder="charter-v2" /></label>
@@ -401,7 +399,7 @@ export function CharterView({ locale }: { locale: Locale }) {
         </fieldset>)}
         <label>{t.sectionKey}<input name="sectionKey" required maxLength={80} pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,79}" placeholder="section-1" /></label>
         <label className="charter-publish-confirm"><input name="confirmCritical" type="checkbox" required />{t.confirmation}</label>
-        <button type="submit" className="button primary" disabled={publishing}>{publishing ? t.publishing : t.publishAction}</button>
+        <button type="submit" className="button primary" disabled={publishing || state === 'loading'}>{publishing ? t.publishing : t.publishAction}</button>
         {publishStatus && <p role="status" aria-live="polite">{publishStatus}</p>}
       </form>
     </details>}
