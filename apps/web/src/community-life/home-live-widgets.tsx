@@ -378,6 +378,17 @@ export function HomeAssemblyCard({ locale, feed }: { locale: Locale; feed: Commu
 
 export function HomeMediaCard({ locale }: { locale: Locale }) {
   const t = copy[locale];
+  const categoryLabels = {
+    photo: { ru: 'Фото', uk: 'Фото', en: 'Photo' },
+    video: { ru: 'Видео', uk: 'Відео', en: 'Video' },
+    meme: { ru: 'Мем', uk: 'Мем', en: 'Meme' },
+    highlight: { ru: 'Подборка', uk: 'Добірка', en: 'Highlight' },
+  } as const;
+  const sourceLabels = {
+    discord: { ru: 'Discord', uk: 'Discord', en: 'Discord' },
+    telegram: { ru: 'Telegram', uk: 'Telegram', en: 'Telegram' },
+    'member-submission': { ru: 'Публикация участника', uk: 'Публікація учасника', en: 'Member submission' },
+  } as const;
   const state = useLiveResource<readonly MediaItemDto[]>('/api/community-life/media', body => {
     if (!isCommunityMediaListResponse(body)) return null;
     const approved = body.items.filter(item => item.moderationStatus === 'approved');
@@ -394,7 +405,7 @@ export function HomeMediaCard({ locale }: { locale: Locale }) {
         <ul className="cl-home-list">
           {state.data.map(item => (
             <li key={item.mediaId} className="cl-home-item">
-              <span className="cl-meta-line">{item.category.toUpperCase()} · {item.sourceKind}</span>
+              <span className="cl-meta-line">{categoryLabels[item.category]?.[locale] ?? item.category} · {sourceLabels[item.sourceKind]?.[locale] ?? item.sourceKind}</span>
               <strong>{item.title}</strong>
               {item.sourceUrl && (
                 <a className="home-text-link" href={item.sourceUrl} target="_blank" rel="noopener noreferrer">

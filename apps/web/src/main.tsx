@@ -198,12 +198,14 @@ const directMatchOutsideFilterCopy: Record<Locale, string> = {
 type TextKey = Exclude<keyof typeof copy.ru, "pageCount" | "loadedResults" | "dateUncertainCount">;
 
 function CommunityLifeRoute({ title, locale, children }: { title: string; locale: Locale; children: React.ReactNode }) {
-  const isPublicPreview = typeof document !== "undefined" && document.getElementById("root")?.dataset.roster === "public";
+  const root = typeof document !== "undefined" ? document.getElementById("root") : null;
+  const isPublicPreview = root?.dataset.roster === "public";
+  const isSynthetic = root?.dataset.synthetic === "true" || root?.dataset.mock === "true";
   const badge = isPublicPreview
     ? (locale === "en" ? "Guest mode · restricted" : locale === "uk" ? "Гостьовий режим · доступ обмежено" : "Гостевой режим · доступ ограничен")
     : (locale === "en" ? "Synthetic local view" : locale === "uk" ? "Синтетичний локальний перегляд" : "Синтетический локальный просмотр");
   return <section className="community-life-route" aria-labelledby="community-life-heading">
-    <div className="page-heading"><h1 id="community-life-heading">{title}</h1><span className="demo-badge"><span className="demo-dot" />{badge}</span></div>
+    <div className="page-heading"><h1 id="community-life-heading">{title}</h1>{(isPublicPreview || isSynthetic) && <span className="demo-badge"><span className="demo-dot" />{badge}</span>}</div>
     {children}
   </section>;
 }
@@ -1262,9 +1264,9 @@ function App() {
         {section === "matches" && <>
           <div className="page-heading">
             <h1>{text("title")}</h1>
-            <span className="demo-badge"><span className="demo-dot" />{document.getElementById("root")?.dataset.roster === "public"
+            {(document.getElementById("root")?.dataset.roster === "public" || document.getElementById("root")?.dataset.synthetic === "true" || document.getElementById("root")?.dataset.mock === "true") && <span className="demo-badge"><span className="demo-dot" />{document.getElementById("root")?.dataset.roster === "public"
               ? (locale === "en" ? "D1 data · read-only (incomplete archive)" : locale === "uk" ? "Дані D1 · read-only (архів неповний)" : "Данные D1 · read-only (архив неполный)")
-              : text("mock")}</span>
+              : text("mock")}</span>}
           </div>
           <ArchiveCoveragePanel locale={locale} />
           {!rosterUnavailable() && document.getElementById("root")?.dataset.roster !== "public" && <SteamJourneyEntry locale={locale} state={steamJourneyState} onLogoutUncertain={async () => {

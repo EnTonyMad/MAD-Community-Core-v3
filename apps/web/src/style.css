@@ -327,6 +327,7 @@ select, input {
   .topbar { display: grid; grid-template-columns: 1fr auto; padding: var(--space-sm) var(--pad); gap: var(--space-sm); }
   .brand-logo { height: 48px; max-width: 138px; }
   .topbar .mobile-nav-toggle { display: inline-flex; padding: var(--space-xs) 6px; justify-self: end; }
+  .topbar > .cl-admin-trigger { grid-column: 1 / -1; grid-row: 4; justify-self: start; }
   .locale-switch { grid-row: 2; }
   .main-nav { display: none; grid-row: 3; grid-column: 1 / -1; grid-template-columns: repeat(2,minmax(0,1fr)); }
   .topbar.mobile-nav-open .main-nav { display: grid; }
@@ -342,6 +343,7 @@ select, input {
   .footer { flex-direction: column; }
 }
 @media (max-width: 600px) {
+  .info-grid:not(.analytics-metric-grid):not(.composition-info-grid):not([style*="--info-columns: 1"]):not([style*="--info-columns: 2"]) { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .steam-journey-entry { align-items: flex-start; flex-direction: column; }
   .steam-journey-entry .button { width: 100%; }
   .composition-info-grid > .info-cell + .info-cell::before { inset: 0 var(--space-sm) auto; border-inline-start: 0; border-top: 1px solid var(--stat-divider); }
