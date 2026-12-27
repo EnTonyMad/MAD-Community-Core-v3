@@ -135,8 +135,42 @@ function metricValueFromProvenance(provenance, metric) {
 }
 
 function metricCurrentValue(statistics, metric) {
-  const value = statistics?.[metric.statField];
-  return metric.key === 'rating' && isPlainObject(value) ? value.value : value;
+  if (!isPlainObject(statistics)) return undefined;
+  const value = statistics[metric.statField];
+  if (metric.key === 'rating') {
+    return isPlainObject(value) ? nonNegReal(value.value) : nonNegReal(value);
+  }
+  if (metric.key === 'adr') {
+    const explicit = nonNegReal(value);
+    if (explicit !== undefined) return explicit;
+    const damage = nonNegInt(statistics.damage);
+    const roundsPlayed = nonNegInt(statistics.roundsPlayed);
+    return damage !== undefined && roundsPlayed !== undefined && roundsPlayed > 0
+      ? Number((damage / roundsPlayed).toFixed(2))
+      : undefined;
+  }
+  if (metric.key === 'hsPercent') {
+    const explicit = percentReal(value);
+    if (explicit !== undefined) return explicit;
+    const headshotKills = nonNegInt(statistics.headshotKills);
+    const kills = nonNegInt(statistics.kills);
+    return headshotKills !== undefined && kills !== undefined && kills > 0
+      ? percentReal(Number(((headshotKills / kills) * 100).toFixed(2)))
+      : undefined;
+  }
+  if (metric.key === 'kast') {
+    const explicit = percentReal(value);
+    if (explicit !== undefined) return explicit;
+    const kastNumerator = nonNegInt(statistics.kast?.numerator);
+    const kastDenominator = nonNegInt(statistics.kast?.denominator);
+    return kastNumerator !== undefined && kastDenominator !== undefined && kastDenominator > 0
+      ? percentReal(Number(((kastNumerator / kastDenominator) * 100).toFixed(2)))
+      : undefined;
+  }
+  if (metric.key === 'sAcc') {
+    return percentReal(value);
+  }
+  return value;
 }
 
 function verifiedMetricProvenance(provenance, metric, candidate) {

@@ -65,7 +65,7 @@ test('Home Faces opens only the profile confirmed by a fresh roster and falls ba
     await face.focus();
     await page.keyboard.press('Enter');
     await page.waitForFunction(() => location.hash === '#roster');
-    await page.getByRole('heading', { name: 'Ростер', exact: true }).waitFor();
+    await page.getByRole('heading', { level: 1, name: 'Ростер', exact: true }).waitFor();
     return { context, page, profilePaths, get rosterReads() { return rosterReads; } };
   }
 
