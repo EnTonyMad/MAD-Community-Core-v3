@@ -26,12 +26,13 @@ export function createRosterReadHttpAdapter(reads: RosterReadApplication, resolv
   });
   router.get('/roster/profiles/:profileRef', async context => {
     const url = new URL(context.req.url);
-    const allowed = new Set(['period', 'from', 'to']);
+    const allowed = new Set(['period', 'from', 'to', 'scope']);
     for (const key of url.searchParams.keys()) if (!allowed.has(key)) return error('invalid_query', 400);
-    const periods = url.searchParams.getAll('period'); const froms = url.searchParams.getAll('from'); const tos = url.searchParams.getAll('to');
-    if (periods.length > 1 || froms.length > 1 || tos.length > 1) return error('invalid_query', 400);
+    const periods = url.searchParams.getAll('period'); const froms = url.searchParams.getAll('from'); const tos = url.searchParams.getAll('to'); const scopes = url.searchParams.getAll('scope');
+    if (periods.length > 1 || froms.length > 1 || tos.length > 1 || scopes.length > 1) return error('invalid_query', 400);
     const period = periods[0] ?? 'all';
-    if (!['all', 'current-month', 'current-year', 'custom'].includes(period)) return error('invalid_query', 400);
+    const scope = scopes[0] ?? 'all';
+    if (!['all', 'current-month', 'current-year', 'custom'].includes(period) || !['all', 'historical', 'strict'].includes(scope)) return error('invalid_query', 400);
     const from = froms[0]; const to = tos[0];
     if ((from !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(from)) || (to !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(to)) || (period !== 'custom' && (from !== undefined || to !== undefined))) return error('invalid_query', 400);
     const reference = context.req.param('profileRef');
@@ -39,7 +40,7 @@ export function createRosterReadHttpAdapter(reads: RosterReadApplication, resolv
     let principal: RosterReadContext | null;
     try { principal = await resolveTrustedPrincipal(context.req.raw); } catch { principal = null; }
     if (!principal) return error('not_found', 404);
-    const result = await reads.profile(principal, reference, { period: period as RosterProfilePeriod, ...(from ? { from } : {}), ...(to ? { to } : {}) });
+    const result = await reads.profile(principal, reference, { period: period as RosterProfilePeriod, scope: scope as 'all' | 'historical' | 'strict', scopeProvided: scopes.length === 1, ...(from ? { from } : {}), ...(to ? { to } : {}) });
     if (result.status === 'found') return json(result.value, 200);
     if (result.status === 'not-found') return error('not_found', 404);
     if (result.status === 'invalid-period') return error('invalid_query', 400);

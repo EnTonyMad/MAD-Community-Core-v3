@@ -103,7 +103,7 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
   const rosterPending = useRef(false);
   const compareSequence = useRef(0);
   const compareAbort = useRef<AbortController | null>(null);
-  const comparePeriodKey = `${period}:${from}:${to}`;
+  const comparePeriodKey = `${period}:${from}:${to}:${scope}`;
   const confirmedComparePeriodKey = useRef(comparePeriodKey);
 
   const clearRosterAfterAccessChange = (nextState: 'restricted' | 'error') => {
@@ -170,7 +170,7 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
     if (!refresh) { setProfiles(null); setCompareState('loading'); setMessage(''); }
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]);
     const query = new URLSearchParams({ period });
-    if (scope !== 'all') query.set('scope', scope);
+    query.set('scope', scope);
     if (period === 'custom') { query.set('from', from); query.set('to', to); }
     try {
       const refs = secondRef ? [firstRef, secondRef] : [firstRef];
@@ -289,7 +289,7 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [listState, compareState, firstRef, secondRef, period, from, to, locale]);
+  }, [listState, compareState, firstRef, secondRef, period, from, to, scope, locale]);
 
   const selected = (ref: string) => members.find(member => member.profileRef === ref);
   const number = (value: number | null | undefined): TextValue => value === undefined ? { value: '—', unknown: true, unknownLabel: text.noStatistics } : count(value, locale, text.noData);
