@@ -854,13 +854,15 @@ export function buildExtendedEnrichmentPayload({
         // S.ACC: fail closed if SteamID64 is not verified for this row
         if (matched.sAccPercent !== undefined && statsOut.sAccPercent === undefined) {
           const verified = isConfirmedSteamForSAcc({ steamId: matched.steamId, steamVerified });
+          const sAccPrecision = inferPrecision(matched.sAccPercent);
+          const sAccMethod = `${pDoc.provider}-sAcc`;
           if (verified) {
             statsOut.sAccPercent = matched.sAccPercent;
-            provOut.sAcc = { ...baseProv, rawValue: matched.sAccPercent, kind: 'source-reported-rounded', confidence: 'confirmed' };
+            provOut.sAcc = { ...baseProv, rawValue: matched.sAccPercent, kind: 'source-reported-rounded', method: sAccMethod, precision: sAccPrecision, confidence: 'confirmed' };
             matchHasExtended = true;
           } else {
             sAccTaggedUnverified += 1;
-            provOut.sAcc = { ...baseProv, rawValue: matched.sAccPercent, kind: 'source-reported-rounded', confidence: 'unverified' };
+            provOut.sAcc = { ...baseProv, rawValue: matched.sAccPercent, kind: 'source-reported-rounded', method: sAccMethod, precision: sAccPrecision, confidence: 'unverified' };
           }
         }
       }

@@ -13,6 +13,12 @@ function ensure(condition, message) {
   if (!condition) throw new Error(message);
 }
 
+export function resolveEnrichmentPolicy(value) {
+  const policy = value === undefined ? 'legacy' : (typeof value === 'string' ? value.trim().toLowerCase() : '');
+  ensure(policy === 'legacy' || policy === 'missing-only', 'MAD_ENRICHMENT_POLICY must be legacy or missing-only');
+  return policy;
+}
+
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -79,6 +85,68 @@ function sanitizeMetricProvenance(input) {
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+const MISSING_ONLY_METRICS = Object.freeze([
+  Object.freeze({ key: 'adr', statField: 'adr', provenanceKey: 'adr' }),
+  Object.freeze({ key: 'hsPercent', statField: 'hsPercent', provenanceKey: 'hsPercent' }),
+  Object.freeze({ key: 'rating', statField: 'rating', provenanceKey: 'rating' }),
+  Object.freeze({ key: 'kast', statField: 'kastPercent', provenanceKey: 'kast' }),
+  Object.freeze({ key: 'sAcc', statField: 'sAccPercent', provenanceKey: 'sAcc' }),
+]);
+
+function emptyMissingOnlyMetrics() {
+  return Object.fromEntries(MISSING_ONLY_METRICS.map(({ key }) => [key, {
+    baselinePresent: 0,
+    candidateOnMissing: 0,
+    verifiedRecoverable: 0,
+    conflictHeld: 0,
+    unmatched: 0,
+    projectedAfter: 0,
+    remaining: 0,
+  }]));
+}
+
+function hasMetricValue(value) {
+  if (value === undefined || value === null) return false;
+  return !(isPlainObject(value) && value.status === 'unknown' && Object.keys(value).length === 1);
+}
+
+function metricCandidate(statistics, metric) {
+  if (!isPlainObject(statistics)) return undefined;
+  if (metric.key === 'adr') return nonNegReal(statistics.adr);
+  if (metric.key === 'hsPercent') return percentReal(statistics.hsPercent);
+  if (metric.key === 'rating') return isPlainObject(statistics.rating) ? nonNegReal(statistics.rating.value) : undefined;
+  if (metric.key === 'kast') return percentReal(statistics.kastPercent);
+  if (metric.key === 'sAcc') return percentReal(statistics.sAccPercent);
+  return undefined;
+}
+
+function metricValueFromProvenance(provenance, metric) {
+  const values = [provenance?.rawValue,
+    ...(Array.isArray(provenance?.competingObservations)
+      ? provenance.competingObservations.map(observation => observation?.rawValue)
+      : [])];
+  const validate = metric.key === 'adr' || metric.key === 'rating'
+    ? nonNegReal
+    : metric.key === 'hsPercent' || metric.key === 'kast' || metric.key === 'sAcc'
+      ? percentReal
+      : null;
+  if (!validate) return undefined;
+  return values.map(validate).find(value => value !== undefined);
+}
+
+function metricCurrentValue(statistics, metric) {
+  const value = statistics?.[metric.statField];
+  return metric.key === 'rating' && isPlainObject(value) ? value.value : value;
+}
+
+function verifiedMetricProvenance(provenance, metric, candidate) {
+  if (!isPlainObject(provenance) || provenance.confidence !== 'confirmed'
+    || provenance.sourceReported !== true || !['source', 'provider', 'sourceRecordId', 'evidenceRef'].every(key => typeof provenance[key] === 'string' && provenance[key].length > 0)
+    || provenance.rawValue !== candidate) return false;
+  return typeof provenance.method === 'string' && provenance.method.length > 0
+    && typeof provenance.precision === 'string' && provenance.precision.length > 0;
+}
+
 /**
  * Pure merge of one approved extended historical match enrichment entry onto an existing
  * canonical match record. Never overwrites already-confirmed K/D/A, never fabricates
@@ -93,8 +161,13 @@ export function mergeExtendedMatchEnrichment(existingRecord, entry, options = {}
   let participantsEnriched = 0;
   let sAccBlockedUnverified = 0;
   let kdaPreserved = 0;
+  const missingOnly = options?.missingOnly === true;
+  const missingOnlyMetrics = missingOnly ? emptyMissingOnlyMetrics() : undefined;
   const next = { ...existingRecord };
 
+  // Strict missing-only mode is intentionally limited to the five approved secondary metrics.
+  // Score, result, eligibility, identity and every other existing projection remain byte-for-byte unchanged.
+  if (!missingOnly) {
   // Match-level optional fields
   if (isPlainObject(entry.score) && entry.score.status === 'confirmed' && Array.isArray(entry.score.sides) && entry.score.sides.length === 2) {
     const s0 = nonNegInt(entry.score.sides[0]?.score);
@@ -162,6 +235,7 @@ export function mergeExtendedMatchEnrichment(existingRecord, entry, options = {}
     next.durationSeconds = durationSeconds;
     changed = true;
   }
+  }
 
   // Participant-level enrichment matched ONLY against existing confirmed personIds on this match
   const byPerson = new Map();
@@ -193,6 +267,124 @@ export function mergeExtendedMatchEnrichment(existingRecord, entry, options = {}
     }
   }
 
+  const missingOnlyWrites = new Map();
+  if (missingOnly) {
+    const existingByPerson = new Map();
+    const ambiguousExistingPeople = new Set();
+    for (const existing of existingRecord.participants ?? []) {
+      if (!isPlainObject(existing) || existing.identityStatus !== 'confirmed' || typeof existing.personId !== 'string') continue;
+      // Duplicate canonical identity rows are not safe targets for an enrichment candidate.
+      if (existingByPerson.has(existing.personId)) {
+        existingByPerson.set(existing.personId, null);
+        ambiguousExistingPeople.add(existing.personId);
+        continue;
+      }
+      existingByPerson.set(existing.personId, existing);
+    }
+    for (const existing of existingByPerson.values()) {
+      if (!existing) continue;
+      for (const metric of MISSING_ONLY_METRICS) {
+        if (hasMetricValue(metricCurrentValue(existing.statistics, metric))) missingOnlyMetrics[metric.key].baselinePresent += 1;
+      }
+    }
+    const confirmedPeopleCount = [...existingByPerson.values()].filter(Boolean).length;
+    const candidateRowsByPerson = new Map();
+    for (const candidate of (Array.isArray(entry.participants) ? entry.participants : [])) {
+      if (!isPlainObject(candidate)) continue;
+      const personId = typeof candidate.personId === 'string' && candidate.personId
+        ? candidate.personId
+        : (typeof candidate.steamId === 'string' ? steamMap.get(candidate.steamId) : null);
+      const stats = isPlainObject(candidate.statistics) ? candidate.statistics : null;
+      if (!stats) continue;
+      if (!personId) {
+        const provenance = sanitizeMetricProvenance(stats.metricProvenance) ?? {};
+        for (const metric of MISSING_ONLY_METRICS) {
+          if (metricCandidate(stats, metric) !== undefined
+            || metricValueFromProvenance(provenance[metric.provenanceKey], metric) !== undefined) {
+            missingOnlyMetrics[metric.key].unmatched += 1;
+          }
+        }
+        continue;
+      }
+      const rows = candidateRowsByPerson.get(personId) ?? [];
+      rows.push(candidate);
+      candidateRowsByPerson.set(personId, rows);
+    }
+    for (const [personId, rows] of candidateRowsByPerson) {
+      const target = existingByPerson.get(personId);
+      if (!target) {
+        for (const candidate of rows) {
+          const provenance = sanitizeMetricProvenance(candidate.statistics?.metricProvenance) ?? {};
+          for (const metric of MISSING_ONLY_METRICS) {
+            if (metricCandidate(candidate.statistics, metric) !== undefined
+              || metricValueFromProvenance(provenance[metric.provenanceKey], metric) !== undefined) {
+              missingOnlyMetrics[metric.key][ambiguousExistingPeople.has(personId) ? 'conflictHeld' : 'unmatched'] += 1;
+            }
+          }
+        }
+        continue;
+      }
+      if (rows.length !== 1) {
+        for (const metric of MISSING_ONLY_METRICS) {
+          if (rows.some(candidate => {
+            const provenance = sanitizeMetricProvenance(candidate.statistics?.metricProvenance) ?? {};
+            return metricCandidate(candidate.statistics, metric) !== undefined
+              || metricValueFromProvenance(provenance[metric.provenanceKey], metric) !== undefined;
+          })) missingOnlyMetrics[metric.key].conflictHeld += 1;
+        }
+        continue;
+      }
+      const candidate = rows[0];
+      const stats = isPlainObject(candidate.statistics) ? candidate.statistics : null;
+      if (!stats) continue;
+      const incomingProvenance = sanitizeMetricProvenance(stats.metricProvenance) ?? {};
+      const existingProvenance = isPlainObject(target.statistics?.metricProvenance) ? target.statistics.metricProvenance : {};
+      const writes = {};
+      const provenanceWrites = {};
+      for (const metric of MISSING_ONLY_METRICS) {
+        const value = metricCandidate(stats, metric);
+        const provenance = incomingProvenance[metric.provenanceKey];
+        if (value === undefined) {
+          const provenanceOnlyValue = metricValueFromProvenance(provenance, metric);
+          if (provenanceOnlyValue !== undefined) {
+            const current = metricCurrentValue(target.statistics, metric);
+            if (!hasMetricValue(current)) missingOnlyMetrics[metric.key].candidateOnMissing += 1;
+            missingOnlyMetrics[metric.key].conflictHeld += 1;
+          }
+          continue;
+        }
+        const current = metricCurrentValue(target.statistics, metric);
+        if (hasMetricValue(current)) {
+          if (current !== value) missingOnlyMetrics[metric.key].conflictHeld += 1;
+          continue;
+        }
+        missingOnlyMetrics[metric.key].candidateOnMissing += 1;
+        const allowed = verifiedMetricProvenance(provenance, metric, value)
+          && existingProvenance[metric.provenanceKey] === undefined
+          && (metric.key !== 'sAcc' || isSAccAllowed(incomingProvenance));
+        if (!allowed) {
+          missingOnlyMetrics[metric.key].conflictHeld += 1;
+          continue;
+        }
+        missingOnlyMetrics[metric.key].verifiedRecoverable += 1;
+        writes[metric.statField] = metric.key === 'rating'
+          ? {
+            value,
+            method: stats.rating.method,
+            ...(typeof stats.rating.version === 'string' && stats.rating.version.length > 0 ? { version: stats.rating.version } : {}),
+          }
+          : value;
+        provenanceWrites[metric.provenanceKey] = provenance;
+      }
+      if (Object.keys(writes).length > 0) missingOnlyWrites.set(personId, { writes, provenanceWrites });
+    }
+    for (const metric of MISSING_ONLY_METRICS) {
+      const summary = missingOnlyMetrics[metric.key];
+      summary.projectedAfter = summary.baselinePresent + summary.verifiedRecoverable;
+      summary.remaining = Math.max(0, confirmedPeopleCount - summary.projectedAfter);
+    }
+  }
+
   const nextParticipants = (existingRecord.participants ?? []).map(existing => {
     if (!isPlainObject(existing) || existing.identityStatus !== 'confirmed' || typeof existing.personId !== 'string') {
       return existing;
@@ -203,7 +395,7 @@ export function mergeExtendedMatchEnrichment(existingRecord, entry, options = {}
     let partChanged = false;
     const out = { ...existing };
 
-    if (typeof patch.matchNickname === 'string' && patch.matchNickname.trim().length > 0) {
+    if (!missingOnly && typeof patch.matchNickname === 'string' && patch.matchNickname.trim().length > 0) {
       const nextNick = { status: 'confirmed', value: patch.matchNickname.trim() };
       if (JSON.stringify(out.matchNickname) !== JSON.stringify(nextNick)) {
         out.matchNickname = nextNick;
@@ -212,27 +404,27 @@ export function mergeExtendedMatchEnrichment(existingRecord, entry, options = {}
     }
 
     const pResult = validOutcome(patch.result);
-    if (pResult && pResult !== out.result) {
+    if (!missingOnly && pResult && pResult !== out.result) {
       out.result = pResult;
       partChanged = true;
     }
 
-    if ((patch.teamNumber === 1 || patch.teamNumber === 2) && patch.teamNumber !== out.teamNumber) {
+    if (!missingOnly && (patch.teamNumber === 1 || patch.teamNumber === 2) && patch.teamNumber !== out.teamNumber) {
       out.teamNumber = patch.teamNumber;
       partChanged = true;
     }
 
-    if ((patch.teamAssignment === 'confirmed' || patch.teamAssignment === 'unknown') && patch.teamAssignment !== out.teamAssignment) {
+    if (!missingOnly && (patch.teamAssignment === 'confirmed' || patch.teamAssignment === 'unknown') && patch.teamAssignment !== out.teamAssignment) {
       out.teamAssignment = patch.teamAssignment;
       partChanged = true;
     }
 
-    if (typeof patch.teamId === 'string' && patch.teamId.length > 0 && patch.teamId !== out.teamId) {
+    if (!missingOnly && typeof patch.teamId === 'string' && patch.teamId.length > 0 && patch.teamId !== out.teamId) {
       out.teamId = patch.teamId;
       partChanged = true;
     }
 
-    if (typeof patch.teamEvidenceRef === 'string' && patch.teamEvidenceRef.length > 0 && patch.teamEvidenceRef !== out.teamEvidenceRef) {
+    if (!missingOnly && typeof patch.teamEvidenceRef === 'string' && patch.teamEvidenceRef.length > 0 && patch.teamEvidenceRef !== out.teamEvidenceRef) {
       out.teamEvidenceRef = patch.teamEvidenceRef;
       partChanged = true;
     }
@@ -240,6 +432,22 @@ export function mergeExtendedMatchEnrichment(existingRecord, entry, options = {}
     if (isPlainObject(patch.statistics)) {
       const currentStats = isPlainObject(out.statistics) ? out.statistics : {};
       const nextStats = { ...currentStats };
+      if (missingOnly) {
+        const plan = missingOnlyWrites.get(existing.personId);
+        for (const [field, value] of Object.entries(plan?.writes ?? {})) {
+          nextStats[field] = value;
+          partChanged = true;
+        }
+        if (Object.keys(plan?.provenanceWrites ?? {}).length > 0) {
+          nextStats.metricProvenance = {
+            ...(isPlainObject(currentStats.metricProvenance) ? currentStats.metricProvenance : {}),
+            ...plan.provenanceWrites,
+          };
+          partChanged = true;
+        }
+        if (percentReal(patch.statistics.sAccPercent) !== undefined
+          && !plan?.writes?.sAccPercent) sAccBlockedUnverified += 1;
+      } else {
       const incoming = patch.statistics;
       const provenance = sanitizeMetricProvenance(incoming.metricProvenance);
 
@@ -357,6 +565,7 @@ export function mergeExtendedMatchEnrichment(existingRecord, entry, options = {}
           partChanged = true;
         }
       }
+      }
 
       if (partChanged) {
         out.statistics = nextStats;
@@ -422,7 +631,7 @@ export function mergeExtendedMatchEnrichment(existingRecord, entry, options = {}
     changed,
     newRevision,
     nextRecord: next,
-    stats: { participantsEnriched, sAccBlockedUnverified, kdaPreserved },
+    stats: { participantsEnriched, sAccBlockedUnverified, kdaPreserved, ...(missingOnly ? { missingOnlyMetrics } : {}) },
   };
 }
 
@@ -446,6 +655,7 @@ async function loadValidatedPayload(filePath, expectedSha256) {
 async function main() {
   const mode = (process.env.MAD_ENRICHMENT_MODE || 'dry-run').trim().toLowerCase();
   ensure(mode === 'dry-run' || mode === 'apply', 'MAD_ENRICHMENT_MODE must be dry-run or apply');
+  const enrichmentPolicy = resolveEnrichmentPolicy(process.env.MAD_ENRICHMENT_POLICY);
 
   const payload = await loadValidatedPayload(
     process.env.MAD_ENRICHMENT_PAYLOAD_FILE,
@@ -492,6 +702,20 @@ async function main() {
       matchBySourceKey.set(`${r.source_id}\u0000${r.source_record_id}`, r.match_id);
     }
 
+    if (mode === 'apply') {
+      const applyMatchIds = new Set();
+      for (const entry of payload.entries) {
+        const sourceId = typeof entry?.sourceId === 'string' ? entry.sourceId : payload.sourceId;
+        const sourceRecordId = typeof entry?.sourceRecordId === 'string' ? entry.sourceRecordId : null;
+        const matchId = sourceId && sourceRecordId
+          ? matchBySourceKey.get(`${sourceId}\u0000${sourceRecordId}`)
+          : null;
+        if (!matchId) continue;
+        ensure(!applyMatchIds.has(matchId), 'duplicate canonical match in apply payload is not allowed');
+        applyMatchIds.add(matchId);
+      }
+    }
+
     // Read-only lookup of confirmed Steam links for entries without offline personId crosswalk
     const linkRes = await db.prepare(
       "SELECT subject, person_ref FROM community_external_account_links WHERE provider = 'steam' AND status = 'confirmed'",
@@ -512,6 +736,10 @@ async function main() {
 
     const summary = {
       mode,
+      enrichmentPolicy,
+      ...(enrichmentPolicy === 'missing-only' ? {
+        missingOnlyMetricsScope: 'distinct canonical match IDs and confirmed participant rows encountered in this payload; not global D1 coverage',
+      } : {}),
       payloadSha256: payload.payloadSha256,
       entriesTotal: payload.entries.length,
       matchedByAssociation: 0,
@@ -524,11 +752,27 @@ async function main() {
       kdaPreserved: 0,
       sAccBlockedUnverified: 0,
       writes: 0,
+      ...(enrichmentPolicy === 'missing-only' ? { missingOnlyMetrics: emptyMissingOnlyMetrics() } : {}),
     };
 
     const BATCH_PAIRS = 20;
     let pendingStatements = [];
     let pendingCount = 0;
+    const summarizedMatchIds = new Set();
+    const summarizedUnmatchedSourceKeys = new Set();
+
+    const countUnmatchedCandidateMetrics = entry => {
+      if (enrichmentPolicy !== 'missing-only') return;
+      for (const participant of (Array.isArray(entry?.participants) ? entry.participants : [])) {
+        const provenance = sanitizeMetricProvenance(participant?.statistics?.metricProvenance) ?? {};
+        for (const metric of MISSING_ONLY_METRICS) {
+          if (metricCandidate(participant?.statistics, metric) !== undefined
+            || metricValueFromProvenance(provenance[metric.provenanceKey], metric) !== undefined) {
+            summary.missingOnlyMetrics[metric.key].unmatched += 1;
+          }
+        }
+      }
+    };
 
     const flush = async () => {
       if (!pendingStatements.length) return;
@@ -552,6 +796,11 @@ async function main() {
         : null;
       if (!matchId) {
         summary.skippedNoAssociation += 1;
+        const sourceKey = sourceId && sourceRecordId ? `${sourceId}\u0000${sourceRecordId}` : null;
+        if (!sourceKey || !summarizedUnmatchedSourceKeys.has(sourceKey)) {
+          countUnmatchedCandidateMetrics(entry);
+          if (sourceKey) summarizedUnmatchedSourceKeys.add(sourceKey);
+        }
         continue;
       }
       summary.matchedByAssociation += 1;
@@ -560,12 +809,25 @@ async function main() {
         .bind(matchId).first();
       if (!row?.record_json) {
         summary.skippedMissingCanonical += 1;
+        if (!summarizedUnmatchedSourceKeys.has(matchId)) {
+          countUnmatchedCandidateMetrics(entry);
+          summarizedUnmatchedSourceKeys.add(matchId);
+        }
         continue;
       }
       const existing = JSON.parse(row.record_json);
-      const merged = mergeExtendedMatchEnrichment(existing, entry, { personRefBySteamId });
+      const merged = mergeExtendedMatchEnrichment(existing, entry, {
+        personRefBySteamId,
+        ...(enrichmentPolicy === 'missing-only' ? { missingOnly: true } : {}),
+      });
       summary.kdaPreserved += merged.stats.kdaPreserved;
       summary.sAccBlockedUnverified += merged.stats.sAccBlockedUnverified;
+      if (enrichmentPolicy === 'missing-only' && !summarizedMatchIds.has(matchId)) {
+        for (const [metric, counts] of Object.entries(merged.stats.missingOnlyMetrics ?? {})) {
+          for (const [field, value] of Object.entries(counts)) summary.missingOnlyMetrics[metric][field] += value;
+        }
+        summarizedMatchIds.add(matchId);
+      }
 
       if (!merged.changed) {
         summary.alreadyUpToDate += 1;

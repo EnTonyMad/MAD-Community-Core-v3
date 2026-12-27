@@ -1328,6 +1328,7 @@ function App() {
                   ...(directValue.composition !== undefined ? { composition: directValue.composition } : {}),
                   ...(directValue.teams !== undefined ? { teams: directValue.teams } : {}),
                   ...(directValue.score !== undefined ? { score: directValue.score } : {}),
+                  ...(directValue.participants !== undefined ? { participants: directValue.participants } : {}),
                 }
                 : { cardRef: expanded, revision: "" };
               return <>
@@ -1349,9 +1350,11 @@ function App() {
             })()}{archiveFilterActive && !archivePeriodInvalid && filteredItems.length === 0 && <p className="archive-filter-status" role="status">{text("noLoadedMatches")}</p>}{homeSelectedOutsideFilter && <p className="archive-filter-status" role="status">{homeTargetOutsideFilterCopy[locale]}</p>}{archiveBounds && !serverDateRangeActive && dateUncertainCount > 0 && <p className="archive-filter-status" role="status">{t.dateUncertainCount(dateUncertainCount)}</p>}{visibleItems.map((item, index) => {
               const expandedItem = expanded === item.cardRef;
               const detail = details[item.cardRef];
+              const participants = detail?.status === "ready" ? detail.value?.participants : undefined;
+              const summaryMatch = participants !== undefined ? { ...item, participants } : item;
               return <article className={`match-card ${expandedItem ? "expanded" : ""}`} key={item.cardRef}>
                 <div className="match-overview">
-                  <MatchSummary id={`summary-${index}`} locale={locale} match={item} />
+                  <MatchSummary id={`summary-${index}`} locale={locale} match={summaryMatch} />
                   <button type="button" className="button quiet details-button" onClick={() => toggleCard(item)}
                     aria-describedby={`summary-${index}`} aria-expanded={expandedItem} aria-controls={expandedItem ? `details-${index}` : undefined}>
                     {expandedItem ? text("hide") : text("show")}

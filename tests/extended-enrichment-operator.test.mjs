@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DEFAULT_TARGET_ID, DEFAULT_TARGET_NAME, mergeExtendedMatchEnrichment } from '../tools/mad22-extended-enrichment-once.mjs';
+import { DEFAULT_TARGET_ID, DEFAULT_TARGET_NAME, mergeExtendedMatchEnrichment, resolveEnrichmentPolicy } from '../tools/mad22-extended-enrichment-once.mjs';
 
 test('writer pins exact authorized isolated D1 database target', () => {
   assert.equal(DEFAULT_TARGET_NAME, 'mad-30-data-isolated');
@@ -69,6 +69,82 @@ const baseRecord = {
     },
   ],
 };
+
+test('missing-only enrichment adds only provenance-complete absent metrics and reports a read-only plan', () => {
+  assert.equal(resolveEnrichmentPolicy(undefined), 'legacy', 'existing invocations retain the full enrichment policy by default');
+  assert.equal(resolveEnrichmentPolicy('missing-only'), 'missing-only', 'strict enrichment is explicitly selected');
+  assert.throws(() => resolveEnrichmentPolicy('unsupported'), /MAD_ENRICHMENT_POLICY must be legacy or missing-only/);
+  const provenance = (metric, value, confidence = 'confirmed') => ({
+    source: 'synthetic-source.json', provider: 'synthetic-provider', sourceRecordId: `synthetic-${metric}`,
+    evidenceRef: `synthetic-evidence-${metric}`, sourceReported: true, rawValue: value,
+    kind: 'source-reported-rounded', method: `synthetic-${metric}-method`, precision: 'decimal-1', confidence,
+  });
+  const existing = {
+    ...baseRecord,
+    score: { status: 'confirmed', sides: [{ score: 13 }, { score: 4 }] },
+    outcome: 'win', historicalEligibility: 'eligible', matchFormat: '5v5',
+    participants: [
+      { personId: 'person-en-tony', identityStatus: 'confirmed', result: 'win', statistics: {
+        kills: 14, deaths: 8, assists: 6, adr: 0, hsPercent: null,
+        rating: { value: 0, method: 'existing-method', version: 'existing-version' },
+        metricProvenance: { adr: provenance('adr', 0) },
+      } },
+      { personId: 'person-dd', identityStatus: 'confirmed', statistics: {} },
+    ],
+  };
+  const before = JSON.stringify(existing);
+  const entry = {
+    score: { status: 'confirmed', sides: [{ score: 7 }, { score: 13 }] },
+    outcome: 'loss', historicalEligibility: 'excluded', matchFormat: '1v1',
+    participants: [
+      { personId: 'person-en-tony', result: 'loss', statistics: {
+        kills: 99, adr: 92.7, hsPercent: 0, kastPercent: 71,
+        rating: { value: 1.37, method: 'incoming-method', version: 'incoming-version' },
+        accuracy: { numerator: 48, denominator: 210, method: 'generic-accuracy' },
+        metricProvenance: {
+          adr: provenance('adr', 92.7), hsPercent: provenance('hsPercent', 0),
+          kast: provenance('kast', 71), rating: provenance('rating', 1.37),
+        },
+      } },
+      { personId: 'person-dd', statistics: { metricProvenance: {
+        rating: { kind: 'unknown', confidence: 'ambiguous', competingObservations: [
+          provenance('rating', 1.1), provenance('rating', 1.2),
+        ] },
+        sAcc: provenance('sAcc', 24.5, 'unverified'),
+      } } },
+      { personId: 'person-unmatched', statistics: { adr: 55, metricProvenance: {
+        adr: provenance('adr', 55), sAcc: provenance('sAcc', 24.5, 'unverified'),
+      } } },
+    ],
+  };
+
+  const merged = mergeExtendedMatchEnrichment(existing, entry, { missingOnly: true });
+  assert.equal(JSON.stringify(existing), before, 'planning does not mutate the canonical input');
+  assert.equal(merged.nextRecord.score.sides[0].score, 13, 'existing score is not overwritten');
+  assert.equal(merged.nextRecord.outcome, 'win');
+  assert.equal(merged.nextRecord.historicalEligibility, 'eligible');
+  assert.equal(merged.nextRecord.matchFormat, '5v5');
+  const enriched = merged.nextRecord.participants[0];
+  assert.deepEqual({ kills: enriched.statistics.kills, deaths: enriched.statistics.deaths, assists: enriched.statistics.assists }, { kills: 14, deaths: 8, assists: 6 });
+  assert.equal(enriched.result, 'win');
+  assert.equal(enriched.statistics.adr, 0, 'a confirmed zero remains present and its provenance is retained');
+  assert.deepEqual(enriched.statistics.metricProvenance.adr, existing.participants[0].statistics.metricProvenance.adr);
+  assert.equal(enriched.statistics.hsPercent, 0, 'a verified missing metric may be filled with zero');
+  assert.equal(enriched.statistics.kastPercent, 71, 'direct verified KAST percentage fills only its missing field');
+  assert.deepEqual(enriched.statistics.rating, { value: 0, method: 'existing-method', version: 'existing-version' });
+  assert.equal(enriched.statistics.sAccPercent, undefined, 'generic accuracy is never converted to S.ACC');
+  assert.equal(merged.nextRecord.participants[1].statistics.rating, undefined, 'ambiguous rating stays held');
+  assert.equal(entry.participants[1].statistics.metricProvenance.rating.rawValue, undefined, 'builder-shaped conflict has no scalar raw value');
+  assert.equal(merged.nextRecord.participants[1].statistics.sAccPercent, undefined, 'provenance-only unverified S.ACC stays held');
+
+  const plan = merged.stats.missingOnlyMetrics;
+  assert.deepEqual(plan.adr, { baselinePresent: 1, candidateOnMissing: 0, verifiedRecoverable: 0, conflictHeld: 1, unmatched: 1, projectedAfter: 1, remaining: 1 });
+  assert.deepEqual(plan.hsPercent, { baselinePresent: 0, candidateOnMissing: 1, verifiedRecoverable: 1, conflictHeld: 0, unmatched: 0, projectedAfter: 1, remaining: 1 });
+  assert.deepEqual(plan.rating, { baselinePresent: 1, candidateOnMissing: 1, verifiedRecoverable: 0, conflictHeld: 2, unmatched: 0, projectedAfter: 1, remaining: 1 });
+  assert.deepEqual(plan.kast, { baselinePresent: 0, candidateOnMissing: 1, verifiedRecoverable: 1, conflictHeld: 0, unmatched: 0, projectedAfter: 1, remaining: 1 });
+  assert.deepEqual(plan.sAcc, { baselinePresent: 0, candidateOnMissing: 1, verifiedRecoverable: 0, conflictHeld: 1, unmatched: 1, projectedAfter: 0, remaining: 2 });
+  assert.equal(merged.changed, true);
+});
 
 test('extended enrichment preserves existing K/D/A, adds source-reported metrics without fabricating components, and is idempotent', () => {
   const entry = {
