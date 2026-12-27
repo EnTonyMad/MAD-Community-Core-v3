@@ -64,7 +64,7 @@ test('F18 is reachable inside CS2 and stays read-only without a server runtime',
     page.on('request', request => {
       if (new URL(request.url()).pathname.startsWith('/api/')) apiRequests.push(request.url());
     });
-    await page.goto(`${server.url}/public-preview.html#matches`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${server.url}/public-preview.html#matches`, { waitUntil: 'networkidle' });
     await page.locator('#matches h1').waitFor();
     const requestsBeforeServer = apiRequests.length;
     await page.getByRole('link', { name: 'MAD Server', exact: true }).focus();
