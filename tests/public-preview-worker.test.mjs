@@ -31,6 +31,8 @@ import {
   stableUrlFromVersionUrl,
   waitForStableVersion,
   assertAppleTouchIconResponse,
+  assertPublicCardShellContract,
+  isPublicCardShell,
 } from '../tools/deploy-mad-preview.mjs';
 
 function fixtureAssets() {
@@ -47,6 +49,20 @@ function fixtureAssets() {
     },
   };
 }
+
+test('isolated-auth public-card shell contract accepts only exact isolated build identity', () => {
+  const expected = { buildSha: 'a'.repeat(40), buildDate: '2026-12-27T00:00:00Z' };
+  const body = `<html data-mad-shell="public-card"><meta name="robots" content="noindex,nofollow,noarchive"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="MAD"><link rel="apple-touch-icon" type="image/png" sizes="180x180" href="/apple-touch-icon.png?v=mad-pwa-2"><link rel="manifest" href="/manifest.json"><p>MAD Gaming Community</p><footer>Build SHA <code>${expected.buildSha}</code> · <time>${expected.buildDate}</time> UTC</footer></html>`;
+  assert.equal(isPublicCardShell(body), true);
+  assert.deepEqual(assertPublicCardShellContract(body, 200, expected), expected);
+  assert.equal(isPublicCardShell(body.replace('MAD Gaming Community', 'Community')), false);
+  assert.equal(isPublicCardShell(`${body}<script src="/assets/main-a.js"></script>`), false);
+  assert.equal(isPublicCardShell(`${body}<p class="public-preview-banner">Public Preview</p>`), false);
+  assert.throws(() => assertPublicCardShellContract(body, 401, expected), /exact HTTP/);
+  assert.throws(() => assertPublicCardShellContract(body, 200, { ...expected, buildDate: '2026-12-26T00:00:00Z' }), /exact HTTP/);
+  assert.throws(() => assertPublicCardShellContract(body.replace('noindex,nofollow,noarchive', 'noindex, nofollow'), 200, expected), /exact HTTP/);
+  assert.throws(() => assertPublicCardShellContract(body.replace('/manifest.json', '/other.json'), 200, expected), /exact HTTP/);
+});
 
 test('public Preview does not return synthetic or private data without a protected reader', async () => {
   const assets = fixtureAssets();

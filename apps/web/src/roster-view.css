@@ -22,8 +22,8 @@
   .roster-member-row { min-height: 60px; }
 }
 
-@media (min-width: 701px) {
-  .match-list--roster { grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); align-items: start; }
+@media (min-width: 720px) {
+  .match-list.match-list--roster { grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); align-items: start; }
 }
 
 .roster-member-identity--avatar, .roster-profile-identity { display: flex; align-items: center; gap: 12px; min-width: 0; }

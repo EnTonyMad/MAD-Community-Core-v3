@@ -1,0 +1,83 @@
+/* Noto Sans variable font assets and unicode subsets from MAD Design Standard 1.0 UI Kit. */
+@font-face { font-family: "Noto Sans"; font-style: normal; font-weight: 400 700; font-display: swap; src: url("/assets/fonts/noto-sans-1.woff2") format("woff2"); unicode-range: U+0460-052F,U+1C80-1C8A,U+20B4,U+2DE0-2DFF,U+A640-A69F,U+FE2E-FE2F; }
+@font-face { font-family: "Noto Sans"; font-style: normal; font-weight: 400 700; font-display: swap; src: url("/assets/fonts/noto-sans-2.woff2") format("woff2"); unicode-range: U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116; }
+@font-face { font-family: "Noto Sans"; font-style: normal; font-weight: 400 700; font-display: swap; src: url("/assets/fonts/noto-sans-3.woff2") format("woff2"); unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-C4,U+2113,U+2C60-2C7F,U+A720-A7FF; }
+@font-face { font-family: "Noto Sans"; font-style: normal; font-weight: 400 700; font-display: swap; src: url("/assets/fonts/noto-sans-4.woff2") format("woff2"); unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
+
+/* Shared Graphite Metal controls and MAD 1.1 passive information. */
+:root {
+  --bg: #101113;
+  --panel: #1a1c20;
+  --line: #34373c;
+  --muted: #a6a9af;
+  --accent: #ef9256;
+  --gap: 14px;
+  --surface-top: #24262a;
+  --surface-mid: #1c1e21;
+  --surface-bottom: #1a1c1f;
+  --head-top: #34363a;
+  --head-mid: #292b2f;
+  --button-top: #414347;
+  --button-bottom: #202226;
+  --nested-top: #2b2e34;
+  --nested-mid: #22252b;
+  --nested-bottom: #191b1f;
+  --radius: 6px;
+  --control-radius: 4px;
+  --control-h: 36px;
+  --pad: 12px;
+  --type: "Noto Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --type-body: 14px;
+  --type-caption: 12px;
+  --type-control-emphasis: 15px;
+  --type-secondary: 13px;
+  --type-heading: 23px;
+  --type-section: 19px;
+  --type-widget: 15px;
+  --weight-heading: 600;
+  --leading-heading: 1.2;
+  --leading-widget: 1.4;
+  --leading-body: 1.5;
+  --stat-value-size: 20px;
+  --stat-label-size: 11px;
+  --stat-height: 52px;
+  --stat-divider: var(--line);
+  --nested-radius: 5px;
+  --header-min: 43px;
+  --page-width: 1440px;
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --button-height-standard: var(--control-h);
+  --button-height-compact: 28px;
+  --button-height-large: 42px;
+  --button-pad-standard: var(--pad);
+  --button-pad-compact: var(--space-sm);
+  --button-pad-large: 16px;
+  --button-weight: 500;
+  --button-line-height: 1.25;
+  --button-gap: var(--space-sm);
+  --button-type-standard: var(--type-body);
+  --button-type-compact: var(--type-caption);
+  --button-type-large: var(--type-control-emphasis);
+  --text: #e1e2e4;
+  --score: #f0c4a6;
+  --positive: #c4c9b9;
+  --partial: #e1b58d;
+  --surface: linear-gradient(180deg,var(--surface-top),var(--surface-mid) 64%,var(--surface-bottom));
+  --surface-light: inset 0 1px 0 #ffffff12,inset 1px 0 #ffffff06;
+  --rail: linear-gradient(180deg,var(--head-top),var(--head-mid) 92%,var(--surface-top));
+  --rail-light: inset 0 1px #ffffff0c,0 1px #ffffff07;
+  --nested: linear-gradient(180deg,var(--nested-top),var(--nested-mid) 55%,var(--nested-bottom));
+  --nested-light: inset 0 1px #ffffff0d,inset 0 -1px #00000055;
+  --button-rest: linear-gradient(var(--button-top),var(--button-bottom));
+  --button-inset: linear-gradient(to bottom right,#34363a 0%,#3b3d41 52%,#44464a 100%);
+  --button-inset-light: inset 0 2px 5px #000b,inset 2px 0 4px #0008,inset 0 -1px 0 #ffffff38,inset -1px 0 0 #ffffff30;
+  color-scheme: dark;
+  font-family: var(--type);
+  color: var(--text);
+  background: var(--bg);
+  font-size: var(--type-body);
+  line-height: var(--leading-body);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
