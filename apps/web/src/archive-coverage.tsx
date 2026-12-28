@@ -14,13 +14,14 @@ type ArchiveCoverageDto = {
 
 type CoverageState =
   | { status: 'loading' }
-  | { status: 'unavailable' }
+  | { status: 'unavailable'; retryable: boolean }
   | { status: 'ready'; value: ArchiveCoverageDto };
 
 const copy: Record<Locale, {
   heading: string;
   loading: string;
   unavailable: string;
+  retry: string;
   availableIncomplete: string;
   quarantined: string;
   eligibleForStats: string;
@@ -31,6 +32,7 @@ const copy: Record<Locale, {
     heading: 'Охват исторического архива',
     loading: 'Проверяем охват архива…',
     unavailable: 'Счётчики охвата временно недоступны.',
+    retry: 'Повторить',
     availableIncomplete: 'Доступны в архиве (неполные)',
     quarantined: 'В карантине (не в архиве)',
     eligibleForStats: 'Подтверждены для строгой CS2 5×5',
@@ -42,6 +44,7 @@ const copy: Record<Locale, {
     heading: 'Охоплення історичного архіву',
     loading: 'Перевіряємо охоплення архіву…',
     unavailable: 'Лічильники охоплення тимчасово недоступні.',
+    retry: 'Повторити',
     availableIncomplete: 'Доступні в архіві (неповні)',
     quarantined: 'У карантині (не в архіві)',
     eligibleForStats: 'Підтверджені для суворої CS2 5×5',
@@ -53,6 +56,7 @@ const copy: Record<Locale, {
     heading: 'Historical archive coverage',
     loading: 'Checking archive coverage…',
     unavailable: 'Coverage counts are temporarily unavailable.',
+    retry: 'Retry',
     availableIncomplete: 'Available in archive (incomplete)',
     quarantined: 'Quarantined (not in archive)',
     eligibleForStats: 'Confirmed for strict CS2 5×5',
@@ -73,6 +77,7 @@ function isCoverageDto(value: unknown): value is ArchiveCoverageDto {
 
 export function ArchiveCoveragePanel({ locale = 'ru' }: { locale?: Locale }) {
   const [state, setState] = useState<CoverageState>({ status: 'loading' });
+  const [attempt, setAttempt] = useState(0);
   const t = copy[locale];
 
   useEffect(() => {
@@ -85,16 +90,22 @@ export function ArchiveCoveragePanel({ locale = 'ru' }: { locale?: Locale }) {
       signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
     })
       .then(async response => {
-        if (!response.ok) throw new Error('unavailable');
+        if (!response.ok) {
+          if (!controller.signal.aborted) setState({
+            status: 'unavailable',
+            retryable: response.status >= 500 && !response.headers.has('Retry-After'),
+          });
+          return;
+        }
         const body: unknown = await response.json();
         if (!isCoverageDto(body)) throw new Error('invalid');
         if (!controller.signal.aborted) setState({ status: 'ready', value: body });
       })
       .catch(() => {
-        if (!controller.signal.aborted) setState({ status: 'unavailable' });
+        if (!controller.signal.aborted) setState({ status: 'unavailable', retryable: true });
       });
     return () => controller.abort();
-  }, []);
+  }, [attempt]);
 
   return <section className="matches-panel archive-coverage-panel" aria-labelledby="archive-coverage-heading">
     <div className="panel-head">
@@ -102,7 +113,13 @@ export function ArchiveCoveragePanel({ locale = 'ru' }: { locale?: Locale }) {
     </div>
     <div className="home-panel-body">
       {state.status === 'loading' && <p className="analytics-state" role="status">{t.loading}</p>}
-      {state.status === 'unavailable' && <p className="analytics-state" role="status">{t.unavailable}</p>}
+      {state.status === 'unavailable' && <>
+        <p className="analytics-state" role="status">{t.unavailable}</p>
+        {state.retryable && <button className="button quiet" type="button" onClick={() => {
+          setState({ status: 'loading' });
+          setAttempt(previous => previous + 1);
+        }}>{t.retry}</button>}
+      </>}
       {state.status === 'ready' && <>
         <InfoGrid columns={3} className="archive-coverage-grid">
           <InfoCell label={t.availableIncomplete} value={String(state.value.canonicalIncompleteMatches)} status="partial" numeric compact unknownLabel={t.unknownLabel} />
