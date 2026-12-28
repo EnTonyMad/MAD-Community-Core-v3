@@ -164,10 +164,10 @@ test('Home compact summary keeps scope, unknowns, denied state and responsive la
   assert.equal(await radioToggle.evaluate(element => element === document.activeElement), true, 'closing the Radio panel restores focus to its toggle');
 
   await face.press('Enter');
-  await page.waitForURL('**/#roster');
+  await page.waitForURL(url => url.hash === '#roster', { timeout: 5000 });
   await page.locator('main#roster').waitFor();
   await page.goBack();
-  await page.waitForURL('**/#home');
+  await page.waitForURL(url => url.hash === '#home', { timeout: 5000 });
   await face.waitFor();
   await page.waitForFunction(() => document.activeElement?.classList.contains('home-face-link'), undefined, { timeout: 5000 });
   assert.equal(await face.evaluate(node => node === document.activeElement), true, 'Back restores the initiating synthetic member');
