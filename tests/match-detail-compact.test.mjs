@@ -100,6 +100,12 @@ test('historical match detail stays compact and preserves metrics, profile retur
   assert.match(await coverage.innerText(), /строгая статистика CS2 5×5 не подтверждена для 1 записей/i);
   assert.match(await coverage.innerText(), /полнота архива неизвестна/i);
   assert.doesNotMatch(await coverage.innerText(), /D1|read-only|statisticalScope/);
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(await coverage.locator('.archive-coverage-grid').evaluate(element => getComputedStyle(element).gridTemplateColumns.split(' ').length), 3,
+    'mobile archive coverage keeps its three compact columns');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true,
+    'mobile archive coverage does not add horizontal overflow');
+  await page.setViewportSize({ width: 1365, height: 900 });
 
   const card = page.locator('article.match-card').filter({ hasText: 'de_vertigo' });
   await card.waitFor();

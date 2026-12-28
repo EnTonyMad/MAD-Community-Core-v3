@@ -263,7 +263,7 @@ select, input {
   .footer { flex-direction: column; }
 }
 @media (max-width: 600px) {
-  .info-grid:not(.analytics-metric-grid):not(.composition-info-grid):not([style*="--info-columns: 1"]):not([style*="--info-columns: 2"]) { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .info-grid:not(.analytics-metric-grid):not(.composition-info-grid):not(.archive-coverage-grid):not([style*="--info-columns: 1"]):not([style*="--info-columns: 2"]) { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .steam-journey-entry { align-items: flex-start; flex-direction: column; }
   .steam-journey-entry .button { width: 100%; }
   .composition-info-grid > .info-cell + .info-cell::before { inset: 0 var(--space-sm) auto; border-inline-start: 0; border-top: 1px solid var(--stat-divider); }

@@ -104,10 +104,10 @@ export function ArchiveCoveragePanel({ locale = 'ru' }: { locale?: Locale }) {
       {state.status === 'loading' && <p className="analytics-state" role="status">{t.loading}</p>}
       {state.status === 'unavailable' && <p className="analytics-state" role="status">{t.unavailable}</p>}
       {state.status === 'ready' && <>
-        <InfoGrid columns={3}>
-          <InfoCell label={t.availableIncomplete} value={String(state.value.canonicalIncompleteMatches)} status="partial" numeric unknownLabel={t.unknownLabel} />
-          <InfoCell label={t.quarantined} value={state.value.quarantinedMatches === null ? '—' : String(state.value.quarantinedMatches)} status="neutral" numeric unknown={state.value.quarantinedMatches === null} unknownLabel={t.unknownLabel} />
-          <InfoCell label={t.eligibleForStats} value={String(state.value.eligibleMatches)} status="neutral" numeric unknownLabel={t.unknownLabel} />
+        <InfoGrid columns={3} className="archive-coverage-grid">
+          <InfoCell label={t.availableIncomplete} value={String(state.value.canonicalIncompleteMatches)} status="partial" numeric compact unknownLabel={t.unknownLabel} />
+          <InfoCell label={t.quarantined} value={state.value.quarantinedMatches === null ? '—' : String(state.value.quarantinedMatches)} status="neutral" numeric compact unknown={state.value.quarantinedMatches === null} unknownLabel={t.unknownLabel} />
+          <InfoCell label={t.eligibleForStats} value={String(state.value.eligibleMatches)} status="neutral" numeric compact unknownLabel={t.unknownLabel} />
         </InfoGrid>
         <p className="analytics-state archive-coverage-summary">{t.summary(state.value.canonicalIncompleteMatches, state.value.quarantinedMatches, state.value.unknownScopeMatches)}</p>
       </>}
