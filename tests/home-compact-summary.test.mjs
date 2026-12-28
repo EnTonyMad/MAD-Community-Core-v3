@@ -56,7 +56,7 @@ async function startServer() {
         map: { status: 'confirmed', name: 'Fixture Map' }, result: 'unknown',
         score: { status: 'unknown' }, completeness: 'incomplete' }], nextCursor: null,
     });
-    if (url.pathname === '/api/roster') return json(200, { projectionContext, items: [{ profileRef: 'fixture-profile', nickname: 'Fixture Member', role: 'Member' }] });
+    if (url.pathname === '/api/roster') return json(200, { projectionContext, items: [{ profileRef: 'preview-' + '0'.repeat(64), nickname: 'SyntheticLongMemberName', role: 'Member' }] });
     if (url.pathname.startsWith('/api/')) return json(503, { error: 'unavailable' });
 
     let filename = resolve(webRoot, `.${decodeURIComponent(url.pathname === '/' ? '/public-preview.html' : url.pathname)}`);
@@ -126,9 +126,20 @@ test('Home compact summary keeps scope, unknowns, denied state and responsive la
   assert.equal((await retryResponse).status(), 200);
   await compact.locator('.archive-summary__home-grid').waitFor();
 
+  const face = page.getByRole('button', { name: 'SyntheticLongMemberName', exact: true });
+  await face.locator('.roster-avatar--compact .roster-avatar-fallback').waitFor({ timeout: 5000 });
+  assert.equal(await face.locator('img').count(), 0, 'uncached public avatar uses the MAD fallback');
   for (const width of [390, 320]) {
+
     await page.setViewportSize({ width, height: 844 });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, `Home has no horizontal overflow at ${width}px`);
+    assert.ok(await face.evaluate(button => {
+      const cell = button.closest('li').getBoundingClientRect();
+      const avatar = button.querySelector('.roster-avatar').getBoundingClientRect();
+      const label = button.lastElementChild.getBoundingClientRect();
+      return avatar.width > 0 && avatar.left >= cell.left - 1 && avatar.right <= label.left + 1
+        && label.right <= cell.right + 1 && button.scrollWidth <= button.clientWidth + 1;
+    }), `Avatar and long nickname fit their own column at ${width}px`);
     if (width === 390) {
       const faces = await page.getByRole('region', { name: 'Лица MAD', exact: true }).boundingBox();
       const latestMatches = await page.getByRole('region', { name: 'Последние матчи', exact: true }).boundingBox();
