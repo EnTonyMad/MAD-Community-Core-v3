@@ -22,6 +22,10 @@ async function startPublicPreviewServer() {
   const protectedRequests = [];
   const publicRequests = [];
   const discordRequests = [];
+  let delayNextMatchResponse = false;
+  let delayedMatchRequestStarted = false;
+  let delayedMatchResponseCompleted = false;
+  let releaseDelayedMatchResponse;
 
   const server = createServer(async (incoming, outgoing) => {
     const url = new URL(incoming.url ?? '/', 'http://127.0.0.1');
@@ -34,6 +38,12 @@ async function startPublicPreviewServer() {
     }
     if (url.pathname === '/api/matches') {
       publicRequests.push(url.pathname);
+      if (delayNextMatchResponse) {
+        delayNextMatchResponse = false;
+        delayedMatchRequestStarted = true;
+        await new Promise(resolveDelay => { releaseDelayedMatchResponse = resolveDelay; });
+        delayedMatchResponseCompleted = true;
+      }
       outgoing.writeHead(200, { 'content-type': 'application/json' });
       outgoing.end(JSON.stringify({
         projectionContext: '00000000-0000-4000-8000-000000000001',
@@ -108,6 +118,10 @@ async function startPublicPreviewServer() {
     protectedRequests,
     publicRequests,
     discordRequests,
+    delayNextMatchResponse() { delayNextMatchResponse = true; },
+    get delayedMatchRequestStarted() { return delayedMatchRequestStarted; },
+    get delayedMatchResponseCompleted() { return delayedMatchResponseCompleted; },
+    releaseDelayedMatchResponse() { releaseDelayedMatchResponse?.(); },
     close: () => new Promise(res => server.close(() => res())),
   };
 }
@@ -146,10 +160,12 @@ test('PD-08B/PD-08C guest public Preview issues zero protected Community Life re
     await page.evaluate(loc => {
       try { window.localStorage.setItem('mad.ui.locale', loc); } catch {}
     }, check.locale);
+    if (check.locale === 'uk') server.delayNextMatchResponse();
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.locator('.public-preview-banner').waitFor();
 
     for (const route of PROTECTED_ROUTES) {
+      const delayedHomeMatches = check.locale === 'uk' && route === '#home';
       await page.goto(`${server.url}/${route}`, { waitUntil: 'domcontentloaded' });
       await page.waitForTimeout(route === '#home' && check.locale === 'ru' ? 5600 : 120);
       const mainText = await page.locator('main').innerText();
@@ -163,6 +179,11 @@ test('PD-08B/PD-08C guest public Preview issues zero protected Community Life re
       assert.equal(await page.locator('#calendar-create-heading').count(), 0);
       for (const retryName of check.retryNames) {
         assert.equal(await page.getByRole('button', { name: retryName, exact: true }).count(), 0, `${check.locale} ${route} must not show retry button ${retryName}`);
+      }
+      if (delayedHomeMatches) {
+        assert.equal(server.delayedMatchRequestStarted, true, 'the test held the home matches request open');
+        assert.equal(server.delayedMatchResponseCompleted, false, 'the home request is still loading during the no-retry assertion');
+        server.releaseDelayedMatchResponse();
       }
     }
   }

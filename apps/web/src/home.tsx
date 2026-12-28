@@ -207,14 +207,14 @@ function useHomeList<T extends { items: readonly unknown[] }>(url: string | null
 
 function ListMessage({ state, locale, retry, retryReady = true, retryDeadline = 0, matches = false }: { state: Exclude<State, "ready">; locale: Locale; retry: () => void; retryReady?: boolean; retryDeadline?: number; matches?: boolean }) {
   const t = words[locale];
-  const retryable = matches && (state === "loading" || state === "restricted" || state === "unavailable" || state === "error");
+  const retryable = matches && (state === "restricted" || state === "unavailable" || state === "error");
   return <>
     <p className="home-state" role={state === "error" ? "alert" : "status"}>
       {matches && state === "unavailable" ? t.workerUnavailable : state === "unavailable" ? rosterUnavailableText[locale] : t[state]}
     </p>
     {retryable && <>
       {!retryReady && <p className="home-muted" role="status">{t.retryWait}{retryDeadline ? ` (${Math.max(1, Math.ceil((retryDeadline - Date.now()) / 1000))}s)` : ""}</p>}
-      <button className="button quiet" type="button" onClick={retry} disabled={state === "loading" || !retryReady}>{t.retry}</button>
+      <button className="button quiet" type="button" onClick={retry} disabled={!retryReady}>{t.retry}</button>
     </>}
   </>;
 }
