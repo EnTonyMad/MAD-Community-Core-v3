@@ -32,6 +32,7 @@ const words = {
 } as const satisfies Record<Locale, Record<string, string>>;
 type Read<T> = { state: Exclude<State, "ready"> } | { state: "ready"; value: T };
 let homeMatchesRetryNotBefore = 0;
+const HOME_MATCH_REQUEST_TIMEOUT_MS = 12_000;
 
 function useHomeMatches<T extends { items: readonly unknown[] }>(
   url: string | null,
@@ -83,8 +84,15 @@ function useHomeMatches<T extends { items: readonly unknown[] }>(
       if (document.visibilityState !== "visible" || inFlight || Date.now() < retryNotBefore) return;
       inFlight = true;
       const id = ++sequence;
-      controller = new AbortController();
-      const { signal } = controller;
+      const requestController = new AbortController();
+      controller = requestController;
+      const { signal } = requestController;
+      let timedOut = false;
+      const requestTimer = setTimeout(() => {
+        if (id !== sequence || signal.aborted) return;
+        timedOut = true;
+        requestController.abort();
+      }, HOME_MATCH_REQUEST_TIMEOUT_MS);
       try {
         const response = await fetch(url, { credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" }, signal });
         if (!current(id, signal)) return;
@@ -125,7 +133,11 @@ function useHomeMatches<T extends { items: readonly unknown[] }>(
       } catch {
         if (current(id, signal) && (!background || !hasConfirmedResult)) { hasConfirmedResult = false; setResult({ state: "error" }); }
       } finally {
-        if (id === sequence) inFlight = false;
+        clearTimeout(requestTimer);
+        if (id === sequence) {
+          inFlight = false;
+          if (timedOut && !hasConfirmedResult) setResult({ state: "error" });
+        }
       }
     };
     const onHidden = () => {
