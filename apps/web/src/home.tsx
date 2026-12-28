@@ -250,14 +250,39 @@ function LatestMatches({ locale, onOpenMatch }: { locale: Locale; onOpenMatch: (
   </HomePanel>;
 }
 
+// Keep the profile reference in memory only. The marker identifies the originating Home entry.
+let faceReturn: { marker: string; profileRef: string } | undefined;
+
 function Faces({ locale, onOpenProfile }: { locale: Locale; onOpenProfile: (profileRef: string) => void }) {
   const t = words[locale];
   const { result, retry } = useHomeList<RosterListResponseDto>(rosterUnavailable() ? null : "/api/roster", isRosterList);
+  const returnButton = useRef<HTMLButtonElement>(null);
+  const target = faceReturn && window.history.state?.madFaceReturn === faceReturn.marker
+    ? faceReturn.profileRef : undefined;
+  useEffect(() => {
+    if (result.state === "loading") return;
+    faceReturn = undefined;
+    if (target && (document.activeElement === document.body || document.activeElement?.id === "home")) {
+      returnButton.current?.focus();
+    }
+  }, [result.state, target]);
+
+  const openFace = (profileRef: string) => {
+    faceReturn = undefined;
+    try {
+      const marker = crypto.randomUUID();
+      window.history.replaceState({ ...window.history.state, madFaceReturn: marker }, "");
+      faceReturn = { marker, profileRef };
+    } catch {
+      // History may be unavailable in a restricted browser. Still open the profile.
+    }
+    onOpenProfile(profileRef);
+  };
   return <HomePanel title={t.faces} action={<a className="home-text-link" href="#roster">{t.openRoster}</a>}>
     {result.state === "ready" ? <ul className="home-faces">
       {result.value.items.slice(0, 8).map((person, index) => <li key={person.profileRef ?? index}>
         {person.profileRef
-          ? <button className="home-face-link" type="button" onClick={() => onOpenProfile(person.profileRef!)}><RosterAvatar profileRef={person.profileRef} compact /><span>{person.nickname || <span aria-label={t.unknown}>—</span>}</span></button>
+          ? <button className="home-face-link" type="button" ref={person.profileRef === target ? returnButton : undefined} onClick={() => openFace(person.profileRef!)}><RosterAvatar profileRef={person.profileRef} compact /><span>{person.nickname || <span aria-label={t.unknown}>—</span>}</span></button>
           : person.nickname || <span aria-label={t.unknown}>—</span>}{person.role && <small>{person.role}</small>}
       </li>)}
     </ul> : <ListMessage state={result.state} locale={locale} retry={retry} />}
