@@ -132,7 +132,7 @@ test('Home compact summary keeps scope, unknowns, denied state and responsive la
     if (width === 390) {
       const faces = await page.getByRole('region', { name: 'Лица MAD', exact: true }).boundingBox();
       const latestMatches = await page.getByRole('region', { name: 'Последние матчи', exact: true }).boundingBox();
-      assert.ok(faces && latestMatches, 'real Faces and latest matches panels are present');
+      assert.ok(faces && latestMatches, 'Faces and latest-match UI panels are present');
       assert.ok(faces.y < 844 && latestMatches.y < 844, `Faces and latest matches start in the first mobile viewport (faces=${faces.y}, matches=${latestMatches.y})`);
       assert.ok(faces.y < latestMatches.y, 'Faces appears before latest matches in the mobile reading order');
       assert.equal(await page.getByRole('region', { name: 'Активность сообщества', exact: true }).count(), 0, 'the static activity placeholder is removed');
@@ -141,4 +141,14 @@ test('Home compact summary keeps scope, unknowns, denied state and responsive la
     }
     if (width === 320) await page.screenshot({ path: '/tmp/mad-home-compact-320.png', fullPage: true });
   }
+
+  const radioToggle = page.getByRole('button', { name: 'MAD Radio', exact: true });
+  const radioStatus = page.locator('#radio-status');
+  assert.equal(await radioStatus.isVisible(), false, 'the unavailable Radio queue starts closed');
+  await radioToggle.click();
+  assert.equal(await radioToggle.getAttribute('aria-expanded'), 'true');
+  assert.match(await radioStatus.innerText(), /Радио не подключено в этой сборке/);
+  await page.keyboard.press('Escape');
+  assert.equal(await radioStatus.isVisible(), false, 'Escape closes the Radio status panel');
+  assert.equal(await radioToggle.evaluate(element => element === document.activeElement), true, 'closing the Radio panel restores focus to its toggle');
 });
