@@ -129,6 +129,16 @@ test('Home compact summary keeps scope, unknowns, denied state and responsive la
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 844 });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, `Home has no horizontal overflow at ${width}px`);
+    if (width === 390) {
+      const faces = await page.getByRole('region', { name: 'Лица MAD', exact: true }).boundingBox();
+      const latestMatches = await page.getByRole('region', { name: 'Последние матчи', exact: true }).boundingBox();
+      assert.ok(faces && latestMatches, 'real Faces and latest matches panels are present');
+      assert.ok(faces.y < 844 && latestMatches.y < 844, `Faces and latest matches start in the first mobile viewport (faces=${faces.y}, matches=${latestMatches.y})`);
+      assert.ok(faces.y < latestMatches.y, 'Faces appears before latest matches in the mobile reading order');
+      assert.equal(await page.getByRole('region', { name: 'Активность сообщества', exact: true }).count(), 0, 'the static activity placeholder is removed');
+      assert.equal(await page.getByRole('region', { name: 'MAD Radio', exact: true }).count(), 0, 'the duplicate unavailable Radio card is removed');
+      await page.screenshot({ path: '/tmp/mad-home-first-screen-390.png' });
+    }
     if (width === 320) await page.screenshot({ path: '/tmp/mad-home-compact-320.png', fullPage: true });
   }
 });

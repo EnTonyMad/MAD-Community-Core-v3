@@ -259,28 +259,26 @@ export function HomeView({ locale, feed, retry, onOpenMatch, onOpenAnniversary, 
       <div><h1>{t.title}</h1><p className="subtitle">{t.intro}</p></div>
     </header>
     <div className="home-grid">
+      <div className="home-column home-column--personal">
+        <Faces locale={locale} onOpenProfile={onOpenProfile} />
+        <LatestMatches locale={locale} onOpenMatch={onOpenMatch} />
+        <ArchiveSummaryPanel locale={locale} mode="home-compact" onAccessStateChange={setSummaryAccessDenied} />
+        <HomeMediaCard locale={locale} />
+      </div>
       <div className="home-column home-column--community">
-        <HomePanel title={discordOnlineCopy[locale].title}>
-          <p className="home-muted" role="status">{discordOnlineCopy[locale].unavailable}</p>
-        </HomePanel>
         <HomeChronicleCard locale={locale} feed={feed} onOpenAnniversary={onOpenAnniversary} />
         <CommunityLifeHomeWidgets locale={locale} feed={feed} area="lobby" />
         <HomeAssemblyCard locale={locale} feed={feed} />
+        <HomePanel title={discordOnlineCopy[locale].title}>
+          <p className="home-muted" role="status">{discordOnlineCopy[locale].unavailable}</p>
+        </HomePanel>
         {retry}
       </div>
-      <div className="home-column home-column--personal">
-        <ArchiveSummaryPanel locale={locale} mode="home-compact" onAccessStateChange={setSummaryAccessDenied} />
-        <HomePanel title={t.activity} action={<a className="home-text-link" href="#analytics">{t.analytics}</a>}><p className="home-muted">{t.activityAnalytics}</p></HomePanel>
-        <Faces locale={locale} onOpenProfile={onOpenProfile} />
-        <HomeMediaCard locale={locale} />
-        <HomePanel title={t.radio}><p className="home-muted">{t.radioInfo}</p></HomePanel>
-      </div>
       <div className="home-column home-column--events">
-        <HomeWeeklyRecordCard locale={locale} accessDenied={summaryAccessDenied} />
         <CommunityLifeHomeWidgets locale={locale} feed={feed} area="upcoming" />
         <HomeCharterCard locale={locale} />
+        <HomeWeeklyRecordCard locale={locale} accessDenied={summaryAccessDenied} />
         <HomeAchievementsCard locale={locale} />
-        <LatestMatches locale={locale} onOpenMatch={onOpenMatch} />
       </div>
     </div>
     <footer className="footer"><span>MAD Community Core</span></footer>
