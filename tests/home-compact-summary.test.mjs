@@ -162,4 +162,13 @@ test('Home compact summary keeps scope, unknowns, denied state and responsive la
   await page.keyboard.press('Escape');
   assert.equal(await radioStatus.isVisible(), false, 'Escape closes the Radio status panel');
   assert.equal(await radioToggle.evaluate(element => element === document.activeElement), true, 'closing the Radio panel restores focus to its toggle');
+
+  await face.press('Enter');
+  await page.waitForURL('**/#roster');
+  await page.locator('main#roster').waitFor();
+  await page.goBack();
+  await page.waitForURL('**/#home');
+  await face.waitFor();
+  await page.waitForFunction(() => document.activeElement?.classList.contains('home-face-link'), undefined, { timeout: 5000 });
+  assert.equal(await face.evaluate(node => node === document.activeElement), true, 'Back restores the initiating synthetic member');
 });
