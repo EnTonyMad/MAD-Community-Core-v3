@@ -3,6 +3,7 @@ import type { MatchListResponseDto, RosterListResponseDto } from "../../../packa
 import { ArchiveSummaryPanel } from "./archive-summary";
 import { Icon } from "./mad-icon";
 import { MatchSummary } from "./match-summary";
+import { RosterAvatar } from "./roster-profile";
 import { isMatchPage } from "./match-projection";
 import { parseRetryAfterDeadline } from "./retry-after";
 import { isRosterList, rosterUnavailable, rosterUnavailableText } from "./roster-projection";
@@ -244,7 +245,7 @@ function Faces({ locale, onOpenProfile }: { locale: Locale; onOpenProfile: (prof
     {result.state === "ready" ? <ul className="home-faces">
       {result.value.items.slice(0, 8).map((person, index) => <li key={person.profileRef ?? index}>
         {person.profileRef
-          ? <button className="home-face-link" type="button" onClick={() => onOpenProfile(person.profileRef!)}>{person.nickname || <span aria-label={t.unknown}>—</span>}</button>
+          ? <button className="home-face-link" type="button" onClick={() => onOpenProfile(person.profileRef!)}><RosterAvatar profileRef={person.profileRef} compact /><span>{person.nickname || <span aria-label={t.unknown}>—</span>}</span></button>
           : person.nickname || <span aria-label={t.unknown}>—</span>}{person.role && <small>{person.role}</small>}
       </li>)}
     </ul> : <ListMessage state={result.state} locale={locale} retry={retry} />}
