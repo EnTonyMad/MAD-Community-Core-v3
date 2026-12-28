@@ -89,10 +89,18 @@ test('historical match detail stays compact and preserves metrics, profile retur
   const executablePath = resolveChromiumExecutablePath(chromium);
   browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
   const page = await browser.newPage({ viewport: { width: 1365, height: 900 } });
+  let coverageReads = 0;
+  await page.route('**/api/matches/coverage', route => ++coverageReads === 1
+    ? route.fulfill({ status: 503, body: '' })
+    : route.continue());
   await page.goto(`${server.url}/public-preview.html#matches`, { waitUntil: 'domcontentloaded' });
 
   const coverage = page.locator('.archive-coverage-panel');
+  const retryCoverage = coverage.getByRole('button', { name: 'Повторить', exact: true });
+  await retryCoverage.click();
   await coverage.getByText('1', { exact: true }).first().waitFor();
+  assert.equal(coverageReads, 2);
+  assert.equal(await retryCoverage.count(), 0);
   assert.match(await coverage.innerText(), /Доступны в архиве \(неполные\)\s+1/);
   assert.match(await coverage.innerText(), /В карантине \(не в архиве\)\s+2/);
   assert.match(await coverage.innerText(), /Подтверждены для строгой CS2 5×5\s+0/);
