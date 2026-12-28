@@ -60,8 +60,13 @@ test('Home latest matches times out into a recoverable RU state and retry succee
   const matches = page.getByRole('region', { name: 'Последние матчи', exact: true });
   await matches.getByText('Не удалось загрузить', { exact: true }).waitFor({ timeout: 20000 });
   assert.equal(matchReads, 1, 'timeout does not automatically retry the first read');
+  const retryResponse = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/matches' && url.searchParams.get('limit') === '4' && response.status() === 200;
+  });
   await matches.getByRole('button', { name: 'Проверить снова', exact: true }).click();
-  await matches.getByText('Timeout fixture map', { exact: true }).waitFor();
+  assert.equal((await retryResponse).status(), 200, 'the user retry receives a successful read');
+  await matches.getByRole('heading', { name: /Timeout fixture map/ }).waitFor();
   assert.equal(matchReads, 2, 'one user retry produces the succeeding read');
   await context.close();
 });
