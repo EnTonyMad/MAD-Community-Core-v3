@@ -167,6 +167,48 @@ test('Steam OpenID callback verifies provider assertion, confirmed account link,
   assert.equal(await resolveSteamSessionPrincipal(sessionRequest, f.access, SESSION_COOKIE, NOW), null);
 });
 
+test('Valve documented HTTP claimed ID is accepted only with exact identity and HTTPS provider verification', async () => {
+  const claimed = `http://steamcommunity.com/openid/id/${STEAM_ID}`;
+  const f = fixture();
+  const challenge = await begin(f.app);
+  const response = await f.app.request(callbackUrl(challenge.returnTo, NOW, {
+    'openid.claimed_id': claimed, 'openid.identity': claimed,
+  }), { headers: { cookie: challenge.stateCookie } });
+  assert.equal(response.status, 303);
+  assert.equal(f.calls.verify.length, 1);
+  assert.equal(f.calls.verify[0].url, STEAM_OPENID_ENDPOINT);
+  const checked = new URLSearchParams(f.calls.verify[0].init.body);
+  assert.equal(checked.get('openid.claimed_id'), claimed);
+  assert.equal(checked.get('openid.identity'), claimed);
+  assert.equal(f.calls.issue[0].subject, STEAM_ID);
+
+  for (const [claimedId, identity] of [
+    [claimed, claimed.replace('http:', 'https:')],
+    [claimed.replace('steamcommunity.com', 'steamcommunity.com.attacker.example'), claimed.replace('steamcommunity.com', 'steamcommunity.com.attacker.example')],
+    [claimed.replace('steamcommunity.com', 'steamcommunity.com@attacker.example'), claimed.replace('steamcommunity.com', 'steamcommunity.com@attacker.example')],
+    [claimed + '/extra', claimed + '/extra'],
+  ]) {
+    const rejected = fixture();
+    const pending = await begin(rejected.app);
+    const result = await rejected.app.request(callbackUrl(pending.returnTo, NOW, {
+      'openid.claimed_id': claimedId, 'openid.identity': identity,
+    }), { headers: { cookie: pending.stateCookie } });
+    assert.equal(result.status, 401);
+    assert.equal(result.headers.get('x-mad-steam-auth-stage'), 'callback.assertion');
+    assert.equal(rejected.calls.verify.length, 0);
+    assert.equal(rejected.calls.issue.length, 0);
+  }
+
+  const unverified = fixture({ providerValid: false });
+  const pending = await begin(unverified.app);
+  const result = await unverified.app.request(callbackUrl(pending.returnTo, NOW, {
+    'openid.claimed_id': claimed, 'openid.identity': claimed,
+  }), { headers: { cookie: pending.stateCookie } });
+  assert.equal(result.status, 401);
+  assert.equal(result.headers.get('x-mad-steam-auth-stage'), 'callback.provider');
+  assert.equal(unverified.calls.issue.length, 0);
+});
+
 test('Steam OpenID state is one-time and blocks callback replay before identity or Access calls repeat', async () => {
   const f = fixture();
   const challenge = await begin(f.app);

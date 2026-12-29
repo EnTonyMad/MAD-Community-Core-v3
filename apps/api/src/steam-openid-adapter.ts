@@ -190,7 +190,9 @@ function steamSubject(assertion: URLSearchParams): string | null {
   const claimed = assertion.get('openid.claimed_id');
   const identity = assertion.get('openid.identity');
   if (!claimed || identity !== claimed) return null;
-  const match = /^https:\/\/steamcommunity\.com\/openid\/id\/(0|[1-9][0-9]{0,19})$/.exec(claimed);
+  // Valve documents an http:// claimed ID; this is an identifier, not a transport URL.
+  // The assertion must still be checked against the pinned HTTPS OpenID endpoint.
+  const match = /^https?:\/\/steamcommunity\.com\/openid\/id\/(0|[1-9][0-9]{0,19})$/.exec(claimed);
   if (!match) return null;
   try {
     const numeric = BigInt(match[1]!);
