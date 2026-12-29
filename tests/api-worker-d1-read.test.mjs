@@ -276,6 +276,8 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   let calendarCommandAllowed = true;
   let calendarAudienceAllowed = true;
   let browserCookie;
+  let browserCookieGeneration = 0;
+  let browserNavigationGeneration = 0;
   const calendarAudience = 'synthetic-event-audience';
   const access = {
     async authorizeList(context) {
@@ -574,6 +576,9 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
     if (url.pathname === '/api/admin/technical-grants/site-administrator' && request.method() === 'POST') adminGrantRequests.push(request);
   });
   await browserPage.route('**/api/**', async route => {
+    const requestBrowserCookie = browserCookie;
+    const requestCookieGeneration = browserCookieGeneration;
+    const requestNavigationGeneration = browserNavigationGeneration;
     const requestUrl = new URL(route.request().url());
     if (archiveChronicleBeforeNextReadId && requestUrl.pathname === '/api/community-life/chronicle' && route.request().method() === 'GET') {
       const entryId = archiveChronicleBeforeNextReadId;
@@ -585,7 +590,7 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
       assert.equal(archived.status, 200, 'the isolated fixture archives the selected item before the fresh Chronicle read');
     }
     return route.fetch({
-      headers: { ...route.request().headers(), cookie: browserCookie },
+      headers: { ...route.request().headers(), cookie: requestBrowserCookie },
     }).then(async response => {
     const url = new URL(route.request().url());
     if (delayNextMediaModerationResponse && url.pathname.startsWith('/api/community-life/media/')
@@ -599,7 +604,11 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
       delayedPatchStartedResolve?.(response.status());
       await delayedPatchRelease;
     }
-    await route.fulfill({ response });
+    await route.fulfill({ response, headers: {
+      ...response.headers(),
+      'x-test-cookie-generation': String(requestCookieGeneration),
+      'x-test-navigation-generation': String(requestNavigationGeneration),
+    } });
     });
   });
   await browserPage.goto(`${uiServer.url}/#matches`, { waitUntil: 'domcontentloaded' });
@@ -1421,10 +1430,28 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   if (revokedChronicleSession.status !== 'issued') return;
   assert.equal(await composition.binding.sessions.revokeCurrentSession(revokedChronicleSession.token, clock), true,
     'the isolated second visitor session is durably revoked without affecting the primary test session');
-  browserCookie = `${SESSION_COOKIE}=${revokedChronicleSession.token}`;
-  const revokedChronicleRead = browserPage.waitForResponse(response => new URL(response.url()).pathname === '/api/community-life/chronicle'
-    && response.request().method() === 'GET');
-  const revokedSummaryRead = browserPage.waitForResponse(response => new URL(response.url()).pathname === '/api/matches/summary');
+  const revokedCookie = `${SESSION_COOKIE}=${revokedChronicleSession.token}`;
+  const directRevokedChronicleRead = await worker.fetch(new Request('https://worker.invalid/api/community-life/chronicle', {
+    method: 'GET', headers: { cookie: revokedCookie },
+  }), bindings);
+  assert.equal(directRevokedChronicleRead.status, 403, 'the isolated Worker directly rejects the durably revoked fixture cookie');
+  browserCookie = revokedCookie;
+  const revokedCookieGeneration = ++browserCookieGeneration;
+  const revokedNavigationGeneration = ++browserNavigationGeneration;
+  const belongsToRevokedNavigation = response => {
+    const headers = response.headers();
+    return headers['x-test-cookie-generation'] === String(revokedCookieGeneration)
+      && headers['x-test-navigation-generation'] === String(revokedNavigationGeneration);
+  };
+  const revokedChronicleRead = browserPage.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/community-life/chronicle' && response.request().method() === 'GET'
+      && belongsToRevokedNavigation(response);
+  });
+  const revokedSummaryRead = browserPage.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/matches/summary' && belongsToRevokedNavigation(response);
+  });
   await browserPage.reload();
   assert.equal((await revokedSummaryRead).status(), 403, 'the Worker rejects the revoked session for the existing protected summary read');
   const revokedWeeklyCard = browserPage.locator('section[aria-label="Рекорд недели"]');
