@@ -107,7 +107,7 @@ async function startWrappedServer() {
   };
 }
 
-test('PD-08D F22 Collective MAD Wrapped: preview-only scope selector, completed period range, strict 0/null WIN%, stale response isolation', { timeout: 60000 }, async t => {
+test('PD-08D F22 Collective MAD Wrapped: explicit scope selector, completed period range, strict 0/null WIN%, stale response isolation', { timeout: 60000 }, async t => {
   const server = await startWrappedServer();
   let browser;
   t.after(async () => {
@@ -181,13 +181,13 @@ test('PD-08D F22 Collective MAD Wrapped: preview-only scope selector, completed 
   assert.doesNotMatch(histText, /Пригодные MAD-матчи/);
   assert.match(histText, /12/);
 
-  // 4. Connected shell (index.html without .public-preview-banner) now exposes PM-04 scope parity while keeping default query backward-compatible.
+  // 4. Connected shell (index.html without .public-preview-banner) uses explicit all scope rather than the legacy unscoped strict default.
   server.summaryQueries.length = 0;
   const connectedRes = page.waitForResponse(res => new URL(res.url()).pathname === '/api/matches/summary');
   await page.goto(`${server.url}/index.html#history/wrapped`, { waitUntil: 'domcontentloaded' });
   assert.equal((await connectedRes).status(), 200);
   assert.equal(await page.locator('#archive-summary-scope').count(), 1);
-  assert.equal(server.summaryQueries.every(q => q.scope === null), true);
+  assert.equal(server.summaryQueries.every(q => q.scope === 'all'), true);
   const connectedHist = page.waitForResponse(res => new URL(res.url()).searchParams.get('scope') === 'historical');
   await page.locator('#archive-summary-scope').selectOption('historical');
   assert.equal((await connectedHist).status(), 200);
