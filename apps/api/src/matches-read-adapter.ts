@@ -198,7 +198,8 @@ export function createMatchReadHttpAdapter(
     let principal: MatchReadContext | null;
     try { principal = await resolveTrustedPrincipal(context.req.raw); } catch { principal = null; }
     if (!principal) return errorResponse('restricted', 403);
-    const result = await reads.archiveSummary(principal, range);
+    // Preserve the legacy strict default; explicit scopes match the approved archive selector.
+    const result = await reads.archiveSummary(principal, { ...range, scope: url.searchParams.has('scope') ? range.scope : 'strict' });
     if (result.status === 'invalid-period') return errorResponse('invalid_query', 400);
     // Keep the established malformed-scope response for callers lacking the summary grant.
     if (result.status === 'restricted' && url.searchParams.has('scope')) return errorResponse('invalid_query', 400);

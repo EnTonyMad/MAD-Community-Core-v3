@@ -92,6 +92,8 @@ export interface MatchReadAccessPort {
   /** Reads current server-side grants and the audience allowed for this query. */
   authorizeList(context: MatchReadContext): Promise<MatchReadDecision>;
   authorizeCard(context: MatchReadContext, matchId: string): Promise<MatchReadDecision>;
+  /** Optional equivalent, ordered per-card decisions from a trusted batch-capable Access port. */
+  authorizeCards?(context: MatchReadContext, matchIds: readonly string[]): Promise<readonly MatchReadDecision[]>;
 }
 
 export type MatchListCursor = string & { readonly __matchListCursor: unique symbol };
@@ -612,12 +614,7 @@ export class MatchReadApplication {
     if (!initial || required.some(field => !initial.fields.includes(field))) return { status: 'restricted' };
     if (!this.matches.readCanonicalSnapshot) return { status: 'internal-error' };
 
-    const decisionsFor = async (record: CanonicalMatchReadRecord) => {
-      try {
-        const decision = await this.access.authorizeCard(context, record.matchId);
-        return { accessRevision: decision.accessRevision, fields: normalizeFields(decision) };
-      } catch { return null; }
-    };
+
     const sameDecision = (a: { accessRevision: string; fields: readonly MatchReadField[] | null } | null,
       b: { accessRevision: string; fields: readonly MatchReadField[] | null } | null) => !!a && !!b
       && a.accessRevision === b.accessRevision
@@ -625,7 +622,7 @@ export class MatchReadApplication {
 
     try {
       const snapshot = await this.matches.readCanonicalSnapshot();
-      const initialCardAccess = await mapConcurrentOrdered(snapshot.items, archiveSummaryAccessBatchSize, record => decisionsFor(record));
+      const initialCardAccess = await this.archiveCardDecisions(context, snapshot.items);
       if (initialCardAccess.some(decision => !decision || decision.accessRevision !== initial.accessRevision)) return { status: 'restricted' };
       const initiallyAuthorized = snapshot.items.filter((_, index) => {
         const fields = initialCardAccess[index]?.fields;
@@ -642,7 +639,7 @@ export class MatchReadApplication {
         if (!snapshot.viewRevision || snapshot.viewRevision !== current.viewRevision || snapshot.items.length !== current.items.length
           || !snapshot.items.every((record, index) => record.matchId === current.items[index]?.matchId && record.revision === current.items[index]?.revision)) return { status: 'restricted' };
       }
-      const finalCardAccess = await mapConcurrentOrdered(snapshot.items, archiveSummaryAccessBatchSize, record => decisionsFor(record));
+      const finalCardAccess = await this.archiveCardDecisions(context, snapshot.items);
       if (finalCardAccess.some((decision, index) => !sameDecision(initialCardAccess[index]!, decision))) return { status: 'restricted' };
       const currentList = await this.authorize(() => this.access.authorizeList(context));
       if (!currentList || currentList.accessRevision !== initial.accessRevision || !sameFields(currentList.fields, initial.fields)) return { status: 'restricted' };
@@ -672,17 +669,7 @@ export class MatchReadApplication {
       || (bounds && !listDecision.fields.includes('matchDate'))) return { status: 'restricted' };
     if (!this.matches.readCanonicalSnapshot) return { status: 'internal-error' };
 
-    const decisionsFor = async (record: CanonicalMatchReadRecord) => {
-      try {
-        const decision = await this.access.authorizeCard(context, record.matchId);
-        return {
-          accessRevision: decision.accessRevision,
-          fields: normalizeFields(decision),
-        };
-      } catch {
-        return null;
-      }
-    };
+
     const sameDecision = (a: { accessRevision: string; fields: readonly MatchReadField[] | null } | null,
       b: { accessRevision: string; fields: readonly MatchReadField[] | null } | null) => !!a && !!b
       && a.accessRevision === b.accessRevision
@@ -698,7 +685,7 @@ export class MatchReadApplication {
         canonical.set(record.matchId, record);
       }
       const records = [...canonical.values()].sort(compareCanonicalMatchRecency);
-      const initialCardAccess = await mapConcurrentOrdered(records, archiveSummaryAccessBatchSize, record => decisionsFor(record));
+      const initialCardAccess = await this.archiveCardDecisions(context, records);
       if (initialCardAccess.some(decision => !decision || decision.accessRevision !== listDecision.accessRevision)) return { status: 'restricted' };
 
       if (this.matches.readCanonicalViewRevision) {
@@ -712,7 +699,7 @@ export class MatchReadApplication {
         if (!sameSnapshot) return { status: 'restricted' };
       }
 
-      const finalCardAccess = await mapConcurrentOrdered(records, archiveSummaryAccessBatchSize, record => decisionsFor(record));
+      const finalCardAccess = await this.archiveCardDecisions(context, records);
       if (finalCardAccess.some((decision, index) => !sameDecision(initialCardAccess[index]!, decision))) return { status: 'restricted' };
       const currentList = await this.authorize(() => this.access.authorizeList(context));
       if (!currentList || currentList.accessRevision !== listDecision.accessRevision || !sameFields(currentList.fields, listDecision.fields)) return { status: 'restricted' };
@@ -732,7 +719,7 @@ export class MatchReadApplication {
       let chemistryNamesAvailable = records.length === 0 && listDecision.fields.includes('currentMadNickname');
       for (const [index, record] of records.entries()) {
         const fields = finalCardAccess[index]?.fields;
-        if (!fields || !required.every(field => fields.includes(field)) || !matchesStatisticsScope(record, input.scope ?? 'all') || record.statisticalScope !== 'eligible') continue;
+        if (!fields || !required.every(field => fields.includes(field)) || !matchesStatisticsScope(record, input.scope ?? 'strict')) continue;
         // Period membership and the uncertainty count can both disclose a protected date.
         const canReadDate = currentList.fields.includes('matchDate') && fields.includes('matchDate');
         if (bounds) {
@@ -745,11 +732,13 @@ export class MatchReadApplication {
           dateUncertainMatches++;
         }
         eligibleMatches++;
-        if (record.outcome === 'win') wins++;
-        if (record.outcome === 'draw') draws++;
-        if (record.outcome === 'loss') losses++;
+        const opposing = (record as { opposingResults?: unknown }).opposingResults === true;
+        const outcome = !opposing && ['win', 'draw', 'loss'].includes(record.outcome) ? record.outcome : 'unknown';
+        if (outcome === 'win') wins++;
+        if (outcome === 'draw') draws++;
+        if (outcome === 'loss') losses++;
 
-        const gameStatisticsAvailable = record.statistics === 'eligible' || record.statistics === 'partial';
+        const gameStatisticsAvailable = record.statisticalScope === 'eligible' && (record.statistics === 'eligible' || record.statistics === 'partial');
         // F06: calculate from current canonical per-match contributions. If identity or
         // statistics are not granted for a visible eligible card, do not infer a maximum.
         // Unknown outcomes remain in the archive's unknown bucket, but cannot supply
@@ -788,10 +777,11 @@ export class MatchReadApplication {
         // display names. personId is a private in-memory join key and is never projected.
         if (fields.includes('currentMadNickname')) {
           chemistryNamesAvailable = true;
+          if (record.statisticalScope !== 'eligible') continue;
           accumulateChemistryPairs(
             pairMatches,
             record.matchId,
-            record.outcome,
+            outcome,
             record.participants.map(participant => ({
               personId: participant.personId ?? null,
               identityStatus: participant.identityStatus,
@@ -1068,6 +1058,23 @@ export class MatchReadApplication {
     }
     if (current.some(decision => !decision || decision.accessRevision !== baseline.accessRevision || !sameFields(decision.fields, baseline.fields))) return { status: 'not-found' };
     return { status: 'found', projectionContext: projectionContext(context, baseline.accessRevision, baseline.fields), fields: projection };
+  }
+
+  /** Read fresh ordered Access decisions at each existing validation boundary.
+   * Non-uniform or older policies retain the original individual-card path. */
+  private async archiveCardDecisions(context: MatchReadContext, records: readonly CanonicalMatchReadRecord[]) {
+    const projectDecision = (decision: MatchReadDecision) => ({ accessRevision: decision.accessRevision, fields: normalizeFields(decision) });
+    if (this.access.authorizeCards && records.length > 0) {
+      try {
+        const decisions = await this.access.authorizeCards(context, records.map(record => record.matchId));
+        if (!Array.isArray(decisions) || decisions.length !== records.length) return records.map(() => null);
+        return decisions.map(projectDecision);
+      } catch { return records.map(() => null); }
+    }
+    return mapConcurrentOrdered(records, archiveSummaryAccessBatchSize, async record => {
+      try { return projectDecision(await this.access.authorizeCard(context, record.matchId)); }
+      catch { return null; }
+    });
   }
 
   private async authorize(check: () => Promise<MatchReadDecision>): Promise<{ accessRevision: string; fields: readonly MatchReadField[] } | null> {

@@ -138,6 +138,13 @@ export class SteamInternalMatchReadAccess implements MatchReadAccessPort {
     return this.authorize(context);
   }
 
+  /** This approved Steam policy is uniform across nonempty canonical match IDs.
+   * Resolve the durable session afresh for each batch; no grant or decision is cached. */
+  async authorizeCards(context: MatchReadContext, matchIds: readonly string[]): Promise<readonly MatchReadDecision[]> {
+    const decision = await this.authorize(context);
+    return matchIds.map(id => typeof id === 'string' && id.length > 0 ? decision : this.denied());
+  }
+
   private denied(accessRevision = 'access-denied'): MatchReadDecision {
     return { allowed: false, accessRevision };
   }
