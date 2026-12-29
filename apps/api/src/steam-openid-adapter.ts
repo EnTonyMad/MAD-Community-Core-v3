@@ -107,6 +107,18 @@ type SteamAssertionFailureStage =
   | 'callback.assertion.nonce-format'
   | 'callback.assertion.nonce-time';
 
+type SteamProviderFailureStage =
+  | 'callback.provider.transport'
+  | 'callback.provider.timeout'
+  | 'callback.provider.redirect'
+  | 'callback.provider.http-403'
+  | 'callback.provider.http-429'
+  | 'callback.provider.http-4xx'
+  | 'callback.provider.http-5xx'
+  | 'callback.provider.http-other'
+  | 'callback.provider.response-format'
+  | 'callback.provider.signature-rejected';
+
 type SteamAuthFailureStage =
   | 'start.request'
   | 'start.state'
@@ -114,6 +126,7 @@ type SteamAuthFailureStage =
   | 'callback.state'
   | SteamAssertionFailureStage
   | 'callback.provider'
+  | SteamProviderFailureStage
   | 'callback.identity'
   | 'callback.membership'
   | 'callback.session'
@@ -246,20 +259,33 @@ function validAssertion(assertion: URLSearchParams, expectedReturnTo: string, no
   return { subject };
 }
 
-async function providerConfirms(assertion: URLSearchParams, fetcher: typeof fetch, timeoutMs: number): Promise<boolean> {
+async function providerFailure(assertion: URLSearchParams, fetcher: typeof fetch, timeoutMs: number): Promise<SteamProviderFailureStage | null> {
   const body = new URLSearchParams();
   for (const [name, value] of assertion) if (name.startsWith('openid.')) body.append(name, value);
   body.set('openid.mode', 'check_authentication');
+  let signal: AbortSignal | undefined;
   try {
+    signal = AbortSignal.timeout(timeoutMs);
     const response = await fetcher(STEAM_OPENID_ENDPOINT, {
       method: 'POST',
-      redirect: 'error',
+      // Workers compatibility dates before 2026-12-22 reject redirect:"error"
+      // before the request. "manual" never follows a redirect; reject 3xx below.
+      redirect: 'manual',
       headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'text/plain' },
       body,
-      signal: AbortSignal.timeout(timeoutMs),
+      signal,
     });
-    if (!response.ok || response.redirected || (response.url && response.url !== STEAM_OPENID_ENDPOINT)) return false;
-    if (!response.body) return false;
+    if (response.redirected || response.type === 'opaqueredirect'
+      || (response.status >= 300 && response.status < 400)
+      || (response.url && response.url !== STEAM_OPENID_ENDPOINT)) return 'callback.provider.redirect';
+    if (!response.ok) {
+      if (response.status === 403) return 'callback.provider.http-403';
+      if (response.status === 429) return 'callback.provider.http-429';
+      if (response.status >= 400 && response.status < 500) return 'callback.provider.http-4xx';
+      if (response.status >= 500 && response.status < 600) return 'callback.provider.http-5xx';
+      return 'callback.provider.http-other';
+    }
+    if (!response.body) return 'callback.provider.response-format';
     const reader = response.body.getReader();
     const chunks: Uint8Array[] = [];
     let size = 0;
@@ -270,7 +296,7 @@ async function providerConfirms(assertion: URLSearchParams, fetcher: typeof fetc
         size += value.byteLength;
         if (size > 4096) {
           await reader.cancel();
-          return false;
+          return 'callback.provider.response-format';
         }
         chunks.push(value);
       }
@@ -279,16 +305,19 @@ async function providerConfirms(assertion: URLSearchParams, fetcher: typeof fetc
     let offset = 0;
     for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
     let text: string;
-    try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return false; }
+    try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return 'callback.provider.response-format'; }
     const fields = new Map<string, string>();
     for (const line of text.split(/\r?\n/)) {
       if (!line) continue;
       const split = line.indexOf(':');
-      if (split < 1 || fields.has(line.slice(0, split))) return false;
+      if (split < 1 || fields.has(line.slice(0, split))) return 'callback.provider.response-format';
       fields.set(line.slice(0, split), line.slice(split + 1));
     }
-    return fields.get('ns') === OPENID_2_NAMESPACE && fields.get('is_valid') === 'true';
-  } catch { return false; }
+    if (fields.get('ns') !== OPENID_2_NAMESPACE) return 'callback.provider.response-format';
+    const validity = fields.get('is_valid');
+    if (validity === 'true') return null;
+    return validity === 'false' ? 'callback.provider.signature-rejected' : 'callback.provider.response-format';
+  } catch { return signal?.aborted ? 'callback.provider.timeout' : 'callback.provider.transport'; }
 }
 
 function stateReturnTo(origin: string, callbackPath: string, state: string): string {
@@ -368,7 +397,8 @@ export function createSteamOpenIdAdapter(options: SteamOpenIdAdapterOptions): Ho
       if (!pending || pending.expiresAt <= currentTime
         || pending.callbackUri !== new URL(options.callbackPath, origin).toString()) return protocolError(401, true, 'callback.state', true);
       failureStage = 'callback.provider';
-      if (!await providerConfirms(assertion, fetcher, timeout)) return protocolError(401, true, 'callback.provider', true);
+      const providerError = await providerFailure(assertion, fetcher, timeout);
+      if (providerError) return protocolError(401, true, providerError, true);
 
       const verifiedAt = now();
       failureStage = 'callback.identity';
