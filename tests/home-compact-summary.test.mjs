@@ -174,6 +174,24 @@ test('Home compact summary keeps scope, unknowns, denied state and responsive la
 
   await face.press('Enter');
   await page.locator('main#roster').waitFor();
+  // Hold the synthetic response until the user has moved away from the returning card.
+  let releaseRoster;
+  const pendingRoster = new Promise(resolve => { releaseRoster = resolve; });
+  await page.route('**/api/roster', async route => {
+    await pendingRoster;
+    await route.continue();
+  }, { times: 1 });
+  await page.goBack();
+  await page.locator('main#home').waitFor();
+  await radioToggle.focus();
+  releaseRoster();
+  await face.waitFor({ timeout: 5000 });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  assert.equal(await radioToggle.evaluate(node => document.activeElement === node), true,
+    'a late synthetic roster response preserves the user’s new focus');
+
+  await face.press('Enter');
+  await page.locator('main#roster').waitFor();
   await page.route('**/api/roster', route => route.fulfill({ json: {
     projectionContext, items: [{ profileRef: 'preview-' + '1'.repeat(64), nickname: 'SyntheticReplacement', role: 'Member' }],
   } }));
