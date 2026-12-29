@@ -281,7 +281,7 @@ export function stableSmokeMode(identity, candidate, previous) {
   if (identity?.versionId === previous?.versionId && samePreviewIdentity(identity, previous)) {
     return Object.freeze({
       stage: 'rollback stable', requireSteamSignIn: requiresStableSteamBootstrap(previous?.bindingClass), requireBuildShaHeader: false,
-      allowLegacyPredecessorBootstrap: previous?.bindingClass === 'isolated-auth',
+      allowLegacyPredecessorBootstrap: requiresStableSteamBootstrap(previous?.bindingClass),
     });
   }
   throw new Error('Stable smoke identity was neither the exact candidate nor recorded rollback version.');
@@ -1122,7 +1122,7 @@ async function main() {
   const previousSmoke = smoke(stableUrl, null, {
     stage: 'previous stable', retryRootTransport: true,
     requireSteamSignIn: requiresStableSteamBootstrap(previousBindingClass),
-    allowLegacyPredecessorBootstrap: previousBindingClass === 'isolated-auth',
+    allowLegacyPredecessorBootstrap: requiresStableSteamBootstrap(previousBindingClass),
   });
   if (!validPreviewIdentity(previousSmoke)) throw new Error('The previous stable Preview does not identify its exact build SHA/date; promotion stopped.');
   Object.assign(previous, previousSmoke);

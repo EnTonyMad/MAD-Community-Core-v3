@@ -533,6 +533,10 @@ test('stable smoke preserves candidate auth checks and classifies predecessor au
   assert.deepEqual(stableSmokeMode(previous, candidate, previous), {
     stage: 'rollback stable', requireSteamSignIn: true, requireBuildShaHeader: false, allowLegacyPredecessorBootstrap: true,
   });
+  const shaStampedPredecessor = { ...previous, bindingClass: 'isolated-auth-sha-stamped' };
+  assert.deepEqual(stableSmokeMode(shaStampedPredecessor, candidate, shaStampedPredecessor), {
+    stage: 'rollback stable', requireSteamSignIn: true, requireBuildShaHeader: false, allowLegacyPredecessorBootstrap: true,
+  });
   assert.deepEqual(stableSmokeMode({ ...previous, bindingClass: 'isolated-d1' }, candidate, { ...previous, bindingClass: 'isolated-d1' }), {
     stage: 'rollback stable', requireSteamSignIn: false, requireBuildShaHeader: false, allowLegacyPredecessorBootstrap: false,
   });
