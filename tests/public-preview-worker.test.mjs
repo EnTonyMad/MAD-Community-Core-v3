@@ -3,6 +3,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
+import { runInNewContext } from 'node:vm';
 import test from 'node:test';
 import { promisify } from 'node:util';
 import { fetchPublicPreview, fetchSteamAvatar } from '../apps/api/src/preview-worker.ts';
@@ -36,6 +37,7 @@ import {
   assertPublicCardShellContract,
   isPublicCardShell,
   assertAnonymousProfileConcealment,
+  assertCandidateAnonymousProfileConcealment,
   assertPreviewResponseBuildSha,
   assertAnonymousApiClosed,
   stableSmokeMode,
@@ -59,7 +61,7 @@ function fixtureAssets() {
 
 test('isolated-auth public-card shell contract accepts only exact isolated build identity', () => {
   const expected = { buildSha: 'a'.repeat(40), buildDate: '2026-12-27T00:00:00Z' };
-  const body = `<html data-mad-shell="public-card"><meta name="robots" content="noindex,nofollow,noarchive"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="MAD"><link rel="apple-touch-icon" type="image/png" sizes="180x180" href="/apple-touch-icon.png?v=mad-pwa-2"><link rel="manifest" href="/manifest.json"><p>MAD Gaming Community</p><a id="mad-steam-signin" href="#" hidden>Sign in</a><script id="mad-runtime-bootstrap" type="application/json">{"steamStartPath":"/auth/steam/start","steamLogoutPath":"/auth/steam/logout"}</script><footer>Build SHA <code>${expected.buildSha}</code> · <time>${expected.buildDate}</time> UTC</footer></html>`;
+  const body = `<html data-mad-shell="public-card"><meta name="robots" content="noindex,nofollow,noarchive"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="MAD"><link rel="apple-touch-icon" type="image/png" sizes="180x180" href="/apple-touch-icon.png?v=mad-pwa-2"><link rel="manifest" href="/manifest.json"><p>MAD Gaming Community</p><a id="mad-steam-signin" href="#" hidden>Sign in</a><script id="mad-runtime-bootstrap" type="application/json">{"publicOrigin":"https://mad-30-preview.mad-3-0-preview.workers.dev","steamStartPath":"/auth/steam/start","steamLogoutPath":"/auth/steam/logout"}</script><footer>Build SHA <code>${expected.buildSha}</code> · <time>${expected.buildDate}</time> UTC</footer></html>`;
   assert.equal(isPublicCardShell(body), true);
   assert.deepEqual(assertPublicCardShellContract(body, 200, expected), expected);
   assert.deepEqual(assertPublicCardShellContract(body, 200, expected, { requireSteamBootstrap: true }), expected);
@@ -71,6 +73,7 @@ test('isolated-auth public-card shell contract accepts only exact isolated build
   assert.throws(() => assertPublicCardShellContract(body.replace('noindex,nofollow,noarchive', 'noindex, nofollow'), 200, expected), /exact HTTP/);
   assert.throws(() => assertPublicCardShellContract(body.replace('/manifest.json', '/other.json'), 200, expected), /exact HTTP/);
   assert.throws(() => assertPublicCardShellContract(body.replace('/auth/steam/start', '//attacker.invalid'), 200, expected, { requireSteamBootstrap: true }), /trusted Steam sign-in bootstrap/);
+  assert.throws(() => assertPublicCardShellContract(body.replace('https://mad-30-preview.mad-3-0-preview.workers.dev', 'https://candidate.invalid'), 200, expected, { requireSteamBootstrap: true }), /trusted Steam sign-in bootstrap/);
 });
 
 test('public Preview does not return synthetic or private data without a protected reader', async () => {
@@ -559,8 +562,59 @@ test('anonymous profile smoke accepts only the exact concealed not_found respons
   assert.throws(() => assertAnonymousProfileConcealment(404, new Headers(), JSON.stringify({ error: 'not_found' })), /HTTP 404\); expected exact 404 not_found with no-store/);
   assert.throws(() => assertAnonymousApiClosed(404, headers, 'matches-profile', 'Candidate anonymous profile'), /HTTP 404.*no-store=present/,
     'the exact 404 exception is limited to the opaque profile concealment probe');
+  for (const status of [401, 403, 503]) {
+    assert.equal(assertCandidateAnonymousProfileConcealment(status, headers, JSON.stringify({ error: 'unavailable' })), true,
+      'candidate explicit denial responses remain valid with no-store');
+  }
+  assert.equal(assertCandidateAnonymousProfileConcealment(404, headers, JSON.stringify({ error: 'not_found' })), true,
+    'candidate may also use the exact concealed not_found response');
+  assert.throws(() => assertCandidateAnonymousProfileConcealment(200, headers, JSON.stringify({ error: 'not_found' })), /HTTP 200/);
+  assert.throws(() => assertCandidateAnonymousProfileConcealment(404, headers, JSON.stringify({ error: 'unavailable' })), /expected exact 404 not_found/);
+  assert.throws(() => assertCandidateAnonymousProfileConcealment(401, new Headers(), JSON.stringify({ error: 'unavailable' })), /HTTP 401.*no-store=missing/);
   assert.equal(stableSmokeFailureClass(new Error('Anonymous matches-profile concealment probe failed for /api/matches/profiles/preview-profile-disabled?period=all (HTTP 403); expected exact 404 not_found with no-store.')), 'anonymous profile concealment');
   assert.equal(stableSmokeFailureClass(new Error('Candidate anonymous matches-profile probe failed for /api/matches/profiles/preview-profile-disabled?period=all (HTTP 404); expected 401, 403, or 503 with no-store.')), 'candidate profile access gate');
+});
+
+test('version-specific Preview origin does not receive stable Steam shell bootstrap', async () => {
+  const assets = fixtureAssets();
+  const response = await fetchPublicPreview(new Request('https://0123456789abcdef-mad-30-preview.mad-3-0-preview.workers.dev/'), {
+    ASSETS: assets,
+    DB: {},
+    MAD_ISOLATED_WEB_ENABLED: 'true',
+    MAD_PUBLIC_ORIGIN: 'https://mad-30-preview.mad-3-0-preview.workers.dev',
+    MAD_STEAM_START_PATH: '/auth/steam/start',
+    MAD_STEAM_CALLBACK_PATH: '/auth/steam/callback',
+    MAD_STEAM_SUCCESS_PATH: '/',
+    MAD_SESSION_COOKIE_NAME: '__Host-mad_session',
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(assets.paths, ['/public-preview.html']);
+  assert.doesNotMatch(await response.text(), /mad-runtime-bootstrap|mad-steam-signin/);
+});
+
+test('public-card activates Steam only on the exact configured origin', () => {
+  const html = readFileSync(new URL('../apps/web/public-card.html', import.meta.url), 'utf8');
+  const script = /<script>\s*([\s\S]*?)\s*<\/script>/i.exec(html)?.[1];
+  assert.ok(script, 'the standalone card keeps its small inline bootstrap gate');
+  const config = {
+    publicOrigin: 'https://mad-30-preview.mad-3-0-preview.workers.dev',
+    steamStartPath: '/auth/steam/start', steamLogoutPath: '/auth/steam/logout',
+  };
+  const render = origin => {
+    const bootstrap = { textContent: JSON.stringify(config) };
+    const link = { href: '#', hidden: true };
+    runInNewContext(script, {
+      document: { getElementById: id => id === 'mad-runtime-bootstrap' ? bootstrap : id === 'mad-steam-signin' ? link : null },
+      location: { origin }, URL,
+    });
+    return link;
+  };
+  assert.deepEqual(render(config.publicOrigin), {
+    href: `${config.publicOrigin}/auth/steam/start`, hidden: false,
+  });
+  assert.deepEqual(render('https://0123456789abcdef-mad-30-preview.mad-3-0-preview.workers.dev'), {
+    href: '#', hidden: true,
+  });
 });
 
 test('stable version wait requires three consecutive exact SHA/date responses and resets on the verified predecessor', async () => {

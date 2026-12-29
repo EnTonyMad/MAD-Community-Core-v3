@@ -329,7 +329,8 @@ export function assertPublicCardShellContract(body, status, expectedIdentity, { 
     const bootstrap = /<script id="mad-runtime-bootstrap" type="application\/json">([^<]*)<\/script>/i.exec(body);
     let config;
     try { config = JSON.parse(bootstrap?.[1] ?? ''); } catch { config = null; }
-    if (!config || config.steamStartPath !== isolatedAuthVars.MAD_STEAM_START_PATH
+    if (!config || config.publicOrigin !== isolatedAuthVars.MAD_PUBLIC_ORIGIN
+      || config.steamStartPath !== isolatedAuthVars.MAD_STEAM_START_PATH
       || config.steamLogoutPath !== '/auth/steam/logout'
       || !/<a\b[^>]*id="mad-steam-signin"[^>]*hidden/i.test(body)) {
       throw new Error('Stable public-card shell did not contain the exact trusted Steam sign-in bootstrap.');
@@ -347,6 +348,13 @@ export function assertAnonymousProfileConcealment(status, headers, body) {
     throw new Error(`Anonymous matches-profile concealment probe failed for /api/matches/profiles/preview-profile-disabled?period=all (HTTP ${Number.isInteger(status) ? status : 'unavailable'}); expected exact 404 not_found with no-store.`);
   }
   return true;
+}
+
+export function assertCandidateAnonymousProfileConcealment(status, headers, body) {
+  if ([401, 403, 503].includes(status)) {
+    return assertAnonymousApiClosed(status, headers, 'matches-profile', 'Candidate anonymous profile');
+  }
+  return assertAnonymousProfileConcealment(status, headers, body);
 }
 
 export function assertAnonymousApiClosed(status, headers, routeClass, stage = 'Isolated-auth public-card API') {
@@ -430,6 +438,8 @@ export function stableSmokeFailureClass(error) {
   if (message.startsWith('Public matches')) return 'public match projection';
   if (message.startsWith('Unavailable data route')) return 'required read endpoint';
   if (message.startsWith('Candidate Preview unexpectedly activated')) return 'candidate origin separation';
+  if (message.startsWith('Candidate Preview rendered an active Steam sign-in link')) return 'candidate origin separation';
+  if (message.startsWith('Stable Preview did not activate the exact stable-origin Steam sign-in link')) return 'stable Steam sign-in bootstrap';
   if (message.startsWith('No-store is missing')) return 'API cache-control';
   if (message.startsWith('Public API returned')) return 'synthetic guest API projection';
   if (message.startsWith('Match card projection')) return 'match-card projection';
@@ -772,12 +782,8 @@ function runChromium(baseUrl, expectedIdentity = null, stage = 'Preview Chromium
     const dom = result.stdout ?? '';
     if (publicCard) {
       if (result.error || result.status !== 0 || !dom.includes('MAD Gaming Community') || !dom.includes('Play together.')
-        || dom.includes('Архив матчей')
-        || (requireSteamSignIn && !/<a[^>]*id="mad-steam-signin"[^>]*href="\/auth\/steam\/start"[^>]*>/.test(dom))) {
-        throw new Error('Headless Chromium did not render the expected isolated public-card shell and sign-in state.');
-      }
-      if (!requireSteamSignIn && /<a[^>]*id="mad-steam-signin"[^>]*href="\/auth\/steam\/start"[^>]*>/.test(dom)) {
-        throw new Error('Candidate Preview unexpectedly activated the stable-origin Steam sign-in link.');
+        || dom.includes('Архив матчей')) {
+        throw new Error('Headless Chromium did not render the expected isolated public-card shell.');
       }
     } else {
       try { assertPreviewLabel(dom, { requireFoundation: !legacyBaseline }); }
@@ -794,6 +800,18 @@ function runChromium(baseUrl, expectedIdentity = null, stage = 'Preview Chromium
       }
       if (publicCard && (!dom.includes(expectedIdentity.buildSha) || !dom.includes(expectedIdentity.buildDate))) {
         throw new StablePreviewIdentityError({ stage, expected: expectedIdentity, actual, status: result.status === 0 ? 200 : null, reason: 'public-card did not render the exact build SHA/date' });
+      }
+    }
+    if (publicCard) {
+      const anchor = /<a\b(?=[^>]*\bid="mad-steam-signin")[^>]*>/i.exec(dom)?.[0] ?? '';
+      const href = /\bhref="([^"]*)"/i.exec(anchor)?.[1] ?? '';
+      const hidden = /\shidden(?:\s|=|>)/i.test(anchor);
+      const expectedHref = new URL(isolatedAuthVars.MAD_STEAM_START_PATH, isolatedAuthVars.MAD_PUBLIC_ORIGIN).href;
+      const activeTrustedLink = !hidden && href === expectedHref;
+      if (requireSteamSignIn ? !activeTrustedLink : activeTrustedLink || (!hidden && href !== '')) {
+        throw new Error(requireSteamSignIn
+          ? 'Stable Preview did not activate the exact stable-origin Steam sign-in link.'
+          : 'Candidate Preview rendered an active Steam sign-in link outside the configured stable origin.');
       }
     }
   } finally {
@@ -980,9 +998,9 @@ function smoke(baseUrl, expectedIdentity = null, {
     if (requireSteamSignIn) {
       assertAnonymousProfileConcealment(profileResponse.status, profileResponse.headers, profileResponse.body);
     } else {
-      // This one opaque profile probe deliberately conceals existence as exact 404 not_found.
+      // This exact opaque profile probe permits either explicit denial or concealed not_found.
       // fetchRoute has already required the exact candidate build SHA for this response.
-      assertAnonymousProfileConcealment(profileResponse.status, profileResponse.headers, profileResponse.body);
+      assertCandidateAnonymousProfileConcealment(profileResponse.status, profileResponse.headers, profileResponse.body);
     }
   }
   runChromium(baseUrl, buildIdentity, `${stage} Chromium`, statusMode === 'legacy-synthetic-baseline', publicCard, requireSteamSignIn);

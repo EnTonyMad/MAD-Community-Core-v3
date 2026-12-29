@@ -22,7 +22,7 @@
   </main>
   <footer class="build-meta">Build SHA <code>__MAD_PREVIEW_SHA__</code> · <time>__MAD_PREVIEW_BUILD_DATE__</time> UTC</footer>
   <script>
-    (()=>{const bootstrap=document.getElementById('mad-runtime-bootstrap');const link=document.getElementById('mad-steam-signin');if(!bootstrap||!link)return;try{const config=JSON.parse(bootstrap.textContent||'');if(typeof config.steamStartPath==='string'&&config.steamStartPath.startsWith('/')&&!config.steamStartPath.startsWith('//')){link.href=config.steamStartPath;link.hidden=false;}}catch{link.hidden=true;}})();
+    (()=>{const bootstrap=document.getElementById('mad-runtime-bootstrap');const link=document.getElementById('mad-steam-signin');if(!bootstrap||!link)return;try{const config=JSON.parse(bootstrap.textContent||'');if(config.publicOrigin!==location.origin||typeof config.steamStartPath!=='string')return;const start=new URL(config.steamStartPath,config.publicOrigin);if(start.origin!==location.origin||start.pathname!=='/auth/steam/start'||start.search||start.hash)return;link.href=start.href;link.hidden=false;}catch{link.hidden=true;}})();
   </script>
 </body>
 </html>

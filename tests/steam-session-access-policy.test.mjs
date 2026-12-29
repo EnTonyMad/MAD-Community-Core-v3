@@ -388,7 +388,7 @@ test('ordinary Worker entry completes controlled OpenID callback, and serves aut
     const shellText = await shell.text();
     const bootstrap = shellText.match(/<script id="mad-runtime-bootstrap" type="application\/json">([^<]*)<\/script>/);
     assert.ok(bootstrap, 'the shell receives a non-executable JSON bootstrap');
-    assert.deepEqual(JSON.parse(bootstrap[1]), { steamStartPath: '/auth/steam/start', steamLogoutPath: '/auth/steam/logout' });
+    assert.deepEqual(JSON.parse(bootstrap[1]), { publicOrigin: 'https://mad.example', steamStartPath: '/auth/steam/start', steamLogoutPath: '/auth/steam/logout' });
     assert.doesNotMatch(shellText, new RegExp(PERSON), 'HTML contains no protected identity data');
     assert.equal(shell.headers.get('set-cookie'), null);
     const previewShell = await previewFetch(new Request('https://mad.example/'));
@@ -397,7 +397,7 @@ test('ordinary Worker entry completes controlled OpenID callback, and serves aut
     const requestFlagShell = await worker.fetch(new Request('https://mad.example/?steamStartPath=/forged'), bindings);
     const requestFlagText = await requestFlagShell.text();
     const requestFlagBootstrap = requestFlagText.match(/<script id="mad-runtime-bootstrap" type="application\/json">([^<]*)<\/script>/);
-    assert.deepEqual(JSON.parse(requestFlagBootstrap[1]), { steamStartPath: '/auth/steam/start', steamLogoutPath: '/auth/steam/logout' }, 'request query cannot override the trusted routes');
+    assert.deepEqual(JSON.parse(requestFlagBootstrap[1]), { publicOrigin: 'https://mad.example', steamStartPath: '/auth/steam/start', steamLogoutPath: '/auth/steam/logout' }, 'request query cannot override the trusted origin or routes');
     const crossOriginShell = await worker.fetch(new Request('https://attacker.example/'), bindings);
     assert.notEqual(crossOriginShell.status, 200);
     assert.deepEqual(assetRequests, ['/public-card.html', '/public-card.html', '/public-card.html'], 'cross-origin requests cannot reach the asset binding');
