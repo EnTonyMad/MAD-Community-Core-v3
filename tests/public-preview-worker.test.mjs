@@ -447,6 +447,8 @@ test('public Preview applies crawler controls and cache denial to every entry po
 });
 
 test('built MAD iOS touch icon is the exact 180px PNG and both HTML entry points reference it', async () => {
+  const expectedBuildSha = process.env.MAD_PREVIEW_BUILD_SHA ?? execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  assert.match(expectedBuildSha, /^[0-9a-f]{40}$/);
   const webRoot = fileURLToPath(new URL('../apps/web/', import.meta.url));
   const originalIcon = readFileSync(join(webRoot, 'public/icons/apple-touch-icon.png'));
   const rootIcon = readFileSync(join(webRoot, 'public/apple-touch-icon.png'));
@@ -480,7 +482,8 @@ test('built MAD iOS touch icon is the exact 180px PNG and both HTML entry points
     assert.match(body, /rel="apple-touch-icon" type="image\/png" sizes="180x180" href="\/apple-touch-icon\.png\?v=mad-pwa-2"/);
     assert.match(body, /name="apple-mobile-web-app-title" content="MAD"/);
     assert.match(body, /name="apple-mobile-web-app-capable" content="yes"/);
-    assert.match(body, /rel="manifest" href="\/manifest\.json"/);
+    assert.ok(body.includes(`rel="manifest" href="/manifest.json?v=${expectedBuildSha}"`),
+      'the manifest URL is fingerprinted with the exact Preview build SHA');
   }
 
   const icon = await fetchPublicPreview(new Request('https://preview.invalid/apple-touch-icon.png?v=mad-pwa-2'), { ASSETS: assets });
