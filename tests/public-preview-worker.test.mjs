@@ -557,6 +557,8 @@ test('anonymous profile smoke accepts only the exact concealed not_found respons
   assert.throws(() => assertAnonymousProfileConcealment(200, headers, JSON.stringify({ error: 'not_found' })), /HTTP 200\); expected exact 404 not_found with no-store/);
   assert.throws(() => assertAnonymousProfileConcealment(404, headers, JSON.stringify({ error: 'unavailable' })), /HTTP 404\); expected exact 404 not_found with no-store/);
   assert.throws(() => assertAnonymousProfileConcealment(404, new Headers(), JSON.stringify({ error: 'not_found' })), /HTTP 404\); expected exact 404 not_found with no-store/);
+  assert.throws(() => assertAnonymousApiClosed(404, headers, 'matches-profile', 'Candidate anonymous profile'), /HTTP 404.*no-store=present/,
+    'the exact 404 exception is limited to the opaque profile concealment probe');
   assert.equal(stableSmokeFailureClass(new Error('Anonymous matches-profile concealment probe failed for /api/matches/profiles/preview-profile-disabled?period=all (HTTP 403); expected exact 404 not_found with no-store.')), 'anonymous profile concealment');
   assert.equal(stableSmokeFailureClass(new Error('Candidate anonymous matches-profile probe failed for /api/matches/profiles/preview-profile-disabled?period=all (HTTP 404); expected 401, 403, or 503 with no-store.')), 'candidate profile access gate');
 });

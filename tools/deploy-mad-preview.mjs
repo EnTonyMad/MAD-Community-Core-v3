@@ -980,7 +980,9 @@ function smoke(baseUrl, expectedIdentity = null, {
     if (requireSteamSignIn) {
       assertAnonymousProfileConcealment(profileResponse.status, profileResponse.headers, profileResponse.body);
     } else {
-      assertAnonymousApiClosed(profileResponse.status, profileResponse.headers, 'matches-profile', 'Candidate anonymous profile');
+      // This one opaque profile probe deliberately conceals existence as exact 404 not_found.
+      // fetchRoute has already required the exact candidate build SHA for this response.
+      assertAnonymousProfileConcealment(profileResponse.status, profileResponse.headers, profileResponse.body);
     }
   }
   runChromium(baseUrl, buildIdentity, `${stage} Chromium`, statusMode === 'legacy-synthetic-baseline', publicCard, requireSteamSignIn);
