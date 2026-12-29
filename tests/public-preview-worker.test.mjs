@@ -36,6 +36,8 @@ import {
   assertPublicCardShellContract,
   isPublicCardShell,
   assertAnonymousProfileConcealment,
+  assertPreviewResponseBuildSha,
+  assertAnonymousApiClosed,
   stableSmokeMode,
   stableSmokeFailureClass,
 } from '../tools/deploy-mad-preview.mjs';
@@ -88,16 +90,22 @@ test('public Preview does not return synthetic or private data without a protect
 
 test('Preview status reports only aggregate D1 availability and never queries rows', async () => {
   const assets = fixtureAssets();
+  const buildSha = 'f'.repeat(40);
   let query = '';
   const ready = await fetchPublicPreview(new Request('https://preview.invalid/api/preview/status'), {
     ASSETS: assets,
+    MAD_PREVIEW_BUILD_SHA: buildSha,
     DB: { prepare(sql) { query = sql; return { async first() { return { value: 1 }; } }; } },
   });
   assert.equal(query, 'SELECT 1');
+  assert.equal(ready.headers.get('x-mad-preview-build-sha'), buildSha, 'the release marker is server-owned response metadata');
   assert.deepEqual(await ready.json(), { status: 'ready', preview: 'mad-30-preview' });
   const unavailable = await fetchPublicPreview(new Request('https://preview.invalid/api/preview/status'), { ASSETS: assets });
   assert.equal(unavailable.status, 503);
+  assert.equal(unavailable.headers.get('x-mad-preview-build-sha'), null, 'legacy versions without a marker remain headerless');
   assert.deepEqual(await unavailable.json(), { status: 'unavailable', preview: 'mad-30-preview' });
+  const root = await fetchPublicPreview(new Request('https://preview.invalid/'), { ASSETS: assets, MAD_PREVIEW_BUILD_SHA: buildSha });
+  assert.equal(root.headers.get('x-mad-preview-build-sha'), buildSha, 'the same server-owned marker covers the shell response');
 });
 
 test('public Preview match routes are unavailable without an approved data projection', async () => {
@@ -724,6 +732,35 @@ test('predecessor discovered after full smoke gets a fresh bounded reconvergence
   assert.equal(smokes, 2);
 });
 
+test('missing route SHA in promoted stable smoke reconverges once, then requires exact candidate proof', async () => {
+  const previous = { versionId: 'old', buildSha: 'a'.repeat(40), buildDate: '2026-12-28T05:00:00Z', responseBuildSha: null };
+  const candidate = { versionId: 'new', buildSha: 'b'.repeat(40), buildDate: '2026-12-29T05:00:00Z', responseBuildSha: 'b'.repeat(40) };
+  let smokes = 0;
+  let waits = 0;
+  await promoteAfterSmoke({
+    candidate, previous, smokeCandidate: async () => {}, verifyFreshHead: async () => {}, promote: async () => {},
+    waitForStable: async ({ expected, previous: predecessor }) => {
+      waits++;
+      assert.deepEqual(expected, candidate);
+      assert.deepEqual(predecessor, previous);
+    },
+    smokeStable: async identity => {
+      smokes++;
+      if (smokes === 1) {
+        assertPreviewResponseBuildSha(new Headers(), identity, 'roster', {
+          required: true, predecessorIdentity: previous, stage: 'promoted stable', status: 200,
+        });
+      }
+      assertPreviewResponseBuildSha(new Headers({ 'x-mad-preview-build-sha': candidate.buildSha }), identity, 'roster', {
+        required: true, predecessorIdentity: previous, stage: 'promoted stable', status: 200,
+      });
+    },
+    rollback: async () => assert.fail('known missing marker should be bounded and retried before rollback'),
+  });
+  assert.equal(smokes, 2);
+  assert.equal(waits, 2, 'one initial stability wait and one smoke reconvergence are bounded separately');
+});
+
 test('shared propagation timeout rolls back and verifies the recorded prior identity', async () => {
   let time = 0;
   const previous = { versionId: 'stable-v1', buildSha: 'a'.repeat(40), buildDate: '2026-12-18T10:00:00Z' };
@@ -766,7 +803,9 @@ test('rollback smoke retries once only for the exact rejected candidate after bo
     smokeStable: async identity => {
       stableReads++;
       if (identity === previous && stableReads === 1) {
-        throw new StablePreviewIdentityError({ stage: 'rollback smoke', expected: previous, actual: candidate, status: 200 });
+        assertPreviewResponseBuildSha(new Headers({ 'x-mad-preview-build-sha': candidate.buildSha }), previous, 'roster', {
+          required: false, predecessorIdentity: candidate, stage: 'rollback stable', status: 403,
+        });
       }
     },
     rollback: async () => events.push('rollback'),
@@ -891,7 +930,7 @@ test('only prior stable baseline smoke accepts the exact old synthetic status sh
   assert.throws(() => classifyPreviewStatusSmoke(200, { status: 'ready', preview: 'mad-30-preview', data: 'synthetic-only' }), /ready\/unavailable contract/);
 });
 
-test('candidate requires exact isolated D1, ASSETS, and six plain-text auth bindings while rollback baselines remain accepted', () => {
+test('candidate requires the exact isolated D1, ASSETS, auth variables, and injected build SHA while old rollback baselines remain accepted', () => {
   const assetsOnly = { id: 'old-stable', resources: { bindings: [{ type: 'assets', name: 'ASSETS' }] } };
   assert.doesNotThrow(() => classifyStableVersion(assetsOnly));
   const d1Only = { id: 'old-d1-stable', resources: { bindings: [
@@ -899,7 +938,8 @@ test('candidate requires exact isolated D1, ASSETS, and six plain-text auth bind
     { type: 'd1', name: 'DB', id: '50d2ebda-2d58-4552-96c6-2dd7442fca1d' },
   ] } };
   assert.doesNotThrow(() => classifyStableVersion(d1Only));
-  const approved = { id: 'candidate', resources: { bindings: [
+  const candidateSha = 'c'.repeat(40);
+  const authBindings = [
     ...d1Only.resources.bindings,
     { type: 'plain_text', name: 'MAD_ISOLATED_WEB_ENABLED', text: 'true' },
     { type: 'plain_text', name: 'MAD_PUBLIC_ORIGIN', text: 'https://mad-30-preview.mad-3-0-preview.workers.dev' },
@@ -907,9 +947,15 @@ test('candidate requires exact isolated D1, ASSETS, and six plain-text auth bind
     { type: 'plain_text', name: 'MAD_STEAM_CALLBACK_PATH', text: '/auth/steam/callback' },
     { type: 'plain_text', name: 'MAD_STEAM_SUCCESS_PATH', text: '/' },
     { type: 'plain_text', name: 'MAD_SESSION_COOKIE_NAME', text: '__Host-mad_session' },
+  ];
+  const approvedLegacyAuth = { id: 'previous-auth', resources: { bindings: authBindings } };
+  const approved = { id: 'candidate', resources: { bindings: [
+    ...authBindings, { type: 'plain_text', name: 'MAD_PREVIEW_BUILD_SHA', text: candidateSha },
   ] } };
-  assert.doesNotThrow(() => assertCandidatePreviewBindings(approved));
-  assert.equal(classifyStableVersion(approved), 'isolated-auth');
+  assert.doesNotThrow(() => assertCandidatePreviewBindings(approved, candidateSha));
+  assert.equal(classifyStableVersion(approved), 'isolated-auth-sha-stamped');
+  assert.equal(classifyStableVersion(approvedLegacyAuth), 'isolated-auth', 'previous approved versions without a release marker remain eligible rollback baselines');
+  assert.throws(() => assertCandidatePreviewBindings(approved, 'd'.repeat(40)), /candidate D1 binding/);
   for (const bindings of [
     [...approved.resources.bindings, { type: 'kv_namespace', name: 'EXTRA' }],
     approved.resources.bindings.map(binding => binding.name === 'MAD_PUBLIC_ORIGIN' ? { ...binding, text: 'https://wrong.invalid' } : binding),
@@ -917,10 +963,54 @@ test('candidate requires exact isolated D1, ASSETS, and six plain-text auth bind
     approved.resources.bindings.filter(binding => binding.name !== 'MAD_STEAM_CALLBACK_PATH'),
     approved.resources.bindings.map(binding => binding.name === 'DB' ? { ...binding, id: 'wrong' } : binding),
   ]) {
-    assert.throws(() => assertCandidatePreviewBindings({ resources: { bindings } }), /candidate|binding/i);
+    assert.throws(() => assertCandidatePreviewBindings({ resources: { bindings } }, candidateSha), /candidate|binding/i);
     assert.throws(() => assertPreviewBindings({ resources: { bindings } }), /unapproved binding set/);
   }
-  assert.throws(() => assertCandidatePreviewBindings(assetsOnly), /candidate must expose exactly/);
+  const mismatchedMarker = approved.resources.bindings.map(binding => binding.name === 'MAD_PREVIEW_BUILD_SHA' ? { ...binding, text: 'd'.repeat(40) } : binding);
+  assert.throws(() => assertCandidatePreviewBindings({ resources: { bindings: mismatchedMarker } }, candidateSha), /candidate D1 binding/);
+  assert.equal(classifyStableVersion({ resources: { bindings: mismatchedMarker } }), 'isolated-auth-sha-stamped',
+    'a prior SHA-stamped release can remain a rollback baseline but cannot qualify as this candidate');
+  const oldWithoutMarker = approved.resources.bindings.filter(binding => binding.name !== 'MAD_PREVIEW_BUILD_SHA');
+  assert.throws(() => assertCandidatePreviewBindings({ resources: { bindings: oldWithoutMarker } }, candidateSha), /candidate must expose exactly/);
+  assert.equal(classifyStableVersion({ resources: { bindings: oldWithoutMarker } }), 'isolated-auth');
+  assert.throws(() => assertCandidatePreviewBindings(assetsOnly, candidateSha), /candidate must expose exactly/);
+});
+
+test('per-response build SHA proof rejects missing or mismatched candidate markers and keeps predecessor statuses distinct', () => {
+  const candidate = { buildSha: 'b'.repeat(40), buildDate: '2026-12-29T05:00:00Z' };
+  const previous = { buildSha: 'a'.repeat(40), buildDate: '2026-12-28T05:00:00Z', responseBuildSha: null };
+  assert.equal(assertPreviewResponseBuildSha(new Headers({ 'x-mad-preview-build-sha': candidate.buildSha }), candidate, 'matches-list'), true);
+  assert.throws(() => assertPreviewResponseBuildSha(new Headers(), candidate, 'matches-list'), /expected sha=.*received sha=missing-or-invalid/);
+  assert.throws(() => assertPreviewResponseBuildSha(new Headers({ 'x-mad-preview-build-sha': 'd'.repeat(40) }), candidate, 'matches-list'), /received sha=d{40}/);
+  assert.throws(() => assertPreviewResponseBuildSha(new Headers(), candidate, 'matches-list', {
+    required: true, predecessorIdentity: previous, stage: 'promoted stable', status: 200,
+  }), error => error instanceof StablePreviewIdentityError && assert.deepEqual(error.actualIdentity, previous) === undefined);
+  assert.equal(assertPreviewResponseBuildSha(new Headers(), previous, 'roster', { required: false, stage: 'rollback stable' }), true,
+    'a headerless recorded old baseline is distinguishable and does not impersonate the candidate');
+});
+
+test('anonymous protected endpoints still reject a candidate-stamped 200 and require no-store', () => {
+  const noStore = new Headers({ 'cache-control': 'private, no-store' });
+  for (const status of [401, 403, 503]) assert.equal(assertAnonymousApiClosed(status, noStore, 'roster'), true);
+  assert.throws(() => assertAnonymousApiClosed(200, noStore, 'roster'), /roster; HTTP 200/);
+  assert.throws(() => assertAnonymousApiClosed(403, new Headers(), 'matches-profile'), /HTTP 403.*no-store=missing/);
+});
+
+test('candidate SHA on an anonymous 200 remains a terminal authorization failure', async () => {
+  const previous = { versionId: 'old', buildSha: 'a'.repeat(40), buildDate: '2026-12-28T05:00:00Z' };
+  const candidate = { versionId: 'new', buildSha: 'b'.repeat(40), buildDate: '2026-12-29T05:00:00Z' };
+  const calls = [];
+  await assert.rejects(promoteAfterSmoke({
+    candidate, previous, smokeCandidate: async () => {}, verifyFreshHead: async () => {}, promote: async () => calls.push('promote'),
+    waitForStable: async () => calls.push('reconverge'),
+    smokeStable: async identity => {
+      if (identity === previous) return;
+      assertPreviewResponseBuildSha(new Headers({ 'x-mad-preview-build-sha': candidate.buildSha }), candidate, 'matches-list');
+      assertAnonymousApiClosed(200, new Headers({ 'cache-control': 'private, no-store' }), 'matches-list');
+    },
+    rollback: async () => calls.push('rollback'),
+  }), /post-promotion stable verification \(anonymous protected API access gate\).*previous version was restored/);
+  assert.deepEqual(calls, ['promote', 'reconverge', 'rollback'], 'a candidate-stamped forbidden 200 gets no second smoke reconvergence');
 });
 
 test('preview config pins the isolated D1 target and exactly six approved auth variables', () => {
@@ -1019,10 +1109,16 @@ test('Preview HTTP smoke diagnostics identify the phase and classify errors with
     body: `Error 1101: Worker threw exception ${secretMarker}`,
     stage: 'previous stable',
   });
-  assert.match(message, /^previous stable HTTP smoke expected 200 and received 500/);
+  assert.match(message, /^previous stable root HTTP smoke expected 200 and received 500/);
   assert.match(message, /cf-ray=abc123-LHR/);
   assert.match(message, /response-class=cloudflare-worker-exception-1101/);
   assert.equal(message.includes(secretMarker), false);
+  const opaque = previewSmokeFailureMessage({
+    url: 'https://mad-30-preview.mad-3-0-preview.workers.dev/api/roster/profiles/preview-a-private-looking-reference?period=all',
+    expectedStatus: 200, status: 403, headers: new Headers(), body: 'private details', stage: 'rollback stable',
+  });
+  assert.match(opaque, /rollback stable roster-profile HTTP smoke expected 200 and received 403/);
+  assert.doesNotMatch(opaque, /preview-a-private-looking-reference|private details|https?:/);
 });
 
 test('Preview smoke accepts only the versioned canonical 180x180 PNG response', () => {
@@ -1058,11 +1154,11 @@ test('Preview root retries a transport failure once and reports HTTP failures wi
 
   const result = await run();
   assert.match(result.stdout, /Synthetic Preview/);
-  assert.match(result.stderr, /previous stable HTTP smoke transport failed.*curl exit 52.*Retrying once/);
+  assert.match(result.stderr, /previous stable root HTTP smoke transport failed.*curl exit 52.*Retrying once/);
   assert.equal(attempts, 2);
 
   await assert.rejects(run(), error => {
-    assert.match(error.stderr, /previous stable HTTP smoke expected 200 and received 500/);
+    assert.match(error.stderr, /previous stable root HTTP smoke expected 200 and received 500/);
     assert.match(error.stderr, /response-class=cloudflare-worker-exception-1101/);
     assert.doesNotMatch(error.stderr, /private-response-content|Retrying once/);
     return true;
