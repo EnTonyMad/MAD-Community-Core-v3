@@ -9,6 +9,11 @@ import { chromium } from 'playwright';
 import { resolveChromiumExecutablePath } from './support/chromium-executable.mjs';
 
 const projectionContext = '00000000-0000-4000-8000-000000000081';
+const homeRosterFixture = Array.from({ length: 29 }, (_, index) => ({
+  profileRef: `preview-${String(index).padStart(64, '0')}`,
+  nickname: index === 1 ? 'SyntheticLongMemberName' : `SyntheticMember${String(index + 1).padStart(2, '0')}`,
+  role: 'Member',
+}));
 function summary(url) {
   const period = url.searchParams.get('period') ?? 'all';
   const from = url.searchParams.get('from');
@@ -56,7 +61,7 @@ async function startServer() {
         map: { status: 'confirmed', name: 'Fixture Map' }, result: 'unknown',
         score: { status: 'unknown' }, completeness: 'incomplete' }], nextCursor: null,
     });
-    if (url.pathname === '/api/roster') return json(200, { projectionContext, items: [{ profileRef: 'preview-' + '0'.repeat(64), nickname: 'SyntheticLongMemberName', role: 'Member' }] });
+    if (url.pathname === '/api/roster') return json(200, { projectionContext, items: homeRosterFixture });
     if (url.pathname.startsWith('/api/')) return json(503, { error: 'unavailable' });
 
     let filename = resolve(webRoot, `.${decodeURIComponent(url.pathname === '/' ? '/public-preview.html' : url.pathname)}`);
@@ -85,7 +90,26 @@ test('Home compact summary keeps scope, unknowns, denied state and responsive la
   const chromiumPath = resolveChromiumExecutablePath(chromium);
   browser = await chromium.launch({ headless: true, ...(chromiumPath ? { executablePath: chromiumPath } : {}) });
   const page = await browser.newPage({ viewport: { width: 1363, height: 936 } });
+  let releaseInitialRoster;
+  let rosterIntercepted;
+  const initialRosterGate = new Promise(resolveGate => { releaseInitialRoster = resolveGate; });
+  const initialRosterStarted = new Promise(resolveStarted => { rosterIntercepted = resolveStarted; });
+  let holdInitialRoster = true;
+  await page.route('**/api/roster', async route => {
+    if (!holdInitialRoster) return route.continue();
+    holdInitialRoster = false;
+    rosterIntercepted();
+    await initialRosterGate;
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ projectionContext, items: homeRosterFixture }) });
+  });
   await page.goto(`${server.url}/public-preview.html#home`, { waitUntil: 'domcontentloaded' });
+  await initialRosterStarted;
+  await page.evaluate(() => {
+    const values = [0, ...Array(27).fill(0.999999)];
+    window.__madFaceRandomCalls = 0;
+    Math.random = () => { const value = values[window.__madFaceRandomCalls] ?? 0.5; window.__madFaceRandomCalls++; return value; };
+  });
+  releaseInitialRoster();
   const compact = page.locator('.archive-summary--home-compact');
   await compact.locator('.archive-summary__home-grid').waitFor();
   assert.equal(await compact.locator('#archive-summary-period').inputValue(), 'all');
@@ -127,6 +151,14 @@ test('Home compact summary keeps scope, unknowns, denied state and responsive la
   await compact.locator('.archive-summary__home-grid').waitFor();
 
   const face = page.getByRole('button', { name: 'SyntheticLongMemberName', exact: true });
+  const initialSample = await page.locator('.home-face-link').evaluateAll(buttons => buttons.map(button => button.lastElementChild?.textContent?.trim() ?? ''));
+  assert.equal(initialSample.length, 8, 'Home samples eight rows from the complete active roster');
+  assert.equal(new Set(initialSample).size, 8, 'the sample contains no duplicate roster entries');
+  assert.ok(initialSample.every(nickname => homeRosterFixture.some(person => person.nickname === nickname)), 'every sampled row comes from the current roster');
+  assert.notDeepEqual(initialSample, homeRosterFixture.slice(0, 8).map(person => person.nickname), 'the sample is shuffled across all 29 roster entries');
+  assert.equal(initialSample[0], homeRosterFixture[28].nickname, 'the deterministic shuffle can select a roster member beyond the first eight');
+  const initialRandomCalls = await page.evaluate(() => window.__madFaceRandomCalls);
+  assert.ok(initialRandomCalls >= homeRosterFixture.length - 1, 'the full roster sample uses Fisher–Yates');
   await face.locator('.roster-avatar--compact .roster-avatar-fallback').waitFor({ timeout: 5000 });
   assert.equal(await face.locator('img').count(), 0, 'uncached public avatar uses the MAD fallback');
   for (const width of [390, 320]) {
@@ -171,6 +203,9 @@ test('Home compact summary keeps scope, unknowns, denied state and responsive la
   await face.waitFor();
   await page.waitForFunction(() => document.activeElement?.classList.contains('home-face-link'), undefined, { timeout: 5000 });
   assert.equal(await face.evaluate(node => node === document.activeElement), true, 'Back restores the initiating synthetic member');
+  const restoredSample = await page.locator('.home-face-link').evaluateAll(buttons => buttons.map(button => button.lastElementChild?.textContent?.trim() ?? ''));
+  assert.deepEqual(restoredSample, initialSample, 'Back restores the same sample order');
+  assert.equal(await page.evaluate(() => window.__madFaceRandomCalls), initialRandomCalls, 'Back does not create a new sample');
 
   await face.press('Enter');
   await page.locator('main#roster').waitFor();
@@ -198,6 +233,7 @@ test('Home compact summary keeps scope, unknowns, denied state and responsive la
   await page.goBack();
   const facesPanel = page.getByRole('region', { name: 'Лица MAD', exact: true });
   await facesPanel.getByRole('button', { name: 'SyntheticReplacement' }).waitFor({ timeout: 5000 });
+  assert.equal(await facesPanel.locator('.home-face-link').count(), 1, 'a roster shorter than eight shows every active member once');
   const rosterLink = facesPanel.getByRole('link', { name: 'Открыть ростер' });
   await page.waitForFunction(() => document.activeElement?.matches('main#home a[href="#roster"]'), undefined, { timeout: 5000 });
   assert.equal(await rosterLink.evaluate(link => document.activeElement === link), true,

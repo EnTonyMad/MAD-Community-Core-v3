@@ -250,30 +250,91 @@ function LatestMatches({ locale, onOpenMatch }: { locale: Locale; onOpenMatch: (
   </HomePanel>;
 }
 
-// Keep the profile reference in memory only. The marker identifies the originating Home entry.
-let faceReturn: { marker: string; profileRef: string } | undefined;
+type HomeFace = RosterListResponseDto["items"][number];
+
+// Sample keys and the selected profile stay in memory; history contains only the return marker.
+let faceReturn: { marker: string; profileRef: string; sampleKeys: readonly string[] } | undefined;
+
+function homeFaceKeys(items: readonly HomeFace[]) {
+  const anonymousOccurrences = new Map<string, number>();
+  return items.map(person => {
+    if (person.profileRef) return `profile:${person.profileRef}`;
+    const identity = `unlinked:${person.nickname ?? ""}\u0000${person.role ?? ""}`;
+    const occurrence = anonymousOccurrences.get(identity) ?? 0;
+    anonymousOccurrences.set(identity, occurrence + 1);
+    return `${identity}\u0000${occurrence}`;
+  });
+}
+
+function selectHomeFaces(items: readonly HomeFace[], previousKeys?: readonly string[]) {
+  const keys = homeFaceKeys(items);
+  const current = new Map<string, HomeFace>();
+  keys.forEach((key, index) => {
+    const person = items[index];
+    if (person && !current.has(key)) current.set(key, person);
+  });
+  if (previousKeys) {
+    const selected = previousKeys.filter(key => current.has(key));
+    if (current.size < 8) {
+      const seen = new Set(selected);
+      for (const key of keys) if (!seen.has(key)) { selected.push(key); seen.add(key); }
+    }
+    return selected;
+  }
+
+  const candidates = [...current.keys()];
+  for (let index = candidates.length - 1; index > 0; index--) {
+    const swapIndex = Math.floor(Math.random() * (index + 1));
+    const currentKey = candidates[index];
+    const swapKey = candidates[swapIndex];
+    if (currentKey !== undefined && swapKey !== undefined) {
+      candidates[index] = swapKey;
+      candidates[swapIndex] = currentKey;
+    }
+  }
+  return candidates.slice(0, 8);
+}
+
+function resolveHomeFaces(items: readonly HomeFace[], sampleKeys: readonly string[]) {
+  const keys = homeFaceKeys(items);
+  const current = new Map<string, HomeFace>();
+  keys.forEach((key, index) => {
+    const person = items[index];
+    if (person && !current.has(key)) current.set(key, person);
+  });
+  return sampleKeys.map(key => current.get(key)).filter((person): person is HomeFace => person !== undefined);
+}
 
 function Faces({ locale, onOpenProfile }: { locale: Locale; onOpenProfile: (profileRef: string) => void }) {
   const t = words[locale];
   const { result, retry } = useHomeList<RosterListResponseDto>(rosterUnavailable() ? null : "/api/roster", isRosterList);
+  const [sampleKeys, setSampleKeys] = useState<readonly string[] | null>(null);
   const rosterLink = useRef<HTMLAnchorElement>(null);
   const returnButton = useRef<HTMLButtonElement>(null);
   const target = faceReturn && window.history.state?.madFaceReturn === faceReturn.marker
     ? faceReturn.profileRef : undefined;
   useEffect(() => {
     if (result.state === "loading") return;
+    const returning = faceReturn && window.history.state?.madFaceReturn === faceReturn.marker ? faceReturn : undefined;
+    if (result.state === "ready" && sampleKeys === null) {
+      setSampleKeys(selectHomeFaces(result.value.items, returning?.sampleKeys));
+      return;
+    }
     faceReturn = undefined;
     if (target && (document.activeElement === document.body || document.activeElement?.id === "home")) {
       (returnButton.current ?? rosterLink.current)?.focus();
     }
-  }, [result.state, target]);
+  }, [result.state, sampleKeys, target]);
+
+  const sampledFaces = result.state === "ready" && sampleKeys !== null
+    ? resolveHomeFaces(result.value.items, sampleKeys) : [];
 
   const openFace = (profileRef: string) => {
     faceReturn = undefined;
     try {
       const marker = crypto.randomUUID();
       window.history.replaceState({ ...window.history.state, madFaceReturn: marker }, "");
-      faceReturn = { marker, profileRef };
+      faceReturn = { marker, profileRef, sampleKeys: sampleKeys ?? [] };
     } catch {
       // History may be unavailable in a restricted browser. Still open the profile.
     }
@@ -281,7 +342,7 @@ function Faces({ locale, onOpenProfile }: { locale: Locale; onOpenProfile: (prof
   };
   return <HomePanel title={t.faces} action={<a ref={rosterLink} className="home-text-link" href="#roster">{t.openRoster}</a>}>
     {result.state === "ready" ? <ul className="home-faces">
-      {result.value.items.slice(0, 8).map((person, index) => <li key={person.profileRef ?? index}>
+      {sampledFaces.map((person, index) => <li key={person.profileRef ?? sampleKeys?.[index] ?? index}>
         {person.profileRef
           ? <button className="home-face-link" type="button" ref={person.profileRef === target ? returnButton : undefined} onClick={() => openFace(person.profileRef!)}><RosterAvatar profileRef={person.profileRef} compact /><span>{person.nickname || <span aria-label={t.unknown}>—</span>}</span></button>
           : person.nickname || <span aria-label={t.unknown}>—</span>}{person.role && <small>{person.role}</small>}
