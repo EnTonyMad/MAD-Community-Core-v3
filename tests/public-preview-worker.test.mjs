@@ -28,6 +28,8 @@ import {
   promoteAfterSmoke,
   selectStableVersion,
   StablePreviewIdentityError,
+  RollbackProfilePropagationError,
+  assertPreviewRootIdentity,
   stableUrlFromVersionUrl,
   waitForStableVersion,
   assertAppleTouchIconResponse,
@@ -526,6 +528,21 @@ test('stable smoke preserves candidate auth checks and rollback baseline shell m
   assert.equal(stableSmokeFailureClass(new Error('unrecognized detail with secret token')), 'unclassified smoke assertion');
 });
 
+test('stable smoke classifies a verified predecessor before applying candidate shell requirements', () => {
+  const candidate = { buildSha: 'b'.repeat(40), buildDate: '2026-12-29T05:00:00Z' };
+  const previous = { buildSha: 'a'.repeat(40), buildDate: '2026-12-28T05:00:00Z' };
+  const root = identity => ({ status: 200, headers: new Headers(), body: `Build SHA <code>${identity.buildSha}</code> · <time>${identity.buildDate}</time> UTC` });
+  assert.throws(() => assertPreviewRootIdentity(root(previous), candidate, 'promoted stable'), error => {
+    assert.ok(error instanceof StablePreviewIdentityError);
+    assert.deepEqual(error.actualIdentity, previous);
+    assert.equal(error.reason, 'build identity mismatch');
+    return true;
+  });
+  assert.deepEqual(assertPreviewRootIdentity(root(candidate), candidate, 'promoted stable'), candidate,
+    'an exact candidate root proceeds to its separate public-card and Steam-bootstrap checks');
+  assert.throws(() => assertPreviewRootIdentity(root({ buildSha: 'c'.repeat(40), buildDate: candidate.buildDate }), candidate, 'promoted stable'), StablePreviewIdentityError);
+});
+
 test('anonymous profile smoke accepts only the exact concealed not_found response', () => {
   const headers = new Headers({ 'cache-control': 'private, no-store, no-cache, max-age=0, must-revalidate' });
   assert.equal(assertAnonymousProfileConcealment(404, headers, JSON.stringify({ error: 'not_found' })), true);
@@ -676,6 +693,37 @@ test('candidate propagation gets one fresh bounded window only after timeout on 
   assert.deepEqual(events, ['smoke']);
 });
 
+test('predecessor discovered after full smoke gets a fresh bounded reconvergence window', async () => {
+  const previous = { versionId: 'old', buildSha: 'a'.repeat(40), buildDate: '2026-12-28T05:00:00Z' };
+  const candidate = { versionId: 'new', buildSha: 'b'.repeat(40), buildDate: '2026-12-29T05:00:00Z' };
+  let time = 0;
+  let waits = 0;
+  let smokes = 0;
+  const deadlines = [];
+  await promoteAfterSmoke({
+    candidate, previous, smokeCandidate: async () => {}, verifyFreshHead: async () => {}, promote: async () => {},
+    now: () => time, stableWaitMs: 10,
+    waitForStable: async ({ deadlineAt }) => {
+      deadlines.push(deadlineAt);
+      waits++;
+      if (waits === 1) {
+        time = deadlineAt;
+        throw new StablePreviewIdentityError({ stage: 'stable propagation', expected: candidate, actual: candidate, reason: 'bounded wait expired before consecutive confirmation' });
+      }
+    },
+    smokeStable: async () => {
+      smokes++;
+      if (smokes === 1) {
+        time = 25;
+        throw new StablePreviewIdentityError({ stage: 'promoted stable', expected: candidate, actual: previous, status: 200 });
+      }
+    },
+    rollback: async () => {},
+  });
+  assert.deepEqual(deadlines, [10, 20, 35]);
+  assert.equal(smokes, 2);
+});
+
 test('shared propagation timeout rolls back and verifies the recorded prior identity', async () => {
   let time = 0;
   const previous = { versionId: 'stable-v1', buildSha: 'a'.repeat(40), buildDate: '2026-12-18T10:00:00Z' };
@@ -725,6 +773,46 @@ test('rollback smoke retries once only for the exact rejected candidate after bo
   }), /recorded previous version was restored and its smoke passed/);
   assert.deepEqual(events, ['wait:' + candidate.buildSha + ':' + previous.buildSha, 'rollback', 'wait:' + previous.buildSha + ':' + candidate.buildSha]);
   assert.equal(stableReads, 2);
+});
+
+test('rollback retries a transient public-profile 404 only after exact prior-root reconvergence and full smoke', async () => {
+  const previous = { versionId: 'stable-v1', buildSha: 'a'.repeat(40), buildDate: '2026-12-28T05:00:00Z' };
+  const candidate = { versionId: 'candidate-v2', buildSha: 'b'.repeat(40), buildDate: '2026-12-29T05:00:00Z' };
+  const events = [];
+  let priorSmokes = 0;
+  await assert.rejects(promoteAfterSmoke({
+    candidate, previous, smokeCandidate: async () => {}, verifyFreshHead: async () => {}, promote: async () => {},
+    waitForStable: async ({ expected, previous: predecessor }) => {
+      events.push(`wait:${expected.buildSha}:${predecessor.buildSha}`);
+    },
+    smokeStable: async identity => {
+      if (identity === candidate) throw new Error('synthetic candidate stable failure');
+      priorSmokes++;
+      events.push(`full-prior-smoke:${priorSmokes}`);
+      if (priorSmokes === 1) throw new RollbackProfilePropagationError(previous);
+      assert.deepEqual(identity, previous);
+    },
+    rollback: async () => events.push('rollback'),
+  }), /recorded previous version was restored and its smoke passed/);
+  assert.deepEqual(events, [
+    `wait:${candidate.buildSha}:${previous.buildSha}`,
+    'rollback',
+    `full-prior-smoke:1`,
+    `wait:${previous.buildSha}:${candidate.buildSha}`,
+    'full-prior-smoke:2',
+  ]);
+  assert.equal(priorSmokes, 2, 'the 404 is never counted as a successful rollback smoke');
+
+  await assert.rejects(promoteAfterSmoke({
+    candidate, previous, smokeCandidate: async () => {}, verifyFreshHead: async () => {}, promote: async () => {},
+    waitForStable: async () => {},
+    smokeStable: async identity => {
+      if (identity === candidate) throw new Error('synthetic candidate stable failure');
+      throw new RollbackProfilePropagationError({ ...previous, buildSha: 'c'.repeat(40) });
+    },
+    rollback: async () => {},
+  }), /rollback to the recorded previous version could not be verified \(rollback public-profile propagation\)/,
+  'a transition for an unknown root identity is not retried or accepted');
 });
 
 test('a stale PR head after candidate smoke blocks promotion', async () => {

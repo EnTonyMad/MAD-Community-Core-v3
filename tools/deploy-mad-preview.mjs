@@ -264,6 +264,17 @@ function parsePreviewBuildIdentity(body) {
   return { buildSha: match[1], buildDate: match[2] };
 }
 
+export function assertPreviewRootIdentity(rootResponse, expectedIdentity, stage = 'Preview') {
+  const buildIdentity = parsePreviewBuildIdentity(rootResponse?.body);
+  if (!buildIdentity) {
+    throw new StablePreviewIdentityError({ stage, expected: expectedIdentity, actual: null, status: rootResponse?.status, headers: rootResponse?.headers, reason: 'ordinary / did not expose a valid SHA and UTC build date' });
+  }
+  if (expectedIdentity && !samePreviewIdentity(buildIdentity, expectedIdentity)) {
+    throw new StablePreviewIdentityError({ stage, expected: expectedIdentity, actual: buildIdentity, status: rootResponse?.status, headers: rootResponse?.headers });
+  }
+  return buildIdentity;
+}
+
 export function isPublicCardShell(body) {
   return typeof body === 'string'
     && body.includes('data-mad-shell="public-card"')
@@ -309,6 +320,7 @@ export function assertAnonymousProfileConcealment(status, headers, body) {
 
 function safePreviewError(error) {
   if (error instanceof StablePreviewIdentityError) return error.safeDiagnostic;
+  if (error instanceof RollbackProfilePropagationError) return stableSmokeFailureClass(error);
   if (error?.safeDiagnostic && typeof error.safeDiagnostic === 'string') return error.safeDiagnostic;
   return stableSmokeFailureClass(error);
 }
@@ -350,6 +362,7 @@ export async function waitForStableVersion({ expected, previous, probe, sleep = 
 
 export function stableSmokeFailureClass(error) {
   const message = error instanceof Error ? error.message : '';
+  if (message.startsWith('rollback stable public roster profile returned HTTP 404 after exact root')) return 'rollback public-profile propagation';
   if (message.startsWith('Stable public-card shell did not contain')) return 'trusted Steam bootstrap';
   if (message.startsWith('Promoted stable Preview did not serve')) return 'stable public-card access gate';
   if (message.startsWith('Isolated-auth public-card API route was not closed anonymously')) return 'anonymous protected API access gate';
@@ -408,6 +421,7 @@ export async function promoteAfterSmoke({ candidate, previous, smokeCandidate, v
         // A full stable smoke may race one last response from the exact predecessor.
         // Only that known identity gets one bounded reconvergence and one smoke retry.
         if (!(waitForStable && error instanceof StablePreviewIdentityError && samePreviewIdentity(error.actualIdentity, previous))) throw error;
+        stableDeadlineAt = now() + stableWaitMs;
         await awaitCandidateStability();
         await smokeStable(candidate);
       }
@@ -423,8 +437,11 @@ export async function promoteAfterSmoke({ candidate, previous, smokeCandidate, v
       } catch (rollbackSmokeError) {
         // A stable URL may briefly serve the just-rejected candidate after rollback
         // control-plane confirmation. Retry only that exact candidate identity once.
-        if (!(waitForStable && rollbackSmokeError instanceof StablePreviewIdentityError
-          && samePreviewIdentity(rollbackSmokeError.actualIdentity, candidate))) throw rollbackSmokeError;
+        const exactCandidateStillActive = rollbackSmokeError instanceof StablePreviewIdentityError
+          && samePreviewIdentity(rollbackSmokeError.actualIdentity, candidate);
+        const exactPriorRootWithProfileTransition = rollbackSmokeError instanceof RollbackProfilePropagationError
+          && samePreviewIdentity(rollbackSmokeError.actualIdentity, previous);
+        if (!(waitForStable && (exactCandidateStillActive || exactPriorRootWithProfileTransition))) throw rollbackSmokeError;
         await waitForStable({ expected: previous, previous: candidate });
         await smokeStable(previous);
       }
@@ -572,9 +589,19 @@ export function previewSmokeFailureMessage({ url, expectedStatus, status, header
 }
 
 class PreviewSmokeError extends Error {
-  constructor(safeDiagnostic) {
+  constructor(safeDiagnostic, { status, url } = {}) {
     super(safeDiagnostic);
     this.safeDiagnostic = safeDiagnostic;
+    this.status = Number.isInteger(status) ? status : null;
+    this.url = typeof url === 'string' ? url : null;
+  }
+}
+
+export class RollbackProfilePropagationError extends PreviewSmokeError {
+  constructor(identity) {
+    const label = safeIdentity(identity);
+    super(`rollback stable public roster profile returned HTTP 404 after exact root sha=${label.sha} date=${label.date}.`);
+    this.actualIdentity = validPreviewIdentity(identity) ? { ...identity } : null;
   }
 }
 
@@ -613,7 +640,7 @@ function request(url, expectedStatus = 200, extraHeaders = [], timeoutMs = 20_00
       return result;
     }, []));
     if (expectedStatus !== null && code !== expectedStatus) {
-      throw new PreviewSmokeError(previewSmokeFailureMessage({ url, expectedStatus, status: code, headers, body, stage }));
+      throw new PreviewSmokeError(previewSmokeFailureMessage({ url, expectedStatus, status: code, headers, body, stage }), { status: code, url });
     }
     return { body, bodyBytes, headers, status: code };
   } finally {
@@ -687,6 +714,7 @@ function smoke(baseUrl, expectedIdentity = null, { candidateStableUrl, stage = '
     }
     throw error;
   }
+  const buildIdentity = assertPreviewRootIdentity(rootResponse, expectedIdentity, stage);
   const publicCard = isPublicCardShell(rootResponse.body);
   if (requireSteamSignIn && !publicCard) throw new Error('Promoted stable Preview did not serve the isolated public-card shell.');
   if (!publicCard) {
@@ -708,11 +736,6 @@ function smoke(baseUrl, expectedIdentity = null, { candidateStableUrl, stage = '
     || !rootResponse.body.includes('name="apple-mobile-web-app-title" content="MAD"')
     || !rootResponse.body.includes('name="apple-mobile-web-app-capable" content="yes"')) {
     throw new Error('Preview root is missing the canonical MAD Apple install metadata.');
-  }
-  const buildIdentity = parsePreviewBuildIdentity(rootResponse.body);
-  if (!buildIdentity) throw new StablePreviewIdentityError({ stage, expected: expectedIdentity, actual: null, status: rootResponse.status, headers: rootResponse.headers, reason: 'ordinary / did not expose a valid SHA and UTC build date' });
-  if (expectedIdentity && !samePreviewIdentity(buildIdentity, expectedIdentity)) {
-    throw new StablePreviewIdentityError({ stage, expected: expectedIdentity, actual: buildIdentity, status: rootResponse.status, headers: rootResponse.headers });
   }
   if (publicCard) assertPublicCardShellContract(rootResponse.body, rootResponse.status, expectedIdentity ?? buildIdentity, { requireSteamBootstrap: requireSteamSignIn });
   assertPreviewRobotsHeader(baseUrl, rootResponse.headers, { candidateStableUrl });
@@ -759,7 +782,18 @@ function smoke(baseUrl, expectedIdentity = null, { candidateStableUrl, stage = '
           !/^preview-[0-9a-f]{64}$/.test(item.profileRef) || Object.keys(item).some(key => !['profileRef','nickname','role'].includes(key)))) {
         throw new Error('Public roster projection unavailable or invalid.');
       }
-      const profile = JSON.parse(get('/api/roster/profiles/' + roster.items[0].profileRef + '?period=all').body);
+      const profilePath = '/api/roster/profiles/' + roster.items[0].profileRef + '?period=all';
+      let profileResponse;
+      try {
+        profileResponse = get(profilePath);
+      } catch (error) {
+        if (stage === 'rollback stable' && error instanceof PreviewSmokeError
+          && error.status === 404 && error.url === `${baseUrl}${profilePath}`) {
+          throw new RollbackProfilePropagationError(buildIdentity);
+        }
+        throw error;
+      }
+      const profile = JSON.parse(profileResponse.body);
       if (profile.nickname !== roster.items[0].nickname || profile.role !== roster.items[0].role) throw new Error('Public roster profile mismatch.');
     }
     const matchesProbe = request(`${baseUrl}/api/matches?limit=2`, null, [], 20_000, stage);
