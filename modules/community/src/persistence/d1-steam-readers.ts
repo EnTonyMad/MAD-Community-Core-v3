@@ -1,5 +1,5 @@
 import { resolveConfirmedAccount, type ExternalAccount, type PersonId, type UtcInstant } from '../domain.ts';
-import { currentNickname } from '../nickname-history.ts';
+import { currentNickname, currentRosterNickname } from '../nickname-history.ts';
 import { D1NicknameHistoryStore } from './d1-nickname-history.ts';
 import type { RosterDirectoryPort, RosterMemberRecord } from '../roster-application.ts';
 
@@ -246,7 +246,9 @@ export class D1SteamRosterDirectory implements RosterDirectoryPort {
   }
 
   private async toMember(row: RosterRow, periods: Awaited<ReturnType<D1NicknameHistoryStore['readPersonPeriods']>>): Promise<RosterMemberRecord> {
-    const nickname = currentNickname(periods, row.person_ref, new Date(this.now()).toISOString());
+    const resolveNickname = row.membership_status === 'active' && row.identity_status === 'confirmed'
+      ? currentRosterNickname : currentNickname;
+    const nickname = resolveNickname(periods, row.person_ref, new Date(this.now()).toISOString());
     const periodDigest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(periods)));
     const periodRevision = [...new Uint8Array(periodDigest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
     return Object.freeze({

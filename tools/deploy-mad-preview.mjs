@@ -7,10 +7,47 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const workerName = 'mad-30-preview';
 const expectedRepository = 'EnTonyMad/MAD-Community-Core-v3';
-const expectedBranch = 'fix/mobile-archive-coverage-columns';
+const expectedBranch = 'fix/roster-history-access-label';
 const expectedBaseBranch = 'main';
-const expectedPr = 105;
+const expectedPr = 109;
 const isolatedDatabaseId = '50d2ebda-2d58-4552-96c6-2dd7442fca1d';
+const isolatedAuthVars = Object.freeze({
+  MAD_ISOLATED_WEB_ENABLED: 'true',
+  MAD_PUBLIC_ORIGIN: 'https://mad-30-preview.mad-3-0-preview.workers.dev',
+  MAD_STEAM_START_PATH: '/auth/steam/start',
+  MAD_STEAM_CALLBACK_PATH: '/auth/steam/callback',
+  MAD_STEAM_SUCCESS_PATH: '/',
+  MAD_SESSION_COOKIE_NAME: '__Host-mad_session',
+});
+const buildShaPattern = /^[0-9a-f]{40}$/i;
+
+function previewRouteClass(value) {
+  let pathname;
+  try { pathname = value instanceof URL ? value.pathname : new URL(value, 'https://preview.invalid').pathname; }
+  catch { return 'other-route'; }
+  if (pathname === '/') return 'root';
+  if (pathname === '/robots.txt') return 'robots';
+  if (pathname === '/manifest.json') return 'manifest';
+  if (pathname.startsWith('/apple-touch-icon.png')) return 'apple-icon';
+  if (pathname === '/api/preview/status') return 'preview-status';
+  if (pathname === '/api/roster') return 'roster';
+  if (/^\/api\/roster\/profiles\/[^/]+$/.test(pathname)) return 'roster-profile';
+  if (/^\/api\/roster\/avatars\/[^/]+$/.test(pathname)) return 'roster-avatar';
+  if (pathname === '/api/matches') return 'matches-list';
+  if (pathname === '/api/matches/summary') return 'matches-summary';
+  if (/^\/api\/matches\/profiles\/[^/]+$/.test(pathname)) return 'matches-profile';
+  if (/^\/api\/matches\/[^/]+$/.test(pathname)) return 'match-card';
+  if (pathname.startsWith('/api/community-life/')) return 'community-api';
+  if (pathname.startsWith('/api/admin/')) return 'admin-api';
+  return 'other-route';
+}
+
+function hasExactAuthBindings(bindings) {
+  const variables = bindings.filter(binding => binding?.type === 'plain_text' && binding?.name !== 'MAD_PREVIEW_BUILD_SHA');
+  return variables.length === Object.keys(isolatedAuthVars).length
+    && Object.entries(isolatedAuthVars).every(([name, value]) => variables.filter(binding =>
+      binding?.name === name && binding?.text === value).length === 1);
+}
 
 export function assertExistingWorker(workerAbsent) {
   if (typeof workerAbsent !== 'boolean') throw new Error('Preview Worker existence could not be established.');
@@ -24,19 +61,33 @@ export function assertPreviewBindings(version) {
   const approvedD1 = Array.isArray(bindings) && bindings.length === 2
     && bindings.some(binding => binding?.type === 'assets' && binding?.name === 'ASSETS')
     && bindings.some(binding => binding?.type === 'd1' && binding?.name === 'DB' && binding?.id === isolatedDatabaseId);
-  if (!assetsOnly && !approvedD1) {
+  const authEnabled = Array.isArray(bindings) && bindings.length === 8
+    && bindings.filter(binding => binding?.type === 'assets' && binding?.name === 'ASSETS').length === 1
+    && bindings.filter(binding => binding?.type === 'd1' && binding?.name === 'DB' && binding?.id === isolatedDatabaseId).length === 1
+    && hasExactAuthBindings(bindings);
+  const shaStampedAuthEnabled = Array.isArray(bindings) && bindings.length === 9
+    && bindings.filter(binding => binding?.type === 'assets' && binding?.name === 'ASSETS').length === 1
+    && bindings.filter(binding => binding?.type === 'd1' && binding?.name === 'DB' && binding?.id === isolatedDatabaseId).length === 1
+    && hasExactAuthBindings(bindings)
+    && bindings.filter(binding => binding?.type === 'plain_text' && binding?.name === 'MAD_PREVIEW_BUILD_SHA').length === 1
+    && bindings.find(binding => binding?.type === 'plain_text' && binding?.name === 'MAD_PREVIEW_BUILD_SHA')?.text
+      && buildShaPattern.test(bindings.find(binding => binding?.type === 'plain_text' && binding?.name === 'MAD_PREVIEW_BUILD_SHA').text);
+  if (!assetsOnly && !approvedD1 && !authEnabled && !shaStampedAuthEnabled) {
     throw new Error('The Preview version has an unapproved binding set; deployment stopped.');
   }
+  return shaStampedAuthEnabled ? 'isolated-auth-sha-stamped' : authEnabled ? 'isolated-auth' : assetsOnly ? 'assets' : 'isolated-d1';
 }
 
-export function assertCandidatePreviewBindings(version) {
+export function assertCandidatePreviewBindings(version, expectedSha) {
   const bindings = version?.resources?.bindings;
-  if (!Array.isArray(bindings) || bindings.length !== 2) {
-    throw new Error('The Preview candidate must expose exactly ASSETS and the approved isolated D1 binding.');
+  if (!buildShaPattern.test(expectedSha ?? '') || !Array.isArray(bindings) || bindings.length !== 9) {
+    throw new Error('The Preview candidate must expose exactly ASSETS, the approved isolated D1 binding, six approved auth variables, and the exact build SHA variable.');
   }
   const assets = bindings.filter(binding => binding?.type === 'assets' && binding?.name === 'ASSETS');
   const database = bindings.filter(binding => binding?.type === 'd1' && binding?.name === 'DB' && binding?.id === isolatedDatabaseId);
-  if (assets.length !== 1 || database.length !== 1) {
+  const buildSha = bindings.filter(binding => binding?.type === 'plain_text' && binding?.name === 'MAD_PREVIEW_BUILD_SHA');
+  if (assets.length !== 1 || database.length !== 1 || !hasExactAuthBindings(bindings)
+    || buildSha.length !== 1 || buildSha[0].text !== expectedSha) {
     throw new Error('The Preview candidate D1 binding is missing, mismatched, or accompanied by an unapproved binding.');
   }
 }
@@ -51,11 +102,39 @@ export function assertPreviewConfig(configText) {
     || !new RegExp(`^database_id\\s*=\\s*["']${isolatedDatabaseId}["']\\s*$`, 'm').test(block)) {
     throw new Error('Preview config does not target the exact approved isolated D1 binding.');
   }
+  const varsSections = [...configText.matchAll(/^\[vars\]\s*\n((?:^(?!\[).*(?:\n|$))*)/gm)];
+  if (varsSections.length !== 1) throw new Error('Preview config must define exactly the approved isolated auth variables.');
+  const actualVars = new Map();
+  for (const line of varsSections[0][1].split(/\r?\n/).map(value => value.trim()).filter(Boolean)) {
+    const match = /^([A-Z0-9_]+)\s*=\s*"([^"\r\n]*)"$/.exec(line);
+    if (!match || actualVars.has(match[1])) throw new Error('Preview config contains an unsupported isolated auth variable.');
+    actualVars.set(match[1], match[2]);
+  }
+  if (actualVars.size !== Object.keys(isolatedAuthVars).length
+    || Object.entries(isolatedAuthVars).some(([name, value]) => actualVars.get(name) !== value)) {
+    throw new Error('Preview config does not pin the exact approved isolated auth variables.');
+  }
 }
 
 export function classifyStableVersion(version) {
-  assertPreviewBindings(version);
-  return version.resources.bindings.length === 1 ? 'assets' : 'isolated-d1';
+  return assertPreviewBindings(version);
+}
+
+export function requiresStableSteamBootstrap(bindingClass) {
+  return bindingClass === 'isolated-auth' || bindingClass === 'isolated-auth-sha-stamped';
+}
+
+export function isApprovedSteamStartHref(href) {
+  if (href === isolatedAuthVars.MAD_STEAM_START_PATH) return true;
+  if (typeof href !== 'string' || !href.startsWith('https://')) return false;
+  try {
+    const url = new URL(href);
+    const origin = new URL(isolatedAuthVars.MAD_PUBLIC_ORIGIN);
+    return url.href === href && url.origin === origin.origin && url.pathname === isolatedAuthVars.MAD_STEAM_START_PATH
+      && !url.username && !url.password && !url.search && !url.hash;
+  } catch {
+    return false;
+  }
 }
 
 function assertStablePreviewUrl(baseUrl) {
@@ -195,6 +274,18 @@ const validPreviewIdentity = value => typeof value?.buildSha === 'string' && /^[
   && typeof value?.buildDate === 'string' && buildDatePattern.test(value.buildDate);
 const samePreviewIdentity = (actual, expected) => validPreviewIdentity(actual) && validPreviewIdentity(expected)
   && actual.buildSha === expected.buildSha && actual.buildDate === expected.buildDate;
+export function stableSmokeMode(identity, candidate, previous) {
+  if (identity?.versionId === candidate?.versionId && samePreviewIdentity(identity, candidate)) {
+    return Object.freeze({ stage: 'promoted stable', requireSteamSignIn: true, requireBuildShaHeader: true });
+  }
+  if (identity?.versionId === previous?.versionId && samePreviewIdentity(identity, previous)) {
+    return Object.freeze({
+      stage: 'rollback stable', requireSteamSignIn: requiresStableSteamBootstrap(previous?.bindingClass), requireBuildShaHeader: false,
+      allowLegacyPredecessorBootstrap: requiresStableSteamBootstrap(previous?.bindingClass), allowLegacyManifest: true, allowLegacyInstallAssets: true,
+    });
+  }
+  throw new Error('Stable smoke identity was neither the exact candidate nor recorded rollback version.');
+}
 const safeIdentity = identity => ({
   sha: typeof identity?.buildSha === 'string' && /^[0-9a-f]{40}$/i.test(identity.buildSha) ? identity.buildSha : 'unavailable',
   date: typeof identity?.buildDate === 'string' && buildDatePattern.test(identity.buildDate) ? identity.buildDate : 'unavailable',
@@ -224,6 +315,17 @@ function parsePreviewBuildIdentity(body) {
   return { buildSha: match[1], buildDate: match[2] };
 }
 
+export function assertPreviewRootIdentity(rootResponse, expectedIdentity, stage = 'Preview') {
+  const buildIdentity = parsePreviewBuildIdentity(rootResponse?.body);
+  if (!buildIdentity) {
+    throw new StablePreviewIdentityError({ stage, expected: expectedIdentity, actual: null, status: rootResponse?.status, headers: rootResponse?.headers, reason: 'ordinary / did not expose a valid SHA and UTC build date' });
+  }
+  if (expectedIdentity && !samePreviewIdentity(buildIdentity, expectedIdentity)) {
+    throw new StablePreviewIdentityError({ stage, expected: expectedIdentity, actual: buildIdentity, status: rootResponse?.status, headers: rootResponse?.headers });
+  }
+  return buildIdentity;
+}
+
 export function isPublicCardShell(body) {
   return typeof body === 'string'
     && body.includes('data-mad-shell="public-card"')
@@ -233,21 +335,104 @@ export function isPublicCardShell(body) {
     && !body.includes('public-preview-banner');
 }
 
-export function assertPublicCardShellContract(body, status, expectedIdentity) {
+export function previewAppleIconPath(body, expectedBuildSha, { allowLegacyPaths = [], stage = 'Preview' } = {}) {
+  if (!buildShaPattern.test(expectedBuildSha ?? '') || typeof body !== 'string' || !Array.isArray(allowLegacyPaths)) {
+    throw new Error(`${stage}: Apple icon link check has invalid build identity or HTML.`);
+  }
+  const tags = [...body.matchAll(/<link\b[^>]*>/gi)].map(match => match[0]);
+  const iconTags = tags.filter(tag => /\brel="apple-touch-icon"/i.test(tag));
+  const hrefs = iconTags.flatMap(tag => [...tag.matchAll(/\bhref="([^"]*)"/gi)].map(match => match[1]));
+  const expectedVersionedPath = `/apple-touch-icon.png?v=${expectedBuildSha}`;
+  if (iconTags.length === 1 && hrefs.length === 1 && hrefs[0] === expectedVersionedPath) return hrefs[0];
+  if (iconTags.length === 1 && hrefs.length === 1 && ['previous stable', 'rollback stable'].includes(stage)
+    && allowLegacyPaths.includes(hrefs[0])) return hrefs[0];
+  throw new Error(`${stage}: Apple icon link did not declare the exact same-origin release version.`);
+}
+
+export function previewManifestPath(body, expectedIdentity, { allowLegacyManifest = false, stage = 'Preview' } = {}) {
+  if (!validPreviewIdentity(expectedIdentity) || typeof body !== 'string') {
+    throw new Error(`${stage}: manifest link check has invalid build identity or HTML.`);
+  }
+  const tags = [...body.matchAll(/<link\b[^>]*>/gi)].map(match => match[0]);
+  const manifestTags = tags.filter(tag => /\brel="manifest"/i.test(tag));
+  const hrefs = manifestTags.flatMap(tag => [...tag.matchAll(/\bhref="([^"]*)"/gi)].map(match => match[1]));
+  const expectedVersionedPath = `/manifest.json?v=${expectedIdentity.buildSha}`;
+  if (manifestTags.length === 1 && hrefs.length === 1 && hrefs[0] === expectedVersionedPath) return hrefs[0];
+  if (manifestTags.length === 1 && hrefs.length === 1 && allowLegacyManifest
+    && ['previous stable', 'rollback stable'].includes(stage) && hrefs[0] === '/manifest.json') return hrefs[0];
+  throw new Error(`${stage}: manifest link did not declare the exact same-origin release version.`);
+}
+
+export function assertPublicCardShellContract(body, status, expectedIdentity, {
+  requireSteamBootstrap = false, allowLegacyPredecessorBootstrap = false, allowLegacyManifest = false,
+  allowLegacyInstallAssets = false, stage = 'Preview',
+} = {}) {
   const actual = parsePreviewBuildIdentity(body);
   if (status !== 200 || !isPublicCardShell(body) || !body.includes('noindex,nofollow,noarchive')
     || !body.includes('name="apple-mobile-web-app-capable" content="yes"')
     || !body.includes('name="apple-mobile-web-app-title" content="MAD"')
-    || !body.includes('href="/apple-touch-icon.png?v=mad-pwa-2"')
-    || !body.includes('href="/manifest.json"')
     || !samePreviewIdentity(actual, expectedIdentity)) {
     throw new Error('Isolated-auth public-card shell did not match the exact HTTP, isolation, shell, and build identity contract.');
+  }
+  previewAppleIconPath(body, expectedIdentity.buildSha, {
+    allowLegacyPaths: allowLegacyInstallAssets ? ['/apple-touch-icon.png?v=mad-pwa-2'] : [], stage,
+  });
+  previewManifestPath(body, expectedIdentity, { allowLegacyManifest, stage });
+  if (requireSteamBootstrap) {
+    const bootstrap = /<script id="mad-runtime-bootstrap" type="application\/json">([^<]*)<\/script>/i.exec(body);
+    let config;
+    try { config = JSON.parse(bootstrap?.[1] ?? ''); } catch { config = null; }
+    const configKeys = config && typeof config === 'object' && !Array.isArray(config) ? Object.keys(config).sort() : [];
+    const exactCurrentBootstrap = configKeys.length === 3 && configKeys.join(',') === 'publicOrigin,steamLogoutPath,steamStartPath'
+      && config.publicOrigin === isolatedAuthVars.MAD_PUBLIC_ORIGIN;
+    const exactLegacyPredecessorBootstrap = allowLegacyPredecessorBootstrap
+      && ['previous stable', 'rollback stable'].includes(stage)
+      && configKeys.length === 2 && configKeys.join(',') === 'steamLogoutPath,steamStartPath'
+      && !Object.hasOwn(config, 'publicOrigin');
+    if (!config || (!exactCurrentBootstrap && !exactLegacyPredecessorBootstrap)
+      || config.steamStartPath !== isolatedAuthVars.MAD_STEAM_START_PATH
+      || config.steamLogoutPath !== '/auth/steam/logout'
+      || !/<a\b[^>]*id="mad-steam-signin"[^>]*hidden/i.test(body)) {
+      throw new Error(`${stage}: Stable public-card shell did not contain the exact trusted Steam sign-in bootstrap.`);
+    }
   }
   return actual;
 }
 
+export function assertAnonymousProfileConcealment(status, headers, body) {
+  let payload = null;
+  try { payload = JSON.parse(body); } catch { /* malformed response fails the exact contract below */ }
+  const exactNotFound = payload && typeof payload === 'object' && !Array.isArray(payload)
+    && Object.keys(payload).length === 1 && payload.error === 'not_found';
+  if (status !== 404 || !/no-store/i.test(headers?.get?.('cache-control') ?? '') || !exactNotFound) {
+    throw new Error(`Anonymous matches-profile concealment probe failed for /api/matches/profiles/preview-profile-disabled?period=all (HTTP ${Number.isInteger(status) ? status : 'unavailable'}); expected exact 404 not_found with no-store.`);
+  }
+  return true;
+}
+
+export function assertCandidateAnonymousProfileConcealment(status, headers, body) {
+  if ([401, 403, 503].includes(status)) {
+    return assertAnonymousApiClosed(status, headers, 'matches-profile', 'Candidate anonymous profile');
+  }
+  return assertAnonymousProfileConcealment(status, headers, body);
+}
+
+export function assertAnonymousApiClosed(status, headers, routeClass, stage = 'Isolated-auth public-card API') {
+  const allowedRouteClasses = new Set([
+    'preview-status', 'roster', 'roster-profile', 'roster-avatar', 'matches-list', 'matches-summary',
+    'matches-profile', 'match-card', 'community-api', 'admin-api', 'other-route',
+  ]);
+  if (!allowedRouteClasses.has(routeClass)) throw new Error('Preview protected API status check has an invalid route class.');
+  if (![401, 403, 503].includes(status) || !/no-store/i.test(headers?.get?.('cache-control') ?? '')) {
+    throw new Error(`${stage} route was not closed anonymously (${routeClass}; HTTP ${Number.isInteger(status) ? status : 'unavailable'}); no-store=${/no-store/i.test(headers?.get?.('cache-control') ?? '') ? 'present' : 'missing'}.`);
+  }
+  return true;
+}
+
 function safePreviewError(error) {
   if (error instanceof StablePreviewIdentityError) return error.safeDiagnostic;
+  if (error instanceof RollbackProfilePropagationError) return stableSmokeFailureClass(error);
+  if (error instanceof PreviewResponseBuildShaError) return error.safeDiagnostic;
   if (error?.safeDiagnostic && typeof error.safeDiagnostic === 'string') return error.safeDiagnostic;
   return stableSmokeFailureClass(error);
 }
@@ -259,7 +444,7 @@ export async function waitForStableVersion({ expected, previous, probe, sleep = 
     || !Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 45_000
     || !Number.isFinite(intervalMs) || intervalMs <= 0
     || !Number.isInteger(consecutiveResponses) || consecutiveResponses < 2 || consecutiveResponses > 5
-    || (deadlineAt !== undefined && (!Number.isFinite(deadlineAt) || deadlineAt <= now() || deadlineAt - now() > 45_000))) {
+    || (deadlineAt !== undefined && (!Number.isFinite(deadlineAt) || deadlineAt <= now() || deadlineAt - now() > MAX_STABLE_CONVERGENCE_MS))) {
     throw new Error('Stable Preview propagation check has invalid expected identities or bounds.');
   }
 
@@ -287,51 +472,88 @@ export async function waitForStableVersion({ expected, previous, probe, sleep = 
   }
 }
 
-function stableSmokeFailureClass(error) {
+export function stableSmokeFailureClass(error) {
   const message = error instanceof Error ? error.message : '';
+  if (message.startsWith('Preview response build SHA did not match')) return 'per-route build SHA proof';
+  if (message.startsWith('Candidate anonymous profile route was not closed')) return 'candidate profile access gate';
+  if (message.startsWith('rollback stable public roster profile returned HTTP 404 after exact root')) return 'rollback public-profile propagation';
+  if (message.includes('Stable public-card shell did not contain')) return 'trusted Steam bootstrap';
+  if (message.startsWith('Promoted stable Preview did not serve')) return 'stable public-card access gate';
+  if (message.startsWith('Isolated-auth public-card API route was not closed anonymously')) return 'anonymous protected API access gate';
+  if (message.startsWith('Anonymous matches-profile concealment probe failed for /api/matches/profiles/preview-profile-disabled?period=all')) return 'anonymous profile concealment';
+  if (message.startsWith('Candidate anonymous matches-profile probe failed for /api/matches/profiles/preview-profile-disabled?period=all')) return 'candidate profile access gate';
+  if (message.startsWith('Isolated-auth public-card shell did not match')) return 'public-card shell or exact build identity';
+  if (message.startsWith('Stable smoke identity was neither')) return 'stable smoke identity selection';
   if (message.startsWith('Preview HTML label or robots meta')) return 'Preview HTML crawler metadata';
   if (message.startsWith('Preview HTML does not show')) return 'exact build SHA/date';
   if (message.startsWith('Preview X-Robots-Tag')) return 'stable crawler response header';
   if (message.startsWith('robots.txt')) return 'robots.txt directive';
+  if (message.startsWith('Preview root is missing')) return 'Preview install metadata';
+  if (message.startsWith('Preview Apple touch icon')) return 'Preview install icon';
+  if (message.startsWith('Preview web manifest')) return 'Preview web manifest';
+  if (message.startsWith('Preview D1 status')) return 'Preview readiness probe';
+  if (message.startsWith('Legacy stable baseline')) return 'legacy rollback projection';
+  if (message.startsWith('Public roster')) return 'public roster projection';
+  if (message.startsWith('Public matches summary')) return 'public summary projection';
+  if (message.startsWith('Public matches')) return 'public match projection';
+  if (message.startsWith('Unavailable data route')) return 'required read endpoint';
+  if (message.startsWith('Candidate Preview unexpectedly activated')) return 'candidate origin separation';
+  if (message.startsWith('Candidate Preview rendered an active Steam sign-in link')) return 'candidate origin separation';
+  if (message.startsWith('Stable Preview did not activate the exact stable-origin Steam sign-in link')) return 'stable Steam sign-in bootstrap';
   if (message.startsWith('No-store is missing')) return 'API cache-control';
   if (message.startsWith('Public API returned')) return 'synthetic guest API projection';
   if (message.startsWith('Match card projection')) return 'match-card projection';
+  if (message.startsWith('Headless Chromium did not render the expected isolated public-card shell and sign-in state')) return 'rendered Steam sign-in bootstrap';
   if (message.startsWith('Headless Chromium')) return 'Chromium browser rendering';
   if (message.startsWith('A headless Chromium')) return 'Chromium availability';
   return 'unclassified smoke assertion';
 }
 
-export async function promoteAfterSmoke({ candidate, previous, smokeCandidate, verifyFreshHead, promote, smokeStable, rollback, waitForStable, now = Date.now, stableWaitMs = 40_000 }) {
+const MAX_STABLE_CONVERGENCE_MS = 180_000;
+const MAX_STABLE_SMOKE_ATTEMPTS = 12;
+
+export async function promoteAfterSmoke({ candidate, previous, smokeCandidate, verifyFreshHead, promote, smokeStable, rollback, waitForStable, now = Date.now, stableWaitMs = MAX_STABLE_CONVERGENCE_MS }) {
   await smokeCandidate(candidate);
   await verifyFreshHead();
-  if (typeof now !== 'function' || !Number.isFinite(stableWaitMs) || stableWaitMs <= 0 || stableWaitMs > 40_000) {
+  if (typeof now !== 'function' || !Number.isFinite(stableWaitMs) || stableWaitMs <= 0 || stableWaitMs > MAX_STABLE_CONVERGENCE_MS) {
     throw new Error('Stable Preview propagation check has invalid shared wait bounds.');
   }
-  let stableDeadlineAt;
-  const awaitCandidateStability = () => waitForStable?.({ expected: candidate, previous, deadlineAt: stableDeadlineAt });
+  const converge = async (expected, opposite, isRollback = false) => {
+    const deadlineAt = now() + stableWaitMs;
+    let lastError;
+    let retriedProfileTransition = false;
+    for (let attempt = 0; attempt < MAX_STABLE_SMOKE_ATTEMPTS && now() < deadlineAt; attempt += 1) {
+      // The root must reconverge on every attempt. Never reset this deadline.
+      await waitForStable?.({ expected, previous: opposite, deadlineAt });
+      if (now() >= deadlineAt) break;
+      try {
+        await smokeStable(expected, { deadlineAt });
+      } catch (error) {
+        const exactOpposite = error instanceof StablePreviewIdentityError
+          && samePreviewIdentity(error.expectedIdentity, expected)
+          && samePreviewIdentity(error.actualIdentity, opposite)
+          && (error.reason === 'build identity mismatch'
+            || error.reason.endsWith(' response carried the exact known predecessor build marker')
+            || error.reason === 'ordinary / rendered an identity other than the exact expected SHA/date');
+        const exactRollbackProfileTransition = isRollback && !retriedProfileTransition
+          && error instanceof RollbackProfilePropagationError && samePreviewIdentity(error.actualIdentity, expected);
+        if (!waitForStable || (!exactOpposite && !exactRollbackProfileTransition)) throw error;
+        if (exactRollbackProfileTransition) retriedProfileTransition = true;
+        lastError = error;
+        continue;
+      }
+      if (now() < deadlineAt) return;
+      break;
+    }
+    throw lastError ?? new StablePreviewIdentityError({
+      stage: 'stable propagation', expected, actual: expected, reason: 'bounded wait expired before consecutive confirmation',
+    });
+  };
   let failedStage = 'Cloudflare promotion or stable-version propagation';
   try {
     await promote(candidate.versionId);
-    stableDeadlineAt = now() + stableWaitMs;
     try {
-    try {
-      await awaitCandidateStability();
-    } catch (error) {
-      if (!(waitForStable && error instanceof StablePreviewIdentityError
-        && error.reason === 'bounded wait expired before consecutive confirmation'
-        && samePreviewIdentity(error.actualIdentity, candidate))) throw error;
-      stableDeadlineAt = now() + stableWaitMs;
-      await awaitCandidateStability();
-    }
-      try {
-        await smokeStable(candidate);
-      } catch (error) {
-        // A full stable smoke may race one last response from the exact predecessor.
-        // Only that known identity gets one bounded reconvergence and one smoke retry.
-        if (!(waitForStable && error instanceof StablePreviewIdentityError && samePreviewIdentity(error.actualIdentity, previous))) throw error;
-        await awaitCandidateStability();
-        await smokeStable(candidate);
-      }
+      await converge(candidate, previous);
     } catch (error) {
       failedStage = `post-promotion stable verification (${safePreviewError(error)})`;
       throw error;
@@ -339,16 +561,7 @@ export async function promoteAfterSmoke({ candidate, previous, smokeCandidate, v
   } catch (promotionError) {
     try {
       await rollback(previous.versionId);
-      try {
-        await smokeStable(previous);
-      } catch (rollbackSmokeError) {
-        // A stable URL may briefly serve the just-rejected candidate after rollback
-        // control-plane confirmation. Retry only that exact candidate identity once.
-        if (!(waitForStable && rollbackSmokeError instanceof StablePreviewIdentityError
-          && samePreviewIdentity(rollbackSmokeError.actualIdentity, candidate))) throw rollbackSmokeError;
-        await waitForStable({ expected: previous, previous: candidate });
-        await smokeStable(previous);
-      }
+      await converge(previous, candidate, true);
     } catch (rollbackError) {
       throw new Error(`Candidate ${failedStage} failed; rollback to the recorded previous version could not be verified (${safePreviewError(rollbackError)}).`);
     }
@@ -447,21 +660,39 @@ function latestStableVersion(env) {
   return selectStableVersion(deployments);
 }
 
-function stablePreviewIdentity(baseUrl, timeoutMs, expected, previous) {
-  const response = request(`${baseUrl}/`, null, [], timeoutMs, 'stable propagation');
-  const actual = parsePreviewBuildIdentity(response.body);
+const STABLE_REVALIDATION_HEADERS = Object.freeze([
+  'Cache-Control: no-cache, no-store',
+  'Pragma: no-cache',
+]);
+
+export function stablePreviewIdentity(baseUrl, timeoutMs, expected, previous) {
+  const response = request(`${baseUrl}/`, null, STABLE_REVALIDATION_HEADERS, timeoutMs, 'stable propagation');
+  const rawResponseSha = response.headers.get('x-mad-preview-build-sha');
+  const responseSha = rawResponseSha === null ? null : rawResponseSha.trim();
+  const knownSha = responseSha === null || responseSha === expected.buildSha || responseSha === previous.buildSha;
+  if (!knownSha) {
+    throw new StablePreviewIdentityError({ stage: 'stable propagation', expected, actual: null, status: response.status, headers: response.headers, reason: 'root response carried an unknown per-response build SHA' });
+  }
   if (response.status !== 200) {
+    const actual = parsePreviewBuildIdentity(response.body);
     throw new StablePreviewIdentityError({ stage: 'stable propagation', expected, actual, status: response.status, headers: response.headers, reason: 'canonical / returned an unexpected HTTP status' });
   }
+  const actual = parsePreviewBuildIdentity(response.body);
   const guestShell = /public preview/i.test(response.body);
   const publicCardShell = isPublicCardShell(response.body);
   if ((!guestShell && !publicCardShell) || !response.body.includes('noindex,nofollow,noarchive') || !actual) {
     throw new StablePreviewIdentityError({ stage: 'stable propagation', expected, actual, status: response.status, headers: response.headers, reason: 'canonical / failed guest-preview or public-card identity and isolation checks' });
   }
-  if (!samePreviewIdentity(actual, expected) && !samePreviewIdentity(actual, previous)) {
+  const isExpected = samePreviewIdentity(actual, expected);
+  const isPrevious = samePreviewIdentity(actual, previous);
+  if (!isExpected && !isPrevious) {
     throw new StablePreviewIdentityError({ stage: 'stable propagation', expected, actual, status: response.status, headers: response.headers, reason: 'canonical / returned an unknown SHA/date' });
   }
-  return actual;
+  if (isExpected && (responseSha === expected.buildSha
+    || (responseSha === null && expected.responseBuildSha === null))) return actual;
+  if (isPrevious && (responseSha === previous.buildSha
+    || (responseSha === null && previous.responseBuildSha === null))) return previous;
+  throw new StablePreviewIdentityError({ stage: 'stable propagation', expected, actual, status: response.status, headers: response.headers, reason: 'canonical / response marker did not match its exact HTML SHA/date identity' });
 }
 
 export function stableUrlFromVersionUrl(versionUrl) {
@@ -486,25 +717,70 @@ function classifyHttpErrorBody(body) {
 }
 
 export function previewSmokeFailureMessage({ url, expectedStatus, status, headers, body, stage }) {
-  const parsed = new URL(url);
-  return `${stage} HTTP smoke expected ${expectedStatus} and received ${status} for ${parsed.hostname}${parsed.pathname}; `
+  return `${stage} ${previewRouteClass(url)} HTTP smoke expected ${expectedStatus} and received ${status}; `
     + `cf-ray=${safeHeader(headers, 'cf-ray')}; cf-cache-status=${safeHeader(headers, 'cf-cache-status')}; `
     + `response-class=${classifyHttpErrorBody(body)}`;
 }
 
 class PreviewSmokeError extends Error {
-  constructor(safeDiagnostic) {
+  constructor(safeDiagnostic, { status, url } = {}) {
     super(safeDiagnostic);
     this.safeDiagnostic = safeDiagnostic;
+    this.status = Number.isInteger(status) ? status : null;
+    this.url = typeof url === 'string' ? url : null;
   }
+}
+
+export class RollbackProfilePropagationError extends PreviewSmokeError {
+  constructor(identity) {
+    const label = safeIdentity(identity);
+    super(`rollback stable public roster profile returned HTTP 404 after exact root sha=${label.sha} date=${label.date}.`);
+    this.actualIdentity = validPreviewIdentity(identity) ? { ...identity } : null;
+  }
+}
+
+class PreviewResponseBuildShaError extends PreviewSmokeError {
+  constructor({ expectedIdentity, receivedSha, routeClass, stage, status }) {
+    const expected = safeIdentity(expectedIdentity);
+    const received = typeof receivedSha === 'string' && buildShaPattern.test(receivedSha) ? receivedSha : 'missing-or-invalid';
+    super(`Preview response build SHA did not match for ${stage} ${routeClass} (HTTP ${Number.isInteger(status) ? status : 'unavailable'}); expected sha=${expected.sha} date=${expected.date}; received sha=${received}.`);
+    this.name = 'PreviewResponseBuildShaError';
+  }
+}
+
+export function assertPreviewResponseBuildSha(headers, expectedIdentity, routeClass, {
+  required = true, predecessorIdentity = null, stage = 'Preview', status = null,
+} = {}) {
+  const allowedRouteClasses = new Set([
+    'root', 'apple-icon', 'manifest', 'robots', 'preview-status', 'roster', 'roster-profile',
+    'roster-avatar', 'matches-list', 'matches-summary', 'matches-profile', 'match-card',
+    'community-api', 'admin-api', 'other-route',
+  ]);
+  if (!validPreviewIdentity(expectedIdentity) || !allowedRouteClasses.has(routeClass)
+    || typeof required !== 'boolean') throw new Error('Preview response build identity check has invalid inputs.');
+  const rawReceivedSha = headers?.get?.('x-mad-preview-build-sha');
+  const receivedSha = rawReceivedSha === null || rawReceivedSha === undefined ? null : rawReceivedSha.trim();
+  if (receivedSha === expectedIdentity.buildSha) return true;
+  const knownPredecessorHeader = validPreviewIdentity(predecessorIdentity)
+    && receivedSha === predecessorIdentity.buildSha;
+  const knownHeaderlessPredecessor = receivedSha === null && stage === 'promoted stable'
+    && validPreviewIdentity(predecessorIdentity) && predecessorIdentity.responseBuildSha === null;
+  if ((knownPredecessorHeader || knownHeaderlessPredecessor)
+    && ['promoted stable', 'rollback stable'].includes(stage)) {
+    throw new StablePreviewIdentityError({
+      stage, expected: expectedIdentity, actual: predecessorIdentity, status,
+      headers, reason: `${routeClass} response carried the exact known predecessor build marker`,
+    });
+  }
+  if (receivedSha === null && !required) return true;
+  throw new PreviewResponseBuildShaError({ expectedIdentity, receivedSha, routeClass, stage, status });
 }
 
 class PreviewTransportError extends PreviewSmokeError {
   constructor({ url, stage, status, error }) {
-    const { hostname, pathname } = new URL(url);
     const result = Number.isInteger(status) ? `curl exit ${status}` : 'curl did not complete';
     const timedOut = error?.code === 'ETIMEDOUT';
-    super(`${stage} HTTP smoke transport failed for ${hostname}${pathname}; ${result}${timedOut ? ' (timeout)' : ''}.`);
+    super(`${stage} ${previewRouteClass(url)} HTTP smoke transport failed; ${result}${timedOut ? ' (timeout)' : ''}.`);
     // DNS, connection, timeout, empty reply, send and receive errors can be transient.
     this.retryable = timedOut || [6, 7, 28, 52, 55, 56].includes(status);
   }
@@ -534,7 +810,7 @@ function request(url, expectedStatus = 200, extraHeaders = [], timeoutMs = 20_00
       return result;
     }, []));
     if (expectedStatus !== null && code !== expectedStatus) {
-      throw new PreviewSmokeError(previewSmokeFailureMessage({ url, expectedStatus, status: code, headers, body, stage }));
+      throw new PreviewSmokeError(previewSmokeFailureMessage({ url, expectedStatus, status: code, headers, body, stage }), { status: code, url });
     }
     return { body, bodyBytes, headers, status: code };
   } finally {
@@ -542,8 +818,8 @@ function request(url, expectedStatus = 200, extraHeaders = [], timeoutMs = 20_00
   }
 }
 
-export function requestPreviewRoot(baseUrl, stage, retryTransport = false) {
-  const getRoot = () => request(`${baseUrl}/`, 200, [], 20_000, stage);
+export function requestPreviewRoot(baseUrl, stage, retryTransport = false, expectedStatus = 200, extraHeaders = [], timeoutMs = 20_000) {
+  const getRoot = () => request(`${baseUrl}/`, expectedStatus, extraHeaders, timeoutMs, stage);
   try {
     return getRoot();
   } catch (error) {
@@ -553,7 +829,7 @@ export function requestPreviewRoot(baseUrl, stage, retryTransport = false) {
   }
 }
 
-function runChromium(baseUrl, expectedIdentity = null, stage = 'Preview Chromium', legacyBaseline = false, publicCard = false) {
+function runChromium(baseUrl, expectedIdentity = null, stage = 'Preview Chromium', legacyBaseline = false, publicCard = false, requireSteamSignIn = false, timeoutMs = 30_000) {
   const candidates = ['google-chrome', 'chromium', 'chromium-browser'];
   const binary = candidates.find(candidate => spawnSync('sh', ['-c', `command -v ${candidate}`], { encoding: 'utf8' }).status === 0);
   if (!binary) throw new Error('A headless Chromium executable is required for Preview smoke.');
@@ -563,11 +839,13 @@ function runChromium(baseUrl, expectedIdentity = null, stage = 'Preview Chromium
       '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
       '--disable-background-networking', '--disable-sync', '--no-first-run', '--no-default-browser-check',
       `--user-data-dir=${path.join(profile, 'profile')}`, '--timeout=20000', '--virtual-time-budget=5000', '--dump-dom', `${baseUrl}/#matches`,
-    ], { encoding: 'utf8', timeout: 30_000, maxBuffer: 8 * 1024 * 1024, env: { PATH: process.env.PATH, HOME: profile, XDG_CONFIG_HOME: profile } });
+    ], { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, env: { PATH: process.env.PATH, HOME: profile, XDG_CONFIG_HOME: profile } });
     const dom = result.stdout ?? '';
     if (publicCard) {
       if (result.error || result.status !== 0 || !dom.includes('MAD Gaming Community') || !dom.includes('Play together.')
-        || dom.includes('Архив матчей')) throw new Error('Headless Chromium did not render the expected isolated public-card shell.');
+        || dom.includes('Архив матчей')) {
+        throw new Error('Headless Chromium did not render the expected isolated public-card shell.');
+      }
     } else {
       try { assertPreviewLabel(dom, { requireFoundation: !legacyBaseline }); }
       catch { throw new Error('Headless Chromium did not render the expected Preview shell label.'); }
@@ -585,16 +863,37 @@ function runChromium(baseUrl, expectedIdentity = null, stage = 'Preview Chromium
         throw new StablePreviewIdentityError({ stage, expected: expectedIdentity, actual, status: result.status === 0 ? 200 : null, reason: 'public-card did not render the exact build SHA/date' });
       }
     }
+    if (publicCard) {
+      const anchor = /<a\b(?=[^>]*\bid="mad-steam-signin")[^>]*>/i.exec(dom)?.[0] ?? '';
+      const href = /\bhref="([^"]*)"/i.exec(anchor)?.[1] ?? '';
+      const hidden = /\shidden(?:\s|=|>)/i.test(anchor);
+      const activeTrustedLink = !hidden && isApprovedSteamStartHref(href);
+      if (requireSteamSignIn ? !activeTrustedLink : activeTrustedLink || (!hidden && href !== '')) {
+        throw new Error(requireSteamSignIn
+          ? 'Stable Preview did not activate the exact stable-origin Steam sign-in link.'
+          : 'Candidate Preview rendered an active Steam sign-in link outside the configured stable origin.');
+      }
+    }
   } finally {
     rmSync(profile, { recursive: true, force: true });
   }
 }
 
-function smoke(baseUrl, expectedIdentity = null, { candidateStableUrl, stage = 'Preview', retryRootTransport = false } = {}) {
-  const get = route => request(`${baseUrl}${route}`, 200, [], 20_000, stage);
+function smoke(baseUrl, expectedIdentity = null, {
+  candidateStableUrl, stage = 'Preview', retryRootTransport = false, requireSteamSignIn = false,
+  requireBuildShaHeader = false, predecessorIdentity = null, allowLegacyPredecessorBootstrap = false,
+  allowLegacyManifest = false, allowLegacyInstallAssets = false, deadlineAt = null,
+} = {}) {
+  const remainingTimeout = maximum => {
+    const remaining = deadlineAt === null ? maximum : Math.min(maximum, deadlineAt - Date.now());
+    if (remaining <= 0) throw new Error('Stable Preview smoke exhausted its shared convergence deadline.');
+    return remaining;
+  };
+  const revalidateCanonical = ['previous stable', 'promoted stable', 'rollback stable'].includes(stage);
+  const requestHeaders = revalidateCanonical ? STABLE_REVALIDATION_HEADERS : [];
   let rootResponse;
   try {
-    rootResponse = requestPreviewRoot(baseUrl, stage, retryRootTransport);
+    rootResponse = requestPreviewRoot(baseUrl, stage, retryRootTransport, null, requestHeaders, remainingTimeout(20_000));
   } catch (error) {
     if (error?.safeDiagnostic) {
       const expectedLabel = safeIdentity(expectedIdentity);
@@ -602,7 +901,48 @@ function smoke(baseUrl, expectedIdentity = null, { candidateStableUrl, stage = '
     }
     throw error;
   }
+  if (expectedIdentity) {
+    assertPreviewResponseBuildSha(rootResponse.headers, expectedIdentity, 'root', {
+      required: requireBuildShaHeader || Boolean(expectedIdentity.responseBuildSha),
+      predecessorIdentity, stage, status: rootResponse.status,
+    });
+  }
+  if (rootResponse.status !== 200) {
+    throw new PreviewSmokeError(previewSmokeFailureMessage({
+      url: `${baseUrl}/`, expectedStatus: 200, status: rootResponse.status, headers: rootResponse.headers, body: rootResponse.body, stage,
+    }), { status: rootResponse.status, url: `${baseUrl}/` });
+  }
+  const buildIdentity = assertPreviewRootIdentity(rootResponse, expectedIdentity, stage);
+  if (!expectedIdentity) {
+    assertPreviewResponseBuildSha(rootResponse.headers, buildIdentity, 'root', {
+      required: false, predecessorIdentity, stage, status: rootResponse.status,
+    });
+  }
+  const verifiedIdentity = {
+    ...buildIdentity,
+    responseBuildSha: (() => {
+      const value = rootResponse.headers.get('x-mad-preview-build-sha');
+      return value === null ? null : value.trim();
+    })(),
+  };
+  const checkResponse = (route, response, expectedStatus = null) => {
+    assertPreviewResponseBuildSha(response.headers, verifiedIdentity, previewRouteClass(route), {
+      required: requireBuildShaHeader || Boolean(verifiedIdentity.responseBuildSha),
+      predecessorIdentity, stage, status: response.status,
+    });
+    if (expectedStatus !== null && response.status !== expectedStatus) {
+      throw new PreviewSmokeError(previewSmokeFailureMessage({
+        url: `${baseUrl}${route}`, expectedStatus, status: response.status, headers: response.headers, body: response.body, stage,
+      }), { status: response.status, url: `${baseUrl}${route}` });
+    }
+    return response;
+  };
+  const fetchRoute = (route, expectedStatus = 200, extraHeaders = []) => checkResponse(
+    route, request(`${baseUrl}${route}`, null, [...requestHeaders, ...extraHeaders], remainingTimeout(20_000), stage), expectedStatus,
+  );
+  const get = route => fetchRoute(route, 200);
   const publicCard = isPublicCardShell(rootResponse.body);
+  if (requireSteamSignIn && !publicCard) throw new Error('Promoted stable Preview did not serve the isolated public-card shell.');
   if (!publicCard) {
     try { assertPreviewLabel(rootResponse.body, { requireFoundation: !!expectedIdentity }); }
     catch {
@@ -615,26 +955,30 @@ function smoke(baseUrl, expectedIdentity = null, { candidateStableUrl, stage = '
   // The rollback baseline is the already deployed version, not the candidate.
   // Permit the previous approved icon version only there; candidate and promoted
   // checks still require the exact new icon and PNG bytes.
-  const iconRoute = expectedIdentity
-    ? '/apple-touch-icon.png?v=mad-pwa-2'
-    : ['/apple-touch-icon.png?v=mad-pwa-2', '/apple-touch-icon.png?v=mad-pwa-1', '/apple-touch-icon.png'].find(route => rootResponse.body.includes(`href="${route}"`));
+  const allowLegacyInstallLink = ['previous stable', 'rollback stable'].includes(stage);
+  const iconRoute = previewAppleIconPath(rootResponse.body, buildIdentity.buildSha, {
+    allowLegacyPaths: allowLegacyInstallLink
+      ? (publicCard ? ['/apple-touch-icon.png?v=mad-pwa-2'] : ['/apple-touch-icon.png?v=mad-pwa-2', '/apple-touch-icon.png?v=mad-pwa-1', '/apple-touch-icon.png'])
+      : [],
+    stage,
+  });
   if (!iconRoute || !rootResponse.body.includes(`href="${iconRoute}"`)
     || !rootResponse.body.includes('name="apple-mobile-web-app-title" content="MAD"')
     || !rootResponse.body.includes('name="apple-mobile-web-app-capable" content="yes"')) {
     throw new Error('Preview root is missing the canonical MAD Apple install metadata.');
   }
-  const buildIdentity = parsePreviewBuildIdentity(rootResponse.body);
-  if (!buildIdentity) throw new StablePreviewIdentityError({ stage, expected: expectedIdentity, actual: null, status: rootResponse.status, headers: rootResponse.headers, reason: 'ordinary / did not expose a valid SHA and UTC build date' });
-  if (expectedIdentity && !samePreviewIdentity(buildIdentity, expectedIdentity)) {
-    throw new StablePreviewIdentityError({ stage, expected: expectedIdentity, actual: buildIdentity, status: rootResponse.status, headers: rootResponse.headers });
-  }
-  if (publicCard) assertPublicCardShellContract(rootResponse.body, rootResponse.status, expectedIdentity ?? buildIdentity);
+  const manifestRoute = previewManifestPath(rootResponse.body, buildIdentity, {
+    allowLegacyManifest: stage === 'previous stable' || stage === 'rollback stable', stage,
+  });
+  if (publicCard) assertPublicCardShellContract(rootResponse.body, rootResponse.status, expectedIdentity ?? buildIdentity, {
+    requireSteamBootstrap: requireSteamSignIn, allowLegacyPredecessorBootstrap, allowLegacyManifest, allowLegacyInstallAssets, stage,
+  });
   assertPreviewRobotsHeader(baseUrl, rootResponse.headers, { candidateStableUrl });
 
   const appleIcon = get(iconRoute);
   assertAppleTouchIconResponse(appleIcon.status, appleIcon.headers, appleIcon.bodyBytes,
     expectedIdentity ? readFileSync(path.join(root, 'apps/web/public/apple-touch-icon.png')) : null);
-  const manifestResponse = get('/manifest.json');
+  const manifestResponse = get(manifestRoute);
   let manifest;
   try { manifest = JSON.parse(manifestResponse.body); } catch { throw new Error('Preview web manifest was not valid JSON.'); }
   if (manifest.name !== 'MAD' || manifest.short_name !== 'MAD' || manifest.display !== 'standalone'
@@ -646,7 +990,7 @@ function smoke(baseUrl, expectedIdentity = null, { candidateStableUrl, stage = '
   const robots = get('/robots.txt');
   if (!robots.body.includes('Disallow: /')) throw new Error('robots.txt does not disallow crawling.');
 
-  const statusResponse = request(`${baseUrl}/api/preview/status`, null, [], 20_000, stage);
+  const statusResponse = fetchRoute('/api/preview/status', null);
   if (!/no-store/i.test(statusResponse.headers.get('cache-control') ?? '')) throw new Error('No-store is missing from /api/preview/status.');
   if (![200, 503].includes(statusResponse.status)) throw new Error('Preview D1 status returned an unexpected HTTP status.');
   let d1Status;
@@ -659,10 +1003,10 @@ function smoke(baseUrl, expectedIdentity = null, { candidateStableUrl, stage = '
       || matches.items.some(item => !item.teams?.sides?.every(team => team.name.startsWith('Synthetic ')))) {
       throw new Error('Legacy stable baseline returned an unexpected synthetic compatibility projection.');
     }
-    const card = JSON.parse(request(`${baseUrl}/api/matches/${encodeURIComponent(matches.items[0].cardRef)}`).body);
+    const card = JSON.parse(get(`/api/matches/${encodeURIComponent(matches.items[0].cardRef)}`).body);
     if (card.projectionContext !== matches.projectionContext || 'participants' in card) throw new Error('Legacy stable baseline match card is inconsistent.');
-    request(`${baseUrl}/api/roster`, 404, ['X-Mad-Role: Admin']);
-    request(`${baseUrl}/api/matches/profiles/preview-profile-disabled?period=all`, 404, ['X-Mad-Role: Admin']);
+    fetchRoute('/api/roster', 404, ['X-Mad-Role: Admin']);
+    fetchRoute('/api/matches/profiles/preview-profile-disabled?period=all', 404, ['X-Mad-Role: Admin']);
   } else if (!publicCard) {
     const publicRoster = rootResponse.body.includes('data-roster="public"');
     if (publicRoster) {
@@ -673,10 +1017,21 @@ function smoke(baseUrl, expectedIdentity = null, { candidateStableUrl, stage = '
           !/^preview-[0-9a-f]{64}$/.test(item.profileRef) || Object.keys(item).some(key => !['profileRef','nickname','role'].includes(key)))) {
         throw new Error('Public roster projection unavailable or invalid.');
       }
-      const profile = JSON.parse(get('/api/roster/profiles/' + roster.items[0].profileRef + '?period=all').body);
+      const profilePath = '/api/roster/profiles/' + roster.items[0].profileRef + '?period=all';
+      let profileResponse;
+      try {
+        profileResponse = get(profilePath);
+      } catch (error) {
+        if (stage === 'rollback stable' && error instanceof PreviewSmokeError
+          && error.status === 404 && error.url === `${baseUrl}${profilePath}`) {
+          throw new RollbackProfilePropagationError(buildIdentity);
+        }
+        throw error;
+      }
+      const profile = JSON.parse(profileResponse.body);
       if (profile.nickname !== roster.items[0].nickname || profile.role !== roster.items[0].role) throw new Error('Public roster profile mismatch.');
     }
-    const matchesProbe = request(`${baseUrl}/api/matches?limit=2`, null, [], 20_000, stage);
+    const matchesProbe = fetchRoute('/api/matches?limit=2', null);
     if (!/no-store/i.test(matchesProbe.headers.get('cache-control') ?? '')) throw new Error('No-store is missing from /api/matches?limit=2.');
     if (matchesProbe.status === 200) {
       const matches = JSON.parse(matchesProbe.body);
@@ -703,21 +1058,28 @@ function smoke(baseUrl, expectedIdentity = null, { candidateStableUrl, stage = '
       throw new Error(`Public API returned an unexpected status (${matchesProbe.status}) for /api/matches?limit=2.`);
     }
     for (const route of ['/api/community-life/home', ...(!publicRoster ? ['/api/roster'] : []), '/api/matches/profiles/preview-profile-disabled?period=all']) {
-      const response = request(`${baseUrl}${route}`, 503, [], 20_000, stage);
+      const response = fetchRoute(route, 503);
       if (!/no-store/i.test(response.headers.get('cache-control') ?? '')) throw new Error(`No-store is missing from ${route}.`);
       if (!/unavailable/i.test(response.body)) throw new Error(`Unavailable data route returned an unexpected body for ${route}.`);
     }
   }
   if (publicCard) {
-    for (const route of ['/api/matches?limit=2', '/api/roster', '/api/community-life/home']) {
-      const response = request(`${baseUrl}${route}`, null, [], 20_000, stage);
-      if (![401, 403, 503].includes(response.status) || !/no-store/i.test(response.headers.get('cache-control') ?? '')) {
-        throw new Error(`Isolated-auth public-card API route was not closed anonymously for ${route}.`);
-      }
+    for (const route of ['/api/matches?limit=2', '/api/roster', '/api/community-life/home', '/api/community-life/chronicle', '/api/admin/overview']) {
+      const response = fetchRoute(route, null);
+      assertAnonymousApiClosed(response.status, response.headers, previewRouteClass(route));
+    }
+    const profileRoute = '/api/matches/profiles/preview-profile-disabled?period=all';
+    const profileResponse = fetchRoute(profileRoute, null);
+    if (requireSteamSignIn) {
+      assertAnonymousProfileConcealment(profileResponse.status, profileResponse.headers, profileResponse.body);
+    } else {
+      // This exact opaque profile probe permits either explicit denial or concealed not_found.
+      // fetchRoute has already required the exact candidate build SHA for this response.
+      assertCandidateAnonymousProfileConcealment(profileResponse.status, profileResponse.headers, profileResponse.body);
     }
   }
-  runChromium(baseUrl, buildIdentity, `${stage} Chromium`, statusMode === 'legacy-synthetic-baseline', publicCard);
-  return buildIdentity;
+  runChromium(baseUrl, buildIdentity, `${stage} Chromium`, statusMode === 'legacy-synthetic-baseline', publicCard, requireSteamSignIn, remainingTimeout(30_000));
+  return verifiedIdentity;
 }
 
 export function assertAppleTouchIconResponse(status, headers, bytes, expectedBytes = null) {
@@ -783,14 +1145,15 @@ async function main() {
   const previousVersionId = latestStableVersion(cloudflareEnv);
   if (!previousVersionId) throw new Error('The existing Preview Worker has no healthy stable version; deployment stopped.');
   const existingStableVersion = versionView(previousVersionId, cloudflareEnv);
-  classifyStableVersion(existingStableVersion);
-  const previous = { versionId: previousVersionId, buildSha: null };
+  const previousBindingClass = classifyStableVersion(existingStableVersion);
+  const previous = { versionId: previousVersionId, buildSha: null, bindingClass: previousBindingClass };
 
   const outputPath = path.join(os.tmpdir(), `mad-preview-version-${process.pid}-${Date.now()}.json`);
   let uploaded;
   try {
     const uploadEnv = { ...cloudflareEnv, WRANGLER_OUTPUT_FILE_PATH: outputPath };
-    runWrangler(['versions', 'upload', '--config', 'wrangler.preview.toml', '--strict', '--message', `Package G public Preview ${expectedSha}`], uploadEnv);
+    if (!buildShaPattern.test(expectedSha)) throw new Error('Expected PR head SHA is invalid for the Preview release marker.');
+    runWrangler(['versions', 'upload', '--config', 'wrangler.preview.toml', '--var', `MAD_PREVIEW_BUILD_SHA:${expectedSha}`, '--strict', '--message', `Package G public Preview ${expectedSha}`], uploadEnv);
     uploaded = parseVersionUploadOutput(readFileSync(outputPath, 'utf8'));
   } finally {
     rmSync(outputPath, { force: true });
@@ -799,17 +1162,24 @@ async function main() {
     candidateId: uploaded.version_id,
     listVersions: () => parseVersionsList(runWrangler(['versions', 'list', '--config', 'wrangler.preview.toml', '--name', workerName, '--json'], cloudflareEnv)),
   });
-  assertCandidatePreviewBindings(versionView(uploaded.version_id, cloudflareEnv));
+  assertCandidatePreviewBindings(versionView(uploaded.version_id, cloudflareEnv), expectedSha);
   const stableUrl = stableUrlFromVersionUrl(uploaded.preview_url);
-  const previousSmoke = smoke(stableUrl, null, { stage: 'previous stable', retryRootTransport: true });
+  const previousSmoke = smoke(stableUrl, null, {
+    stage: 'previous stable', retryRootTransport: true,
+    requireSteamSignIn: requiresStableSteamBootstrap(previousBindingClass),
+    allowLegacyPredecessorBootstrap: requiresStableSteamBootstrap(previousBindingClass), allowLegacyManifest: true, allowLegacyInstallAssets: true,
+  });
   if (!validPreviewIdentity(previousSmoke)) throw new Error('The previous stable Preview does not identify its exact build SHA/date; promotion stopped.');
   Object.assign(previous, previousSmoke);
-  const candidate = { versionId: uploaded.version_id, buildSha: expectedSha, buildDate: candidateBuildDate };
+  const candidate = { versionId: uploaded.version_id, buildSha: expectedSha, buildDate: candidateBuildDate, responseBuildSha: expectedSha };
   const probeStable = (timeoutMs, expected, verifiedPrevious) => stablePreviewIdentity(stableUrl, timeoutMs, expected, verifiedPrevious);
   await promoteAfterSmoke({
     candidate,
     previous,
-    smokeCandidate: async () => smoke(uploaded.preview_url, candidate, { candidateStableUrl: stableUrl, stage: 'uploaded candidate', retryRootTransport: true }),
+    smokeCandidate: async () => smoke(uploaded.preview_url, candidate, {
+      candidateStableUrl: stableUrl, stage: 'uploaded candidate', retryRootTransport: true, requireBuildShaHeader: true,
+      predecessorIdentity: previous,
+    }),
     verifyFreshHead,
     promote: async versionId => {
       runWrangler(['versions', 'deploy', `${versionId}@100%`, '--config', 'wrangler.preview.toml', '--name', workerName, '--yes', '--message', `Promote Package G Preview ${expectedSha}`], cloudflareEnv);
@@ -817,10 +1187,16 @@ async function main() {
     waitForStable: async ({ expected, previous: verifiedPrevious, deadlineAt }) => waitForStableVersion({
       expected, previous: verifiedPrevious, deadlineAt, probe: (timeoutMs) => probeStable(timeoutMs, expected, verifiedPrevious),
     }),
-    smokeStable: async identity => smoke(stableUrl, identity, { stage: 'promoted stable' }),
+    smokeStable: async (identity, { deadlineAt }) => {
+      const mode = stableSmokeMode(identity, candidate, previous);
+      return smoke(stableUrl, identity, {
+        ...mode, deadlineAt,
+        requireBuildShaHeader: mode.requireBuildShaHeader,
+        predecessorIdentity: mode.stage === 'promoted stable' ? previous : candidate,
+      });
+    },
     rollback: async versionId => {
       runWrangler(['versions', 'deploy', `${versionId}@100%`, '--config', 'wrangler.preview.toml', '--name', workerName, '--yes', '--message', `Rollback mad-30-preview to previous version ${versionId}`], cloudflareEnv);
-      await waitForStableVersion({ expected: previous, previous: candidate, probe: timeoutMs => probeStable(timeoutMs, previous, candidate) });
     },
   });
   console.log(`Public Preview stable URL ${stableUrl} passed candidate and stable curl/Chromium smoke on ${expectedSha}.`);
