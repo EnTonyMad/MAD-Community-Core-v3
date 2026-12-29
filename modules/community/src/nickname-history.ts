@@ -27,6 +27,15 @@ function instant(value: string | null): number | null {
 
 /** Only an exact, currently active, confirmed period can supply a current nickname. */
 export function currentNickname(periods: readonly NicknamePeriod[], personRef: string, at: string): CurrentNickname {
+  return resolveNickname(periods, personRef, at, false);
+}
+
+/** A confirmed current roster observation may be displayed without asserting a historical start. */
+export function currentRosterNickname(periods: readonly NicknamePeriod[], personRef: string, at: string): CurrentNickname {
+  return resolveNickname(periods, personRef, at, true);
+}
+
+function resolveNickname(periods: readonly NicknamePeriod[], personRef: string, at: string, allowRosterObservation: boolean): CurrentNickname {
   const time = instant(at);
   if (!time || !personRef) return { status: 'unknown', reason: 'uncertain' };
   let uncertain = false;
@@ -34,7 +43,19 @@ export function currentNickname(periods: readonly NicknamePeriod[], personRef: s
   for (const period of periods) {
     if (period.personRef !== personRef) continue;
     const start = instant(period.effectiveFrom);
-    if (start === null) { uncertain = true; continue; }
+    if (start === null) {
+      const confirmedAt = instant(period.confirmedAt);
+      if (allowRosterObservation && period.effectiveFrom === null
+        && period.sourceKind === 'roster-entry' && period.status === 'confirmed'
+        && period.endStatus === 'open' && period.effectiveUntil === null
+        && period.evidenceRef?.trim() && period.identityLinkEvidenceRef?.trim() && period.confirmedBy?.trim()
+        && confirmedAt !== null && confirmedAt <= time) {
+        active.push(period);
+      } else {
+        uncertain = true;
+      }
+      continue;
+    }
     if (start > time) continue;
     if (period.status !== 'confirmed' || period.sourceKind === 'external-observation'
       || !period.evidenceRef || !period.effectiveFromEvidenceRef || !period.identityLinkEvidenceRef || !period.confirmedBy || !instant(period.confirmedAt)) {

@@ -124,13 +124,13 @@ export function SteamJourneyEntry({ locale, state, home = false, onLogoutUncerta
   return <section className="steam-journey-entry matches-panel" aria-labelledby="steam-journey-heading">
     <div className="steam-journey-entry__copy">
       <h2 id="steam-journey-heading">{t.title}</h2>
-      {home
+      {home && state !== 'authorized'
         ? <p className="steam-journey-entry__state">{t.next}</p>
         : state && <p className="steam-journey-entry__state" role="status">{stateText(locale, state)}</p>}
     </div>
     <div className="steam-journey-entry__actions">
-      {state === 'authorized' && paths.logout
-        ? <button className="button secondary" type="button" disabled={logoutPending} aria-busy={logoutPending} onClick={() => void signOut()}>{logoutPending ? t.logoutPending : t.logout}</button>
+      {state === 'authorized'
+        ? paths.logout && <button className="button secondary" type="button" disabled={logoutPending} aria-busy={logoutPending} onClick={() => void signOut()}>{logoutPending ? t.logoutPending : t.logout}</button>
         : <a className="button primary" href={paths.start}>{t.action}</a>}
       {logoutError && state === 'authorized' && <span className="steam-journey-entry__state" role="alert">{t.logoutError}</span>}
       {home && <a className="home-text-link" href="#matches">{t.archive}</a>}

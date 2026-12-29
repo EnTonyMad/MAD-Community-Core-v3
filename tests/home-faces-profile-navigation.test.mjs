@@ -23,7 +23,8 @@ async function startServer() {
     try { await stat(filename); }
     catch { response.writeHead(404).end(); return; }
     response.writeHead(200, { 'content-type': contentTypes.get(extname(filename)) ?? 'application/octet-stream' });
-    response.end(await readFile(filename));
+    const content = await readFile(filename);
+    response.end(requested === '/index.html' ? content.toString('utf8').replace('</head>', '<script id="mad-runtime-bootstrap" type="application/json">{"steamStartPath":"/auth/steam/start","steamLogoutPath":"/auth/steam/logout"}</script></head>') : content);
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -49,6 +50,7 @@ test('Home Faces opens only the profile confirmed by a fresh roster and falls ba
       const url = new URL(route.request().url());
       if (url.pathname === '/api/roster') {
         rosterReads++;
+        if (mode === 'guest') return route.fulfill({ status: 403, contentType: 'application/json', body: '{"error":"restricted"}' });
         const items = rosterReads === 1 || mode !== 'missing' ? [rosterItem] : [];
         return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(listResponse(items)) });
       }
@@ -61,13 +63,25 @@ test('Home Faces opens only the profile confirmed by a fresh roster and falls ba
     });
     await page.goto(`${server.url}/index.html#home`, { waitUntil: 'domcontentloaded' });
     const face = page.getByRole('button', { name: 'Synthetic Face', exact: true });
+    if (mode === 'guest') {
+      await page.getByRole('link', { name: 'Войти через Steam' }).waitFor();
+      await page.getByText('Доступ ограничен', { exact: true }).first().waitFor();
+      assert.equal(await page.locator('.home-faces').count(), 0);
+      assert.equal(await page.getByRole('button', { name: 'Выйти из MAD' }).count(), 0);
+      return { context, page, profilePaths, get rosterReads() { return rosterReads; } };
+    }
     await face.waitFor();
+    await page.getByRole('button', { name: 'Выйти из MAD' }).waitFor();
+    assert.equal(await page.getByRole('link', { name: 'Войти через Steam' }).count(), 0);
     await face.focus();
     await page.keyboard.press('Enter');
     await page.waitForFunction(() => location.hash === '#roster');
     await page.getByRole('heading', { level: 1, name: 'Ростер', exact: true }).waitFor();
     return { context, page, profilePaths, get rosterReads() { return rosterReads; } };
   }
+
+  const guest = await visit('guest');
+  await guest.context.close();
 
   const allowed = await visit('allowed');
   await allowed.page.getByRole('heading', { name: 'Synthetic authorized profile', exact: true }).waitFor();
