@@ -599,6 +599,10 @@ export function createD1SteamAccessComposition(
       if (!(await isRecoveryGateOpen(database))) return { allowed: false, accessRevision: 'recovery-gate-locked' };
       return access.matchAccess.authorizeCard(context, matchId);
     },
+    async authorizeCards(context, matchIds) {
+      if (!(await isRecoveryGateOpen(database))) return matchIds.map(() => ({ allowed: false as const, accessRevision: 'recovery-gate-locked' }));
+      return access.matchAccess.authorizeCards(context, matchIds);
+    },
   };
   const matchRepository = new D1MatchReadRepository(database);
   const matchApplication = new MatchReadApplication(gatedMatchAccess, matchRepository);

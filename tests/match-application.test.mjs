@@ -475,3 +475,40 @@ test('review conflict is not exposed as a user field while unknown remains expli
     nextCursor: null,
   });
 });
+
+
+test('explicit historical/archive scopes do not erase admitted historical outcomes or promote them to strict Chemistry', async () => {
+  const fields = ['result', 'completeness', 'playerStatistics', 'currentMadNickname'];
+  const strict = record('strict', 'r1', 'win');
+  const historical = { ...record('historical', 'r1', 'loss'), statisticalScope: 'unknown', historicalEligibility: 'eligible' };
+  const unclassified = { ...record('unknown', 'r1', 'win'), statisticalScope: 'unknown', historicalEligibility: 'unknown', opposingResults: true };
+  const repository = new InMemoryMatchReadRepository([strict, historical, unclassified]);
+  const decision = { allowed: true, accessRevision: 'r1', fields };
+  let batches = 0;
+  let revoked = false;
+  const access = {
+    async authorizeList() { return decision; },
+    async authorizeCard() { throw new Error('uniform port must use its checked batch'); },
+    async authorizeCards(_context, ids) {
+      batches++;
+      return ids.map(() => revoked && batches % 2 === 0 ? { allowed: false, accessRevision: 'revoked' } : decision);
+    },
+  };
+  const app = new MatchReadApplication(access, repository);
+  const strictResult = await app.archiveSummary(allowedContext, { period: 'all', scope: 'strict' });
+  assert.equal(strictResult.status, 'ok');
+  assert.equal(strictResult.value.eligibleMatches, 1);
+  const historicResult = await app.archiveSummary(allowedContext, { period: 'all', scope: 'historical' });
+  assert.equal(historicResult.status, 'ok');
+  assert.deepEqual(historicResult.value.confirmedOutcomes, { wins: 0, draws: 0, losses: 1 });
+  assert.deepEqual(historicResult.value.chemistry, []);
+  const allResult = await app.archiveSummary(allowedContext, { period: 'all', scope: 'all' });
+  assert.equal(allResult.status, 'ok');
+  assert.equal(allResult.value.eligibleMatches, 3);
+  assert.equal(allResult.value.unknownOutcomeMatches, 1);
+  assert.equal(allResult.value.winPercent, 50);
+  assert.deepEqual(allResult.value.chemistry, []);
+  assert.equal(batches, 6, 'two fresh ordered batch checks per summary');
+  revoked = true;
+  assert.deepEqual(await app.archiveSummary(allowedContext, { period: 'all', scope: 'historical' }), { status: 'restricted' });
+});
