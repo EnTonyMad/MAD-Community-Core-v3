@@ -7,9 +7,9 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const workerName = 'mad-30-preview';
 const expectedRepository = 'EnTonyMad/MAD-Community-Core-v3';
-const expectedBranch = 'feat/preview-steam-auth-activation';
+const expectedBranch = 'fix/lobby-fresh-revalidation';
 const expectedBaseBranch = 'main';
-const expectedPr = 106;
+const expectedPr = 107;
 const isolatedDatabaseId = '50d2ebda-2d58-4552-96c6-2dd7442fca1d';
 const isolatedAuthVars = Object.freeze({
   MAD_ISOLATED_WEB_ENABLED: 'true',
