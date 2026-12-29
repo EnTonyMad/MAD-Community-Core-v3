@@ -52,9 +52,10 @@ function fixtureAssets() {
 
 test('isolated-auth public-card shell contract accepts only exact isolated build identity', () => {
   const expected = { buildSha: 'a'.repeat(40), buildDate: '2026-12-27T00:00:00Z' };
-  const body = `<html data-mad-shell="public-card"><meta name="robots" content="noindex,nofollow,noarchive"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="MAD"><link rel="apple-touch-icon" type="image/png" sizes="180x180" href="/apple-touch-icon.png?v=mad-pwa-2"><link rel="manifest" href="/manifest.json"><p>MAD Gaming Community</p><footer>Build SHA <code>${expected.buildSha}</code> · <time>${expected.buildDate}</time> UTC</footer></html>`;
+  const body = `<html data-mad-shell="public-card"><meta name="robots" content="noindex,nofollow,noarchive"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="MAD"><link rel="apple-touch-icon" type="image/png" sizes="180x180" href="/apple-touch-icon.png?v=mad-pwa-2"><link rel="manifest" href="/manifest.json"><p>MAD Gaming Community</p><a id="mad-steam-signin" href="#" hidden>Sign in</a><script id="mad-runtime-bootstrap" type="application/json">{"steamStartPath":"/auth/steam/start","steamLogoutPath":"/auth/steam/logout"}</script><footer>Build SHA <code>${expected.buildSha}</code> · <time>${expected.buildDate}</time> UTC</footer></html>`;
   assert.equal(isPublicCardShell(body), true);
   assert.deepEqual(assertPublicCardShellContract(body, 200, expected), expected);
+  assert.deepEqual(assertPublicCardShellContract(body, 200, expected, { requireSteamBootstrap: true }), expected);
   assert.equal(isPublicCardShell(body.replace('MAD Gaming Community', 'Community')), false);
   assert.equal(isPublicCardShell(`${body}<script src="/assets/main-a.js"></script>`), false);
   assert.equal(isPublicCardShell(`${body}<p class="public-preview-banner">Public Preview</p>`), false);
@@ -62,6 +63,7 @@ test('isolated-auth public-card shell contract accepts only exact isolated build
   assert.throws(() => assertPublicCardShellContract(body, 200, { ...expected, buildDate: '2026-12-26T00:00:00Z' }), /exact HTTP/);
   assert.throws(() => assertPublicCardShellContract(body.replace('noindex,nofollow,noarchive', 'noindex, nofollow'), 200, expected), /exact HTTP/);
   assert.throws(() => assertPublicCardShellContract(body.replace('/manifest.json', '/other.json'), 200, expected), /exact HTTP/);
+  assert.throws(() => assertPublicCardShellContract(body.replace('/auth/steam/start', '//attacker.invalid'), 200, expected, { requireSteamBootstrap: true }), /trusted Steam sign-in bootstrap/);
 });
 
 test('public Preview does not return synthetic or private data without a protected reader', async () => {
@@ -773,28 +775,46 @@ test('only prior stable baseline smoke accepts the exact old synthetic status sh
   assert.throws(() => classifyPreviewStatusSmoke(200, { status: 'ready', preview: 'mad-30-preview', data: 'synthetic-only' }), /ready\/unavailable contract/);
 });
 
-test('candidate requires exactly the approved D1 plus ASSETS while the old rollback can remain ASSETS-only', () => {
+test('candidate requires exact isolated D1, ASSETS, and six plain-text auth bindings while rollback baselines remain accepted', () => {
   const assetsOnly = { id: 'old-stable', resources: { bindings: [{ type: 'assets', name: 'ASSETS' }] } };
   assert.doesNotThrow(() => classifyStableVersion(assetsOnly));
-  const approved = { id: 'candidate', resources: { bindings: [
+  const d1Only = { id: 'old-d1-stable', resources: { bindings: [
     { type: 'assets', name: 'ASSETS' },
     { type: 'd1', name: 'DB', id: '50d2ebda-2d58-4552-96c6-2dd7442fca1d' },
   ] } };
+  assert.doesNotThrow(() => classifyStableVersion(d1Only));
+  const approved = { id: 'candidate', resources: { bindings: [
+    ...d1Only.resources.bindings,
+    { type: 'plain_text', name: 'MAD_ISOLATED_WEB_ENABLED', text: 'true' },
+    { type: 'plain_text', name: 'MAD_PUBLIC_ORIGIN', text: 'https://mad-30-preview.mad-3-0-preview.workers.dev' },
+    { type: 'plain_text', name: 'MAD_STEAM_START_PATH', text: '/auth/steam/start' },
+    { type: 'plain_text', name: 'MAD_STEAM_CALLBACK_PATH', text: '/auth/steam/callback' },
+    { type: 'plain_text', name: 'MAD_STEAM_SUCCESS_PATH', text: '/' },
+    { type: 'plain_text', name: 'MAD_SESSION_COOKIE_NAME', text: '__Host-mad_session' },
+  ] } };
   assert.doesNotThrow(() => assertCandidatePreviewBindings(approved));
+  assert.equal(classifyStableVersion(approved), 'isolated-auth');
   for (const bindings of [
-    [{ type: 'assets', name: 'ASSETS' }],
     [...approved.resources.bindings, { type: 'kv_namespace', name: 'EXTRA' }],
-    [{ type: 'assets', name: 'ASSETS' }, { type: 'd1', name: 'DB', id: 'wrong' }],
-    [{ type: 'assets', name: 'ASSETS' }, { type: 'd1', name: 'OTHER', id: '50d2ebda-2d58-4552-96c6-2dd7442fca1d' }],
-    [{ type: 'assets', name: 'ASSETS' }, { type: 'd1', name: 'DB' }],
-  ]) assert.throws(() => assertCandidatePreviewBindings({ resources: { bindings } }), /D1 binding/);
+    approved.resources.bindings.map(binding => binding.name === 'MAD_PUBLIC_ORIGIN' ? { ...binding, text: 'https://wrong.invalid' } : binding),
+    approved.resources.bindings.map(binding => binding.name === 'MAD_SESSION_COOKIE_NAME' ? { type: 'secret_text', name: binding.name } : binding),
+    approved.resources.bindings.filter(binding => binding.name !== 'MAD_STEAM_CALLBACK_PATH'),
+    approved.resources.bindings.map(binding => binding.name === 'DB' ? { ...binding, id: 'wrong' } : binding),
+  ]) {
+    assert.throws(() => assertCandidatePreviewBindings({ resources: { bindings } }), /candidate|binding/i);
+    assert.throws(() => assertPreviewBindings({ resources: { bindings } }), /unapproved binding set/);
+  }
+  assert.throws(() => assertCandidatePreviewBindings(assetsOnly), /candidate must expose exactly/);
 });
 
-test('preview config pins exactly the approved isolated D1 target', () => {
-  const config = `name = "mad-30-preview"\n[assets]\ndirectory = "./apps/web/dist"\nbinding = "ASSETS"\n[[d1_databases]]\nbinding = "DB"\ndatabase_name = "mad-30-data-isolated"\ndatabase_id = "50d2ebda-2d58-4552-96c6-2dd7442fca1d"\n`;
+test('preview config pins the isolated D1 target and exactly six approved auth variables', () => {
+  const config = `name = "mad-30-preview"\n[assets]\ndirectory = "./apps/web/dist"\nbinding = "ASSETS"\n[[d1_databases]]\nbinding = "DB"\ndatabase_name = "mad-30-data-isolated"\ndatabase_id = "50d2ebda-2d58-4552-96c6-2dd7442fca1d"\n[vars]\nMAD_ISOLATED_WEB_ENABLED = "true"\nMAD_PUBLIC_ORIGIN = "https://mad-30-preview.mad-3-0-preview.workers.dev"\nMAD_STEAM_START_PATH = "/auth/steam/start"\nMAD_STEAM_CALLBACK_PATH = "/auth/steam/callback"\nMAD_STEAM_SUCCESS_PATH = "/"\nMAD_SESSION_COOKIE_NAME = "__Host-mad_session"\n`;
   assert.doesNotThrow(() => assertPreviewConfig(config));
   assert.throws(() => assertPreviewConfig(config.replace('50d2ebda-2d58-4552-96c6-2dd7442fca1d', 'wrong')), /exact approved isolated D1/);
   assert.throws(() => assertPreviewConfig(`${config}[[d1_databases]]\nbinding = "OTHER"\n`), /exactly ASSETS and the approved isolated D1/);
+  assert.throws(() => assertPreviewConfig(config.replace('MAD_PUBLIC_ORIGIN = "https://mad-30-preview.mad-3-0-preview.workers.dev"', 'MAD_PUBLIC_ORIGIN = "https://wrong.invalid"')), /exact approved isolated auth/);
+  assert.throws(() => assertPreviewConfig(`${config}MAD_EXTRA = "true"\n`), /exact approved isolated auth/);
+  assert.throws(() => assertPreviewConfig(config.replace('MAD_STEAM_CALLBACK_PATH = "/auth/steam/callback"\n', '')), /exact approved isolated auth/);
 });
 
 test('versions list is used as an ID index while versions view supplies bindings', () => {

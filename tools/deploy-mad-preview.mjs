@@ -11,6 +11,21 @@ const expectedBranch = 'fix/mobile-archive-coverage-columns';
 const expectedBaseBranch = 'main';
 const expectedPr = 105;
 const isolatedDatabaseId = '50d2ebda-2d58-4552-96c6-2dd7442fca1d';
+const isolatedAuthVars = Object.freeze({
+  MAD_ISOLATED_WEB_ENABLED: 'true',
+  MAD_PUBLIC_ORIGIN: 'https://mad-30-preview.mad-3-0-preview.workers.dev',
+  MAD_STEAM_START_PATH: '/auth/steam/start',
+  MAD_STEAM_CALLBACK_PATH: '/auth/steam/callback',
+  MAD_STEAM_SUCCESS_PATH: '/',
+  MAD_SESSION_COOKIE_NAME: '__Host-mad_session',
+});
+
+function hasExactAuthBindings(bindings) {
+  const variables = bindings.filter(binding => binding?.type === 'plain_text');
+  return variables.length === Object.keys(isolatedAuthVars).length
+    && Object.entries(isolatedAuthVars).every(([name, value]) => variables.filter(binding =>
+      binding?.name === name && binding?.text === value).length === 1);
+}
 
 export function assertExistingWorker(workerAbsent) {
   if (typeof workerAbsent !== 'boolean') throw new Error('Preview Worker existence could not be established.');
@@ -24,19 +39,24 @@ export function assertPreviewBindings(version) {
   const approvedD1 = Array.isArray(bindings) && bindings.length === 2
     && bindings.some(binding => binding?.type === 'assets' && binding?.name === 'ASSETS')
     && bindings.some(binding => binding?.type === 'd1' && binding?.name === 'DB' && binding?.id === isolatedDatabaseId);
-  if (!assetsOnly && !approvedD1) {
+  const authEnabled = Array.isArray(bindings) && bindings.length === 8
+    && bindings.filter(binding => binding?.type === 'assets' && binding?.name === 'ASSETS').length === 1
+    && bindings.filter(binding => binding?.type === 'd1' && binding?.name === 'DB' && binding?.id === isolatedDatabaseId).length === 1
+    && hasExactAuthBindings(bindings);
+  if (!assetsOnly && !approvedD1 && !authEnabled) {
     throw new Error('The Preview version has an unapproved binding set; deployment stopped.');
   }
+  return authEnabled ? 'isolated-auth' : assetsOnly ? 'assets' : 'isolated-d1';
 }
 
 export function assertCandidatePreviewBindings(version) {
   const bindings = version?.resources?.bindings;
-  if (!Array.isArray(bindings) || bindings.length !== 2) {
-    throw new Error('The Preview candidate must expose exactly ASSETS and the approved isolated D1 binding.');
+  if (!Array.isArray(bindings) || bindings.length !== 8) {
+    throw new Error('The Preview candidate must expose exactly ASSETS, the approved isolated D1 binding, and six approved plain-text auth variables.');
   }
   const assets = bindings.filter(binding => binding?.type === 'assets' && binding?.name === 'ASSETS');
   const database = bindings.filter(binding => binding?.type === 'd1' && binding?.name === 'DB' && binding?.id === isolatedDatabaseId);
-  if (assets.length !== 1 || database.length !== 1) {
+  if (assets.length !== 1 || database.length !== 1 || !hasExactAuthBindings(bindings)) {
     throw new Error('The Preview candidate D1 binding is missing, mismatched, or accompanied by an unapproved binding.');
   }
 }
@@ -51,11 +71,22 @@ export function assertPreviewConfig(configText) {
     || !new RegExp(`^database_id\\s*=\\s*["']${isolatedDatabaseId}["']\\s*$`, 'm').test(block)) {
     throw new Error('Preview config does not target the exact approved isolated D1 binding.');
   }
+  const varsSections = [...configText.matchAll(/^\[vars\]\s*\n((?:^(?!\[).*(?:\n|$))*)/gm)];
+  if (varsSections.length !== 1) throw new Error('Preview config must define exactly the approved isolated auth variables.');
+  const actualVars = new Map();
+  for (const line of varsSections[0][1].split(/\r?\n/).map(value => value.trim()).filter(Boolean)) {
+    const match = /^([A-Z0-9_]+)\s*=\s*"([^"\r\n]*)"$/.exec(line);
+    if (!match || actualVars.has(match[1])) throw new Error('Preview config contains an unsupported isolated auth variable.');
+    actualVars.set(match[1], match[2]);
+  }
+  if (actualVars.size !== Object.keys(isolatedAuthVars).length
+    || Object.entries(isolatedAuthVars).some(([name, value]) => actualVars.get(name) !== value)) {
+    throw new Error('Preview config does not pin the exact approved isolated auth variables.');
+  }
 }
 
 export function classifyStableVersion(version) {
-  assertPreviewBindings(version);
-  return version.resources.bindings.length === 1 ? 'assets' : 'isolated-d1';
+  return assertPreviewBindings(version);
 }
 
 function assertStablePreviewUrl(baseUrl) {
@@ -233,7 +264,7 @@ export function isPublicCardShell(body) {
     && !body.includes('public-preview-banner');
 }
 
-export function assertPublicCardShellContract(body, status, expectedIdentity) {
+export function assertPublicCardShellContract(body, status, expectedIdentity, { requireSteamBootstrap = false } = {}) {
   const actual = parsePreviewBuildIdentity(body);
   if (status !== 200 || !isPublicCardShell(body) || !body.includes('noindex,nofollow,noarchive')
     || !body.includes('name="apple-mobile-web-app-capable" content="yes"')
@@ -242,6 +273,16 @@ export function assertPublicCardShellContract(body, status, expectedIdentity) {
     || !body.includes('href="/manifest.json"')
     || !samePreviewIdentity(actual, expectedIdentity)) {
     throw new Error('Isolated-auth public-card shell did not match the exact HTTP, isolation, shell, and build identity contract.');
+  }
+  if (requireSteamBootstrap) {
+    const bootstrap = /<script id="mad-runtime-bootstrap" type="application\/json">([^<]*)<\/script>/i.exec(body);
+    let config;
+    try { config = JSON.parse(bootstrap?.[1] ?? ''); } catch { config = null; }
+    if (!config || config.steamStartPath !== isolatedAuthVars.MAD_STEAM_START_PATH
+      || config.steamLogoutPath !== '/auth/steam/logout'
+      || !/<a\b[^>]*id="mad-steam-signin"[^>]*hidden/i.test(body)) {
+      throw new Error('Stable public-card shell did not contain the exact trusted Steam sign-in bootstrap.');
+    }
   }
   return actual;
 }
@@ -553,7 +594,7 @@ export function requestPreviewRoot(baseUrl, stage, retryTransport = false) {
   }
 }
 
-function runChromium(baseUrl, expectedIdentity = null, stage = 'Preview Chromium', legacyBaseline = false, publicCard = false) {
+function runChromium(baseUrl, expectedIdentity = null, stage = 'Preview Chromium', legacyBaseline = false, publicCard = false, requireSteamSignIn = false) {
   const candidates = ['google-chrome', 'chromium', 'chromium-browser'];
   const binary = candidates.find(candidate => spawnSync('sh', ['-c', `command -v ${candidate}`], { encoding: 'utf8' }).status === 0);
   if (!binary) throw new Error('A headless Chromium executable is required for Preview smoke.');
@@ -567,7 +608,13 @@ function runChromium(baseUrl, expectedIdentity = null, stage = 'Preview Chromium
     const dom = result.stdout ?? '';
     if (publicCard) {
       if (result.error || result.status !== 0 || !dom.includes('MAD Gaming Community') || !dom.includes('Play together.')
-        || dom.includes('Архив матчей')) throw new Error('Headless Chromium did not render the expected isolated public-card shell.');
+        || dom.includes('Архив матчей')
+        || (requireSteamSignIn && !/<a[^>]*id="mad-steam-signin"[^>]*href="\/auth\/steam\/start"[^>]*>/.test(dom))) {
+        throw new Error('Headless Chromium did not render the expected isolated public-card shell and sign-in state.');
+      }
+      if (!requireSteamSignIn && /<a[^>]*id="mad-steam-signin"[^>]*href="\/auth\/steam\/start"[^>]*>/.test(dom)) {
+        throw new Error('Candidate Preview unexpectedly activated the stable-origin Steam sign-in link.');
+      }
     } else {
       try { assertPreviewLabel(dom, { requireFoundation: !legacyBaseline }); }
       catch { throw new Error('Headless Chromium did not render the expected Preview shell label.'); }
@@ -590,7 +637,7 @@ function runChromium(baseUrl, expectedIdentity = null, stage = 'Preview Chromium
   }
 }
 
-function smoke(baseUrl, expectedIdentity = null, { candidateStableUrl, stage = 'Preview', retryRootTransport = false } = {}) {
+function smoke(baseUrl, expectedIdentity = null, { candidateStableUrl, stage = 'Preview', retryRootTransport = false, requireSteamSignIn = false } = {}) {
   const get = route => request(`${baseUrl}${route}`, 200, [], 20_000, stage);
   let rootResponse;
   try {
@@ -603,6 +650,7 @@ function smoke(baseUrl, expectedIdentity = null, { candidateStableUrl, stage = '
     throw error;
   }
   const publicCard = isPublicCardShell(rootResponse.body);
+  if (requireSteamSignIn && !publicCard) throw new Error('Promoted stable Preview did not serve the isolated public-card shell.');
   if (!publicCard) {
     try { assertPreviewLabel(rootResponse.body, { requireFoundation: !!expectedIdentity }); }
     catch {
@@ -628,7 +676,7 @@ function smoke(baseUrl, expectedIdentity = null, { candidateStableUrl, stage = '
   if (expectedIdentity && !samePreviewIdentity(buildIdentity, expectedIdentity)) {
     throw new StablePreviewIdentityError({ stage, expected: expectedIdentity, actual: buildIdentity, status: rootResponse.status, headers: rootResponse.headers });
   }
-  if (publicCard) assertPublicCardShellContract(rootResponse.body, rootResponse.status, expectedIdentity ?? buildIdentity);
+  if (publicCard) assertPublicCardShellContract(rootResponse.body, rootResponse.status, expectedIdentity ?? buildIdentity, { requireSteamBootstrap: requireSteamSignIn });
   assertPreviewRobotsHeader(baseUrl, rootResponse.headers, { candidateStableUrl });
 
   const appleIcon = get(iconRoute);
@@ -709,14 +757,15 @@ function smoke(baseUrl, expectedIdentity = null, { candidateStableUrl, stage = '
     }
   }
   if (publicCard) {
-    for (const route of ['/api/matches?limit=2', '/api/roster', '/api/community-life/home']) {
+    for (const route of ['/api/matches?limit=2', '/api/matches/profiles/preview-profile-disabled?period=all',
+      '/api/roster', '/api/community-life/home', '/api/community-life/chronicle', '/api/admin/overview']) {
       const response = request(`${baseUrl}${route}`, null, [], 20_000, stage);
       if (![401, 403, 503].includes(response.status) || !/no-store/i.test(response.headers.get('cache-control') ?? '')) {
         throw new Error(`Isolated-auth public-card API route was not closed anonymously for ${route}.`);
       }
     }
   }
-  runChromium(baseUrl, buildIdentity, `${stage} Chromium`, statusMode === 'legacy-synthetic-baseline', publicCard);
+  runChromium(baseUrl, buildIdentity, `${stage} Chromium`, statusMode === 'legacy-synthetic-baseline', publicCard, requireSteamSignIn);
   return buildIdentity;
 }
 
@@ -817,7 +866,7 @@ async function main() {
     waitForStable: async ({ expected, previous: verifiedPrevious, deadlineAt }) => waitForStableVersion({
       expected, previous: verifiedPrevious, deadlineAt, probe: (timeoutMs) => probeStable(timeoutMs, expected, verifiedPrevious),
     }),
-    smokeStable: async identity => smoke(stableUrl, identity, { stage: 'promoted stable' }),
+    smokeStable: async identity => smoke(stableUrl, identity, { stage: 'promoted stable', requireSteamSignIn: true }),
     rollback: async versionId => {
       runWrangler(['versions', 'deploy', `${versionId}@100%`, '--config', 'wrangler.preview.toml', '--name', workerName, '--yes', '--message', `Rollback mad-30-preview to previous version ${versionId}`], cloudflareEnv);
       await waitForStableVersion({ expected: previous, previous: candidate, probe: timeoutMs => probeStable(timeoutMs, previous, candidate) });
