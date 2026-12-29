@@ -226,6 +226,15 @@ const validPreviewIdentity = value => typeof value?.buildSha === 'string' && /^[
   && typeof value?.buildDate === 'string' && buildDatePattern.test(value.buildDate);
 const samePreviewIdentity = (actual, expected) => validPreviewIdentity(actual) && validPreviewIdentity(expected)
   && actual.buildSha === expected.buildSha && actual.buildDate === expected.buildDate;
+export function stableSmokeMode(identity, candidate, previous) {
+  if (identity?.versionId === candidate?.versionId && samePreviewIdentity(identity, candidate)) {
+    return Object.freeze({ stage: 'promoted stable', requireSteamSignIn: true });
+  }
+  if (identity?.versionId === previous?.versionId && samePreviewIdentity(identity, previous)) {
+    return Object.freeze({ stage: 'rollback stable', requireSteamSignIn: false });
+  }
+  throw new Error('Stable smoke identity was neither the exact candidate nor recorded rollback version.');
+}
 const safeIdentity = identity => ({
   sha: typeof identity?.buildSha === 'string' && /^[0-9a-f]{40}$/i.test(identity.buildSha) ? identity.buildSha : 'unavailable',
   date: typeof identity?.buildDate === 'string' && buildDatePattern.test(identity.buildDate) ? identity.buildDate : 'unavailable',
@@ -328,15 +337,31 @@ export async function waitForStableVersion({ expected, previous, probe, sleep = 
   }
 }
 
-function stableSmokeFailureClass(error) {
+export function stableSmokeFailureClass(error) {
   const message = error instanceof Error ? error.message : '';
+  if (message.startsWith('Stable public-card shell did not contain')) return 'trusted Steam bootstrap';
+  if (message.startsWith('Promoted stable Preview did not serve')) return 'stable public-card access gate';
+  if (message.startsWith('Isolated-auth public-card API route was not closed anonymously')) return 'anonymous protected API access gate';
+  if (message.startsWith('Isolated-auth public-card shell did not match')) return 'public-card shell or exact build identity';
+  if (message.startsWith('Stable smoke identity was neither')) return 'stable smoke identity selection';
   if (message.startsWith('Preview HTML label or robots meta')) return 'Preview HTML crawler metadata';
   if (message.startsWith('Preview HTML does not show')) return 'exact build SHA/date';
   if (message.startsWith('Preview X-Robots-Tag')) return 'stable crawler response header';
   if (message.startsWith('robots.txt')) return 'robots.txt directive';
+  if (message.startsWith('Preview root is missing')) return 'Preview install metadata';
+  if (message.startsWith('Preview Apple touch icon')) return 'Preview install icon';
+  if (message.startsWith('Preview web manifest')) return 'Preview web manifest';
+  if (message.startsWith('Preview D1 status')) return 'Preview readiness probe';
+  if (message.startsWith('Legacy stable baseline')) return 'legacy rollback projection';
+  if (message.startsWith('Public roster')) return 'public roster projection';
+  if (message.startsWith('Public matches summary')) return 'public summary projection';
+  if (message.startsWith('Public matches')) return 'public match projection';
+  if (message.startsWith('Unavailable data route')) return 'required read endpoint';
+  if (message.startsWith('Candidate Preview unexpectedly activated')) return 'candidate origin separation';
   if (message.startsWith('No-store is missing')) return 'API cache-control';
   if (message.startsWith('Public API returned')) return 'synthetic guest API projection';
   if (message.startsWith('Match card projection')) return 'match-card projection';
+  if (message.startsWith('Headless Chromium did not render the expected isolated public-card shell and sign-in state')) return 'rendered Steam sign-in bootstrap';
   if (message.startsWith('Headless Chromium')) return 'Chromium browser rendering';
   if (message.startsWith('A headless Chromium')) return 'Chromium availability';
   return 'unclassified smoke assertion';
@@ -866,7 +891,7 @@ async function main() {
     waitForStable: async ({ expected, previous: verifiedPrevious, deadlineAt }) => waitForStableVersion({
       expected, previous: verifiedPrevious, deadlineAt, probe: (timeoutMs) => probeStable(timeoutMs, expected, verifiedPrevious),
     }),
-    smokeStable: async identity => smoke(stableUrl, identity, { stage: 'promoted stable', requireSteamSignIn: true }),
+    smokeStable: async identity => smoke(stableUrl, identity, stableSmokeMode(identity, candidate, previous)),
     rollback: async versionId => {
       runWrangler(['versions', 'deploy', `${versionId}@100%`, '--config', 'wrangler.preview.toml', '--name', workerName, '--yes', '--message', `Rollback mad-30-preview to previous version ${versionId}`], cloudflareEnv);
       await waitForStableVersion({ expected: previous, previous: candidate, probe: timeoutMs => probeStable(timeoutMs, previous, candidate) });

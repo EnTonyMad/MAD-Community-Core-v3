@@ -33,6 +33,8 @@ import {
   assertAppleTouchIconResponse,
   assertPublicCardShellContract,
   isPublicCardShell,
+  stableSmokeMode,
+  stableSmokeFailureClass,
 } from '../tools/deploy-mad-preview.mjs';
 
 function fixtureAssets() {
@@ -506,6 +508,21 @@ test('post-promotion failure rolls back and smokes the recorded prior build SHA'
     return true;
   });
   assert.deepEqual(calls, ['candidate-smoke:new-build-sha', 'verify-head', 'promote:candidate', 'stable-smoke:new-build-sha', 'rollback:stable', 'stable-smoke:old-build-sha']);
+});
+
+test('stable smoke preserves candidate auth checks and rollback baseline shell mode', () => {
+  const candidate = { versionId: 'candidate', buildSha: 'b'.repeat(40), buildDate: '2026-12-29T05:00:00Z' };
+  const previous = { versionId: 'previous', buildSha: 'a'.repeat(40), buildDate: '2026-12-28T05:00:00Z' };
+  assert.deepEqual(stableSmokeMode(candidate, candidate, previous), { stage: 'promoted stable', requireSteamSignIn: true });
+  assert.deepEqual(stableSmokeMode(previous, candidate, previous), { stage: 'rollback stable', requireSteamSignIn: false });
+  assert.throws(() => stableSmokeMode({ ...previous, versionId: 'other' }, candidate, previous), /neither the exact candidate nor recorded rollback version/);
+  assert.equal(stableSmokeFailureClass(new Error('Stable public-card shell did not contain the exact trusted Steam sign-in bootstrap.')), 'trusted Steam bootstrap');
+  assert.equal(stableSmokeFailureClass(new Error('Headless Chromium did not render the expected isolated public-card shell and sign-in state.')), 'rendered Steam sign-in bootstrap');
+  assert.equal(stableSmokeFailureClass(new Error('Promoted stable Preview did not serve the isolated public-card shell.')), 'stable public-card access gate');
+  assert.equal(stableSmokeFailureClass(new Error('Isolated-auth public-card API route was not closed anonymously for /api/admin/overview.')), 'anonymous protected API access gate');
+  assert.equal(stableSmokeFailureClass(new Error('Preview web manifest identity or install icon sizes are invalid.')), 'Preview web manifest');
+  assert.equal(stableSmokeFailureClass(new Error('Preview Apple touch icon does not match the approved original PNG.')), 'Preview install icon');
+  assert.equal(stableSmokeFailureClass(new Error('unrecognized detail with secret token')), 'unclassified smoke assertion');
 });
 
 test('stable version wait requires three consecutive exact SHA/date responses and resets on the verified predecessor', async () => {
