@@ -7,9 +7,9 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const workerName = 'mad-30-preview';
 const expectedRepository = 'EnTonyMad/MAD-Community-Core-v3';
-const expectedBranch = 'feat/mad-unified-application-a';
+const expectedBranch = 'fix/mobile-archive-coverage-columns';
 const expectedBaseBranch = 'main';
-const expectedPr = 104;
+const expectedPr = 105;
 const isolatedDatabaseId = '50d2ebda-2d58-4552-96c6-2dd7442fca1d';
 
 export function assertExistingWorker(workerAbsent) {

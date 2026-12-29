@@ -89,10 +89,18 @@ test('historical match detail stays compact and preserves metrics, profile retur
   const executablePath = resolveChromiumExecutablePath(chromium);
   browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
   const page = await browser.newPage({ viewport: { width: 1365, height: 900 } });
+  let coverageReads = 0;
+  await page.route('**/api/matches/coverage', route => ++coverageReads === 1
+    ? route.fulfill({ status: 503, body: '' })
+    : route.continue());
   await page.goto(`${server.url}/public-preview.html#matches`, { waitUntil: 'domcontentloaded' });
 
   const coverage = page.locator('.archive-coverage-panel');
+  const retryCoverage = coverage.getByRole('button', { name: 'Повторить', exact: true });
+  await retryCoverage.click();
   await coverage.getByText('1', { exact: true }).first().waitFor();
+  assert.equal(coverageReads, 2);
+  assert.equal(await retryCoverage.count(), 0);
   assert.match(await coverage.innerText(), /Доступны в архиве \(неполные\)\s+1/);
   assert.match(await coverage.innerText(), /В карантине \(не в архиве\)\s+2/);
   assert.match(await coverage.innerText(), /Подтверждены для строгой CS2 5×5\s+0/);
@@ -100,6 +108,12 @@ test('historical match detail stays compact and preserves metrics, profile retur
   assert.match(await coverage.innerText(), /строгая статистика CS2 5×5 не подтверждена для 1 записей/i);
   assert.match(await coverage.innerText(), /полнота архива неизвестна/i);
   assert.doesNotMatch(await coverage.innerText(), /D1|read-only|statisticalScope/);
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(await coverage.locator('.archive-coverage-grid').evaluate(element => getComputedStyle(element).gridTemplateColumns.split(' ').length), 3,
+    'mobile archive coverage keeps its three compact columns');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true,
+    'mobile archive coverage does not add horizontal overflow');
+  await page.setViewportSize({ width: 1365, height: 900 });
 
   const card = page.locator('article.match-card').filter({ hasText: 'de_vertigo' });
   await card.waitFor();

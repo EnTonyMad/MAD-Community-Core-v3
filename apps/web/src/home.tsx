@@ -3,6 +3,7 @@ import type { MatchListResponseDto, RosterListResponseDto } from "../../../packa
 import { ArchiveSummaryPanel } from "./archive-summary";
 import { Icon } from "./mad-icon";
 import { MatchSummary } from "./match-summary";
+import { RosterAvatar } from "./roster-profile";
 import { isMatchPage } from "./match-projection";
 import { parseRetryAfterDeadline } from "./retry-after";
 import { isRosterList, rosterUnavailable, rosterUnavailableText } from "./roster-projection";
@@ -31,6 +32,7 @@ const words = {
 } as const satisfies Record<Locale, Record<string, string>>;
 type Read<T> = { state: Exclude<State, "ready"> } | { state: "ready"; value: T };
 let homeMatchesRetryNotBefore = 0;
+const HOME_MATCH_REQUEST_TIMEOUT_MS = 12_000;
 
 function useHomeMatches<T extends { items: readonly unknown[] }>(
   url: string | null,
@@ -82,8 +84,15 @@ function useHomeMatches<T extends { items: readonly unknown[] }>(
       if (document.visibilityState !== "visible" || inFlight || Date.now() < retryNotBefore) return;
       inFlight = true;
       const id = ++sequence;
-      controller = new AbortController();
-      const { signal } = controller;
+      const requestController = new AbortController();
+      controller = requestController;
+      const { signal } = requestController;
+      let timedOut = false;
+      const requestTimer = setTimeout(() => {
+        if (id !== sequence || signal.aborted) return;
+        timedOut = true;
+        requestController.abort();
+      }, HOME_MATCH_REQUEST_TIMEOUT_MS);
       try {
         const response = await fetch(url, { credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" }, signal });
         if (!current(id, signal)) return;
@@ -124,7 +133,11 @@ function useHomeMatches<T extends { items: readonly unknown[] }>(
       } catch {
         if (current(id, signal) && (!background || !hasConfirmedResult)) { hasConfirmedResult = false; setResult({ state: "error" }); }
       } finally {
-        if (id === sequence) inFlight = false;
+        clearTimeout(requestTimer);
+        if (id === sequence) {
+          inFlight = false;
+          if (timedOut && !hasConfirmedResult) setResult({ state: "error" });
+        }
       }
     };
     const onHidden = () => {
@@ -207,14 +220,14 @@ function useHomeList<T extends { items: readonly unknown[] }>(url: string | null
 
 function ListMessage({ state, locale, retry, retryReady = true, retryDeadline = 0, matches = false }: { state: Exclude<State, "ready">; locale: Locale; retry: () => void; retryReady?: boolean; retryDeadline?: number; matches?: boolean }) {
   const t = words[locale];
-  const retryable = matches && (state === "loading" || state === "restricted" || state === "unavailable" || state === "error");
+  const retryable = matches && (state === "restricted" || state === "unavailable" || state === "error");
   return <>
     <p className="home-state" role={state === "error" ? "alert" : "status"}>
       {matches && state === "unavailable" ? t.workerUnavailable : state === "unavailable" ? rosterUnavailableText[locale] : t[state]}
     </p>
     {retryable && <>
       {!retryReady && <p className="home-muted" role="status">{t.retryWait}{retryDeadline ? ` (${Math.max(1, Math.ceil((retryDeadline - Date.now()) / 1000))}s)` : ""}</p>}
-      <button className="button quiet" type="button" onClick={retry} disabled={state === "loading" || !retryReady}>{t.retry}</button>
+      <button className="button quiet" type="button" onClick={retry} disabled={!retryReady}>{t.retry}</button>
     </>}
   </>;
 }
@@ -237,14 +250,101 @@ function LatestMatches({ locale, onOpenMatch }: { locale: Locale; onOpenMatch: (
   </HomePanel>;
 }
 
+type HomeFace = RosterListResponseDto["items"][number];
+
+// Sample keys and the selected profile stay in memory; history contains only the return marker.
+let faceReturn: { marker: string; profileRef: string; sampleKeys: readonly string[] } | undefined;
+
+function homeFaceKeys(items: readonly HomeFace[]) {
+  const anonymousOccurrences = new Map<string, number>();
+  return items.map(person => {
+    if (person.profileRef) return `profile:${person.profileRef}`;
+    const identity = `unlinked:${person.nickname ?? ""}\u0000${person.role ?? ""}`;
+    const occurrence = anonymousOccurrences.get(identity) ?? 0;
+    anonymousOccurrences.set(identity, occurrence + 1);
+    return `${identity}\u0000${occurrence}`;
+  });
+}
+
+function selectHomeFaces(items: readonly HomeFace[], previousKeys?: readonly string[]) {
+  const keys = homeFaceKeys(items);
+  const current = new Map<string, HomeFace>();
+  keys.forEach((key, index) => {
+    const person = items[index];
+    if (person && !current.has(key)) current.set(key, person);
+  });
+  if (previousKeys) {
+    const selected = previousKeys.filter(key => current.has(key));
+    if (current.size < 8) {
+      const seen = new Set(selected);
+      for (const key of keys) if (!seen.has(key)) { selected.push(key); seen.add(key); }
+    }
+    return selected;
+  }
+
+  const candidates = [...current.keys()];
+  for (let index = candidates.length - 1; index > 0; index--) {
+    const swapIndex = Math.floor(Math.random() * (index + 1));
+    const currentKey = candidates[index];
+    const swapKey = candidates[swapIndex];
+    if (currentKey !== undefined && swapKey !== undefined) {
+      candidates[index] = swapKey;
+      candidates[swapIndex] = currentKey;
+    }
+  }
+  return candidates.slice(0, 8);
+}
+
+function resolveHomeFaces(items: readonly HomeFace[], sampleKeys: readonly string[]) {
+  const keys = homeFaceKeys(items);
+  const current = new Map<string, HomeFace>();
+  keys.forEach((key, index) => {
+    const person = items[index];
+    if (person && !current.has(key)) current.set(key, person);
+  });
+  return sampleKeys.map(key => current.get(key)).filter((person): person is HomeFace => person !== undefined);
+}
+
 function Faces({ locale, onOpenProfile }: { locale: Locale; onOpenProfile: (profileRef: string) => void }) {
   const t = words[locale];
   const { result, retry } = useHomeList<RosterListResponseDto>(rosterUnavailable() ? null : "/api/roster", isRosterList);
-  return <HomePanel title={t.faces} action={<a className="home-text-link" href="#roster">{t.openRoster}</a>}>
+  const [sampleKeys, setSampleKeys] = useState<readonly string[] | null>(null);
+  const rosterLink = useRef<HTMLAnchorElement>(null);
+  const returnButton = useRef<HTMLButtonElement>(null);
+  const target = faceReturn && window.history.state?.madFaceReturn === faceReturn.marker
+    ? faceReturn.profileRef : undefined;
+  useEffect(() => {
+    if (result.state === "loading") return;
+    const returning = faceReturn && window.history.state?.madFaceReturn === faceReturn.marker ? faceReturn : undefined;
+    if (result.state === "ready" && sampleKeys === null) {
+      setSampleKeys(selectHomeFaces(result.value.items, returning?.sampleKeys));
+      return;
+    }
+    faceReturn = undefined;
+    if (target && (document.activeElement === document.body || document.activeElement?.id === "home")) {
+      (returnButton.current ?? rosterLink.current)?.focus();
+    }
+  }, [result.state, sampleKeys, target]);
+
+  const sampledFaces = result.state === "ready" && sampleKeys !== null
+    ? resolveHomeFaces(result.value.items, sampleKeys) : [];
+
+  const openFace = (profileRef: string) => {
+    faceReturn = undefined;
+    try {
+      const marker = crypto.randomUUID();
+      window.history.replaceState({ ...window.history.state, madFaceReturn: marker }, "");
+      faceReturn = { marker, profileRef, sampleKeys: sampleKeys ?? [] };
+    } catch {
+      // History may be unavailable in a restricted browser. Still open the profile.
+    }
+    onOpenProfile(profileRef);
+  };
+  return <HomePanel title={t.faces} action={<a ref={rosterLink} className="home-text-link" href="#roster">{t.openRoster}</a>}>
     {result.state === "ready" ? <ul className="home-faces">
-      {result.value.items.slice(0, 8).map((person, index) => <li key={person.profileRef ?? index}>
+      {sampledFaces.map((person, index) => <li key={person.profileRef ?? sampleKeys?.[index] ?? index}>
         {person.profileRef
-          ? <button className="home-face-link" type="button" onClick={() => onOpenProfile(person.profileRef!)}>{person.nickname || <span aria-label={t.unknown}>—</span>}</button>
+          ? <button className="home-face-link" type="button" ref={person.profileRef === target ? returnButton : undefined} onClick={() => openFace(person.profileRef!)}><RosterAvatar profileRef={person.profileRef} compact /><span>{person.nickname || <span aria-label={t.unknown}>—</span>}</span></button>
           : person.nickname || <span aria-label={t.unknown}>—</span>}{person.role && <small>{person.role}</small>}
       </li>)}
     </ul> : <ListMessage state={result.state} locale={locale} retry={retry} />}
@@ -259,28 +359,26 @@ export function HomeView({ locale, feed, retry, onOpenMatch, onOpenAnniversary, 
       <div><h1>{t.title}</h1><p className="subtitle">{t.intro}</p></div>
     </header>
     <div className="home-grid">
+      <div className="home-column home-column--personal">
+        <Faces locale={locale} onOpenProfile={onOpenProfile} />
+        <LatestMatches locale={locale} onOpenMatch={onOpenMatch} />
+        <ArchiveSummaryPanel locale={locale} mode="home-compact" onAccessStateChange={setSummaryAccessDenied} />
+        <HomeMediaCard locale={locale} />
+      </div>
       <div className="home-column home-column--community">
-        <HomePanel title={discordOnlineCopy[locale].title}>
-          <p className="home-muted" role="status">{discordOnlineCopy[locale].unavailable}</p>
-        </HomePanel>
         <HomeChronicleCard locale={locale} feed={feed} onOpenAnniversary={onOpenAnniversary} />
         <CommunityLifeHomeWidgets locale={locale} feed={feed} area="lobby" />
         <HomeAssemblyCard locale={locale} feed={feed} />
+        <HomePanel title={discordOnlineCopy[locale].title}>
+          <p className="home-muted" role="status">{discordOnlineCopy[locale].unavailable}</p>
+        </HomePanel>
         {retry}
       </div>
-      <div className="home-column home-column--personal">
-        <ArchiveSummaryPanel locale={locale} mode="home-compact" onAccessStateChange={setSummaryAccessDenied} />
-        <HomePanel title={t.activity} action={<a className="home-text-link" href="#analytics">{t.analytics}</a>}><p className="home-muted">{t.activityAnalytics}</p></HomePanel>
-        <Faces locale={locale} onOpenProfile={onOpenProfile} />
-        <HomeMediaCard locale={locale} />
-        <HomePanel title={t.radio}><p className="home-muted">{t.radioInfo}</p></HomePanel>
-      </div>
       <div className="home-column home-column--events">
-        <HomeWeeklyRecordCard locale={locale} accessDenied={summaryAccessDenied} />
         <CommunityLifeHomeWidgets locale={locale} feed={feed} area="upcoming" />
         <HomeCharterCard locale={locale} />
+        <HomeWeeklyRecordCard locale={locale} accessDenied={summaryAccessDenied} />
         <HomeAchievementsCard locale={locale} />
-        <LatestMatches locale={locale} onOpenMatch={onOpenMatch} />
       </div>
     </div>
     <footer className="footer"><span>MAD Community Core</span></footer>
