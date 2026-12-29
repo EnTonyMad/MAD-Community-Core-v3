@@ -95,12 +95,24 @@ export type SteamOpenIdAdapterOptions = Readonly<{
   providerTimeoutMs?: number;
 }>;
 
+type SteamAssertionFailureStage =
+  | 'callback.assertion.namespace'
+  | 'callback.assertion.mode'
+  | 'callback.assertion.endpoint'
+  | 'callback.assertion.return-to'
+  | 'callback.assertion.identity'
+  | 'callback.assertion.association'
+  | 'callback.assertion.signature'
+  | 'callback.assertion.signed-fields'
+  | 'callback.assertion.nonce-format'
+  | 'callback.assertion.nonce-time';
+
 type SteamAuthFailureStage =
   | 'start.request'
   | 'start.state'
   | 'callback.request'
   | 'callback.state'
-  | 'callback.assertion'
+  | SteamAssertionFailureStage
   | 'callback.provider'
   | 'callback.identity'
   | 'callback.membership'
@@ -201,27 +213,37 @@ function steamSubject(assertion: URLSearchParams): string | null {
   return match[1]!;
 }
 
-function validNonce(value: string, now: number): boolean {
-  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)([A-Za-z0-9._~-]{0,128})$/.exec(value);
-  if (!match) return false;
+function nonceFailure(value: string | null, now: number): SteamAssertionFailureStage | null {
+  // OpenID 2.0 §10.1: UTC timestamp, optional printable non-whitespace ASCII
+  // suffix, total length <=255. Keep the signed value verbatim for verification.
+  if (!value || value.length > 255) return 'callback.assertion.nonce-format';
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)[\x21-\x7e]*$/.exec(value);
+  if (!match || match[0] !== value) return 'callback.assertion.nonce-format';
   const timestamp = Date.parse(match[1]!);
-  return Number.isFinite(timestamp) && timestamp <= now + 60_000 && now - timestamp <= 5 * 60_000;
+  if (!Number.isFinite(timestamp) || new Date(timestamp).toISOString().replace('.000Z', 'Z') !== match[1]) {
+    return 'callback.assertion.nonce-format';
+  }
+  return timestamp <= now + 60_000 && now - timestamp <= 5 * 60_000 ? null : 'callback.assertion.nonce-time';
 }
 
-function validAssertion(assertion: URLSearchParams, expectedReturnTo: string, now: number): string | null {
-  if (assertion.get('openid.ns') !== OPENID_2_NAMESPACE
-    || assertion.get('openid.mode') !== 'id_res'
-    || assertion.get('openid.op_endpoint') !== STEAM_OPENID_ENDPOINT
-    || assertion.get('openid.return_to') !== expectedReturnTo) return null;
+function validAssertion(assertion: URLSearchParams, expectedReturnTo: string, now: number): { subject: string } | { stage: SteamAssertionFailureStage } {
+  if (assertion.get('openid.ns') !== OPENID_2_NAMESPACE) return { stage: 'callback.assertion.namespace' };
+  if (assertion.get('openid.mode') !== 'id_res') return { stage: 'callback.assertion.mode' };
+  if (assertion.get('openid.op_endpoint') !== STEAM_OPENID_ENDPOINT) return { stage: 'callback.assertion.endpoint' };
+  if (assertion.get('openid.return_to') !== expectedReturnTo) return { stage: 'callback.assertion.return-to' };
   const subject = steamSubject(assertion);
+  if (!subject) return { stage: 'callback.assertion.identity' };
   const assocHandle = assertion.get('openid.assoc_handle');
+  if (!assocHandle || assocHandle.length > 512) return { stage: 'callback.assertion.association' };
   const signature = assertion.get('openid.sig');
+  if (!signature || signature.length > 2048) return { stage: 'callback.assertion.signature' };
   const signed = assertion.get('openid.signed');
-  const nonce = assertion.get('openid.response_nonce');
-  if (!subject || !assocHandle || assocHandle.length > 512 || !signature || signature.length > 2048 || !signed || !nonce || !validNonce(nonce, now)) return null;
+  if (!signed) return { stage: 'callback.assertion.signed-fields' };
+  const nonceError = nonceFailure(assertion.get('openid.response_nonce'), now);
+  if (nonceError) return { stage: nonceError };
   const names = signed.split(',');
-  if (new Set(names).size !== names.length || REQUIRED_SIGNED_FIELDS.some(name => !names.includes(name))) return null;
-  return subject;
+  if (new Set(names).size !== names.length || REQUIRED_SIGNED_FIELDS.some(name => !names.includes(name))) return { stage: 'callback.assertion.signed-fields' };
+  return { subject };
 }
 
 async function providerConfirms(assertion: URLSearchParams, fetcher: typeof fetch, timeoutMs: number): Promise<boolean> {
@@ -337,8 +359,9 @@ export function createSteamOpenIdAdapter(options: SteamOpenIdAdapterOptions): Ho
     const assertion = new URLSearchParams();
     for (const [key, value] of requestUrl.searchParams) if (key.startsWith('openid.')) assertion.append(key, value);
     const currentTime = now();
-    const subject = validAssertion(assertion, expectedReturnTo, currentTime);
-    if (!subject) return protocolError(401, true, 'callback.assertion', true);
+    const validation = validAssertion(assertion, expectedReturnTo, currentTime);
+    if ('stage' in validation) return protocolError(401, true, validation.stage, true);
+    const { subject } = validation;
     let failureStage: SteamAuthFailureStage = 'callback.state';
     try {
       const pending = await options.states.consume(await digest(state), currentTime);
