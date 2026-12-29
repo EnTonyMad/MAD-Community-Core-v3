@@ -530,8 +530,12 @@ test('stable smoke preserves candidate auth checks and classifies predecessor au
   const candidate = { versionId: 'candidate', buildSha: 'b'.repeat(40), buildDate: '2026-12-29T05:00:00Z' };
   const previous = { versionId: 'previous', buildSha: 'a'.repeat(40), buildDate: '2026-12-28T05:00:00Z', bindingClass: 'isolated-auth' };
   assert.deepEqual(stableSmokeMode(candidate, candidate, previous), { stage: 'promoted stable', requireSteamSignIn: true, requireBuildShaHeader: true });
-  assert.deepEqual(stableSmokeMode(previous, candidate, previous), { stage: 'rollback stable', requireSteamSignIn: true, requireBuildShaHeader: false });
-  assert.deepEqual(stableSmokeMode({ ...previous, bindingClass: 'isolated-d1' }, candidate, { ...previous, bindingClass: 'isolated-d1' }), { stage: 'rollback stable', requireSteamSignIn: false, requireBuildShaHeader: false });
+  assert.deepEqual(stableSmokeMode(previous, candidate, previous), {
+    stage: 'rollback stable', requireSteamSignIn: true, requireBuildShaHeader: false, allowLegacyPredecessorBootstrap: true,
+  });
+  assert.deepEqual(stableSmokeMode({ ...previous, bindingClass: 'isolated-d1' }, candidate, { ...previous, bindingClass: 'isolated-d1' }), {
+    stage: 'rollback stable', requireSteamSignIn: false, requireBuildShaHeader: false, allowLegacyPredecessorBootstrap: false,
+  });
   assert.equal(requiresStableSteamBootstrap('isolated-auth'), true);
   assert.equal(requiresStableSteamBootstrap('isolated-auth-sha-stamped'), true);
   assert.equal(requiresStableSteamBootstrap('isolated-d1'), false);
@@ -543,6 +547,17 @@ test('stable smoke preserves candidate auth checks and classifies predecessor au
   assert.equal(isApprovedSteamStartHref(`${publicOrigin}/auth/steam/start#fragment`), false);
   assert.equal(isApprovedSteamStartHref('https://other.example/auth/steam/start'), false);
   assert.equal(isApprovedSteamStartHref(`${publicOrigin}/auth/steam/start/extra`), false);
+  const expected = { buildSha: 'c'.repeat(40), buildDate: '2026-12-28T05:00:00Z' };
+  const legacyBootstrapBody = `<html data-mad-shell="public-card"><meta name="robots" content="noindex,nofollow,noarchive"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="MAD"><link rel="apple-touch-icon" href="/apple-touch-icon.png?v=mad-pwa-2"><link rel="manifest" href="/manifest.json"><p>MAD Gaming Community</p><a id="mad-steam-signin" href="#" hidden>Sign in</a><script id="mad-runtime-bootstrap" type="application/json">{"steamStartPath":"/auth/steam/start","steamLogoutPath":"/auth/steam/logout"}</script><footer>Build SHA <code>${expected.buildSha}</code> · <time>${expected.buildDate}</time> UTC</footer></html>`;
+  assert.deepEqual(assertPublicCardShellContract(legacyBootstrapBody, 200, expected, {
+    requireSteamBootstrap: true, allowLegacyPredecessorBootstrap: true, stage: 'previous stable',
+  }), expected, 'the exact two-key bootstrap is allowed for the verified predecessor baseline');
+  assert.throws(() => assertPublicCardShellContract(legacyBootstrapBody, 200, expected, {
+    requireSteamBootstrap: true, allowLegacyPredecessorBootstrap: false, stage: 'promoted stable',
+  }), /promoted stable: Stable public-card shell did not contain/, 'the candidate must supply publicOrigin');
+  assert.throws(() => assertPublicCardShellContract(legacyBootstrapBody, 200, expected, {
+    requireSteamBootstrap: true, allowLegacyPredecessorBootstrap: true, stage: 'promoted stable',
+  }), /promoted stable: Stable public-card shell did not contain/, 'a predecessor exception cannot be enabled on the promoted candidate');
   assert.throws(() => stableSmokeMode({ ...previous, versionId: 'other' }, candidate, previous), /neither the exact candidate nor recorded rollback version/);
   assert.equal(stableSmokeFailureClass(new Error('Stable public-card shell did not contain the exact trusted Steam sign-in bootstrap.')), 'trusted Steam bootstrap');
   assert.equal(stableSmokeFailureClass(new Error('Headless Chromium did not render the expected isolated public-card shell and sign-in state.')), 'rendered Steam sign-in bootstrap');

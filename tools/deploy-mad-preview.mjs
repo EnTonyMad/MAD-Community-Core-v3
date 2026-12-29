@@ -281,6 +281,7 @@ export function stableSmokeMode(identity, candidate, previous) {
   if (identity?.versionId === previous?.versionId && samePreviewIdentity(identity, previous)) {
     return Object.freeze({
       stage: 'rollback stable', requireSteamSignIn: requiresStableSteamBootstrap(previous?.bindingClass), requireBuildShaHeader: false,
+      allowLegacyPredecessorBootstrap: previous?.bindingClass === 'isolated-auth',
     });
   }
   throw new Error('Stable smoke identity was neither the exact candidate nor recorded rollback version.');
@@ -334,7 +335,9 @@ export function isPublicCardShell(body) {
     && !body.includes('public-preview-banner');
 }
 
-export function assertPublicCardShellContract(body, status, expectedIdentity, { requireSteamBootstrap = false } = {}) {
+export function assertPublicCardShellContract(body, status, expectedIdentity, {
+  requireSteamBootstrap = false, allowLegacyPredecessorBootstrap = false, stage = 'Preview',
+} = {}) {
   const actual = parsePreviewBuildIdentity(body);
   if (status !== 200 || !isPublicCardShell(body) || !body.includes('noindex,nofollow,noarchive')
     || !body.includes('name="apple-mobile-web-app-capable" content="yes"')
@@ -348,11 +351,18 @@ export function assertPublicCardShellContract(body, status, expectedIdentity, { 
     const bootstrap = /<script id="mad-runtime-bootstrap" type="application\/json">([^<]*)<\/script>/i.exec(body);
     let config;
     try { config = JSON.parse(bootstrap?.[1] ?? ''); } catch { config = null; }
-    if (!config || config.publicOrigin !== isolatedAuthVars.MAD_PUBLIC_ORIGIN
+    const configKeys = config && typeof config === 'object' && !Array.isArray(config) ? Object.keys(config).sort() : [];
+    const exactCurrentBootstrap = configKeys.length === 3 && configKeys.join(',') === 'publicOrigin,steamLogoutPath,steamStartPath'
+      && config.publicOrigin === isolatedAuthVars.MAD_PUBLIC_ORIGIN;
+    const exactLegacyPredecessorBootstrap = allowLegacyPredecessorBootstrap
+      && ['previous stable', 'rollback stable'].includes(stage)
+      && configKeys.length === 2 && configKeys.join(',') === 'steamLogoutPath,steamStartPath'
+      && !Object.hasOwn(config, 'publicOrigin');
+    if (!config || (!exactCurrentBootstrap && !exactLegacyPredecessorBootstrap)
       || config.steamStartPath !== isolatedAuthVars.MAD_STEAM_START_PATH
       || config.steamLogoutPath !== '/auth/steam/logout'
       || !/<a\b[^>]*id="mad-steam-signin"[^>]*hidden/i.test(body)) {
-      throw new Error('Stable public-card shell did not contain the exact trusted Steam sign-in bootstrap.');
+      throw new Error(`${stage}: Stable public-card shell did not contain the exact trusted Steam sign-in bootstrap.`);
     }
   }
   return actual;
@@ -436,7 +446,7 @@ export function stableSmokeFailureClass(error) {
   if (message.startsWith('Preview response build SHA did not match')) return 'per-route build SHA proof';
   if (message.startsWith('Candidate anonymous profile route was not closed')) return 'candidate profile access gate';
   if (message.startsWith('rollback stable public roster profile returned HTTP 404 after exact root')) return 'rollback public-profile propagation';
-  if (message.startsWith('Stable public-card shell did not contain')) return 'trusted Steam bootstrap';
+  if (message.includes('Stable public-card shell did not contain')) return 'trusted Steam bootstrap';
   if (message.startsWith('Promoted stable Preview did not serve')) return 'stable public-card access gate';
   if (message.startsWith('Isolated-auth public-card API route was not closed anonymously')) return 'anonymous protected API access gate';
   if (message.startsWith('Anonymous matches-profile concealment probe failed for /api/matches/profiles/preview-profile-disabled?period=all')) return 'anonymous profile concealment';
@@ -839,7 +849,7 @@ function runChromium(baseUrl, expectedIdentity = null, stage = 'Preview Chromium
 
 function smoke(baseUrl, expectedIdentity = null, {
   candidateStableUrl, stage = 'Preview', retryRootTransport = false, requireSteamSignIn = false,
-  requireBuildShaHeader = false, predecessorIdentity = null,
+  requireBuildShaHeader = false, predecessorIdentity = null, allowLegacyPredecessorBootstrap = false,
 } = {}) {
   const revalidateCanonical = ['previous stable', 'promoted stable', 'rollback stable'].includes(stage);
   const requestHeaders = revalidateCanonical ? STABLE_REVALIDATION_HEADERS : [];
@@ -915,7 +925,9 @@ function smoke(baseUrl, expectedIdentity = null, {
     || !rootResponse.body.includes('name="apple-mobile-web-app-capable" content="yes"')) {
     throw new Error('Preview root is missing the canonical MAD Apple install metadata.');
   }
-  if (publicCard) assertPublicCardShellContract(rootResponse.body, rootResponse.status, expectedIdentity ?? buildIdentity, { requireSteamBootstrap: requireSteamSignIn });
+  if (publicCard) assertPublicCardShellContract(rootResponse.body, rootResponse.status, expectedIdentity ?? buildIdentity, {
+    requireSteamBootstrap: requireSteamSignIn, allowLegacyPredecessorBootstrap, stage,
+  });
   assertPreviewRobotsHeader(baseUrl, rootResponse.headers, { candidateStableUrl });
 
   const appleIcon = get(iconRoute);
@@ -1110,6 +1122,7 @@ async function main() {
   const previousSmoke = smoke(stableUrl, null, {
     stage: 'previous stable', retryRootTransport: true,
     requireSteamSignIn: requiresStableSteamBootstrap(previousBindingClass),
+    allowLegacyPredecessorBootstrap: previousBindingClass === 'isolated-auth',
   });
   if (!validPreviewIdentity(previousSmoke)) throw new Error('The previous stable Preview does not identify its exact build SHA/date; promotion stopped.');
   Object.assign(previous, previousSmoke);
