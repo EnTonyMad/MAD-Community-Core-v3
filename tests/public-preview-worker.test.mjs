@@ -37,6 +37,7 @@ import {
   waitForStableVersion,
   assertAppleTouchIconResponse,
   assertPublicCardShellContract,
+  previewManifestPath,
   isPublicCardShell,
   assertAnonymousProfileConcealment,
   assertCandidateAnonymousProfileConcealment,
@@ -63,17 +64,19 @@ function fixtureAssets() {
 
 test('isolated-auth public-card shell contract accepts only exact isolated build identity', () => {
   const expected = { buildSha: 'a'.repeat(40), buildDate: '2026-12-27T00:00:00Z' };
-  const body = `<html data-mad-shell="public-card"><meta name="robots" content="noindex,nofollow,noarchive"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="MAD"><link rel="apple-touch-icon" type="image/png" sizes="180x180" href="/apple-touch-icon.png?v=mad-pwa-2"><link rel="manifest" href="/manifest.json"><p>MAD Gaming Community</p><a id="mad-steam-signin" href="#" hidden>Sign in</a><script id="mad-runtime-bootstrap" type="application/json">{"publicOrigin":"https://mad-30-preview.mad-3-0-preview.workers.dev","steamStartPath":"/auth/steam/start","steamLogoutPath":"/auth/steam/logout"}</script><footer>Build SHA <code>${expected.buildSha}</code> · <time>${expected.buildDate}</time> UTC</footer></html>`;
+  const body = `<html data-mad-shell="public-card"><meta name="robots" content="noindex,nofollow,noarchive"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="MAD"><link rel="apple-touch-icon" type="image/png" sizes="180x180" href="/apple-touch-icon.png?v=mad-pwa-2"><link rel="manifest" href="/manifest.json?v=${expected.buildSha}"><p>MAD Gaming Community</p><a id="mad-steam-signin" href="#" hidden>Sign in</a><script id="mad-runtime-bootstrap" type="application/json">{"publicOrigin":"https://mad-30-preview.mad-3-0-preview.workers.dev","steamStartPath":"/auth/steam/start","steamLogoutPath":"/auth/steam/logout"}</script><footer>Build SHA <code>${expected.buildSha}</code> · <time>${expected.buildDate}</time> UTC</footer></html>`;
   assert.equal(isPublicCardShell(body), true);
   assert.deepEqual(assertPublicCardShellContract(body, 200, expected), expected);
   assert.deepEqual(assertPublicCardShellContract(body, 200, expected, { requireSteamBootstrap: true }), expected);
+  assert.equal(previewManifestPath(body, expected), `/manifest.json?v=${expected.buildSha}`);
+  assert.throws(() => previewManifestPath(body.replace(expected.buildSha, 'b'.repeat(40)), expected), /manifest link did not declare/);
   assert.equal(isPublicCardShell(body.replace('MAD Gaming Community', 'Community')), false);
   assert.equal(isPublicCardShell(`${body}<script src="/assets/main-a.js"></script>`), false);
   assert.equal(isPublicCardShell(`${body}<p class="public-preview-banner">Public Preview</p>`), false);
   assert.throws(() => assertPublicCardShellContract(body, 401, expected), /exact HTTP/);
   assert.throws(() => assertPublicCardShellContract(body, 200, { ...expected, buildDate: '2026-12-26T00:00:00Z' }), /exact HTTP/);
   assert.throws(() => assertPublicCardShellContract(body.replace('noindex,nofollow,noarchive', 'noindex, nofollow'), 200, expected), /exact HTTP/);
-  assert.throws(() => assertPublicCardShellContract(body.replace('/manifest.json', '/other.json'), 200, expected), /exact HTTP/);
+  assert.throws(() => assertPublicCardShellContract(body.replace('/manifest.json', '/other.json'), 200, expected), /manifest link did not declare/);
   assert.throws(() => assertPublicCardShellContract(body.replace('/auth/steam/start', '//attacker.invalid'), 200, expected, { requireSteamBootstrap: true }), /trusted Steam sign-in bootstrap/);
   assert.throws(() => assertPublicCardShellContract(body.replace('https://mad-30-preview.mad-3-0-preview.workers.dev', 'https://candidate.invalid'), 200, expected, { requireSteamBootstrap: true }), /trusted Steam sign-in bootstrap/);
 });
@@ -531,14 +534,14 @@ test('stable smoke preserves candidate auth checks and classifies predecessor au
   const previous = { versionId: 'previous', buildSha: 'a'.repeat(40), buildDate: '2026-12-28T05:00:00Z', bindingClass: 'isolated-auth' };
   assert.deepEqual(stableSmokeMode(candidate, candidate, previous), { stage: 'promoted stable', requireSteamSignIn: true, requireBuildShaHeader: true });
   assert.deepEqual(stableSmokeMode(previous, candidate, previous), {
-    stage: 'rollback stable', requireSteamSignIn: true, requireBuildShaHeader: false, allowLegacyPredecessorBootstrap: true,
+    stage: 'rollback stable', requireSteamSignIn: true, requireBuildShaHeader: false, allowLegacyPredecessorBootstrap: true, allowLegacyManifest: true,
   });
   const shaStampedPredecessor = { ...previous, bindingClass: 'isolated-auth-sha-stamped' };
   assert.deepEqual(stableSmokeMode(shaStampedPredecessor, candidate, shaStampedPredecessor), {
-    stage: 'rollback stable', requireSteamSignIn: true, requireBuildShaHeader: false, allowLegacyPredecessorBootstrap: true,
+    stage: 'rollback stable', requireSteamSignIn: true, requireBuildShaHeader: false, allowLegacyPredecessorBootstrap: true, allowLegacyManifest: true,
   });
   assert.deepEqual(stableSmokeMode({ ...previous, bindingClass: 'isolated-d1' }, candidate, { ...previous, bindingClass: 'isolated-d1' }), {
-    stage: 'rollback stable', requireSteamSignIn: false, requireBuildShaHeader: false, allowLegacyPredecessorBootstrap: false,
+    stage: 'rollback stable', requireSteamSignIn: false, requireBuildShaHeader: false, allowLegacyPredecessorBootstrap: false, allowLegacyManifest: true,
   });
   assert.equal(requiresStableSteamBootstrap('isolated-auth'), true);
   assert.equal(requiresStableSteamBootstrap('isolated-auth-sha-stamped'), true);
@@ -554,12 +557,16 @@ test('stable smoke preserves candidate auth checks and classifies predecessor au
   const expected = { buildSha: 'c'.repeat(40), buildDate: '2026-12-28T05:00:00Z' };
   const legacyBootstrapBody = `<html data-mad-shell="public-card"><meta name="robots" content="noindex,nofollow,noarchive"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="MAD"><link rel="apple-touch-icon" href="/apple-touch-icon.png?v=mad-pwa-2"><link rel="manifest" href="/manifest.json"><p>MAD Gaming Community</p><a id="mad-steam-signin" href="#" hidden>Sign in</a><script id="mad-runtime-bootstrap" type="application/json">{"steamStartPath":"/auth/steam/start","steamLogoutPath":"/auth/steam/logout"}</script><footer>Build SHA <code>${expected.buildSha}</code> · <time>${expected.buildDate}</time> UTC</footer></html>`;
   assert.deepEqual(assertPublicCardShellContract(legacyBootstrapBody, 200, expected, {
-    requireSteamBootstrap: true, allowLegacyPredecessorBootstrap: true, stage: 'previous stable',
-  }), expected, 'the exact two-key bootstrap is allowed for the verified predecessor baseline');
-  assert.throws(() => assertPublicCardShellContract(legacyBootstrapBody, 200, expected, {
+    requireSteamBootstrap: true, allowLegacyPredecessorBootstrap: true, allowLegacyManifest: true, stage: 'previous stable',
+  }), expected, 'the exact two-key bootstrap and legacy manifest are allowed for the verified predecessor baseline');
+  assert.equal(previewManifestPath(legacyBootstrapBody, expected, { allowLegacyManifest: true, stage: 'previous stable' }), '/manifest.json');
+  assert.equal(previewManifestPath(legacyBootstrapBody, expected, { allowLegacyManifest: true, stage: 'rollback stable' }), '/manifest.json');
+  assert.throws(() => previewManifestPath(legacyBootstrapBody, expected, { stage: 'promoted stable' }), /promoted stable: manifest link did not declare/);
+  const promotedLegacyBootstrapBody = legacyBootstrapBody.replace('href="/manifest.json"', `href="/manifest.json?v=${expected.buildSha}"`);
+  assert.throws(() => assertPublicCardShellContract(promotedLegacyBootstrapBody, 200, expected, {
     requireSteamBootstrap: true, allowLegacyPredecessorBootstrap: false, stage: 'promoted stable',
   }), /promoted stable: Stable public-card shell did not contain/, 'the candidate must supply publicOrigin');
-  assert.throws(() => assertPublicCardShellContract(legacyBootstrapBody, 200, expected, {
+  assert.throws(() => assertPublicCardShellContract(promotedLegacyBootstrapBody, 200, expected, {
     requireSteamBootstrap: true, allowLegacyPredecessorBootstrap: true, stage: 'promoted stable',
   }), /promoted stable: Stable public-card shell did not contain/, 'a predecessor exception cannot be enabled on the promoted candidate');
   assert.throws(() => stableSmokeMode({ ...previous, versionId: 'other' }, candidate, previous), /neither the exact candidate nor recorded rollback version/);
