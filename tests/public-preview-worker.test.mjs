@@ -784,60 +784,25 @@ test('promotion retries only a predecessor race within one shared deadline, then
   assert.equal(readings.length, 0);
 });
 
-test('candidate propagation gets one fresh bounded window only after timeout on exact candidate identity', async () => {
-  const previous = { versionId: 'old', buildSha: 'a'.repeat(40), buildDate: '2026-12-18T10:00:00Z' };
-  const candidate = { versionId: 'new', buildSha: 'b'.repeat(40), buildDate: '2026-12-19T10:00:00Z' };
-  let time = 0;
-  const deadlines = [];
-  let waits = 0;
-  const events = [];
-  await promoteAfterSmoke({
-    candidate, previous, smokeCandidate: async () => {}, verifyFreshHead: async () => {}, promote: async () => {},
-    now: () => time, stableWaitMs: 100,
-    waitForStable: async ({ deadlineAt }) => {
-      deadlines.push(deadlineAt);
-      waits++;
-      if (waits === 1) {
-        time = deadlineAt;
-        throw new StablePreviewIdentityError({ stage: 'stable propagation', expected: candidate, actual: candidate, reason: 'bounded wait expired before consecutive confirmation' });
-      }
-    },
-    smokeStable: async () => events.push('smoke'), rollback: async () => events.push('rollback'),
-  });
-  assert.equal(waits, 2);
-  assert.deepEqual(deadlines, [100, 200]);
-  assert.deepEqual(events, ['smoke']);
-});
-
-test('predecessor discovered after full smoke gets a fresh bounded reconvergence window', async () => {
+test('full smoke reconverges repeatedly without extending the shared deadline', async () => {
   const previous = { versionId: 'old', buildSha: 'a'.repeat(40), buildDate: '2026-12-28T05:00:00Z' };
   const candidate = { versionId: 'new', buildSha: 'b'.repeat(40), buildDate: '2026-12-29T05:00:00Z' };
   let time = 0;
-  let waits = 0;
-  let smokes = 0;
   const deadlines = [];
+  let smokes = 0;
   await promoteAfterSmoke({
     candidate, previous, smokeCandidate: async () => {}, verifyFreshHead: async () => {}, promote: async () => {},
-    now: () => time, stableWaitMs: 10,
-    waitForStable: async ({ deadlineAt }) => {
-      deadlines.push(deadlineAt);
-      waits++;
-      if (waits === 1) {
-        time = deadlineAt;
-        throw new StablePreviewIdentityError({ stage: 'stable propagation', expected: candidate, actual: candidate, reason: 'bounded wait expired before consecutive confirmation' });
-      }
-    },
-    smokeStable: async () => {
+    now: () => time, stableWaitMs: 100,
+    waitForStable: async ({ deadlineAt }) => { deadlines.push(deadlineAt); time += 10; },
+    smokeStable: async (identity, { deadlineAt }) => {
+      assert.equal(deadlineAt, 100);
       smokes++;
-      if (smokes === 1) {
-        time = 25;
-        throw new StablePreviewIdentityError({ stage: 'promoted stable', expected: candidate, actual: previous, status: 200 });
-      }
+      if (smokes < 3) throw new StablePreviewIdentityError({ stage: 'promoted stable', expected: candidate, actual: previous, status: 200 });
     },
-    rollback: async () => {},
+    rollback: async () => assert.fail('known predecessor race must reconverge'),
   });
-  assert.deepEqual(deadlines, [10, 20, 35]);
-  assert.equal(smokes, 2);
+  assert.deepEqual(deadlines, [100, 100, 100]);
+  assert.equal(smokes, 3);
 });
 
 test('missing route SHA in promoted stable smoke reconverges once, then requires exact candidate proof', async () => {
@@ -866,7 +831,7 @@ test('missing route SHA in promoted stable smoke reconverges once, then requires
     rollback: async () => assert.fail('known missing marker should be bounded and retried before rollback'),
   });
   assert.equal(smokes, 2);
-  assert.equal(waits, 2, 'one initial stability wait and one smoke reconvergence are bounded separately');
+  assert.equal(waits, 2, 'initial stability and smoke reconvergence share the same deadline');
 });
 
 test('shared propagation timeout rolls back and verifies the recorded prior identity', async () => {
@@ -880,7 +845,7 @@ test('shared propagation timeout rolls back and verifies the recorded prior iden
     verifyFreshHead: async () => events.push('fresh-head'),
     promote: async () => events.push('promote'),
     waitForStable: async input => waitForStableVersion({
-      ...input, timeoutMs: 2_500, intervalMs: 1_500, now: () => time,
+      ...input, timeoutMs: 2_500, intervalMs: 1_000, now: () => time,
       probe: async () => previous,
       sleep: async ms => { time += ms; },
     }),
@@ -918,7 +883,7 @@ test('rollback smoke retries once only for the exact rejected candidate after bo
     },
     rollback: async () => events.push('rollback'),
   }), /recorded previous version was restored and its smoke passed/);
-  assert.deepEqual(events, ['wait:' + candidate.buildSha + ':' + previous.buildSha, 'rollback', 'wait:' + previous.buildSha + ':' + candidate.buildSha]);
+  assert.deepEqual(events, ['wait:' + candidate.buildSha + ':' + previous.buildSha, 'rollback', 'wait:' + previous.buildSha + ':' + candidate.buildSha, 'wait:' + previous.buildSha + ':' + candidate.buildSha]);
   assert.equal(stableReads, 2);
 });
 
@@ -944,6 +909,7 @@ test('rollback retries a transient public-profile 404 only after exact prior-roo
   assert.deepEqual(events, [
     `wait:${candidate.buildSha}:${previous.buildSha}`,
     'rollback',
+    `wait:${previous.buildSha}:${candidate.buildSha}`,
     `full-prior-smoke:1`,
     `wait:${previous.buildSha}:${candidate.buildSha}`,
     'full-prior-smoke:2',
@@ -1118,7 +1084,7 @@ test('candidate SHA on an anonymous 200 remains a terminal authorization failure
     },
     rollback: async () => calls.push('rollback'),
   }), /post-promotion stable verification \(anonymous protected API access gate\).*previous version was restored/);
-  assert.deepEqual(calls, ['promote', 'reconverge', 'rollback'], 'a candidate-stamped forbidden 200 gets no second smoke reconvergence');
+  assert.deepEqual(calls, ['promote', 'reconverge', 'rollback', 'reconverge'], 'a candidate-stamped forbidden 200 gets no second smoke reconvergence');
 });
 
 test('preview config pins the isolated D1 target and exactly six approved auth variables', () => {

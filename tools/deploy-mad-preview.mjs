@@ -444,7 +444,7 @@ export async function waitForStableVersion({ expected, previous, probe, sleep = 
     || !Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 45_000
     || !Number.isFinite(intervalMs) || intervalMs <= 0
     || !Number.isInteger(consecutiveResponses) || consecutiveResponses < 2 || consecutiveResponses > 5
-    || (deadlineAt !== undefined && (!Number.isFinite(deadlineAt) || deadlineAt <= now() || deadlineAt - now() > 45_000))) {
+    || (deadlineAt !== undefined && (!Number.isFinite(deadlineAt) || deadlineAt <= now() || deadlineAt - now() > MAX_STABLE_CONVERGENCE_MS))) {
     throw new Error('Stable Preview propagation check has invalid expected identities or bounds.');
   }
 
@@ -509,38 +509,51 @@ export function stableSmokeFailureClass(error) {
   return 'unclassified smoke assertion';
 }
 
-export async function promoteAfterSmoke({ candidate, previous, smokeCandidate, verifyFreshHead, promote, smokeStable, rollback, waitForStable, now = Date.now, stableWaitMs = 40_000 }) {
+const MAX_STABLE_CONVERGENCE_MS = 180_000;
+const MAX_STABLE_SMOKE_ATTEMPTS = 12;
+
+export async function promoteAfterSmoke({ candidate, previous, smokeCandidate, verifyFreshHead, promote, smokeStable, rollback, waitForStable, now = Date.now, stableWaitMs = MAX_STABLE_CONVERGENCE_MS }) {
   await smokeCandidate(candidate);
   await verifyFreshHead();
-  if (typeof now !== 'function' || !Number.isFinite(stableWaitMs) || stableWaitMs <= 0 || stableWaitMs > 40_000) {
+  if (typeof now !== 'function' || !Number.isFinite(stableWaitMs) || stableWaitMs <= 0 || stableWaitMs > MAX_STABLE_CONVERGENCE_MS) {
     throw new Error('Stable Preview propagation check has invalid shared wait bounds.');
   }
-  let stableDeadlineAt;
-  const awaitCandidateStability = () => waitForStable?.({ expected: candidate, previous, deadlineAt: stableDeadlineAt });
+  const converge = async (expected, opposite, isRollback = false) => {
+    const deadlineAt = now() + stableWaitMs;
+    let lastError;
+    let retriedProfileTransition = false;
+    for (let attempt = 0; attempt < MAX_STABLE_SMOKE_ATTEMPTS && now() < deadlineAt; attempt += 1) {
+      // The root must reconverge on every attempt. Never reset this deadline.
+      await waitForStable?.({ expected, previous: opposite, deadlineAt });
+      if (now() >= deadlineAt) break;
+      try {
+        await smokeStable(expected, { deadlineAt });
+      } catch (error) {
+        const exactOpposite = error instanceof StablePreviewIdentityError
+          && samePreviewIdentity(error.expectedIdentity, expected)
+          && samePreviewIdentity(error.actualIdentity, opposite)
+          && (error.reason === 'build identity mismatch'
+            || error.reason.endsWith(' response carried the exact known predecessor build marker')
+            || error.reason === 'ordinary / rendered an identity other than the exact expected SHA/date');
+        const exactRollbackProfileTransition = isRollback && !retriedProfileTransition
+          && error instanceof RollbackProfilePropagationError && samePreviewIdentity(error.actualIdentity, expected);
+        if (!waitForStable || (!exactOpposite && !exactRollbackProfileTransition)) throw error;
+        if (exactRollbackProfileTransition) retriedProfileTransition = true;
+        lastError = error;
+        continue;
+      }
+      if (now() < deadlineAt) return;
+      break;
+    }
+    throw lastError ?? new StablePreviewIdentityError({
+      stage: 'stable propagation', expected, actual: expected, reason: 'bounded wait expired before consecutive confirmation',
+    });
+  };
   let failedStage = 'Cloudflare promotion or stable-version propagation';
   try {
     await promote(candidate.versionId);
-    stableDeadlineAt = now() + stableWaitMs;
     try {
-    try {
-      await awaitCandidateStability();
-    } catch (error) {
-      if (!(waitForStable && error instanceof StablePreviewIdentityError
-        && error.reason === 'bounded wait expired before consecutive confirmation'
-        && samePreviewIdentity(error.actualIdentity, candidate))) throw error;
-      stableDeadlineAt = now() + stableWaitMs;
-      await awaitCandidateStability();
-    }
-      try {
-        await smokeStable(candidate);
-      } catch (error) {
-        // A full stable smoke may race one last response from the exact predecessor.
-        // Only that known identity gets one bounded reconvergence and one smoke retry.
-        if (!(waitForStable && error instanceof StablePreviewIdentityError && samePreviewIdentity(error.actualIdentity, previous))) throw error;
-        stableDeadlineAt = now() + stableWaitMs;
-        await awaitCandidateStability();
-        await smokeStable(candidate);
-      }
+      await converge(candidate, previous);
     } catch (error) {
       failedStage = `post-promotion stable verification (${safePreviewError(error)})`;
       throw error;
@@ -548,19 +561,7 @@ export async function promoteAfterSmoke({ candidate, previous, smokeCandidate, v
   } catch (promotionError) {
     try {
       await rollback(previous.versionId);
-      try {
-        await smokeStable(previous);
-      } catch (rollbackSmokeError) {
-        // A stable URL may briefly serve the just-rejected candidate after rollback
-        // control-plane confirmation. Retry only that exact candidate identity once.
-        const exactCandidateStillActive = rollbackSmokeError instanceof StablePreviewIdentityError
-          && samePreviewIdentity(rollbackSmokeError.actualIdentity, candidate);
-        const exactPriorRootWithProfileTransition = rollbackSmokeError instanceof RollbackProfilePropagationError
-          && samePreviewIdentity(rollbackSmokeError.actualIdentity, previous);
-        if (!(waitForStable && (exactCandidateStillActive || exactPriorRootWithProfileTransition))) throw rollbackSmokeError;
-        await waitForStable({ expected: previous, previous: candidate });
-        await smokeStable(previous);
-      }
+      await converge(previous, candidate, true);
     } catch (rollbackError) {
       throw new Error(`Candidate ${failedStage} failed; rollback to the recorded previous version could not be verified (${safePreviewError(rollbackError)}).`);
     }
@@ -817,8 +818,8 @@ function request(url, expectedStatus = 200, extraHeaders = [], timeoutMs = 20_00
   }
 }
 
-export function requestPreviewRoot(baseUrl, stage, retryTransport = false, expectedStatus = 200, extraHeaders = []) {
-  const getRoot = () => request(`${baseUrl}/`, expectedStatus, extraHeaders, 20_000, stage);
+export function requestPreviewRoot(baseUrl, stage, retryTransport = false, expectedStatus = 200, extraHeaders = [], timeoutMs = 20_000) {
+  const getRoot = () => request(`${baseUrl}/`, expectedStatus, extraHeaders, timeoutMs, stage);
   try {
     return getRoot();
   } catch (error) {
@@ -828,7 +829,7 @@ export function requestPreviewRoot(baseUrl, stage, retryTransport = false, expec
   }
 }
 
-function runChromium(baseUrl, expectedIdentity = null, stage = 'Preview Chromium', legacyBaseline = false, publicCard = false, requireSteamSignIn = false) {
+function runChromium(baseUrl, expectedIdentity = null, stage = 'Preview Chromium', legacyBaseline = false, publicCard = false, requireSteamSignIn = false, timeoutMs = 30_000) {
   const candidates = ['google-chrome', 'chromium', 'chromium-browser'];
   const binary = candidates.find(candidate => spawnSync('sh', ['-c', `command -v ${candidate}`], { encoding: 'utf8' }).status === 0);
   if (!binary) throw new Error('A headless Chromium executable is required for Preview smoke.');
@@ -838,7 +839,7 @@ function runChromium(baseUrl, expectedIdentity = null, stage = 'Preview Chromium
       '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
       '--disable-background-networking', '--disable-sync', '--no-first-run', '--no-default-browser-check',
       `--user-data-dir=${path.join(profile, 'profile')}`, '--timeout=20000', '--virtual-time-budget=5000', '--dump-dom', `${baseUrl}/#matches`,
-    ], { encoding: 'utf8', timeout: 30_000, maxBuffer: 8 * 1024 * 1024, env: { PATH: process.env.PATH, HOME: profile, XDG_CONFIG_HOME: profile } });
+    ], { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, env: { PATH: process.env.PATH, HOME: profile, XDG_CONFIG_HOME: profile } });
     const dom = result.stdout ?? '';
     if (publicCard) {
       if (result.error || result.status !== 0 || !dom.includes('MAD Gaming Community') || !dom.includes('Play together.')
@@ -881,13 +882,18 @@ function runChromium(baseUrl, expectedIdentity = null, stage = 'Preview Chromium
 function smoke(baseUrl, expectedIdentity = null, {
   candidateStableUrl, stage = 'Preview', retryRootTransport = false, requireSteamSignIn = false,
   requireBuildShaHeader = false, predecessorIdentity = null, allowLegacyPredecessorBootstrap = false,
-  allowLegacyManifest = false, allowLegacyInstallAssets = false,
+  allowLegacyManifest = false, allowLegacyInstallAssets = false, deadlineAt = null,
 } = {}) {
+  const remainingTimeout = maximum => {
+    const remaining = deadlineAt === null ? maximum : Math.min(maximum, deadlineAt - Date.now());
+    if (remaining <= 0) throw new Error('Stable Preview smoke exhausted its shared convergence deadline.');
+    return remaining;
+  };
   const revalidateCanonical = ['previous stable', 'promoted stable', 'rollback stable'].includes(stage);
   const requestHeaders = revalidateCanonical ? STABLE_REVALIDATION_HEADERS : [];
   let rootResponse;
   try {
-    rootResponse = requestPreviewRoot(baseUrl, stage, retryRootTransport, null, requestHeaders);
+    rootResponse = requestPreviewRoot(baseUrl, stage, retryRootTransport, null, requestHeaders, remainingTimeout(20_000));
   } catch (error) {
     if (error?.safeDiagnostic) {
       const expectedLabel = safeIdentity(expectedIdentity);
@@ -932,7 +938,7 @@ function smoke(baseUrl, expectedIdentity = null, {
     return response;
   };
   const fetchRoute = (route, expectedStatus = 200, extraHeaders = []) => checkResponse(
-    route, request(`${baseUrl}${route}`, null, [...requestHeaders, ...extraHeaders], 20_000, stage), expectedStatus,
+    route, request(`${baseUrl}${route}`, null, [...requestHeaders, ...extraHeaders], remainingTimeout(20_000), stage), expectedStatus,
   );
   const get = route => fetchRoute(route, 200);
   const publicCard = isPublicCardShell(rootResponse.body);
@@ -1072,7 +1078,7 @@ function smoke(baseUrl, expectedIdentity = null, {
       assertCandidateAnonymousProfileConcealment(profileResponse.status, profileResponse.headers, profileResponse.body);
     }
   }
-  runChromium(baseUrl, buildIdentity, `${stage} Chromium`, statusMode === 'legacy-synthetic-baseline', publicCard, requireSteamSignIn);
+  runChromium(baseUrl, buildIdentity, `${stage} Chromium`, statusMode === 'legacy-synthetic-baseline', publicCard, requireSteamSignIn, remainingTimeout(30_000));
   return verifiedIdentity;
 }
 
@@ -1181,17 +1187,16 @@ async function main() {
     waitForStable: async ({ expected, previous: verifiedPrevious, deadlineAt }) => waitForStableVersion({
       expected, previous: verifiedPrevious, deadlineAt, probe: (timeoutMs) => probeStable(timeoutMs, expected, verifiedPrevious),
     }),
-    smokeStable: async identity => {
+    smokeStable: async (identity, { deadlineAt }) => {
       const mode = stableSmokeMode(identity, candidate, previous);
       return smoke(stableUrl, identity, {
-        ...mode,
+        ...mode, deadlineAt,
         requireBuildShaHeader: mode.requireBuildShaHeader,
         predecessorIdentity: mode.stage === 'promoted stable' ? previous : candidate,
       });
     },
     rollback: async versionId => {
       runWrangler(['versions', 'deploy', `${versionId}@100%`, '--config', 'wrangler.preview.toml', '--name', workerName, '--yes', '--message', `Rollback mad-30-preview to previous version ${versionId}`], cloudflareEnv);
-      await waitForStableVersion({ expected: previous, previous: candidate, probe: timeoutMs => probeStable(timeoutMs, previous, candidate) });
     },
   });
   console.log(`Public Preview stable URL ${stableUrl} passed candidate and stable curl/Chromium smoke on ${expectedSha}.`);
