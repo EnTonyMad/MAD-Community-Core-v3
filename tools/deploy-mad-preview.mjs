@@ -7,9 +7,9 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const workerName = 'mad-30-preview';
 const expectedRepository = 'EnTonyMad/MAD-Community-Core-v3';
-const expectedBranch = 'fix/lobby-fresh-revalidation';
+const expectedBranch = 'fix/match-score-orientation';
 const expectedBaseBranch = 'main';
-const expectedPr = 107;
+const expectedPr = 108;
 const isolatedDatabaseId = '50d2ebda-2d58-4552-96c6-2dd7442fca1d';
 const isolatedAuthVars = Object.freeze({
   MAD_ISOLATED_WEB_ENABLED: 'true',

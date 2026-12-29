@@ -223,6 +223,8 @@ export function MatchProfileDisplay({ profile, locale, period, periodRange, scop
     : locale === "uk"
       ? showAllHistory ? `Показати перші ${historyLimit}` : `Показати всі матчі: ${history.length}`
       : showAllHistory ? `Показать первые ${historyLimit}` : `Показать все матчи: ${history.length}`;
+  const membershipHistoryUnknown = locale === "en" ? "Membership history is unknown"
+    : locale === "uk" ? "Історія членства невідома" : "История членства неизвестна";
   return <section className="profile-statistics" aria-label={labels.history}>
     {stats && <><InfoGrid columns={4} className="profile-stats-grid">{cells.map(cell => <InfoCell key={cell.label} label={cell.label} value={cell.value} unknown={cell.unknown ?? cell.value === "—"} unknownLabel={labels.noData} numeric />)}</InfoGrid>{stats.completeness === "incomplete" && <p className="panel-note">{labels.incomplete}</p>}{pairedNote && <p className="panel-note">{pairedNote}</p>}{aggNote && <p className="panel-note">{aggNote}</p>}</>}
     {showWrapped && wrapped && <section className="matches-panel profile-wrapped" aria-label={wrappedText.title}>
@@ -261,8 +263,10 @@ export function MatchProfileDisplay({ profile, locale, period, periodRange, scop
       })}</ul>
       {boundedHistory && history.length > historyLimit && <button type="button" className="button quiet compact profile-history-toggle" aria-expanded={showAllHistory} onClick={() => setShowAllHistory(value => !value)}>{historyToggleText}</button>}
     </> : <p>— · {labels.noData}</p>}
-    <h3>{labels.membershipHistory}</h3>
-    {profile.membershipHistory === "unknown" || profile.membershipHistory === undefined ? <p>— · {labels.noData}</p> : <ul>{profile.membershipHistory.map((period, index) => <li key={index}>{formatMatchDate(period.from, locale)} — {period.to ? formatMatchDate(period.to, locale) : labels.present}</li>)}</ul>}
+    {profile.membershipHistory !== undefined && <>
+      <h3>{labels.membershipHistory}</h3>
+      {profile.membershipHistory === "unknown" ? <p>— · {membershipHistoryUnknown}</p> : <ul>{profile.membershipHistory.map((period, index) => <li key={index}>{formatMatchDate(period.from, locale)} — {period.to ? formatMatchDate(period.to, locale) : labels.present}</li>)}</ul>}
+    </>}
   </section>;
 }
 
