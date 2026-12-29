@@ -301,7 +301,7 @@ test('ordinary Worker entry completes controlled OpenID callback, and serves aut
     providerCalls.push({ url, mode: new URLSearchParams(init.body).get('openid.mode') });
     assert.equal(url, STEAM_OPENID_ENDPOINT);
     assert.equal(init.method, 'POST');
-    assert.equal(init.redirect, 'error');
+    assert.equal(init.redirect, 'manual', 'legacy Workers must not follow provider redirects');
     return new Response(`ns:${OPENID_2_NAMESPACE}\nis_valid:true\n`, {
       status: 200, headers: { 'content-type': 'text/plain' },
     });
