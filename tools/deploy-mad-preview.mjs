@@ -120,6 +120,23 @@ export function classifyStableVersion(version) {
   return assertPreviewBindings(version);
 }
 
+export function requiresStableSteamBootstrap(bindingClass) {
+  return bindingClass === 'isolated-auth' || bindingClass === 'isolated-auth-sha-stamped';
+}
+
+export function isApprovedSteamStartHref(href) {
+  if (href === isolatedAuthVars.MAD_STEAM_START_PATH) return true;
+  if (typeof href !== 'string' || !href.startsWith('https://')) return false;
+  try {
+    const url = new URL(href);
+    const origin = new URL(isolatedAuthVars.MAD_PUBLIC_ORIGIN);
+    return url.href === href && url.origin === origin.origin && url.pathname === isolatedAuthVars.MAD_STEAM_START_PATH
+      && !url.username && !url.password && !url.search && !url.hash;
+  } catch {
+    return false;
+  }
+}
+
 function assertStablePreviewUrl(baseUrl) {
   let url;
   try { url = new URL(baseUrl); } catch { throw new Error('The stable mad-30-preview HTTPS host is invalid.'); }
@@ -259,10 +276,12 @@ const samePreviewIdentity = (actual, expected) => validPreviewIdentity(actual) &
   && actual.buildSha === expected.buildSha && actual.buildDate === expected.buildDate;
 export function stableSmokeMode(identity, candidate, previous) {
   if (identity?.versionId === candidate?.versionId && samePreviewIdentity(identity, candidate)) {
-    return Object.freeze({ stage: 'promoted stable', requireSteamSignIn: true });
+    return Object.freeze({ stage: 'promoted stable', requireSteamSignIn: true, requireBuildShaHeader: true });
   }
   if (identity?.versionId === previous?.versionId && samePreviewIdentity(identity, previous)) {
-    return Object.freeze({ stage: 'rollback stable', requireSteamSignIn: false });
+    return Object.freeze({
+      stage: 'rollback stable', requireSteamSignIn: requiresStableSteamBootstrap(previous?.bindingClass), requireBuildShaHeader: false,
+    });
   }
   throw new Error('Stable smoke identity was neither the exact candidate nor recorded rollback version.');
 }
@@ -806,8 +825,7 @@ function runChromium(baseUrl, expectedIdentity = null, stage = 'Preview Chromium
       const anchor = /<a\b(?=[^>]*\bid="mad-steam-signin")[^>]*>/i.exec(dom)?.[0] ?? '';
       const href = /\bhref="([^"]*)"/i.exec(anchor)?.[1] ?? '';
       const hidden = /\shidden(?:\s|=|>)/i.test(anchor);
-      const expectedHref = new URL(isolatedAuthVars.MAD_STEAM_START_PATH, isolatedAuthVars.MAD_PUBLIC_ORIGIN).href;
-      const activeTrustedLink = !hidden && href === expectedHref;
+      const activeTrustedLink = !hidden && isApprovedSteamStartHref(href);
       if (requireSteamSignIn ? !activeTrustedLink : activeTrustedLink || (!hidden && href !== '')) {
         throw new Error(requireSteamSignIn
           ? 'Stable Preview did not activate the exact stable-origin Steam sign-in link.'
@@ -1070,8 +1088,8 @@ async function main() {
   const previousVersionId = latestStableVersion(cloudflareEnv);
   if (!previousVersionId) throw new Error('The existing Preview Worker has no healthy stable version; deployment stopped.');
   const existingStableVersion = versionView(previousVersionId, cloudflareEnv);
-  classifyStableVersion(existingStableVersion);
-  const previous = { versionId: previousVersionId, buildSha: null };
+  const previousBindingClass = classifyStableVersion(existingStableVersion);
+  const previous = { versionId: previousVersionId, buildSha: null, bindingClass: previousBindingClass };
 
   const outputPath = path.join(os.tmpdir(), `mad-preview-version-${process.pid}-${Date.now()}.json`);
   let uploaded;
@@ -1089,7 +1107,10 @@ async function main() {
   });
   assertCandidatePreviewBindings(versionView(uploaded.version_id, cloudflareEnv), expectedSha);
   const stableUrl = stableUrlFromVersionUrl(uploaded.preview_url);
-  const previousSmoke = smoke(stableUrl, null, { stage: 'previous stable', retryRootTransport: true });
+  const previousSmoke = smoke(stableUrl, null, {
+    stage: 'previous stable', retryRootTransport: true,
+    requireSteamSignIn: requiresStableSteamBootstrap(previousBindingClass),
+  });
   if (!validPreviewIdentity(previousSmoke)) throw new Error('The previous stable Preview does not identify its exact build SHA/date; promotion stopped.');
   Object.assign(previous, previousSmoke);
   const candidate = { versionId: uploaded.version_id, buildSha: expectedSha, buildDate: candidateBuildDate, responseBuildSha: expectedSha };
@@ -1112,8 +1133,8 @@ async function main() {
       const mode = stableSmokeMode(identity, candidate, previous);
       return smoke(stableUrl, identity, {
         ...mode,
-        requireBuildShaHeader: mode.requireSteamSignIn,
-        predecessorIdentity: mode.requireSteamSignIn ? previous : candidate,
+        requireBuildShaHeader: mode.requireBuildShaHeader,
+        predecessorIdentity: mode.stage === 'promoted stable' ? previous : candidate,
       });
     },
     rollback: async versionId => {

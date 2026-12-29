@@ -26,6 +26,8 @@ import {
   waitForUploadedCandidate,
   parseWorkerPresence,
   classifyStableVersion,
+  requiresStableSteamBootstrap,
+  isApprovedSteamStartHref,
   promoteAfterSmoke,
   selectStableVersion,
   StablePreviewIdentityError,
@@ -524,11 +526,23 @@ test('post-promotion failure rolls back and smokes the recorded prior build SHA'
   assert.deepEqual(calls, ['candidate-smoke:new-build-sha', 'verify-head', 'promote:candidate', 'stable-smoke:new-build-sha', 'rollback:stable', 'stable-smoke:old-build-sha']);
 });
 
-test('stable smoke preserves candidate auth checks and rollback baseline shell mode', () => {
+test('stable smoke preserves candidate auth checks and classifies predecessor auth for baseline and rollback', () => {
   const candidate = { versionId: 'candidate', buildSha: 'b'.repeat(40), buildDate: '2026-12-29T05:00:00Z' };
-  const previous = { versionId: 'previous', buildSha: 'a'.repeat(40), buildDate: '2026-12-28T05:00:00Z' };
-  assert.deepEqual(stableSmokeMode(candidate, candidate, previous), { stage: 'promoted stable', requireSteamSignIn: true });
-  assert.deepEqual(stableSmokeMode(previous, candidate, previous), { stage: 'rollback stable', requireSteamSignIn: false });
+  const previous = { versionId: 'previous', buildSha: 'a'.repeat(40), buildDate: '2026-12-28T05:00:00Z', bindingClass: 'isolated-auth' };
+  assert.deepEqual(stableSmokeMode(candidate, candidate, previous), { stage: 'promoted stable', requireSteamSignIn: true, requireBuildShaHeader: true });
+  assert.deepEqual(stableSmokeMode(previous, candidate, previous), { stage: 'rollback stable', requireSteamSignIn: true, requireBuildShaHeader: false });
+  assert.deepEqual(stableSmokeMode({ ...previous, bindingClass: 'isolated-d1' }, candidate, { ...previous, bindingClass: 'isolated-d1' }), { stage: 'rollback stable', requireSteamSignIn: false, requireBuildShaHeader: false });
+  assert.equal(requiresStableSteamBootstrap('isolated-auth'), true);
+  assert.equal(requiresStableSteamBootstrap('isolated-auth-sha-stamped'), true);
+  assert.equal(requiresStableSteamBootstrap('isolated-d1'), false);
+  assert.equal(requiresStableSteamBootstrap('assets'), false);
+  assert.equal(isApprovedSteamStartHref('/auth/steam/start'), true);
+  const publicOrigin = 'https://mad-30-preview.mad-3-0-preview.workers.dev';
+  assert.equal(isApprovedSteamStartHref(`${publicOrigin}/auth/steam/start`), true);
+  assert.equal(isApprovedSteamStartHref(`${publicOrigin}/auth/steam/start?next=/`), false);
+  assert.equal(isApprovedSteamStartHref(`${publicOrigin}/auth/steam/start#fragment`), false);
+  assert.equal(isApprovedSteamStartHref('https://other.example/auth/steam/start'), false);
+  assert.equal(isApprovedSteamStartHref(`${publicOrigin}/auth/steam/start/extra`), false);
   assert.throws(() => stableSmokeMode({ ...previous, versionId: 'other' }, candidate, previous), /neither the exact candidate nor recorded rollback version/);
   assert.equal(stableSmokeFailureClass(new Error('Stable public-card shell did not contain the exact trusted Steam sign-in bootstrap.')), 'trusted Steam bootstrap');
   assert.equal(stableSmokeFailureClass(new Error('Headless Chromium did not render the expected isolated public-card shell and sign-in state.')), 'rendered Steam sign-in bootstrap');
