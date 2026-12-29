@@ -594,9 +594,11 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
       }), bindings);
       assert.equal(archived.status, 200, 'the isolated fixture archives the selected item before the fresh Chronicle read');
     }
-    return route.fetch({
+    const fetchOptions = {
       headers: { ...route.request().headers(), cookie: requestBrowserCookie },
-    }).then(async response => {
+      ...(route.request().method() === 'GET' && requestUrl.pathname === '/api/matches/summary' ? { maxRetries: 1 } : {}),
+    };
+    return route.fetch(fetchOptions).then(async response => {
     const url = new URL(route.request().url());
     if (delayNextMediaModerationResponse && url.pathname.startsWith('/api/community-life/media/')
       && url.pathname.endsWith('/moderation') && route.request().method() === 'POST') {
