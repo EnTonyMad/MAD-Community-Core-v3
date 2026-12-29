@@ -370,7 +370,27 @@ function createD1SteamRosterFeature(
   const directory = new D1SteamRosterDirectory(database, profileReferences);
   const profiles = {
     async profile(context: RosterReadContext, profileRef: string, range: RosterProfileRange) {
-      const result = await matchApplication.profile(context, profileRef as OpaqueProfileReference, range);
+      // Called only inside RosterReadApplication's checked active, confirmed target profile read.
+      // The archive option is server-owned. Keep processing restrictions fail-closed before and after the read.
+      const admittedRosterArchive = range.scopeProvided === true && range.scope !== 'strict';
+      const mayReadArchive = async () => {
+        if (!admittedRosterArchive) return true;
+        try {
+          const personId = await profileReferences.resolveProfileReference(profileRef);
+          if (!personId) return false;
+          const row = await database.prepare(`
+            SELECT 1 AS allowed FROM community_roster_members m
+             WHERE m.person_ref = ? AND m.identity_status = 'confirmed' AND m.membership_status = 'active'
+               AND NOT EXISTS (SELECT 1 FROM community_processing_restrictions r
+                 WHERE r.subject_ref = m.person_ref AND r.status = 'active'
+                   AND r.scope IN ('analytics_export', 'all_non_essential'))
+          `).bind(personId).first<{ allowed: number }>();
+          return row?.allowed === 1;
+        } catch { return false; }
+      };
+      if (!(await mayReadArchive())) return { status: 'not-found' as const };
+      const result = await matchApplication.profile(context, profileRef as OpaqueProfileReference, { ...range, admittedRosterArchive });
+      if (result.status === 'found' && !(await mayReadArchive())) return { status: 'not-found' as const };
       return result.status === 'found' ? { status: 'found' as const, fields: rosterProfileFields(result.fields) } : { status: result.status };
     },
   };
@@ -598,6 +618,10 @@ export function createD1SteamAccessComposition(
     async authorizeCard(context, matchId) {
       if (!(await isRecoveryGateOpen(database))) return { allowed: false, accessRevision: 'recovery-gate-locked' };
       return access.matchAccess.authorizeCard(context, matchId);
+    },
+    async authorizeCards(context, matchIds) {
+      if (!(await isRecoveryGateOpen(database))) return matchIds.map(() => ({ allowed: false as const, accessRevision: 'recovery-gate-locked' }));
+      return access.matchAccess.authorizeCards(context, matchIds);
     },
   };
   const matchRepository = new D1MatchReadRepository(database);

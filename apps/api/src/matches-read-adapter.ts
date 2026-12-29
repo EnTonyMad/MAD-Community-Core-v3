@@ -82,7 +82,7 @@ function projectHttpProfile(fields: MatchProfileProjection, includeParityFields 
   if (fields.role !== undefined) output.role = fields.role;
   if (fields.avatar !== undefined) output.avatar = fields.avatar;
   if (fields.history) output.history = fields.history.map(row => ({
-    ...(includeParityFields ? { cardRef: row.cardRef } : {}),
+    ...(includeParityFields && row.cardRef !== undefined ? { cardRef: row.cardRef } : {}),
     ...(row.date ? { date: row.date.status === 'unknown' ? { status: 'unknown' as const } : row.date.precision === 'date-time' ? { status: 'confirmed' as const, precision: 'date-time' as const, instant: row.date.instant } : row.date.precision === 'day' ? { status: 'confirmed' as const, precision: 'day' as const, day: row.date.day } : row.date.precision === 'month' ? { status: 'confirmed' as const, precision: 'month' as const, month: row.date.month } : { status: 'confirmed' as const, precision: 'year' as const, year: row.date.year } } : {}),
     ...(row.result !== undefined ? { result: row.result === 'conflicted' ? null : row.result } : {}),
     ...(row.map ? { map: row.map.status === 'unknown' ? { status: 'unknown' as const } : { status: 'confirmed' as const, name: row.map.name } } : {}),
@@ -198,7 +198,8 @@ export function createMatchReadHttpAdapter(
     let principal: MatchReadContext | null;
     try { principal = await resolveTrustedPrincipal(context.req.raw); } catch { principal = null; }
     if (!principal) return errorResponse('restricted', 403);
-    const result = await reads.archiveSummary(principal, range);
+    // Preserve the legacy strict default; explicit scopes match the approved archive selector.
+    const result = await reads.archiveSummary(principal, { ...range, scope: url.searchParams.has('scope') ? range.scope : 'strict' });
     if (result.status === 'invalid-period') return errorResponse('invalid_query', 400);
     // Keep the established malformed-scope response for callers lacking the summary grant.
     if (result.status === 'restricted' && url.searchParams.has('scope')) return errorResponse('invalid_query', 400);
