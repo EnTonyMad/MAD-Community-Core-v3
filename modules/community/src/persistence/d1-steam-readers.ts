@@ -249,7 +249,10 @@ export class D1SteamRosterDirectory implements RosterDirectoryPort {
       `).bind(personId).all<{
         start_status: string; starts_at: string | null; start_precision: string | null;
         end_status: string; ends_at: string | null; end_precision: string | null;
-      }>();
+      }>() as ReadResult<{
+        start_status: string; starts_at: string | null; start_precision: string | null;
+        end_status: string; ends_at: string | null; end_precision: string | null;
+      }>;
       if (result.success === false || !Array.isArray(result.results)) return undefined;
       const date = (status: string, value: string | null, precision: string | null): MatchDateDto => {
         if (status !== 'confirmed' || typeof value !== 'string') return { status: 'unknown' };
