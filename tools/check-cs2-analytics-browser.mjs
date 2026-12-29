@@ -100,8 +100,15 @@ try {
       .locator('xpath=..')
       .locator('.info-cell__value')
       .filter({ hasText: new RegExp(`^${String(value)}$`) });
-    await cell(archiveMetrics, 'Доступные матчи архива', 5).waitFor();
+    // All six visible archive cards count, including the unknown concession;
+    // strict keeps only the five eligible cards and its single unknown outcome.
+    await cell(archiveMetrics, 'Доступные матчи архива', 6).waitFor();
+    await cell(archiveMetrics, 'Неизвестный исход', 2).waitFor();
+    await archive.getByLabel('Выборка статистики').selectOption('strict');
+    await cell(archiveMetrics, 'Подтверждённые CS2 5×5', 5).waitFor();
     await cell(archiveMetrics, 'Неизвестный исход', 1).waitFor();
+    await archive.getByLabel('Выборка статистики').selectOption('all');
+    await cell(archiveMetrics, 'Доступные матчи архива', 6).waitFor();
     const chemistry = archive.getByRole('region', { name: 'MAD Chemistry' });
     const chemistryCopy = {
       RU: { absent: 'Сервер не вернул данные MAD Chemistry для выбранного периода; причина по этому ответу неизвестна.', empty: 'В доступных данных за выбранный период нет пары, достигшей порога в 5 совместных матчей.' },
