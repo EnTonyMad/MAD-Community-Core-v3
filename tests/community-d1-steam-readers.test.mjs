@@ -4,6 +4,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFile } from 'node:fs/promises';
 import { createD1SteamCommunityReaders, D1SteamRosterDirectory } from '../modules/community/src/persistence/d1-steam-readers.ts';
 import { D1SteamIdentityStore } from '../apps/api/src/identity/steam-openid-d1-store.ts';
+import { RosterReadApplication } from '../modules/community/src/roster-application.ts';
+import { createRosterReadHttpAdapter } from '../apps/api/src/roster-read-adapter.ts';
 
 const NOW = Date.parse('2026-12-15T19:42:00.000Z');
 const SUBJECT = '76561198000000000';
@@ -207,5 +209,47 @@ test('D1 session store revalidates through the same Community readers and durabl
       .run('unknown', 'community-r4', PERSON);
     assert.equal(await store.resolveCurrentSession(reissued.token, NOW + 4), null);
     assert.equal(db.prepare('SELECT revoked_at FROM access_sessions WHERE session_id = ?').get(secondSessionId).revoked_at, NOW + 4);
+  } finally { db.close(); }
+});
+
+
+test('protected roster profile reads canonical Community membership dates even without match records', async () => {
+  const db = await openDatabase();
+  try {
+    db.exec(await readFile(new URL('../migrations/0022_community_membership_periods_and_roster_import.sql', import.meta.url), 'utf8'));
+    const other = 'person:sample-unknown';
+    insertRoster(db);
+    insertRoster(db, { person: other });
+    const insert = db.prepare(`INSERT INTO community_membership_periods (
+      membership_period_id, person_ref, start_status, starts_at, start_precision, start_evidence_ref,
+      end_status, ends_at, end_precision, end_evidence_ref, source_ref, evidence_ref, confirmed_by, confirmed_at, payload_digest
+    ) VALUES (?, ?, ?, ?, ?, 'ev:start', 'open', NULL, NULL, 'ev:end', 'source:fixture', 'ev:period', 'actor:fixture', '2026-12-01T00:00:00.000Z', ?)`);
+    insert.run('period:known', PERSON, 'confirmed', '2018-06-17', 'day', 'a'.repeat(64));
+    insert.run('period:unknown', other, 'unknown', null, null, 'b'.repeat(64));
+    const directory = new D1SteamRosterDirectory(d1Adapter(db), {
+      async profileReferenceFor(personId) { return personId === PERSON ? 'known-opaque' : 'unknown-opaque'; },
+      async resolveProfileReference(ref) { return ref === 'known-opaque' ? PERSON : ref === 'unknown-opaque' ? other : null; },
+    });
+    let fields = ['memberProfile', 'profileNickname', 'membershipHistory'];
+    let revoked = false;
+    const decision = () => revoked ? { allowed: false, accessRevision: 'revoked' } : { allowed: true, fields, accessRevision: 'current' };
+    const reads = new RosterReadApplication({ async authorizeRoster() { return decision(); }, async authorizeProfile() { return decision(); } },
+      directory, { async profile() { return { status: 'not-found' }; } });
+    const app = createRosterReadHttpAdapter(reads, async request => request.headers.get('cookie') === 'session=fixture'
+      ? { principalId: PERSON, sessionId: 'fixture' } : null);
+    const profile = ref => app.request('/roster/profiles/' + ref, { headers: { cookie: 'session=fixture' } });
+    const known = await profile('known-opaque');
+    assert.equal(known.status, 200);
+    assert.deepEqual((await known.json()).membershipHistory, [{ from: { status: 'confirmed', precision: 'day', day: '2018-06-17' }, to: null }]);
+    const unknown = await profile('unknown-opaque');
+    assert.equal(unknown.status, 200);
+    assert.equal((await unknown.json()).membershipHistory, 'unknown');
+    fields = ['memberProfile', 'profileNickname'];
+    const withheld = await profile('known-opaque');
+    assert.equal(withheld.status, 200);
+    assert.equal('membershipHistory' in await withheld.json(), false);
+    assert.equal((await app.request('/roster/profiles/known-opaque')).status, 404);
+    revoked = true;
+    assert.equal((await profile('known-opaque')).status, 404);
   } finally { db.close(); }
 });
