@@ -82,7 +82,7 @@ function projectHttpProfile(fields: MatchProfileProjection, includeParityFields 
   if (fields.role !== undefined) output.role = fields.role;
   if (fields.avatar !== undefined) output.avatar = fields.avatar;
   if (fields.history) output.history = fields.history.map(row => ({
-    ...(includeParityFields ? { cardRef: row.cardRef } : {}),
+    ...(includeParityFields && row.cardRef !== undefined ? { cardRef: row.cardRef } : {}),
     ...(row.date ? { date: row.date.status === 'unknown' ? { status: 'unknown' as const } : row.date.precision === 'date-time' ? { status: 'confirmed' as const, precision: 'date-time' as const, instant: row.date.instant } : row.date.precision === 'day' ? { status: 'confirmed' as const, precision: 'day' as const, day: row.date.day } : row.date.precision === 'month' ? { status: 'confirmed' as const, precision: 'month' as const, month: row.date.month } : { status: 'confirmed' as const, precision: 'year' as const, year: row.date.year } } : {}),
     ...(row.result !== undefined ? { result: row.result === 'conflicted' ? null : row.result } : {}),
     ...(row.map ? { map: row.map.status === 'unknown' ? { status: 'unknown' as const } : { status: 'confirmed' as const, name: row.map.name } } : {}),

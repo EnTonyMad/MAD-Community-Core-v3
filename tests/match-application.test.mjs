@@ -512,3 +512,47 @@ test('explicit historical/archive scopes do not erase admitted historical outcom
   revoked = true;
   assert.deepEqual(await app.archiveSummary(allowedContext, { period: 'all', scope: 'historical' }), { status: 'restricted' });
 });
+
+
+test('protected roster archive profile reads admitted historical observations without asserting strict membership', async () => {
+  const personId = 'private-person-a';
+  const date = { status: 'confirmed', precision: 'day', day: '2026-11-24', evidenceRef: 'known-date' };
+  const historic = (id, result, extra = {}) => ({
+    ...record(id, 'r1', 'win'), matchDate: date, statisticalScope: 'unknown', statistics: 'unknown',
+    historicalEligibility: 'eligible', opposingResults: true,
+    participants: [{ personId, identityStatus: 'confirmed', membershipAtMatch: 'unknown', teamAssignment: 'unknown', teamId: null, result, statistics: { kills: 12, deaths: 10, assists: 6 } }], ...extra,
+  });
+  const historicWin = historic('h-win', 'win'), historicLoss = historic('h-loss', 'loss');
+  const unknown = historic('h-unknown', 'unknown', { historicalEligibility: 'unknown' });
+  const repo = new InMemoryMatchReadRepository([historicWin, historicLoss, unknown]);
+  const ref = await repo.profileReferenceFor(personId);
+  repo.existingMatchReferencesForPerson = async () => new Map([['h-win', 'opaque-existing-win']]);
+  const fields = ['memberProfile', 'profileStatistics', 'matchHistory', 'matchDate', 'result', 'map'];
+  let revoked = false;
+  const decision = { allowed: true, accessRevision: 'r1', fields };
+  const access = {
+    async authorizeList() { return decision; },
+    async authorizeCard() { throw new Error('must batch'); },
+    async authorizeCards(_ctx, ids) { return ids.map(() => revoked ? { allowed: false, accessRevision: 'revoked' } : decision); },
+  };
+  const app = new MatchReadApplication(access, repo);
+  const ordinary = await app.profile(allowedContext, ref, { period: 'all', scope: 'historical' });
+  assert.equal(ordinary.status, 'not-found', 'opaque ref alone cannot enable archived participation reads');
+  const strict = await app.profile(allowedContext, ref, { period: 'all', scope: 'strict', admittedRosterArchive: true });
+  assert.equal(strict.status, 'not-found', 'archived identity never establishes strict membership');
+  const historical = await app.profile(allowedContext, ref, { period: 'all', scope: 'historical', admittedRosterArchive: true });
+  assert.equal(historical.status, 'found');
+  assert.equal(historical.fields.statistics.matches, 2);
+  assert.equal(historical.fields.statistics.wins, 1);
+  assert.equal(historical.fields.statistics.losses, 1);
+  assert.equal(historical.fields.statistics.kills, 24);
+  assert.equal(historical.fields.statistics.deaths, 20);
+  assert.deepEqual(historical.fields.history.map(row => [row.result, row.cardRef]).sort(), [['loss', undefined], ['win', 'opaque-existing-win']]);
+  const all = await app.profile(allowedContext, ref, { period: 'all', scope: 'all', admittedRosterArchive: true });
+  assert.equal(all.status, 'found');
+  assert.equal(all.fields.statistics.matches, 3);
+  assert.equal(all.fields.statistics.wrapped.unknownOutcomeMatches, 1);
+  assert.equal(all.fields.statistics.wrapped.winPercent, 50);
+  revoked = true;
+  assert.deepEqual(await app.profile(allowedContext, ref, { period: 'all', scope: 'historical', admittedRosterArchive: true }), { status: 'not-found' });
+});

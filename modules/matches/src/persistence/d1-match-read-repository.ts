@@ -278,6 +278,16 @@ export class D1MatchReadRepository implements MatchReadRepositoryPort {
     return result.results.map(decodeRecord);
   }
 
+  async existingMatchReferencesForPerson(personId: string): Promise<ReadonlyMap<string, OpaqueMatchReference>> {
+    const result = await this.database.prepare(`
+      SELECT ref.entity_id, ref.reference
+        FROM match_opaque_references ref
+        JOIN match_participations p ON p.match_id = ref.entity_id
+       WHERE ref.reference_kind = 'match' AND p.person_id = ?
+    `).bind(personId).all<{ entity_id: string; reference: string }>();
+    return new Map(result.results.map(row => [row.entity_id, row.reference as OpaqueMatchReference]));
+  }
+
   async readCanonicalSnapshot(): Promise<CanonicalMatchReadSnapshot> {
     const result = await this.database.prepare(SNAPSHOT_SQL).bind(VIEW).all<ReadRow>();
     const first = result.results[0];
