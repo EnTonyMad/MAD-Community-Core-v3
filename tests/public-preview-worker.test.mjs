@@ -1165,3 +1165,52 @@ test('Preview root retries a transport failure once and reports HTTP failures wi
   });
   assert.equal(attempts, 3);
 });
+
+test('stable identity probes revalidate canonical responses, recognize only exact legacy rollback roots, and wait past stale cached predecessors', async t => {
+  const previous = { versionId: 'legacy', buildSha: 'a'.repeat(40), buildDate: '2026-12-28T05:00:00Z', responseBuildSha: null };
+  const candidate = { versionId: 'candidate', buildSha: 'b'.repeat(40), buildDate: '2026-12-29T05:00:00Z', responseBuildSha: 'b'.repeat(40) };
+  let mode = 'predecessor';
+  const receivedHeaders = [];
+  const server = createServer((request, response) => {
+    receivedHeaders.push({ cacheControl: request.headers['cache-control'], pragma: request.headers.pragma });
+    const identity = mode === 'candidate' ? candidate : previous;
+    response.setHeader('content-type', 'text/html; charset=utf-8');
+    response.setHeader('cf-cache-status', 'HIT');
+    if (mode !== 'headerless-legacy') response.setHeader('x-mad-preview-build-sha', mode === 'mismatched-marker' ? candidate.buildSha : identity.buildSha);
+    response.end(`<html><meta name="robots" content="noindex,nofollow,noarchive"><body>PUBLIC PREVIEW Build SHA <code>${identity.buildSha}</code> · <time>${identity.buildDate}</time> UTC</body></html>`);
+  });
+  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const scriptUrl = new URL('../tools/deploy-mad-preview.mjs', import.meta.url).href;
+  const runProbe = async (expected, predecessor) => {
+    const result = await promisify(execFile)(process.execPath, ['--input-type=module', '--eval', `
+      import { stablePreviewIdentity } from ${JSON.stringify(scriptUrl)};
+      console.log(JSON.stringify(stablePreviewIdentity(${JSON.stringify(origin)}, 5_000, ${JSON.stringify(expected)}, ${JSON.stringify(predecessor)})));
+    `]);
+    return JSON.parse(result.stdout.trim());
+  };
+
+  const stale = await runProbe(candidate, previous);
+  assert.deepEqual(stale, previous, 'an exact cached predecessor remains a predecessor, never candidate confirmation');
+  assert.deepEqual(receivedHeaders.at(-1), { cacheControl: 'no-cache, no-store', pragma: 'no-cache' });
+
+  mode = 'candidate';
+  const current = await runProbe(candidate, previous);
+  assert.deepEqual({ buildSha: current.buildSha, buildDate: current.buildDate }, {
+    buildSha: candidate.buildSha, buildDate: candidate.buildDate,
+  }, 'the exact candidate response is distinct from the stale predecessor');
+  assert.equal(receivedHeaders.slice(1).every(headers => headers.cacheControl === 'no-cache, no-store' && headers.pragma === 'no-cache'), true);
+
+  mode = 'headerless-legacy';
+  const rollback = await runProbe(previous, candidate);
+  assert.equal(rollback.buildSha, previous.buildSha, 'a headerless baseline is accepted only for its exact recorded HTML identity');
+  assert.equal(rollback.buildDate, previous.buildDate);
+  assert.equal(receivedHeaders.at(-1).cacheControl, 'no-cache, no-store');
+
+  mode = 'mismatched-marker';
+  await assert.rejects(runProbe(previous, candidate), error => {
+    assert.match(error.stderr, /response marker did not match its exact HTML SHA\/date identity/);
+    return true;
+  }, 'a candidate marker paired with the predecessor HTML is rejected');
+});

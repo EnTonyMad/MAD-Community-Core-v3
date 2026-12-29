@@ -589,8 +589,13 @@ function latestStableVersion(env) {
   return selectStableVersion(deployments);
 }
 
-function stablePreviewIdentity(baseUrl, timeoutMs, expected, previous) {
-  const response = request(`${baseUrl}/`, null, [], timeoutMs, 'stable propagation');
+const STABLE_REVALIDATION_HEADERS = Object.freeze([
+  'Cache-Control: no-cache, no-store',
+  'Pragma: no-cache',
+]);
+
+export function stablePreviewIdentity(baseUrl, timeoutMs, expected, previous) {
+  const response = request(`${baseUrl}/`, null, STABLE_REVALIDATION_HEADERS, timeoutMs, 'stable propagation');
   const rawResponseSha = response.headers.get('x-mad-preview-build-sha');
   const responseSha = rawResponseSha === null ? null : rawResponseSha.trim();
   const knownSha = responseSha === null || responseSha === expected.buildSha || responseSha === previous.buildSha;
@@ -607,14 +612,16 @@ function stablePreviewIdentity(baseUrl, timeoutMs, expected, previous) {
   if ((!guestShell && !publicCardShell) || !response.body.includes('noindex,nofollow,noarchive') || !actual) {
     throw new StablePreviewIdentityError({ stage: 'stable propagation', expected, actual, status: response.status, headers: response.headers, reason: 'canonical / failed guest-preview or public-card identity and isolation checks' });
   }
-  if (!samePreviewIdentity(actual, expected) && !samePreviewIdentity(actual, previous)) {
+  const isExpected = samePreviewIdentity(actual, expected);
+  const isPrevious = samePreviewIdentity(actual, previous);
+  if (!isExpected && !isPrevious) {
     throw new StablePreviewIdentityError({ stage: 'stable propagation', expected, actual, status: response.status, headers: response.headers, reason: 'canonical / returned an unknown SHA/date' });
   }
-  if (samePreviewIdentity(actual, expected) && responseSha === expected.buildSha) return actual;
-  // A verified old root or a missing marker never counts as candidate stability.
-  // Returning the recorded predecessor makes the bounded stability loop continue.
-  if (responseSha === null || responseSha === previous.buildSha || samePreviewIdentity(actual, previous)) return previous;
-  throw new StablePreviewIdentityError({ stage: 'stable propagation', expected, actual, status: response.status, headers: response.headers, reason: 'candidate root lacked the exact per-response build SHA proof' });
+  if (isExpected && (responseSha === expected.buildSha
+    || (responseSha === null && expected.responseBuildSha === null))) return actual;
+  if (isPrevious && (responseSha === previous.buildSha
+    || (responseSha === null && previous.responseBuildSha === null))) return previous;
+  throw new StablePreviewIdentityError({ stage: 'stable propagation', expected, actual, status: response.status, headers: response.headers, reason: 'canonical / response marker did not match its exact HTML SHA/date identity' });
 }
 
 export function stableUrlFromVersionUrl(versionUrl) {
@@ -740,8 +747,8 @@ function request(url, expectedStatus = 200, extraHeaders = [], timeoutMs = 20_00
   }
 }
 
-export function requestPreviewRoot(baseUrl, stage, retryTransport = false, expectedStatus = 200) {
-  const getRoot = () => request(`${baseUrl}/`, expectedStatus, [], 20_000, stage);
+export function requestPreviewRoot(baseUrl, stage, retryTransport = false, expectedStatus = 200, extraHeaders = []) {
+  const getRoot = () => request(`${baseUrl}/`, expectedStatus, extraHeaders, 20_000, stage);
   try {
     return getRoot();
   } catch (error) {
@@ -798,9 +805,11 @@ function smoke(baseUrl, expectedIdentity = null, {
   candidateStableUrl, stage = 'Preview', retryRootTransport = false, requireSteamSignIn = false,
   requireBuildShaHeader = false, predecessorIdentity = null,
 } = {}) {
+  const revalidateCanonical = ['previous stable', 'promoted stable', 'rollback stable'].includes(stage);
+  const requestHeaders = revalidateCanonical ? STABLE_REVALIDATION_HEADERS : [];
   let rootResponse;
   try {
-    rootResponse = requestPreviewRoot(baseUrl, stage, retryRootTransport, null);
+    rootResponse = requestPreviewRoot(baseUrl, stage, retryRootTransport, null, requestHeaders);
   } catch (error) {
     if (error?.safeDiagnostic) {
       const expectedLabel = safeIdentity(expectedIdentity);
@@ -845,7 +854,7 @@ function smoke(baseUrl, expectedIdentity = null, {
     return response;
   };
   const fetchRoute = (route, expectedStatus = 200, extraHeaders = []) => checkResponse(
-    route, request(`${baseUrl}${route}`, null, extraHeaders, 20_000, stage), expectedStatus,
+    route, request(`${baseUrl}${route}`, null, [...requestHeaders, ...extraHeaders], 20_000, stage), expectedStatus,
   );
   const get = route => fetchRoute(route, 200);
   const publicCard = isPublicCardShell(rootResponse.body);
