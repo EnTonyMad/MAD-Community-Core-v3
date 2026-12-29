@@ -76,8 +76,13 @@ function fixture({
     calls.verify.push({ url, init });
     assert.equal(url, STEAM_OPENID_ENDPOINT);
     assert.equal(init.method, 'POST');
-    assert.equal(init.redirect, 'error');
+    assert.equal(init.redirect, 'manual');
     assert.equal(new URLSearchParams(init.body).get('openid.mode'), 'check_authentication');
+    if (providerValid === 'transport') throw new TypeError('synthetic private transport details');
+    if (providerValid === 'redirect') return new Response(`ns:${OPENID_2_NAMESPACE}\nis_valid:true\n`, { status: 302, headers: { location: 'https://attacker.example/' } });
+    if (providerValid === 'forbidden') return new Response('synthetic private provider body', { status: 403 });
+    if (providerValid === 'ratelimit') return new Response('limited', { status: 429 });
+    if (providerValid === 'bad-format') return new Response('is_valid:true\n', { status: 200 });
     return new Response(providerValid === 'oversized'
       ? 'x'.repeat(4097)
       : providerValid
@@ -167,6 +172,122 @@ test('Steam OpenID callback verifies provider assertion, confirmed account link,
   assert.equal(await resolveSteamSessionPrincipal(sessionRequest, f.access, SESSION_COOKIE, NOW), null);
 });
 
+test('Valve documented HTTP claimed ID is accepted only with exact identity and HTTPS provider verification', async () => {
+  const claimed = `http://steamcommunity.com/openid/id/${STEAM_ID}`;
+  const f = fixture();
+  const challenge = await begin(f.app);
+  const response = await f.app.request(callbackUrl(challenge.returnTo, NOW, {
+    'openid.claimed_id': claimed, 'openid.identity': claimed,
+  }), { headers: { cookie: challenge.stateCookie } });
+  assert.equal(response.status, 303);
+  assert.equal(f.calls.verify.length, 1);
+  assert.equal(f.calls.verify[0].url, STEAM_OPENID_ENDPOINT);
+  const checked = new URLSearchParams(f.calls.verify[0].init.body);
+  assert.equal(checked.get('openid.claimed_id'), claimed);
+  assert.equal(checked.get('openid.identity'), claimed);
+  assert.equal(f.calls.issue[0].subject, STEAM_ID);
+
+  for (const [claimedId, identity] of [
+    [claimed, claimed.replace('http:', 'https:')],
+    [claimed.replace('steamcommunity.com', 'steamcommunity.com.attacker.example'), claimed.replace('steamcommunity.com', 'steamcommunity.com.attacker.example')],
+    [claimed.replace('steamcommunity.com', 'steamcommunity.com@attacker.example'), claimed.replace('steamcommunity.com', 'steamcommunity.com@attacker.example')],
+    [claimed + '/extra', claimed + '/extra'],
+  ]) {
+    const rejected = fixture();
+    const pending = await begin(rejected.app);
+    const result = await rejected.app.request(callbackUrl(pending.returnTo, NOW, {
+      'openid.claimed_id': claimedId, 'openid.identity': identity,
+    }), { headers: { cookie: pending.stateCookie } });
+    assert.equal(result.status, 401);
+    assert.equal(result.headers.get('x-mad-steam-auth-stage'), 'callback.assertion.identity');
+    assert.equal(rejected.calls.verify.length, 0);
+    assert.equal(rejected.calls.issue.length, 0);
+  }
+
+  const unverified = fixture({ providerValid: false });
+  const pending = await begin(unverified.app);
+  const result = await unverified.app.request(callbackUrl(pending.returnTo, NOW, {
+    'openid.claimed_id': claimed, 'openid.identity': claimed,
+  }), { headers: { cookie: pending.stateCookie } });
+  assert.equal(result.status, 401);
+  assert.equal(result.headers.get('x-mad-steam-auth-stage'), 'callback.provider.signature-rejected');
+  assert.equal(unverified.calls.issue.length, 0);
+});
+
+test('Steam Base64 nonce is preserved for HTTPS verification; invalid nonce and replay fail closed', async () => {
+  const timestamp = new Date(NOW).toISOString().replace('.000Z', 'Z');
+  const nonce = timestamp + 'abc+def/ghi=';
+  const f = fixture();
+  const challenge = await begin(f.app);
+  const url = callbackUrl(challenge.returnTo, NOW, { 'openid.response_nonce': nonce });
+  assert.match(url, /%2Bdef%2Fghi%3D/);
+  const response = await f.app.request(url, { headers: { cookie: challenge.stateCookie } });
+  assert.equal(response.status, 303);
+  assert.equal(new URLSearchParams(f.calls.verify[0].init.body).get('openid.response_nonce'), nonce);
+  const replay = await f.app.request(url, { headers: { cookie: challenge.stateCookie } });
+  assert.equal(replay.status, 401);
+  assert.equal(f.calls.verify.length, 1);
+  assert.equal(f.calls.issue.length, 1);
+
+  const maxNonce = timestamp + '!'.repeat(235);
+  const max = fixture();
+  const maxState = await begin(max.app);
+  assert.equal((await max.app.request(callbackUrl(maxState.returnTo, NOW, { 'openid.response_nonce': maxNonce }), { headers: { cookie: maxState.stateCookie } })).status, 303);
+
+  for (const [invalid, stage] of [
+    [timestamp + 'abc def', 'callback.assertion.nonce-format'],
+    [timestamp + 'abc\n', 'callback.assertion.nonce-format'],
+    [timestamp + 'abc\u007f', 'callback.assertion.nonce-format'],
+    [timestamp + 'x'.repeat(236), 'callback.assertion.nonce-format'],
+    ['2026-11-31T16:00:00Zabc', 'callback.assertion.nonce-format'],
+    [new Date(NOW - 6 * 60_000).toISOString().replace('.000Z', 'Z') + 'abc+/', 'callback.assertion.nonce-time'],
+    [new Date(NOW + 61_000).toISOString().replace('.000Z', 'Z') + 'abc+/', 'callback.assertion.nonce-time'],
+  ]) {
+    const bad = fixture();
+    const pending = await begin(bad.app);
+    const failure = await bad.app.request(callbackUrl(pending.returnTo, NOW, { 'openid.response_nonce': invalid }), { headers: { cookie: pending.stateCookie } });
+    assert.equal(failure.status, 401);
+    assert.equal(failure.headers.get('x-mad-steam-auth-stage'), stage);
+    const html = await failure.text();
+    assert.ok(html.includes(stage));
+    assert.ok(!html.includes(pending.state));
+    assert.equal(bad.calls.verify.length, 0);
+    assert.equal(bad.calls.issue.length, 0);
+  }
+
+  const rejected = fixture({ providerValid: false });
+  const pending = await begin(rejected.app);
+  const failure = await rejected.app.request(callbackUrl(pending.returnTo, NOW, { 'openid.response_nonce': nonce }), { headers: { cookie: pending.stateCookie } });
+  assert.equal(failure.status, 401);
+  assert.equal(failure.headers.get('x-mad-steam-auth-stage'), 'callback.provider.signature-rejected');
+  assert.equal(rejected.calls.issue.length, 0);
+});
+
+test('Steam provider verification on legacy Workers uses manual redirect without following and reports only safe stages', async () => {
+  for (const [providerValid, stage] of [
+    ['redirect', 'callback.provider.redirect'],
+    ['transport', 'callback.provider.transport'],
+    ['forbidden', 'callback.provider.http-403'],
+    ['ratelimit', 'callback.provider.http-429'],
+    ['bad-format', 'callback.provider.response-format'],
+    ['oversized', 'callback.provider.response-format'],
+    [false, 'callback.provider.signature-rejected'],
+  ]) {
+    const f = fixture({ providerValid });
+    const pending = await begin(f.app);
+    const result = await f.app.request(callbackUrl(pending.returnTo), { headers: { cookie: pending.stateCookie } });
+    assert.equal(result.status, 401);
+    assert.equal(result.headers.get('x-mad-steam-auth-stage'), stage);
+    assert.equal(f.calls.verify.length, 1);
+    assert.equal(f.calls.verify[0].init.redirect, 'manual');
+    assert.equal(f.calls.link.length, 0);
+    assert.equal(f.calls.issue.length, 0);
+    const html = await result.text();
+    assert.ok(html.includes(stage));
+    assert.doesNotMatch(html, /synthetic private|attacker\.example|openid\.sig/);
+  }
+});
+ 
 test('Steam OpenID state is one-time and blocks callback replay before identity or Access calls repeat', async () => {
   const f = fixture();
   const challenge = await begin(f.app);
@@ -239,7 +360,14 @@ test('Steam OpenID rejects origin, cookie-state, endpoint, nonce, and signature 
 
   const wrongCookie = fixture();
   const second = await begin(wrongCookie.app);
-  assert.equal((await wrongCookie.app.request(callbackUrl(second.returnTo), { headers: { cookie: '__Host-mad_steam_state=wrong' } })).status, 401);
+  const stateFailure = await wrongCookie.app.request(callbackUrl(second.returnTo), { headers: { cookie: '__Host-mad_steam_state=synthetic-invalid-cookie' } });
+  assert.equal(stateFailure.status, 401);
+  assert.equal(stateFailure.headers.get('x-mad-steam-auth-stage'), 'callback.state');
+  assert.match(stateFailure.headers.get('content-type') ?? '', /^text\/html/);
+  const stateFailureHtml = await stateFailure.text();
+  assert.match(stateFailureHtml, /Return to MAD and try again/);
+  assert.match(stateFailureHtml, /callback\.state/);
+  assert.doesNotMatch(stateFailureHtml, /synthetic-invalid-cookie|authentication_failed/);
   assert.equal(wrongCookie.calls.verify.length, 0);
 
   const badEndpoint = fixture();
@@ -254,7 +382,11 @@ test('Steam OpenID rejects origin, cookie-state, endpoint, nonce, and signature 
 
   const badSignature = fixture({ providerValid: false });
   const fifth = await begin(badSignature.app);
-  assert.equal((await badSignature.app.request(callbackUrl(fifth.returnTo), { headers: { cookie: fifth.stateCookie } })).status, 401);
+  const providerFailure = await badSignature.app.request(callbackUrl(fifth.returnTo), { headers: { cookie: fifth.stateCookie } });
+  assert.equal(providerFailure.status, 401);
+  assert.equal(providerFailure.headers.get('x-mad-steam-auth-stage'), 'callback.provider.signature-rejected');
+  assert.match(providerFailure.headers.get('cache-control') ?? '', /no-store/);
+  assert.match(await providerFailure.text(), /Return to MAD and try again/);
   assert.equal(badSignature.calls.link.length, 0);
   assert.equal(badSignature.calls.issue.length, 0);
 

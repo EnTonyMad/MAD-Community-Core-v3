@@ -7,6 +7,7 @@ import { RosterAvatar } from "./roster-profile";
 import { isMatchPage } from "./match-projection";
 import { parseRetryAfterDeadline } from "./retry-after";
 import { isRosterList, rosterUnavailable, rosterUnavailableText } from "./roster-projection";
+import { SteamJourneyEntry, type SteamJourneyState } from "./steam-journey-entry";
 import { CommunityLifeHomeWidgets, type CommunityLifeHomeFeed } from "./community-life/community-life";
 import {
   HomeAchievementsCard,
@@ -305,9 +306,8 @@ function resolveHomeFaces(items: readonly HomeFace[], sampleKeys: readonly strin
   return sampleKeys.map(key => current.get(key)).filter((person): person is HomeFace => person !== undefined);
 }
 
-function Faces({ locale, onOpenProfile }: { locale: Locale; onOpenProfile: (profileRef: string) => void }) {
+function Faces({ locale, onOpenProfile, result, retry }: { locale: Locale; onOpenProfile: (profileRef: string) => void; result: Read<RosterListResponseDto>; retry: () => void }) {
   const t = words[locale];
-  const { result, retry } = useHomeList<RosterListResponseDto>(rosterUnavailable() ? null : "/api/roster", isRosterList);
   const [sampleKeys, setSampleKeys] = useState<readonly string[] | null>(null);
   const rosterLink = useRef<HTMLAnchorElement>(null);
   const returnButton = useRef<HTMLButtonElement>(null);
@@ -354,13 +354,20 @@ function Faces({ locale, onOpenProfile }: { locale: Locale; onOpenProfile: (prof
 export function HomeView({ locale, feed, retry, onOpenMatch, onOpenAnniversary, onOpenProfile }: { locale: Locale; feed: CommunityLifeHomeFeed; retry: React.ReactNode; onOpenMatch: (cardRef: string) => void; onOpenAnniversary: (entryId: string) => void; onOpenProfile: (profileRef: string) => void }) {
   const t = words[locale];
   const [summaryAccessDenied, setSummaryAccessDenied] = useState(false);
-  return <div className="home-page">
+  // The same validated, session-protected roster read drives Faces and the sign-in entry.
+  const roster = useHomeList<RosterListResponseDto>(rosterUnavailable() ? null : "/api/roster", isRosterList);
+  const steamState: SteamJourneyState = roster.result.state === "ready" || roster.result.state === "empty" ? "authorized"
+    : roster.result.state === "restricted" ? "denied" : roster.result.state === "unavailable" ? "worker-unavailable"
+      : roster.result.state === "error" ? "error" : "checking";
+  return <>
+    <SteamJourneyEntry locale={locale} home state={steamState} />
+    <div className="home-page">
     <header className="page-heading home-heading">
       <div><h1>{t.title}</h1><p className="subtitle">{t.intro}</p></div>
     </header>
     <div className="home-grid">
       <div className="home-column home-column--personal">
-        <Faces locale={locale} onOpenProfile={onOpenProfile} />
+        <Faces locale={locale} onOpenProfile={onOpenProfile} result={roster.result} retry={roster.retry} />
         <LatestMatches locale={locale} onOpenMatch={onOpenMatch} />
         <ArchiveSummaryPanel locale={locale} mode="home-compact" onAccessStateChange={setSummaryAccessDenied} />
         <HomeMediaCard locale={locale} />
@@ -382,7 +389,8 @@ export function HomeView({ locale, feed, retry, onOpenMatch, onOpenAnniversary, 
       </div>
     </div>
     <footer className="footer"><span>MAD Community Core</span></footer>
-  </div>;
+    </div>
+  </>;
 }
 
 export function RadioControl({ locale }: { locale: Locale }) {

@@ -1,7 +1,8 @@
 import { resolveConfirmedAccount, type ExternalAccount, type PersonId, type UtcInstant } from '../domain.ts';
-import { currentNickname } from '../nickname-history.ts';
+import { currentNickname, currentRosterNickname } from '../nickname-history.ts';
 import { D1NicknameHistoryStore } from './d1-nickname-history.ts';
-import type { RosterDirectoryPort, RosterMemberRecord } from '../roster-application.ts';
+import type { RosterDirectoryPort, RosterMemberRecord, RosterMembershipHistory } from '../roster-application.ts';
+import type { MatchDateDto } from '../../../../packages/contracts/src/matches-http.ts';
 
 const STEAM_ROLES = [
   'MAD DAD', 'President', 'Vice-President', 'Main Warden', 'Warden', 'Game Warden',
@@ -237,6 +238,43 @@ export class D1SteamRosterDirectory implements RosterDirectoryPort {
     return this.toMember(row, periods);
   }
 
+  /** Community owns membership intervals. Never infer an interval from match participation. */
+  async readMembershipHistory(personId: string): Promise<RosterMembershipHistory | undefined> {
+    try {
+      const result = await this.database.prepare(`
+        SELECT start_status, starts_at, start_precision, end_status, ends_at, end_precision
+          FROM community_membership_periods
+         WHERE person_ref = ?
+         ORDER BY starts_at IS NULL, starts_at COLLATE BINARY, membership_period_id COLLATE BINARY
+      `).bind(personId).all<{
+        start_status: string; starts_at: string | null; start_precision: string | null;
+        end_status: string; ends_at: string | null; end_precision: string | null;
+      }>() as ReadResult<{
+        start_status: string; starts_at: string | null; start_precision: string | null;
+        end_status: string; ends_at: string | null; end_precision: string | null;
+      }>;
+      if (result.success === false || !Array.isArray(result.results)) return undefined;
+      const date = (status: string, value: string | null, precision: string | null): MatchDateDto => {
+        if (status !== 'confirmed' || typeof value !== 'string') return { status: 'unknown' };
+        if (precision === 'day' && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
+          const instant = new Date(`${value}T00:00:00.000Z`);
+          if (Number.isFinite(instant.getTime()) && instant.toISOString().slice(0, 10) === value) return { status: 'confirmed', precision: 'day', day: value };
+        }
+        if (precision === 'instant' && validInstant(value)) return { status: 'confirmed', precision: 'date-time', instant: value };
+        // Approximate or unknown dates cannot be promoted to exact facts.
+        return { status: 'unknown' };
+      };
+      const periods = result.results.map(row => ({
+        from: date(row.start_status, row.starts_at, row.start_precision),
+        to: row.end_status === 'open' ? null : date(row.end_status === 'closed' ? 'confirmed' : 'unknown', row.ends_at, row.end_precision),
+      }));
+      return periods.some(period => period.from.status === 'confirmed' || period.to?.status === 'confirmed') ? periods : 'unknown';
+    } catch {
+      // A failed read is not an assertion that membership history is unknown.
+      return undefined;
+    }
+  }
+
   profileReferenceFor(personId: string): Promise<string> {
     return this.references.profileReferenceFor(personId);
   }
@@ -246,7 +284,9 @@ export class D1SteamRosterDirectory implements RosterDirectoryPort {
   }
 
   private async toMember(row: RosterRow, periods: Awaited<ReturnType<D1NicknameHistoryStore['readPersonPeriods']>>): Promise<RosterMemberRecord> {
-    const nickname = currentNickname(periods, row.person_ref, new Date(this.now()).toISOString());
+    const resolveNickname = row.membership_status === 'active' && row.identity_status === 'confirmed'
+      ? currentRosterNickname : currentNickname;
+    const nickname = resolveNickname(periods, row.person_ref, new Date(this.now()).toISOString());
     const periodDigest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(periods)));
     const periodRevision = [...new Uint8Array(periodDigest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
     return Object.freeze({

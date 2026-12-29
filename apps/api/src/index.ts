@@ -192,7 +192,7 @@ function isolatedShellConfiguration(
   return Object.freeze({ assets: bindings.ASSETS, publicOrigin: config.publicOrigin, steamStartPath: config.startPath, steamLogoutPath: STEAM_LOGOUT_PATH });
 }
 
-async function withHtmlBootstrap(response: Response, method: string, steamPaths?: Readonly<{ steamStartPath: string; steamLogoutPath: string }>): Promise<Response> {
+async function withHtmlBootstrap(response: Response, method: string, steamPaths?: Readonly<{ publicOrigin: string; steamStartPath: string; steamLogoutPath: string }>): Promise<Response> {
   const headers = new Headers(response.headers);
   headers.delete('content-length');
   headers.delete('content-encoding');
@@ -881,7 +881,7 @@ export function createCloudflareApiWorker<AdditionalBindings extends object = ob
             assetUrl.pathname = url.pathname === '/' && mode === 'internal' ? '/index.html' : '/public-card.html';
             const assetResponse = await shell.assets.fetch(new Request(assetUrl, request));
             return shellHeaders(await withHtmlBootstrap(assetResponse, request.method, {
-              steamStartPath: shell.steamStartPath, steamLogoutPath: shell.steamLogoutPath,
+              publicOrigin: shell.publicOrigin, steamStartPath: shell.steamStartPath, steamLogoutPath: shell.steamLogoutPath,
             }));
           }
           if (url.pathname === '/index.html' || url.pathname === '/public-preview.html'
