@@ -150,14 +150,36 @@ test('historical match detail stays compact and preserves metrics, profile retur
   }, cardRef);
   await page.screenshot({ path: '/tmp/mad-match-detail-compact-desktop.png', fullPage: true });
 
-  for (const [locale, unknownCopy, coverageCopy] of [
-    ['UK', 'Склад не підтверджено', 'повнота архіву невідома'],
-    ['EN', 'Line-up not confirmed', 'archive completeness is unknown'],
-    ['RU', 'Состав не подтверждён', 'полнота архива неизвестна'],
+  for (const [locale, unknownCopy, coverageCopy, opponentLabel] of [
+    ['UK', 'Склад не підтверджено', 'повнота архіву невідома', 'Суперник'],
+    ['EN', 'Line-up not confirmed', 'archive completeness is unknown', 'Opponent'],
+    ['RU', 'Состав не подтверждён', 'полнота архива неизвестна', 'Соперник'],
   ]) {
     await page.getByRole('button', { name: locale, exact: true }).click();
     await card.getByRole('status').getByText(unknownCopy, { exact: true }).waitFor();
     assert.match((await coverage.innerText()).toLocaleLowerCase(), new RegExp(coverageCopy, 'i'));
+    assert.match(await card.locator('.match-score').innerText(), new RegExp(`MAD 13 : 4 ${opponentLabel}`));
+  }
+
+  detail.score = { status: 'confirmed', sides: [{ score: 1 }, { score: 9 }], madSide: 1 };
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  const reversedCard = page.locator('article.match-card').filter({ hasText: 'de_vertigo' });
+  await reversedCard.getByRole('button', { name: 'Открыть сведения', exact: true }).click();
+  assert.match(await reversedCard.locator('.match-score').innerText(), /MAD 9 : 1 Соперник/, 'explicit second-side orientation moves MAD first and labels both sides');
+
+  detail.score = { status: 'confirmed', sides: [{ score: 1 }, { score: 9 }] };
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  const unorientedCard = page.locator('article.match-card').filter({ hasText: 'de_vertigo' });
+  await unorientedCard.getByRole('button', { name: 'Открыть сведения', exact: true }).click();
+  for (const [locale, message, result] of [
+    ['UK', 'Сторону MAD не підтверджено', 'Перемога'],
+    ['EN', 'MAD side not confirmed', 'Win'],
+    ['RU', 'Сторона MAD не подтверждена', 'Победа'],
+  ]) {
+    await page.getByRole('button', { name: locale, exact: true }).click();
+    assert.match(await unorientedCard.locator('.match-score').innerText(), /1 : 9/, 'raw side order is preserved when MAD orientation is unknown');
+    await unorientedCard.getByText(message, { exact: true }).waitFor();
+    assert.match(await unorientedCard.locator('.match-result[data-result]').innerText(), new RegExp(result), 'match result remains independent of score orientation');
   }
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 844 });
