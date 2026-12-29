@@ -85,3 +85,14 @@ test('LobbyGroupPanel sends capped optional invitation notes and renders them in
     assert.ok(source.includes(label), `expected localized note copy: ${label}`);
   }
 });
+
+test('LobbyGroupPanel disables invite actions until a fresh read after limited responses', () => {
+  const source = fs.readFileSync(new URL('../apps/web/src/community-life/lobby-group-panel.tsx', import.meta.url), 'utf8');
+  assert.match(source, /const canMutate = readState === 'ready' && Date\.now\(\) >= retryDeadlineRef\.current/);
+  assert.match(source, /if \(pendingRef\.current \|\| !canMutate \|\| !ownIntentActive \|\| document\.visibilityState !== 'visible'\) return/);
+  assert.match(source, /if \(pendingRef\.current \|\| !canMutate \|\| document\.visibilityState !== 'visible'\) return/);
+  assert.equal([...source.matchAll(/disabled=\{busy \|\| !canMutate\}/g)].length, 4);
+  assert.match(source, /if \(remaining > 0\) \{\s*setMembers\(null\); setInvitations\(\[\]\);\s*setReadState\('limited'\)/);
+  assert.equal([...source.matchAll(/retryAfter = res\.headers\.get\('Retry-After'\); setMembers\(null\); setInvitations\(\[\]\); setReadState\('limited'\)/g)].length, 2);
+  assert.match(source, /setMembers\(body\.activeMembers\); setInvitations\(body\.invitations\); setReadState\('ready'\)/);
+});

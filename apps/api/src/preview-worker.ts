@@ -13,6 +13,7 @@ interface PreviewEnvironment {
   MAD_STEAM_CALLBACK_PATH?: string;
   MAD_STEAM_SUCCESS_PATH?: string;
   MAD_SESSION_COOKIE_NAME?: string;
+  MAD_PREVIEW_BUILD_SHA?: string;
 }
 
 function privateJson(body: unknown, status: number): Response {
@@ -1124,12 +1125,14 @@ async function fetchApi(request: Request, env: PreviewEnvironment): Promise<Resp
   return privateJson({ error: 'unavailable' }, 503);
 }
 
-function withPreviewHeaders(response: Response): Response {
+function withPreviewHeaders(response: Response, env?: PreviewEnvironment): Response {
   const headers = new Headers(response.headers);
   headers.set('x-robots-tag', crawlerPolicy);
   headers.set('x-content-type-options', 'nosniff');
   headers.set('referrer-policy', 'no-referrer');
   headers.set('cache-control', 'private, no-store, no-cache, max-age=0, must-revalidate');
+  const buildSha = env?.MAD_PREVIEW_BUILD_SHA;
+  if (/^[0-9a-f]{40}$/.test(buildSha ?? '')) headers.set('x-mad-preview-build-sha', buildSha!);
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
@@ -1146,7 +1149,7 @@ export async function fetchPublicPreview(request: Request, env: PreviewEnvironme
     && env.MAD_SESSION_COOKIE_NAME === '__Host-mad_session'
     && Boolean(env.DB);
   if (steamAuthPath && !isolatedAuthConfigured) {
-    return withPreviewHeaders(privateJson({ error: 'unavailable' }, 503));
+    return withPreviewHeaders(privateJson({ error: 'unavailable' }, 503), env);
   }
   const safeReadMethod = request.method === 'GET' || request.method === 'HEAD';
   const isolatedShellPath = safeReadMethod && (url.pathname === '/' || url.pathname === '/index.html' || url.pathname.endsWith('.html'));
@@ -1158,14 +1161,14 @@ export async function fetchPublicPreview(request: Request, env: PreviewEnvironme
     || url.pathname === '/api/admin' || url.pathname.startsWith('/api/admin/');
   const isolatedApplicationPath = isolatedShellPath || isolatedProtectedReadPath || isolatedPrivateApplicationPath || !safeReadMethod;
   if (isolatedAuthConfigured && (steamAuthPath || isolatedApplicationPath)) {
-    return withPreviewHeaders(await apiWorker.fetch(request, env));
+    return withPreviewHeaders(await apiWorker.fetch(request, env), env);
   }
-  if (request.method !== 'GET' && request.method !== 'HEAD') return withPreviewHeaders(privateJson({ error: 'method_not_allowed' }, 405));
-  if (url.pathname === '/robots.txt') return withPreviewHeaders(new Response(request.method === 'HEAD' ? null : robots, { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' } }));
-  if (url.pathname === '/api' || url.pathname.startsWith('/api/')) return withPreviewHeaders(await fetchApi(request, env));
+  if (request.method !== 'GET' && request.method !== 'HEAD') return withPreviewHeaders(privateJson({ error: 'method_not_allowed' }, 405), env);
+  if (url.pathname === '/robots.txt') return withPreviewHeaders(new Response(request.method === 'HEAD' ? null : robots, { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' } }), env);
+  if (url.pathname === '/api' || url.pathname.startsWith('/api/')) return withPreviewHeaders(await fetchApi(request, env), env);
 
   if (url.pathname === '/') url.pathname = '/public-preview.html';
-  return withPreviewHeaders(await env.ASSETS.fetch(new Request(url, request)));
+  return withPreviewHeaders(await env.ASSETS.fetch(new Request(url, request)), env);
 }
 
 export default {

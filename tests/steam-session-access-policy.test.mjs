@@ -301,7 +301,7 @@ test('ordinary Worker entry completes controlled OpenID callback, and serves aut
     providerCalls.push({ url, mode: new URLSearchParams(init.body).get('openid.mode') });
     assert.equal(url, STEAM_OPENID_ENDPOINT);
     assert.equal(init.method, 'POST');
-    assert.equal(init.redirect, 'error');
+    assert.equal(init.redirect, 'manual', 'legacy Workers must not follow provider redirects');
     return new Response(`ns:${OPENID_2_NAMESPACE}\nis_valid:true\n`, {
       status: 200, headers: { 'content-type': 'text/plain' },
     });
@@ -314,9 +314,9 @@ test('ordinary Worker entry completes controlled OpenID callback, and serves aut
       nickname_period_id, person_ref, nickname, status, source_kind, start_status, effective_from,
       effective_from_evidence_ref, end_status, effective_until, end_evidence_ref, evidence_ref,
       identity_link_evidence_ref, confirmed_by, confirmed_at
-    ) VALUES (?, ?, ?, 'confirmed', 'human-confirmed-change', 'confirmed', ?, ?, 'open', NULL, NULL, ?, ?, ?, ?)`)
-      .run('nickname-period:synthetic-01', PERSON, 'Canonical Current Nick', new Date(NOW).toISOString(),
-        'proof:date', 'proof:nickname', 'proof:identity-link', 'person:synthetic-president', new Date(NOW).toISOString());
+    ) VALUES (?, ?, ?, 'confirmed', 'roster-entry', 'unknown', NULL, NULL, 'open', NULL, NULL, ?, ?, ?, ?)`)
+      .run('nickname-period:synthetic-01', PERSON, 'Canonical Current Nick',
+        'proof:nickname', 'proof:identity-link', 'person:synthetic-president', new Date(NOW).toISOString());
     const database = d1Adapter(db);
     const sessionCookieName = '__Host-mad_session';
     const worker = productionWorker;
@@ -388,7 +388,7 @@ test('ordinary Worker entry completes controlled OpenID callback, and serves aut
     const shellText = await shell.text();
     const bootstrap = shellText.match(/<script id="mad-runtime-bootstrap" type="application\/json">([^<]*)<\/script>/);
     assert.ok(bootstrap, 'the shell receives a non-executable JSON bootstrap');
-    assert.deepEqual(JSON.parse(bootstrap[1]), { steamStartPath: '/auth/steam/start', steamLogoutPath: '/auth/steam/logout' });
+    assert.deepEqual(JSON.parse(bootstrap[1]), { publicOrigin: 'https://mad.example', steamStartPath: '/auth/steam/start', steamLogoutPath: '/auth/steam/logout' });
     assert.doesNotMatch(shellText, new RegExp(PERSON), 'HTML contains no protected identity data');
     assert.equal(shell.headers.get('set-cookie'), null);
     const previewShell = await previewFetch(new Request('https://mad.example/'));
@@ -397,7 +397,7 @@ test('ordinary Worker entry completes controlled OpenID callback, and serves aut
     const requestFlagShell = await worker.fetch(new Request('https://mad.example/?steamStartPath=/forged'), bindings);
     const requestFlagText = await requestFlagShell.text();
     const requestFlagBootstrap = requestFlagText.match(/<script id="mad-runtime-bootstrap" type="application\/json">([^<]*)<\/script>/);
-    assert.deepEqual(JSON.parse(requestFlagBootstrap[1]), { steamStartPath: '/auth/steam/start', steamLogoutPath: '/auth/steam/logout' }, 'request query cannot override the trusted routes');
+    assert.deepEqual(JSON.parse(requestFlagBootstrap[1]), { publicOrigin: 'https://mad.example', steamStartPath: '/auth/steam/start', steamLogoutPath: '/auth/steam/logout' }, 'request query cannot override the trusted origin or routes');
     const crossOriginShell = await worker.fetch(new Request('https://attacker.example/'), bindings);
     assert.notEqual(crossOriginShell.status, 200);
     assert.deepEqual(assetRequests, ['/public-card.html', '/public-card.html', '/public-card.html'], 'cross-origin requests cannot reach the asset binding');

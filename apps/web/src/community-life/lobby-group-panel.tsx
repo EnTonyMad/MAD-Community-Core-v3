@@ -161,6 +161,7 @@ export function LobbyGroupPanel({
       if (accessPausedRef.current && !manual) return;
       const remaining = retryDeadlineRef.current - Date.now();
       if (remaining > 0) {
+        setMembers(null); setInvitations([]);
         setReadState('limited');
         schedule(remaining);
         return;
@@ -187,20 +188,20 @@ export function LobbyGroupPanel({
           }
           if (res.status === 429 || res.status === 503) {
             retryDeadlineRef.current = parseRetryAfterDeadline(res.headers.get('Retry-After'), Date.now());
-            setReadState('limited'); retryDelay = retryDeadlineRef.current - Date.now(); return;
+            setMembers(null); setInvitations([]); setReadState('limited'); retryDelay = retryDeadlineRef.current - Date.now(); return;
           }
-          if (!res.ok) { setReadState('error'); retryDelay = invitationRefreshIntervalMs; return; }
+          if (!res.ok) { setMembers(null); setInvitations([]); setReadState('error'); retryDelay = invitationRefreshIntervalMs; return; }
           const body: unknown = await res.json().catch(() => null);
           if (disposed || controller.signal.aborted || sequence !== readSequenceRef.current) return;
-          if (!isCommunityLobbyActiveResponse(body)) { setReadState('error'); retryDelay = invitationRefreshIntervalMs; return; }
+          if (!isCommunityLobbyActiveResponse(body)) { setMembers(null); setInvitations([]); setReadState('error'); retryDelay = invitationRefreshIntervalMs; return; }
           accessPausedRef.current = false; retryDeadlineRef.current = 0; resumeReadRef.current = false;
           setMembers(body.activeMembers); setInvitations(body.invitations); setReadState('ready');
           retryDelay = invitationRefreshIntervalMs;
         } catch {
           if (!disposed && sequence === readSequenceRef.current && !controller.signal.aborted) {
-            setReadState('error'); retryDelay = invitationRefreshIntervalMs;
+            setMembers(null); setInvitations([]); setReadState('error'); retryDelay = invitationRefreshIntervalMs;
           } else if (!disposed && timedOut && sequence === readSequenceRef.current && document.visibilityState === 'visible') {
-            setReadState('error'); retryDelay = invitationRefreshIntervalMs;
+            setMembers(null); setInvitations([]); setReadState('error'); retryDelay = invitationRefreshIntervalMs;
           }
         } finally {
           window.clearTimeout(timeout);
@@ -256,12 +257,15 @@ export function LobbyGroupPanel({
   const finishMutation = (retryAfter?: string | null) => {
     pendingRef.current = false; setBusy(false);
     if (retryAfter !== undefined) retryDeadlineRef.current = parseRetryAfterDeadline(retryAfter, Date.now());
+    setReadState('loading');
     if (document.visibilityState === 'visible') refreshRef.current();
     else resumeReadRef.current = true;
   };
 
+  const canMutate = readState === 'ready' && Date.now() >= retryDeadlineRef.current;
+
   const sendInvite = async (targetMemberRef: string) => {
-    if (pendingRef.current || !ownIntentActive || document.visibilityState !== 'visible') return;
+    if (pendingRef.current || !canMutate || !ownIntentActive || document.visibilityState !== 'visible') return;
     pendingRef.current = true; beginMutation(); setBusy(true);
     setNotice(null);
     let retryAfter: string | null | undefined;
@@ -282,7 +286,7 @@ export function LobbyGroupPanel({
       } else if (res.status === 409) {
         setNotice({ kind: 'error', message: t.actionErr });
       } else if (res.status === 429 || res.status === 503) {
-        retryAfter = res.headers.get('Retry-After'); setReadState('limited');
+        retryAfter = res.headers.get('Retry-After'); setMembers(null); setInvitations([]); setReadState('limited');
         setNotice({ kind: 'error', message: t.limited });
       } else if (!res.ok) {
         setNotice({ kind: 'error', message: t.actionErr });
@@ -298,7 +302,7 @@ export function LobbyGroupPanel({
   };
 
   const respondInvite = async (invitation: LobbyInvitationDto, action: 'accept' | 'decline' | 'cancel') => {
-    if (pendingRef.current || document.visibilityState !== 'visible') return;
+    if (pendingRef.current || !canMutate || document.visibilityState !== 'visible') return;
     pendingRef.current = true; beginMutation(); setBusy(true);
     setNotice(null);
     let retryAfter: string | null | undefined;
@@ -315,7 +319,7 @@ export function LobbyGroupPanel({
       } else if (res.status === 409) {
         setNotice({ kind: 'error', message: t.actionErr });
       } else if (res.status === 429 || res.status === 503) {
-        retryAfter = res.headers.get('Retry-After'); setReadState('limited');
+        retryAfter = res.headers.get('Retry-After'); setMembers(null); setInvitations([]); setReadState('limited');
         setNotice({ kind: 'error', message: t.limited });
       } else if (!res.ok) {
         setNotice({ kind: 'error', message: t.actionErr });
@@ -373,7 +377,7 @@ export function LobbyGroupPanel({
                   <span className="cl-meta-line">{member.role}{member.isSelf ? ` · ${t.youTag}` : ''}</span>
                 </div>
                 {!member.isSelf && ownIntentActive && (
-                  <button type="button" className="button quiet" disabled={busy} onClick={() => void sendInvite(member.memberRef)}>
+                  <button type="button" className="button quiet" disabled={busy || !canMutate} onClick={() => void sendInvite(member.memberRef)}>
                     {busy ? t.inviting : t.invite}
                   </button>
                 )}
@@ -401,16 +405,16 @@ export function LobbyGroupPanel({
                 </div>
                 {inv.status === 'pending' && inv.direction === 'incoming' && (
                   <div className="cl-item-actions">
-                    <button type="button" className="button primary" disabled={busy} onClick={() => void respondInvite(inv, 'accept')}>
+                    <button type="button" className="button primary" disabled={busy || !canMutate} onClick={() => void respondInvite(inv, 'accept')}>
                       {t.accept}
                     </button>
-                    <button type="button" className="button quiet" disabled={busy} onClick={() => void respondInvite(inv, 'decline')}>
+                    <button type="button" className="button quiet" disabled={busy || !canMutate} onClick={() => void respondInvite(inv, 'decline')}>
                       {t.decline}
                     </button>
                   </div>
                 )}
                 {inv.status === 'pending' && inv.direction === 'outgoing' && (
-                  <button type="button" className="button quiet" disabled={busy} onClick={() => void respondInvite(inv, 'cancel')}>
+                  <button type="button" className="button quiet" disabled={busy || !canMutate} onClick={() => void respondInvite(inv, 'cancel')}>
                     {t.cancel}
                   </button>
                 )}

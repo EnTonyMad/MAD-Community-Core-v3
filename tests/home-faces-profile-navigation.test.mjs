@@ -23,7 +23,8 @@ async function startServer() {
     try { await stat(filename); }
     catch { response.writeHead(404).end(); return; }
     response.writeHead(200, { 'content-type': contentTypes.get(extname(filename)) ?? 'application/octet-stream' });
-    response.end(await readFile(filename));
+    const content = await readFile(filename);
+    response.end(requested === '/index.html' ? content.toString('utf8').replace('</head>', '<script id="mad-runtime-bootstrap" type="application/json">{"steamStartPath":"/auth/steam/start","steamLogoutPath":"/auth/steam/logout"}</script></head>') : content);
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -49,19 +50,33 @@ test('Home Faces opens only the profile confirmed by a fresh roster and falls ba
       const url = new URL(route.request().url());
       if (url.pathname === '/api/roster') {
         rosterReads++;
+        if (mode === 'guest') return route.fulfill({ status: 403, contentType: 'application/json', body: '{"error":"restricted"}' });
         const items = rosterReads === 1 || mode !== 'missing' ? [rosterItem] : [];
         return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(listResponse(items)) });
       }
       if (url.pathname.startsWith('/api/roster/profiles/')) {
         profilePaths.push(url.pathname);
         if (mode === 'denied') return route.fulfill({ status: 403, contentType: 'application/json', body: '{"error":"restricted"}' });
-        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ projectionContext, nickname: 'Synthetic authorized profile', role: 'Synthetic Member', history: [], membershipHistory: 'unknown' }) });
+        const profile = { projectionContext, nickname: 'Synthetic authorized profile', role: 'Synthetic Member', history: [] };
+        if (mode !== 'history-omitted') profile.membershipHistory = mode === 'history-confirmed'
+          ? [{ from: { status: 'confirmed', precision: 'day', day: '2022-01-01' }, to: null }]
+          : 'unknown';
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(profile) });
       }
       return route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"unavailable"}' });
     });
     await page.goto(`${server.url}/index.html#home`, { waitUntil: 'domcontentloaded' });
     const face = page.getByRole('button', { name: 'Synthetic Face', exact: true });
+    if (mode === 'guest') {
+      await page.getByRole('link', { name: 'Войти через Steam' }).waitFor();
+      await page.getByText('Доступ ограничен', { exact: true }).first().waitFor();
+      assert.equal(await page.locator('.home-faces').count(), 0);
+      assert.equal(await page.getByRole('button', { name: 'Выйти из MAD' }).count(), 0);
+      return { context, page, profilePaths, get rosterReads() { return rosterReads; } };
+    }
     await face.waitFor();
+    await page.getByRole('button', { name: 'Выйти из MAD' }).waitFor();
+    assert.equal(await page.getByRole('link', { name: 'Войти через Steam' }).count(), 0);
     await face.focus();
     await page.keyboard.press('Enter');
     await page.waitForFunction(() => location.hash === '#roster');
@@ -69,12 +84,37 @@ test('Home Faces opens only the profile confirmed by a fresh roster and falls ba
     return { context, page, profilePaths, get rosterReads() { return rosterReads; } };
   }
 
+  const guest = await visit('guest');
+  await guest.context.close();
+
   const allowed = await visit('allowed');
   await allowed.page.getByRole('heading', { name: 'Synthetic authorized profile', exact: true }).waitFor();
   assert.equal(allowed.rosterReads, 2, 'the profile is matched against the fresh roster response');
   assert.equal(allowed.profilePaths.length, 1, 'a confirmed reference uses the existing protected profile endpoint');
   assert.equal(await allowed.page.evaluate(ref => !location.href.includes(ref), profileRef), true, 'the opaque ref is not placed in the URL');
+  await allowed.page.getByRole('heading', { name: 'Периоды членства', exact: true }).waitFor();
+  await allowed.page.getByText(/История членства неизвестна/).waitFor();
+  for (const [locale, heading, unknown] of [
+    ['UK', 'Періоди членства', 'Історія членства невідома'],
+    ['EN', 'Membership periods', 'Membership history is unknown'],
+    ['RU', 'Периоды членства', 'История членства неизвестна'],
+  ]) {
+    await allowed.page.getByRole('button', { name: locale, exact: true }).click();
+    await allowed.page.getByRole('heading', { name: heading, exact: true }).waitFor();
+    await allowed.page.getByText(new RegExp(unknown)).waitFor();
+  }
   await allowed.context.close();
+
+  const omitted = await visit('history-omitted');
+  await omitted.page.getByRole('heading', { name: 'Synthetic authorized profile', exact: true }).waitFor();
+  assert.equal(await omitted.page.getByRole('heading', { name: 'Периоды членства', exact: true }).count(), 0,
+    'an omitted field is not represented as an unknown or empty membership history');
+  await omitted.context.close();
+
+  const confirmed = await visit('history-confirmed');
+  await confirmed.page.getByRole('heading', { name: 'Synthetic authorized profile', exact: true }).waitFor();
+  await confirmed.page.getByText(/2022.*по настоящее время/).waitFor();
+  await confirmed.context.close();
 
   const missing = await visit('missing');
   await missing.page.locator('#roster-list-heading').waitFor();
