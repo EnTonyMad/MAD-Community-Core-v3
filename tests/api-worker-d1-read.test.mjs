@@ -458,6 +458,11 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   assert.equal(anonymous.status, 403);
   assert.match(anonymous.headers.get('cache-control') ?? '', /no-store/);
 
+  const anonymousProfile = await worker.fetch(new Request('https://worker.invalid/api/matches/profiles/preview-profile-disabled?period=all'), bindings);
+  assert.equal(anonymousProfile.status, 404, 'anonymous profile reads are concealed as not found');
+  assert.match(anonymousProfile.headers.get('cache-control') ?? '', /no-store/);
+  assert.deepEqual(await anonymousProfile.json(), { error: 'not_found' });
+
   const listResponse = await worker.fetch(new Request('https://worker.invalid/api/matches?limit=1', {
     headers: { cookie, 'x-mad-role': 'Administrator', 'x-mad-principal': 'forged-client-principal' },
   }), bindings);

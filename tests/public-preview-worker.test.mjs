@@ -33,6 +33,7 @@ import {
   assertAppleTouchIconResponse,
   assertPublicCardShellContract,
   isPublicCardShell,
+  assertAnonymousProfileConcealment,
   stableSmokeMode,
   stableSmokeFailureClass,
 } from '../tools/deploy-mad-preview.mjs';
@@ -523,6 +524,16 @@ test('stable smoke preserves candidate auth checks and rollback baseline shell m
   assert.equal(stableSmokeFailureClass(new Error('Preview web manifest identity or install icon sizes are invalid.')), 'Preview web manifest');
   assert.equal(stableSmokeFailureClass(new Error('Preview Apple touch icon does not match the approved original PNG.')), 'Preview install icon');
   assert.equal(stableSmokeFailureClass(new Error('unrecognized detail with secret token')), 'unclassified smoke assertion');
+});
+
+test('anonymous profile smoke accepts only the exact concealed not_found response', () => {
+  const headers = new Headers({ 'cache-control': 'private, no-store, no-cache, max-age=0, must-revalidate' });
+  assert.equal(assertAnonymousProfileConcealment(404, headers, JSON.stringify({ error: 'not_found' })), true);
+  assert.throws(() => assertAnonymousProfileConcealment(200, headers, JSON.stringify({ error: 'not_found' })), /HTTP 200\); expected exact 404 not_found with no-store/);
+  assert.throws(() => assertAnonymousProfileConcealment(404, headers, JSON.stringify({ error: 'unavailable' })), /HTTP 404\); expected exact 404 not_found with no-store/);
+  assert.throws(() => assertAnonymousProfileConcealment(404, new Headers(), JSON.stringify({ error: 'not_found' })), /HTTP 404\); expected exact 404 not_found with no-store/);
+  assert.equal(stableSmokeFailureClass(new Error('Anonymous matches-profile concealment probe failed for /api/matches/profiles/preview-profile-disabled?period=all (HTTP 403); expected exact 404 not_found with no-store.')), 'anonymous profile concealment');
+  assert.equal(stableSmokeFailureClass(new Error('Candidate anonymous matches-profile probe failed for /api/matches/profiles/preview-profile-disabled?period=all (HTTP 404); expected 401, 403, or 503 with no-store.')), 'candidate profile access gate');
 });
 
 test('stable version wait requires three consecutive exact SHA/date responses and resets on the verified predecessor', async () => {

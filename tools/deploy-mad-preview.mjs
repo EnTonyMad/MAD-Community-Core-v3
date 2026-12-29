@@ -296,6 +296,17 @@ export function assertPublicCardShellContract(body, status, expectedIdentity, { 
   return actual;
 }
 
+export function assertAnonymousProfileConcealment(status, headers, body) {
+  let payload = null;
+  try { payload = JSON.parse(body); } catch { /* malformed response fails the exact contract below */ }
+  const exactNotFound = payload && typeof payload === 'object' && !Array.isArray(payload)
+    && Object.keys(payload).length === 1 && payload.error === 'not_found';
+  if (status !== 404 || !/no-store/i.test(headers?.get?.('cache-control') ?? '') || !exactNotFound) {
+    throw new Error(`Anonymous matches-profile concealment probe failed for /api/matches/profiles/preview-profile-disabled?period=all (HTTP ${Number.isInteger(status) ? status : 'unavailable'}); expected exact 404 not_found with no-store.`);
+  }
+  return true;
+}
+
 function safePreviewError(error) {
   if (error instanceof StablePreviewIdentityError) return error.safeDiagnostic;
   if (error?.safeDiagnostic && typeof error.safeDiagnostic === 'string') return error.safeDiagnostic;
@@ -342,6 +353,8 @@ export function stableSmokeFailureClass(error) {
   if (message.startsWith('Stable public-card shell did not contain')) return 'trusted Steam bootstrap';
   if (message.startsWith('Promoted stable Preview did not serve')) return 'stable public-card access gate';
   if (message.startsWith('Isolated-auth public-card API route was not closed anonymously')) return 'anonymous protected API access gate';
+  if (message.startsWith('Anonymous matches-profile concealment probe failed for /api/matches/profiles/preview-profile-disabled?period=all')) return 'anonymous profile concealment';
+  if (message.startsWith('Candidate anonymous matches-profile probe failed for /api/matches/profiles/preview-profile-disabled?period=all')) return 'candidate profile access gate';
   if (message.startsWith('Isolated-auth public-card shell did not match')) return 'public-card shell or exact build identity';
   if (message.startsWith('Stable smoke identity was neither')) return 'stable smoke identity selection';
   if (message.startsWith('Preview HTML label or robots meta')) return 'Preview HTML crawler metadata';
@@ -782,12 +795,19 @@ function smoke(baseUrl, expectedIdentity = null, { candidateStableUrl, stage = '
     }
   }
   if (publicCard) {
-    for (const route of ['/api/matches?limit=2', '/api/matches/profiles/preview-profile-disabled?period=all',
-      '/api/roster', '/api/community-life/home', '/api/community-life/chronicle', '/api/admin/overview']) {
+    for (const route of ['/api/matches?limit=2', '/api/roster', '/api/community-life/home', '/api/community-life/chronicle', '/api/admin/overview']) {
       const response = request(`${baseUrl}${route}`, null, [], 20_000, stage);
       if (![401, 403, 503].includes(response.status) || !/no-store/i.test(response.headers.get('cache-control') ?? '')) {
         throw new Error(`Isolated-auth public-card API route was not closed anonymously for ${route}.`);
       }
+    }
+    const profileRoute = '/api/matches/profiles/preview-profile-disabled?period=all';
+    const profileResponse = request(`${baseUrl}${profileRoute}`, null, [], 20_000, stage);
+    if (requireSteamSignIn) {
+      assertAnonymousProfileConcealment(profileResponse.status, profileResponse.headers, profileResponse.body);
+    } else if (![401, 403, 503].includes(profileResponse.status)
+      || !/no-store/i.test(profileResponse.headers.get('cache-control') ?? '')) {
+      throw new Error(`Candidate anonymous matches-profile probe failed for ${profileRoute} (HTTP ${Number.isInteger(profileResponse.status) ? profileResponse.status : 'unavailable'}); expected 401, 403, or 503 with no-store.`);
     }
   }
   runChromium(baseUrl, buildIdentity, `${stage} Chromium`, statusMode === 'legacy-synthetic-baseline', publicCard, requireSteamSignIn);
