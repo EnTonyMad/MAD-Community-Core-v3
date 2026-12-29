@@ -95,17 +95,41 @@ export type SteamOpenIdAdapterOptions = Readonly<{
   providerTimeoutMs?: number;
 }>;
 
-function protocolError(status = 401, clearState = true): Response {
+type SteamAuthFailureStage =
+  | 'start.request'
+  | 'start.state'
+  | 'callback.request'
+  | 'callback.state'
+  | 'callback.assertion'
+  | 'callback.provider'
+  | 'callback.identity'
+  | 'callback.membership'
+  | 'callback.session'
+  | 'callback.internal'
+  | 'logout.request'
+  | 'logout.session';
+
+function protocolError(
+  status = 401,
+  clearState = true,
+  stage: SteamAuthFailureStage = 'callback.internal',
+  browserFacing = false,
+): Response {
   const headers = new Headers({
     'cache-control': 'private, no-store, no-cache, max-age=0, must-revalidate',
     pragma: 'no-cache',
     expires: '0',
     'x-content-type-options': 'nosniff',
     'referrer-policy': 'no-referrer',
-    'content-type': 'application/json; charset=utf-8',
+    'x-mad-steam-auth-stage': stage,
+    'content-type': browserFacing ? 'text/html; charset=utf-8' : 'application/json; charset=utf-8',
   });
+  if (browserFacing) headers.set('content-security-policy', "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
   if (clearState) headers.append('set-cookie', `${STATE_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`);
-  return new Response(JSON.stringify({ error: 'authentication_failed' }), { status, headers });
+  const body = browserFacing
+    ? '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Steam sign-in not completed</title><main><h1>Steam sign-in could not be completed</h1><p>Return to MAD and try again. If it keeps failing, share this reference with the site owner: <code>' + stage + '</code>.</p><a href="/">Return to MAD</a></main></html>'
+    : JSON.stringify({ error: 'authentication_failed' });
+  return new Response(body, { status, headers });
 }
 
 function responseHeaders(extra: Record<string, string> = {}): Headers {
@@ -271,7 +295,7 @@ export function createSteamOpenIdAdapter(options: SteamOpenIdAdapterOptions): Ho
   const app = new Hono();
   app.get(options.startPath, async context => {
     const requestUrl = new URL(context.req.raw.url);
-    if (requestUrl.origin !== origin || requestUrl.pathname !== options.startPath || requestUrl.search || requestUrl.hash) return protocolError(400);
+    if (requestUrl.origin !== origin || requestUrl.pathname !== options.startPath || requestUrl.search || requestUrl.hash) return protocolError(400, true, 'start.request', true);
     try {
       for (let attempt = 0; attempt < 3; attempt += 1) {
         const bytes = crypto.getRandomValues(new Uint8Array(32));
@@ -297,40 +321,47 @@ export function createSteamOpenIdAdapter(options: SteamOpenIdAdapterOptions): Ho
         });
         return new Response(null, { status: 303, headers });
       }
-      return protocolError(503);
-    } catch { return protocolError(503); }
+      return protocolError(503, true, 'start.state', true);
+    } catch { return protocolError(503, true, 'start.state', true); }
   });
 
   app.get(options.callbackPath, async context => {
     const requestUrl = new URL(context.req.raw.url);
-    if (requestUrl.origin !== origin || requestUrl.pathname !== options.callbackPath || requestUrl.hash || requestUrl.search.length > 16_384) return protocolError(400);
+    if (requestUrl.origin !== origin || requestUrl.pathname !== options.callbackPath || requestUrl.hash || requestUrl.search.length > 16_384) return protocolError(400, true, 'callback.request', true);
     const state = callbackState(requestUrl);
     const stateCookie = cookieValue(context.req.raw, STATE_COOKIE);
-    if (!state || state !== stateCookie) return protocolError();
+    if (!state || state !== stateCookie) return protocolError(401, true, 'callback.state', true);
     const expectedReturnTo = stateReturnTo(origin, options.callbackPath, state);
     const assertion = new URLSearchParams();
     for (const [key, value] of requestUrl.searchParams) if (key.startsWith('openid.')) assertion.append(key, value);
     const currentTime = now();
     const subject = validAssertion(assertion, expectedReturnTo, currentTime);
-    if (!subject) return protocolError();
+    if (!subject) return protocolError(401, true, 'callback.assertion', true);
+    let failureStage: SteamAuthFailureStage = 'callback.state';
     try {
       const pending = await options.states.consume(await digest(state), currentTime);
       if (!pending || pending.expiresAt <= currentTime
-        || pending.callbackUri !== new URL(options.callbackPath, origin).toString()) return protocolError();
-      if (!await providerConfirms(assertion, fetcher, timeout)) return protocolError();
+        || pending.callbackUri !== new URL(options.callbackPath, origin).toString()) return protocolError(401, true, 'callback.state', true);
+      failureStage = 'callback.provider';
+      if (!await providerConfirms(assertion, fetcher, timeout)) return protocolError(401, true, 'callback.provider', true);
 
       const verifiedAt = now();
+      failureStage = 'callback.identity';
       const linked = await options.accountLinks.resolveConfirmed({ provider: 'steam', subject, at: verifiedAt });
-      if (linked.status !== 'confirmed' || !linked.personRef || !linked.evidenceRef || !linked.identityRevision) return protocolError();
+      if (linked.status !== 'confirmed' || !linked.personRef || !linked.evidenceRef || !linked.identityRevision) return protocolError(401, true, 'callback.identity', true);
+      failureStage = 'callback.membership';
       const membership = await options.memberships.currentMembership(linked.personRef);
-      if (membership.status !== 'active' || !membership.communityRevision) return protocolError();
+      if (membership.status !== 'active' || !membership.communityRevision) return protocolError(401, true, 'callback.membership', true);
+      failureStage = 'callback.identity';
       const currentLink = await options.accountLinks.resolveConfirmed({ provider: 'steam', subject, at: now() });
       if (currentLink.status !== 'confirmed' || currentLink.personRef !== linked.personRef
-        || currentLink.identityRevision !== linked.identityRevision) return protocolError();
+        || currentLink.identityRevision !== linked.identityRevision) return protocolError(401, true, 'callback.identity', true);
+      failureStage = 'callback.membership';
       const currentMembership = await options.memberships.currentMembership(linked.personRef);
-      if (currentMembership.status !== 'active' || currentMembership.communityRevision !== membership.communityRevision) return protocolError();
+      if (currentMembership.status !== 'active' || currentMembership.communityRevision !== membership.communityRevision) return protocolError(401, true, 'callback.membership', true);
       const issuedAt = now();
       const notAfter = issuedAt + MAX_SESSION_AGE_SECONDS * 1000;
+      failureStage = 'callback.session';
       const issued = await options.access.issueSession({
         personRef: linked.personRef,
         provider: 'steam',
@@ -341,7 +372,7 @@ export function createSteamOpenIdAdapter(options: SteamOpenIdAdapterOptions): Ho
         notAfter,
       });
       if (issued.status !== 'issued' || !/^[A-Za-z0-9_-]{43,128}$/.test(issued.token)
-        || !Number.isFinite(issued.expiresAt) || issued.expiresAt <= issuedAt || issued.expiresAt > notAfter) return protocolError();
+        || !Number.isFinite(issued.expiresAt) || issued.expiresAt <= issuedAt || issued.expiresAt > notAfter) return protocolError(401, true, 'callback.session', true);
       const maxAge = Math.floor((issued.expiresAt - issuedAt) / 1000);
       const headers = responseHeaders({
         location: new URL(successPath, origin).toString(),
@@ -349,7 +380,7 @@ export function createSteamOpenIdAdapter(options: SteamOpenIdAdapterOptions): Ho
       });
       headers.append('set-cookie', `${STATE_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`);
       return new Response(null, { status: 303, headers });
-    } catch { return protocolError(); }
+    } catch { return protocolError(503, true, failureStage, true); }
   });
 
   app.post(STEAM_LOGOUT_PATH, async context => {
@@ -359,22 +390,21 @@ export function createSteamOpenIdAdapter(options: SteamOpenIdAdapterOptions): Ho
     const fetchSite = request.headers.get('sec-fetch-site');
     if (requestUrl.origin !== origin || requestUrl.pathname !== STEAM_LOGOUT_PATH
       || requestUrl.search || requestUrl.hash || originHeader !== origin
-      || (fetchSite !== null && fetchSite !== 'same-origin')) return protocolError(403, false);
+      || (fetchSite !== null && fetchSite !== 'same-origin')) return protocolError(403, false, 'logout.request');
 
     const token = cookieValue(request, options.sessionCookieName);
-    if (!token) return protocolError(403, false);
+    if (!token) return protocolError(403, false, 'logout.session');
     try {
-      if (!await options.access.revokeCurrentSession(token, now())) return protocolError(403, false);
+      if (!await options.access.revokeCurrentSession(token, now())) return protocolError(403, false, 'logout.session');
       const headers = responseHeaders({
         'set-cookie': `${options.sessionCookieName}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`,
       });
       return new Response(null, { status: 204, headers });
-    } catch { return protocolError(503, false); }
+    } catch { return protocolError(503, false, 'logout.session'); }
   });
 
-  const methodNotAllowed = () => protocolError(405);
-  app.all(options.startPath, methodNotAllowed);
-  app.all(options.callbackPath, methodNotAllowed);
+  app.all(options.startPath, () => protocolError(405, true, 'start.request', true));
+  app.all(options.callbackPath, () => protocolError(405, true, 'callback.request', true));
   app.all(STEAM_LOGOUT_PATH, () => protocolError(405, false));
   return app;
 }

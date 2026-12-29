@@ -239,7 +239,14 @@ test('Steam OpenID rejects origin, cookie-state, endpoint, nonce, and signature 
 
   const wrongCookie = fixture();
   const second = await begin(wrongCookie.app);
-  assert.equal((await wrongCookie.app.request(callbackUrl(second.returnTo), { headers: { cookie: '__Host-mad_steam_state=wrong' } })).status, 401);
+  const stateFailure = await wrongCookie.app.request(callbackUrl(second.returnTo), { headers: { cookie: '__Host-mad_steam_state=synthetic-invalid-cookie' } });
+  assert.equal(stateFailure.status, 401);
+  assert.equal(stateFailure.headers.get('x-mad-steam-auth-stage'), 'callback.state');
+  assert.match(stateFailure.headers.get('content-type') ?? '', /^text\/html/);
+  const stateFailureHtml = await stateFailure.text();
+  assert.match(stateFailureHtml, /Return to MAD and try again/);
+  assert.match(stateFailureHtml, /callback\.state/);
+  assert.doesNotMatch(stateFailureHtml, /synthetic-invalid-cookie|authentication_failed/);
   assert.equal(wrongCookie.calls.verify.length, 0);
 
   const badEndpoint = fixture();
@@ -254,7 +261,11 @@ test('Steam OpenID rejects origin, cookie-state, endpoint, nonce, and signature 
 
   const badSignature = fixture({ providerValid: false });
   const fifth = await begin(badSignature.app);
-  assert.equal((await badSignature.app.request(callbackUrl(fifth.returnTo), { headers: { cookie: fifth.stateCookie } })).status, 401);
+  const providerFailure = await badSignature.app.request(callbackUrl(fifth.returnTo), { headers: { cookie: fifth.stateCookie } });
+  assert.equal(providerFailure.status, 401);
+  assert.equal(providerFailure.headers.get('x-mad-steam-auth-stage'), 'callback.provider');
+  assert.match(providerFailure.headers.get('cache-control') ?? '', /no-store/);
+  assert.match(await providerFailure.text(), /Return to MAD and try again/);
   assert.equal(badSignature.calls.link.length, 0);
   assert.equal(badSignature.calls.issue.length, 0);
 
