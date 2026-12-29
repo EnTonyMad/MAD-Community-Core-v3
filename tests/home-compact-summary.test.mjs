@@ -171,4 +171,17 @@ test('Home compact summary keeps scope, unknowns, denied state and responsive la
   await face.waitFor();
   await page.waitForFunction(() => document.activeElement?.classList.contains('home-face-link'), undefined, { timeout: 5000 });
   assert.equal(await face.evaluate(node => node === document.activeElement), true, 'Back restores the initiating synthetic member');
+
+  await face.press('Enter');
+  await page.locator('main#roster').waitFor();
+  await page.route('**/api/roster', route => route.fulfill({ json: {
+    projectionContext, items: [{ profileRef: 'preview-' + '1'.repeat(64), nickname: 'SyntheticReplacement', role: 'Member' }],
+  } }));
+  await page.goBack();
+  const facesPanel = page.getByRole('region', { name: 'Лица MAD', exact: true });
+  await facesPanel.getByRole('button', { name: 'SyntheticReplacement' }).waitFor({ timeout: 5000 });
+  const rosterLink = facesPanel.getByRole('link', { name: 'Открыть ростер' });
+  await page.waitForFunction(() => document.activeElement?.matches('main#home a[href="#roster"]'), undefined, { timeout: 5000 });
+  assert.equal(await rosterLink.evaluate(link => document.activeElement === link), true,
+    'Back focuses the roster link when a different member occupies the same slot');
 });

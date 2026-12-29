@@ -256,6 +256,7 @@ let faceReturn: { marker: string; profileRef: string } | undefined;
 function Faces({ locale, onOpenProfile }: { locale: Locale; onOpenProfile: (profileRef: string) => void }) {
   const t = words[locale];
   const { result, retry } = useHomeList<RosterListResponseDto>(rosterUnavailable() ? null : "/api/roster", isRosterList);
+  const rosterLink = useRef<HTMLAnchorElement>(null);
   const returnButton = useRef<HTMLButtonElement>(null);
   const target = faceReturn && window.history.state?.madFaceReturn === faceReturn.marker
     ? faceReturn.profileRef : undefined;
@@ -263,7 +264,7 @@ function Faces({ locale, onOpenProfile }: { locale: Locale; onOpenProfile: (prof
     if (result.state === "loading") return;
     faceReturn = undefined;
     if (target && (document.activeElement === document.body || document.activeElement?.id === "home")) {
-      returnButton.current?.focus();
+      (returnButton.current ?? rosterLink.current)?.focus();
     }
   }, [result.state, target]);
 
@@ -278,7 +279,7 @@ function Faces({ locale, onOpenProfile }: { locale: Locale; onOpenProfile: (prof
     }
     onOpenProfile(profileRef);
   };
-  return <HomePanel title={t.faces} action={<a className="home-text-link" href="#roster">{t.openRoster}</a>}>
+  return <HomePanel title={t.faces} action={<a ref={rosterLink} className="home-text-link" href="#roster">{t.openRoster}</a>}>
     {result.state === "ready" ? <ul className="home-faces">
       {result.value.items.slice(0, 8).map((person, index) => <li key={person.profileRef ?? index}>
         {person.profileRef
