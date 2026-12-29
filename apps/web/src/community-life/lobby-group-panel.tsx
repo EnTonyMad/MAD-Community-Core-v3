@@ -187,20 +187,20 @@ export function LobbyGroupPanel({
           }
           if (res.status === 429 || res.status === 503) {
             retryDeadlineRef.current = parseRetryAfterDeadline(res.headers.get('Retry-After'), Date.now());
-            setReadState('limited'); retryDelay = retryDeadlineRef.current - Date.now(); return;
+            setMembers(null); setInvitations([]); setReadState('limited'); retryDelay = retryDeadlineRef.current - Date.now(); return;
           }
-          if (!res.ok) { setReadState('error'); retryDelay = invitationRefreshIntervalMs; return; }
+          if (!res.ok) { setMembers(null); setInvitations([]); setReadState('error'); retryDelay = invitationRefreshIntervalMs; return; }
           const body: unknown = await res.json().catch(() => null);
           if (disposed || controller.signal.aborted || sequence !== readSequenceRef.current) return;
-          if (!isCommunityLobbyActiveResponse(body)) { setReadState('error'); retryDelay = invitationRefreshIntervalMs; return; }
+          if (!isCommunityLobbyActiveResponse(body)) { setMembers(null); setInvitations([]); setReadState('error'); retryDelay = invitationRefreshIntervalMs; return; }
           accessPausedRef.current = false; retryDeadlineRef.current = 0; resumeReadRef.current = false;
           setMembers(body.activeMembers); setInvitations(body.invitations); setReadState('ready');
           retryDelay = invitationRefreshIntervalMs;
         } catch {
           if (!disposed && sequence === readSequenceRef.current && !controller.signal.aborted) {
-            setReadState('error'); retryDelay = invitationRefreshIntervalMs;
+            setMembers(null); setInvitations([]); setReadState('error'); retryDelay = invitationRefreshIntervalMs;
           } else if (!disposed && timedOut && sequence === readSequenceRef.current && document.visibilityState === 'visible') {
-            setReadState('error'); retryDelay = invitationRefreshIntervalMs;
+            setMembers(null); setInvitations([]); setReadState('error'); retryDelay = invitationRefreshIntervalMs;
           }
         } finally {
           window.clearTimeout(timeout);
