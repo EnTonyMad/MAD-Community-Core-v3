@@ -66,9 +66,9 @@ const featureText = {
   en: { title: 'Achievements and records · available data', maximum: 'Maximum confirmed K in one match', holders: 'Record holders', chemistry: 'MAD Chemistry', chemistryUnavailable: 'The server did not return MAD Chemistry data for this period; this response does not establish why.', chemistryEmpty: 'No pair in the available data for this period met the threshold of 5 shared matches.', together: 'Matches together', coverage: 'Coverage of available history is unknown.', noRecord: 'No confirmed record was found in the available data; full coverage is unknown.', recordScope: 'This is the maximum among currently authorized canonical matches; full history coverage is unknown. It is not an official MAD record.' },
 } satisfies Record<Locale, Record<string, string>>;
 const chemistryText = {
-  ru: { search: 'Поиск пары по нику', placeholder: 'Введите ник участника', noMatches: 'Совпадений нет.', select: 'Выбрать для сравнения', remove: 'Убрать из сравнения', limit: 'Выберите не более двух пар.', comparison: 'Сравнение выбранных пар', compareHint: 'Показаны значения сервера за выбранный период без дополнительного расчёта.' },
-  uk: { search: 'Пошук пари за ніком', placeholder: 'Введіть нік учасника', noMatches: 'Збігів немає.', select: 'Вибрати для порівняння', remove: 'Прибрати з порівняння', limit: 'Виберіть не більше двох пар.', comparison: 'Порівняння вибраних пар', compareHint: 'Показано значення сервера за вибраний період без додаткових розрахунків.' },
-  en: { search: 'Search pairs by nickname', placeholder: 'Enter a member nickname', noMatches: 'No matches found.', select: 'Select for comparison', remove: 'Remove from comparison', limit: 'Select up to two pairs.', comparison: 'Selected pair comparison', compareHint: 'Server values for the selected period are shown without further calculations.' },
+  ru: { search: 'Поиск пары по нику', placeholder: 'Введите ник участника', noMatches: 'Совпадений нет.', select: 'Выбрать для сравнения', remove: 'Убрать из сравнения', limit: 'Выберите не более двух пар.', comparison: 'Сравнение выбранных пар', compareHint: 'Показаны значения сервера за выбранный период без дополнительного расчёта.', strictOnly: 'Chemistry учитывает только подтверждённые строгие матчи CS2 5×5. Исторические матчи без доказательств состава не входят в расчёт.' },
+  uk: { search: 'Пошук пари за ніком', placeholder: 'Введіть нік учасника', noMatches: 'Збігів немає.', select: 'Вибрати для порівняння', remove: 'Прибрати з порівняння', limit: 'Виберіть не більше двох пар.', comparison: 'Порівняння вибраних пар', compareHint: 'Показано значення сервера за вибраний період без додаткових розрахунків.', strictOnly: 'Chemistry враховує лише підтверджені строгі матчі CS2 5×5. Історичні матчі без доказів складу не входять до розрахунку.' },
+  en: { search: 'Search pairs by nickname', placeholder: 'Enter a member nickname', noMatches: 'No matches found.', select: 'Select for comparison', remove: 'Remove from comparison', limit: 'Select up to two pairs.', comparison: 'Selected pair comparison', compareHint: 'Server values for the selected period are shown without further calculations.', strictOnly: 'Chemistry uses confirmed strict CS2 5×5 matches only. Historical matches without line-up evidence are not included.' },
 } satisfies Record<Locale, Record<string, string>>;
 
 function isSummary(value: unknown, period: Period, from: string, to: string): value is MatchArchiveSummaryDto {
@@ -137,7 +137,6 @@ export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', 
   const period = periodState?.value ?? localPeriod;
   const from = periodState?.from ?? localFrom;
   const to = periodState?.to ?? localTo;
-  const publicPreview = typeof document !== 'undefined' && document.querySelector('.public-preview-banner') !== null;
   const supportsScope = true;
   const [scope, setScopeState] = useState<StatsScope>('all');
   const effectiveScope: StatsScope = supportsScope ? scope : 'all';
@@ -199,7 +198,8 @@ export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', 
       try {
         const query = new URLSearchParams({ period: requestPeriod });
         if (requestPeriod === 'custom') { query.set('from', requestFrom); query.set('to', requestTo); }
-        if (publicPreview || effectiveScope !== 'all') query.set('scope', effectiveScope);
+        // The server's unscoped summary is the legacy strict view. Always send the selected scope.
+        query.set('scope', effectiveScope);
         const response = await fetch(`/api/matches/summary?${query}`, { method: 'GET', credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' }, signal: AbortSignal.any([request.signal, AbortSignal.timeout(8000)]) });
         if (disposed || request.signal.aborted || current !== sequence) return;
         if (response.status === 429) {
@@ -288,7 +288,7 @@ export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', 
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [attempt, period, requestPeriod, requestFrom, requestTo, key, supportsScope, effectiveScope, publicPreview]);
+  }, [attempt, period, requestPeriod, requestFrom, requestTo, key, supportsScope, effectiveScope]);
 
   const number = (value: number) => value.toLocaleString(locale === 'uk' ? 'uk-UA' : locale === 'ru' ? 'ru-RU' : 'en-GB');
   const chemistryRows = state.status === 'ready' && state.key === key ? state.value.chemistry : undefined;
@@ -382,6 +382,7 @@ export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', 
         </section>}
         {(mode === 'summary' || mode === 'chemistry') && <section className="archive-summary__details" aria-label={featureText[locale].chemistry}>
           <h3>{featureText[locale].chemistry}</h3>
+          <p className="archive-summary__note">{chemistryText[locale].strictOnly}</p>
           {state.value.chemistry === undefined ? <p className="analytics-state" role="status">{featureText[locale].chemistryUnavailable}</p> : state.value.chemistry.length === 0 ? <p className="analytics-state" role="status">{featureText[locale].chemistryEmpty}</p> : <>
             <div className="archive-summary__chemistry-tools">
               <label htmlFor="chemistry-nickname-search">{chemistryText[locale].search}</label>

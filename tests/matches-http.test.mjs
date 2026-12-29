@@ -217,8 +217,8 @@ test('archive summary uses unique current canonical snapshot, existing Access, a
     assert.deepEqual(missingStatisticsGrant.body, { error: 'restricted' });
     assertNoStore(missingStatisticsGrant);
     const query = await requestHttp(baseUrl, '/api/matches/summary?scope=all');
-    assert.equal(query.status, 400);
-    assert.deepEqual(query.body, { error: 'invalid_query' });
+    assert.equal(query.status, 403);
+    assert.deepEqual(query.body, { error: 'restricted' });
     assertNoStore(query);
     const mutation = await requestHttp(baseUrl, '/api/matches/summary', { method: 'POST', body: '{}' });
     assert.equal(mutation.status, 405);

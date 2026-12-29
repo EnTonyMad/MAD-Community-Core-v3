@@ -201,8 +201,6 @@ export function createMatchReadHttpAdapter(
     // Preserve the legacy strict default; explicit scopes match the approved archive selector.
     const result = await reads.archiveSummary(principal, { ...range, scope: url.searchParams.has('scope') ? range.scope : 'strict' });
     if (result.status === 'invalid-period') return errorResponse('invalid_query', 400);
-    // Keep the established malformed-scope response for callers lacking the summary grant.
-    if (result.status === 'restricted' && url.searchParams.has('scope')) return errorResponse('invalid_query', 400);
     if (result.status !== 'ok') return errorResponse(result.status === 'restricted' ? 'restricted' : 'internal_error', result.status === 'restricted' ? 403 : 500);
     const body: MatchArchiveSummaryDto = result.value;
     return json(body, 200);

@@ -309,7 +309,12 @@ test('AG-03 isolated E2E: Steam OpenID -> D1 Session -> Access -> F01 Home & AG-
   });
 
   // Step 3: Verify F01 Home renders live D1 Chronicle entry + real AG-01/AG-02 cards + Admin Panel F13 tab
+  const allSummaryRequest = page.waitForRequest(request => {
+    const url = new URL(request.url());
+    return url.pathname === '/api/matches/summary' && url.searchParams.get('scope') === 'all';
+  });
   await page.goto(`${uiUrl}/#home`, { waitUntil: 'domcontentloaded' });
+  await allSummaryRequest;
   await page.getByText('Основание MAD (D1)').waitFor({ state: 'visible', timeout: 8000 });
   assert.equal(await page.locator('#main-nav-list .nav-button').count(), 7, 'primary navigation remains strictly 7 items');
   await page.locator('.cl-admin-trigger').waitFor({ state: 'visible', timeout: 8000 });
@@ -597,6 +602,9 @@ test('AG-03 isolated E2E: Steam OpenID -> D1 Session -> Access -> F01 Home & AG-
   uiSessionCookieHeader = logoutCookieHeader;
   await page.goto(`${uiUrl}/#assembly/charter`, { waitUntil: 'domcontentloaded' });
   await page.getByRole('heading', { name: 'Хартия MAD', exact: true }).waitFor();
+  await page.goto(`${uiUrl}/#home`, { waitUntil: 'domcontentloaded' });
+  await page.getByText('Основание MAD (D1)', { exact: true }).waitFor({ state: 'visible', timeout: 8000 });
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
 
   // Step 4: Logout revokes D1 session immediately and drops API access to 403
   const logoutRes = await worker.fetch(new Request(`${PUBLIC_ORIGIN}/auth/steam/logout`, {
@@ -612,7 +620,12 @@ test('AG-03 isolated E2E: Steam OpenID -> D1 Session -> Access -> F01 Home & AG-
     headers: { cookie: logoutCookieHeader },
   }), { DB: db });
   assert.ok([401, 403].includes(revokedCharterRead.status), 'the same revoked D1 session is denied by the Charter Worker route');
-  await page.reload({ waitUntil: 'domcontentloaded' });
+  const homeDenied = page.waitForResponse(response => new URL(response.url()).pathname === '/api/community-life/chronicle' && response.status() === 403);
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await homeDenied;
+  await page.getByRole('region', { name: 'Хроника MAD', exact: true }).getByText('Доступ ограничен.', { exact: true }).waitFor();
+  assert.equal(await page.getByText('Основание MAD (D1)', { exact: true }).count(), 0, 'revoked session clears stale protected Home Chronicle content on focus');
+  await page.goto(`${uiUrl}/#assembly/charter`, { waitUntil: 'domcontentloaded' });
   try { await page.getByText('Доступ к Хартии ограничен для текущей сессии.', { exact: true }).waitFor({ timeout: 5000 }); }
   catch { throw new Error(`Revoked Charter UI state missing: ${await page.locator('body').innerText()}`); }
   assert.equal(await page.locator('.charter-diff-section').count(), 0, 'the revoked Worker session renders no protected revision comparison');
