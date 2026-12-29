@@ -281,7 +281,7 @@ export function stableSmokeMode(identity, candidate, previous) {
   if (identity?.versionId === previous?.versionId && samePreviewIdentity(identity, previous)) {
     return Object.freeze({
       stage: 'rollback stable', requireSteamSignIn: requiresStableSteamBootstrap(previous?.bindingClass), requireBuildShaHeader: false,
-      allowLegacyPredecessorBootstrap: requiresStableSteamBootstrap(previous?.bindingClass), allowLegacyManifest: true,
+      allowLegacyPredecessorBootstrap: requiresStableSteamBootstrap(previous?.bindingClass), allowLegacyManifest: true, allowLegacyInstallAssets: true,
     });
   }
   throw new Error('Stable smoke identity was neither the exact candidate nor recorded rollback version.');
@@ -335,6 +335,20 @@ export function isPublicCardShell(body) {
     && !body.includes('public-preview-banner');
 }
 
+export function previewAppleIconPath(body, expectedBuildSha, { allowLegacyPaths = [], stage = 'Preview' } = {}) {
+  if (!buildShaPattern.test(expectedBuildSha ?? '') || typeof body !== 'string' || !Array.isArray(allowLegacyPaths)) {
+    throw new Error(`${stage}: Apple icon link check has invalid build identity or HTML.`);
+  }
+  const tags = [...body.matchAll(/<link\b[^>]*>/gi)].map(match => match[0]);
+  const iconTags = tags.filter(tag => /\brel="apple-touch-icon"/i.test(tag));
+  const hrefs = iconTags.flatMap(tag => [...tag.matchAll(/\bhref="([^"]*)"/gi)].map(match => match[1]));
+  const expectedVersionedPath = `/apple-touch-icon.png?v=${expectedBuildSha}`;
+  if (iconTags.length === 1 && hrefs.length === 1 && hrefs[0] === expectedVersionedPath) return hrefs[0];
+  if (iconTags.length === 1 && hrefs.length === 1 && ['previous stable', 'rollback stable'].includes(stage)
+    && allowLegacyPaths.includes(hrefs[0])) return hrefs[0];
+  throw new Error(`${stage}: Apple icon link did not declare the exact same-origin release version.`);
+}
+
 export function previewManifestPath(body, expectedIdentity, { allowLegacyManifest = false, stage = 'Preview' } = {}) {
   if (!validPreviewIdentity(expectedIdentity) || typeof body !== 'string') {
     throw new Error(`${stage}: manifest link check has invalid build identity or HTML.`);
@@ -350,16 +364,19 @@ export function previewManifestPath(body, expectedIdentity, { allowLegacyManifes
 }
 
 export function assertPublicCardShellContract(body, status, expectedIdentity, {
-  requireSteamBootstrap = false, allowLegacyPredecessorBootstrap = false, allowLegacyManifest = false, stage = 'Preview',
+  requireSteamBootstrap = false, allowLegacyPredecessorBootstrap = false, allowLegacyManifest = false,
+  allowLegacyInstallAssets = false, stage = 'Preview',
 } = {}) {
   const actual = parsePreviewBuildIdentity(body);
   if (status !== 200 || !isPublicCardShell(body) || !body.includes('noindex,nofollow,noarchive')
     || !body.includes('name="apple-mobile-web-app-capable" content="yes"')
     || !body.includes('name="apple-mobile-web-app-title" content="MAD"')
-    || !body.includes('href="/apple-touch-icon.png?v=mad-pwa-2"')
     || !samePreviewIdentity(actual, expectedIdentity)) {
     throw new Error('Isolated-auth public-card shell did not match the exact HTTP, isolation, shell, and build identity contract.');
   }
+  previewAppleIconPath(body, expectedIdentity.buildSha, {
+    allowLegacyPaths: allowLegacyInstallAssets ? ['/apple-touch-icon.png?v=mad-pwa-2'] : [], stage,
+  });
   previewManifestPath(body, expectedIdentity, { allowLegacyManifest, stage });
   if (requireSteamBootstrap) {
     const bootstrap = /<script id="mad-runtime-bootstrap" type="application\/json">([^<]*)<\/script>/i.exec(body);
@@ -863,7 +880,8 @@ function runChromium(baseUrl, expectedIdentity = null, stage = 'Preview Chromium
 
 function smoke(baseUrl, expectedIdentity = null, {
   candidateStableUrl, stage = 'Preview', retryRootTransport = false, requireSteamSignIn = false,
-  requireBuildShaHeader = false, predecessorIdentity = null, allowLegacyPredecessorBootstrap = false, allowLegacyManifest = false,
+  requireBuildShaHeader = false, predecessorIdentity = null, allowLegacyPredecessorBootstrap = false,
+  allowLegacyManifest = false, allowLegacyInstallAssets = false,
 } = {}) {
   const revalidateCanonical = ['previous stable', 'promoted stable', 'rollback stable'].includes(stage);
   const requestHeaders = revalidateCanonical ? STABLE_REVALIDATION_HEADERS : [];
@@ -931,9 +949,13 @@ function smoke(baseUrl, expectedIdentity = null, {
   // The rollback baseline is the already deployed version, not the candidate.
   // Permit the previous approved icon version only there; candidate and promoted
   // checks still require the exact new icon and PNG bytes.
-  const iconRoute = expectedIdentity
-    ? '/apple-touch-icon.png?v=mad-pwa-2'
-    : ['/apple-touch-icon.png?v=mad-pwa-2', '/apple-touch-icon.png?v=mad-pwa-1', '/apple-touch-icon.png'].find(route => rootResponse.body.includes(`href="${route}"`));
+  const allowLegacyInstallLink = ['previous stable', 'rollback stable'].includes(stage);
+  const iconRoute = previewAppleIconPath(rootResponse.body, buildIdentity.buildSha, {
+    allowLegacyPaths: allowLegacyInstallLink
+      ? (publicCard ? ['/apple-touch-icon.png?v=mad-pwa-2'] : ['/apple-touch-icon.png?v=mad-pwa-2', '/apple-touch-icon.png?v=mad-pwa-1', '/apple-touch-icon.png'])
+      : [],
+    stage,
+  });
   if (!iconRoute || !rootResponse.body.includes(`href="${iconRoute}"`)
     || !rootResponse.body.includes('name="apple-mobile-web-app-title" content="MAD"')
     || !rootResponse.body.includes('name="apple-mobile-web-app-capable" content="yes"')) {
@@ -943,7 +965,7 @@ function smoke(baseUrl, expectedIdentity = null, {
     allowLegacyManifest: stage === 'previous stable' || stage === 'rollback stable', stage,
   });
   if (publicCard) assertPublicCardShellContract(rootResponse.body, rootResponse.status, expectedIdentity ?? buildIdentity, {
-    requireSteamBootstrap: requireSteamSignIn, allowLegacyPredecessorBootstrap, allowLegacyManifest, stage,
+    requireSteamBootstrap: requireSteamSignIn, allowLegacyPredecessorBootstrap, allowLegacyManifest, allowLegacyInstallAssets, stage,
   });
   assertPreviewRobotsHeader(baseUrl, rootResponse.headers, { candidateStableUrl });
 
@@ -1139,7 +1161,7 @@ async function main() {
   const previousSmoke = smoke(stableUrl, null, {
     stage: 'previous stable', retryRootTransport: true,
     requireSteamSignIn: requiresStableSteamBootstrap(previousBindingClass),
-    allowLegacyPredecessorBootstrap: requiresStableSteamBootstrap(previousBindingClass), allowLegacyManifest: true,
+    allowLegacyPredecessorBootstrap: requiresStableSteamBootstrap(previousBindingClass), allowLegacyManifest: true, allowLegacyInstallAssets: true,
   });
   if (!validPreviewIdentity(previousSmoke)) throw new Error('The previous stable Preview does not identify its exact build SHA/date; promotion stopped.');
   Object.assign(previous, previousSmoke);
