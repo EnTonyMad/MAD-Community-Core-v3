@@ -314,9 +314,9 @@ test('ordinary Worker entry completes controlled OpenID callback, and serves aut
       nickname_period_id, person_ref, nickname, status, source_kind, start_status, effective_from,
       effective_from_evidence_ref, end_status, effective_until, end_evidence_ref, evidence_ref,
       identity_link_evidence_ref, confirmed_by, confirmed_at
-    ) VALUES (?, ?, ?, 'confirmed', 'human-confirmed-change', 'confirmed', ?, ?, 'open', NULL, NULL, ?, ?, ?, ?)`)
-      .run('nickname-period:synthetic-01', PERSON, 'Canonical Current Nick', new Date(NOW).toISOString(),
-        'proof:date', 'proof:nickname', 'proof:identity-link', 'person:synthetic-president', new Date(NOW).toISOString());
+    ) VALUES (?, ?, ?, 'confirmed', 'roster-entry', 'unknown', NULL, NULL, 'open', NULL, NULL, ?, ?, ?, ?)`)
+      .run('nickname-period:synthetic-01', PERSON, 'Canonical Current Nick',
+        'proof:nickname', 'proof:identity-link', 'person:synthetic-president', new Date(NOW).toISOString());
     const database = d1Adapter(db);
     const sessionCookieName = '__Host-mad_session';
     const worker = productionWorker;
