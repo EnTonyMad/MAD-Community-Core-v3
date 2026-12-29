@@ -458,6 +458,11 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   assert.equal(anonymous.status, 403);
   assert.match(anonymous.headers.get('cache-control') ?? '', /no-store/);
 
+  const anonymousProfile = await worker.fetch(new Request('https://worker.invalid/api/matches/profiles/preview-profile-disabled?period=all'), bindings);
+  assert.equal(anonymousProfile.status, 404, 'anonymous profile reads are concealed as not found');
+  assert.match(anonymousProfile.headers.get('cache-control') ?? '', /no-store/);
+  assert.deepEqual(await anonymousProfile.json(), { error: 'not_found' });
+
   const listResponse = await worker.fetch(new Request('https://worker.invalid/api/matches?limit=1', {
     headers: { cookie, 'x-mad-role': 'Administrator', 'x-mad-principal': 'forged-client-principal' },
   }), bindings);
@@ -589,9 +594,11 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
       }), bindings);
       assert.equal(archived.status, 200, 'the isolated fixture archives the selected item before the fresh Chronicle read');
     }
-    return route.fetch({
+    const fetchOptions = {
       headers: { ...route.request().headers(), cookie: requestBrowserCookie },
-    }).then(async response => {
+      ...(route.request().method() === 'GET' && requestUrl.pathname === '/api/matches/summary' ? { maxRetries: 1 } : {}),
+    };
+    return route.fetch(fetchOptions).then(async response => {
     const url = new URL(route.request().url());
     if (delayNextMediaModerationResponse && url.pathname.startsWith('/api/community-life/media/')
       && url.pathname.endsWith('/moderation') && route.request().method() === 'POST') {

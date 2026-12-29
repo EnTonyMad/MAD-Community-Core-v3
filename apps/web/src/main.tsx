@@ -400,7 +400,6 @@ function CommunityLifeRetry({ feed, locale, onRetry, refreshing }: { feed: Commu
 function HomeConnectedView({ locale, onOpenMatch, onOpenAnniversary, onOpenProfile }: { locale: Locale; onOpenMatch: (cardRef: string) => void; onOpenAnniversary: (entryId: string) => void; onOpenProfile: (profileRef: string) => void }) {
   const { feed, retry, refreshing } = useCommunityLifeFeed();
   return <>
-    <SteamJourneyEntry locale={locale} home />
     <HomeView locale={locale} feed={feed}
       retry={<CommunityLifeRetry feed={feed} locale={locale} onRetry={retry} refreshing={refreshing} />} onOpenMatch={onOpenMatch} onOpenAnniversary={onOpenAnniversary} onOpenProfile={onOpenProfile} />
   </>;

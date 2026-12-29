@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFile } from 'node:fs/promises';
 import { NicknameConfirmationApplication } from '../modules/community/src/nickname-confirmation.ts';
-import { currentNickname } from '../modules/community/src/nickname-history.ts';
+import { currentNickname, currentRosterNickname } from '../modules/community/src/nickname-history.ts';
 import { D1NicknameHistoryStore } from '../modules/community/src/persistence/d1-nickname-history.ts';
 import { D1SteamRosterDirectory } from '../modules/community/src/persistence/d1-steam-readers.ts';
 import { RosterReadApplication } from '../modules/community/src/roster-application.ts';
@@ -168,6 +168,47 @@ test('missing and disputed nickname bounds resolve unknown and block a misleadin
       targetPersonRef: PERSON, nickname: 'Next', evidenceRef: 'proof:next',
     }), { status: 'conflict' });
     assert.equal(raw.prepare('SELECT COUNT(*) AS count FROM community_nickname_periods WHERE person_ref = ?').get(PERSON).count, 1);
+  } finally { raw.close(); }
+});
+
+test('confirmed open roster entry without a historical start supplies only the current authorized roster name', async () => {
+  const { raw, db } = await setup();
+  try {
+    raw.prepare(`INSERT INTO community_nickname_periods (
+      nickname_period_id, person_ref, nickname, status, source_kind, start_status, effective_from,
+      effective_from_evidence_ref, end_status, effective_until, end_evidence_ref, evidence_ref,
+      identity_link_evidence_ref, confirmed_by, confirmed_at
+    ) VALUES (?, ?, ?, 'confirmed', 'roster-entry', 'unknown', NULL, NULL, 'open', NULL, NULL, ?, ?, ?, ?)`)
+      .run('period:roster', PERSON, 'Confirmed Roster Nick', 'proof:name', 'proof:link', ACTOR, START);
+    const periods = await new D1NicknameHistoryStore(db).readPersonPeriods(PERSON);
+    const period = periods[0];
+    assert.equal(period.effectiveFrom, null);
+    assert.deepEqual(currentNickname(periods, PERSON, START), { status: 'unknown', reason: 'uncertain' });
+    assert.equal(currentRosterNickname(periods, PERSON, START).nickname, 'Confirmed Roster Nick');
+    assert.equal(currentRosterNickname(periods, PERSON, '2026-12-17T09:00:59.999Z').status, 'unknown');
+    for (const invalid of [
+      { ...period, status: 'disputed' }, { ...period, endStatus: 'closed', effectiveUntil: START },
+      { ...period, sourceKind: 'external-observation' }, { ...period, sourceKind: 'human-confirmed-change' },
+      { ...period, identityLinkEvidenceRef: null }, { ...period, evidenceRef: null }, { ...period, confirmedBy: null },
+    ]) assert.equal(currentRosterNickname([invalid], PERSON, START).status, 'unknown');
+    assert.equal(currentRosterNickname([period, { ...period, periodId: 'period:duplicate' }], PERSON, START).reason, 'conflict');
+    const directory = new D1SteamRosterDirectory(db, references(), () => Date.parse(START));
+    const access = {
+      async authorizeRoster() { return { allowed: true, accessRevision: 'read-r1', fields: ['memberProfile', 'currentMadNickname'] }; },
+      async authorizeProfile() { return { allowed: true, accessRevision: 'read-r1', fields: ['memberProfile', 'profileNickname'] }; },
+    };
+    const reads = new RosterReadApplication(access, directory, { async profile() { return { status: 'not-found' }; } });
+    const listed = await reads.list({ principalId: PERSON, sessionId: 'read-session' });
+    assert.equal(listed.status, 'ok');
+    assert.equal(listed.value.items.find(item => item.nickname === 'Confirmed Roster Nick')?.nickname, 'Confirmed Roster Nick');
+    const profile = await reads.profile({ principalId: PERSON, sessionId: 'read-session' }, 'opaque-profile-ref', { period: 'all' });
+    assert.equal(profile.status, 'found');
+    assert.equal(profile.value.nickname, 'Confirmed Roster Nick');
+    assert.equal(raw.prepare('SELECT effective_from FROM community_nickname_periods').get().effective_from, null);
+    const denied = new RosterReadApplication({
+      ...access, async authorizeRoster() { return { allowed: false, accessRevision: 'denied' }; },
+    }, directory, { async profile() { return { status: 'not-found' }; } });
+    assert.deepEqual(await denied.list({ principalId: PERSON, sessionId: 'revoked-session' }), { status: 'restricted' });
   } finally { raw.close(); }
 });
 
