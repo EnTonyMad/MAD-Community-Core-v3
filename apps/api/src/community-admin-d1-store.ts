@@ -739,11 +739,30 @@ export class CommunityAdminD1Store implements CommunityAdminStorePort {
     }
 
     let recoveryGateOpen = false;
+    let recoveryEvidence: import('../../../packages/contracts/src/community-admin-http.ts').CommunityAdminReadinessResponseDto['recoveryEvidence'] = Object.freeze({ status: 'unknown', backupCreatedAt: null });
     if (present.has('community_recovery_gate')) {
       const gate = await this.db.prepare(
-        `SELECT state FROM community_recovery_gate WHERE gate_id = 'primary'`,
-      ).first<{ state: string }>();
+        `SELECT state, restored_from_sha256, backup_created_at, reconciled_by_ref, reconciled_at,
+                reconciled_ledger_sha256, authority_key_fingerprint
+           FROM community_recovery_gate WHERE gate_id = 'primary'`,
+      ).first<{
+        state: string; restored_from_sha256: string | null; backup_created_at: number | null;
+        reconciled_by_ref: string | null; reconciled_at: number | null;
+        reconciled_ledger_sha256: string | null; authority_key_fingerprint: string | null;
+      }>();
       recoveryGateOpen = gate?.state === 'open';
+      if (gate?.state === 'open' && typeof gate.restored_from_sha256 === 'string'
+        && /^[a-f0-9]{64}$/.test(gate.restored_from_sha256)
+        && Number.isSafeInteger(gate.backup_created_at) && Number(gate.backup_created_at) >= 0
+        && typeof gate.reconciled_by_ref === 'string' && gate.reconciled_by_ref.length > 0
+        && Number.isSafeInteger(gate.reconciled_at) && Number(gate.reconciled_at) >= 0
+        && typeof gate.reconciled_ledger_sha256 === 'string' && /^[a-f0-9]{64}$/.test(gate.reconciled_ledger_sha256)
+        && typeof gate.authority_key_fingerprint === 'string' && /^[a-f0-9]{64}$/.test(gate.authority_key_fingerprint)) {
+        const backupCreatedAt = new Date(Number(gate.backup_created_at));
+        if (Number.isFinite(backupCreatedAt.getTime())) {
+          recoveryEvidence = Object.freeze({ status: 'verified', backupCreatedAt: backupCreatedAt.toISOString() });
+        }
+      }
     }
 
     const mandatoryGuardsEnforced = mandatoryControlsIntact && recoveryGateOpen;
@@ -755,6 +774,7 @@ export class CommunityAdminD1Store implements CommunityAdminStorePort {
       expectedTablesCount: expectedTables.length,
       missingTables: Object.freeze(missingTables),
       mandatoryGuardsEnforced,
+      recoveryEvidence,
       domainCounts: Object.freeze({
         activeRosterMembers,
         canonicalMatches,

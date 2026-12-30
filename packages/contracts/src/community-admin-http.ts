@@ -133,6 +133,11 @@ export interface CommunityAdminReadinessResponseDto {
   readonly expectedTablesCount: number;
   readonly missingTables: readonly string[];
   readonly mandatoryGuardsEnforced: boolean;
+  /** Evidence bound to the last successfully restored backup, not a latest-backup inventory. */
+  readonly recoveryEvidence: Readonly<{
+    status: 'verified' | 'unknown';
+    backupCreatedAt: string | null;
+  }>;
   readonly domainCounts: OperationalDomainCountsDto;
   readonly policyTargets: OperationalPolicyTargetsDto;
   readonly checkedAt: string;

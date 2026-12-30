@@ -2805,7 +2805,7 @@ components:
     CommunityAdminReadinessResponse:
       type: object
       additionalProperties: false
-      required: [status, schemaComplete, presentTablesCount, expectedTablesCount, missingTables, mandatoryGuardsEnforced, domainCounts, policyTargets, checkedAt]
+      required: [status, schemaComplete, presentTablesCount, expectedTablesCount, missingTables, mandatoryGuardsEnforced, recoveryEvidence, domainCounts, policyTargets, checkedAt]
       properties:
         status: { type: string, enum: [ready, degraded] }
         schemaComplete: { type: boolean }
@@ -2815,6 +2815,13 @@ components:
           type: array
           items: { type: string }
         mandatoryGuardsEnforced: { type: boolean }
+        recoveryEvidence:
+          type: object
+          additionalProperties: false
+          required: [status, backupCreatedAt]
+          properties:
+            status: { type: string, enum: [verified, unknown] }
+            backupCreatedAt: { type: [string, 'null'], format: date-time }
         domainCounts:
           type: object
           additionalProperties: false
