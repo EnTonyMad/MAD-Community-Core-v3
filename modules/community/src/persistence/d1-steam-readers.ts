@@ -216,7 +216,12 @@ export class D1SteamRosterDirectory implements RosterDirectoryPort {
       throw new Error('Canonical community roster snapshot is unavailable or malformed');
     }
     const rows = result.results;
-    const histories = await Promise.all(rows.map(row => this.nicknameHistory.readPersonPeriods(row.person_ref)));
+    const historyByPerson = await this.nicknameHistory.readPeoplePeriods(rows.map(row => row.person_ref));
+    const histories = rows.map(row => {
+      const periods = historyByPerson.get(row.person_ref);
+      if (!periods) throw new Error('Canonical nickname history is unavailable for a roster member');
+      return periods;
+    });
     const canonical = JSON.stringify(rows.map(row => [
       row.person_ref, row.revision, row.identity_status, row.membership_status, row.role_status, row.role_value,
     ]).map((row, index) => [row, histories[index]]));

@@ -81,6 +81,48 @@ export class D1NicknameHistoryStore implements NicknameHistoryPort {
     return Object.freeze(result.results.map(fromRow));
   }
 
+  async readPeoplePeriods(personRefs: readonly string[]): Promise<ReadonlyMap<string, readonly NicknamePeriod[]>> {
+    if (!Array.isArray(personRefs) || personRefs.some(personRef => typeof personRef !== 'string' || personRef.length === 0)) {
+      throw new TypeError('Nickname history requires valid person references');
+    }
+    const uniquePersonRefs = [...new Set(personRefs)];
+    const periodsByPerson = new Map<string, NicknamePeriod[]>(
+      uniquePersonRefs.map(personRef => [personRef, []]),
+    );
+
+    // D1 permits up to 100 bound parameters per query. Keep each read bounded
+    // and scope it to only the person references in this roster snapshot.
+    for (let offset = 0; offset < uniquePersonRefs.length; offset += 100) {
+      const chunk = uniquePersonRefs.slice(offset, offset + 100);
+      const requested = new Set(chunk);
+      const placeholders = chunk.map(() => '?').join(', ');
+      const result = await this.db.prepare(`
+        SELECT nickname_period_id, person_ref, nickname, status, source_kind, start_status,
+               effective_from, effective_from_evidence_ref, end_status, effective_until,
+               end_evidence_ref, evidence_ref, identity_link_evidence_ref, confirmed_by, confirmed_at
+          FROM community_nickname_periods
+         WHERE person_ref IN (${placeholders})
+         ORDER BY person_ref COLLATE BINARY ASC,
+                  effective_from COLLATE BINARY ASC,
+                  nickname_period_id COLLATE BINARY ASC
+      `).bind(...chunk).all<unknown>();
+      if (result.success === false || !Array.isArray(result.results) || !result.results.every(isNicknameRow)) {
+        throw new Error('Canonical nickname history is unavailable or malformed');
+      }
+      for (const row of result.results) {
+        if (!requested.has(row.person_ref)) {
+          throw new Error('Canonical nickname history returned an unrequested person reference');
+        }
+        periodsByPerson.get(row.person_ref)!.push(fromRow(row));
+      }
+    }
+
+    return new Map([...periodsByPerson].map(([personRef, periods]) => [
+      personRef,
+      Object.freeze(periods),
+    ]));
+  }
+
   async commitConfirmedPeriod(input: Parameters<NicknameHistoryPort['commitConfirmedPeriod']>[0]): Promise<'saved' | 'conflict' | 'unavailable'> {
     const { period } = input;
     if (period.status !== 'confirmed' || period.endStatus !== 'open' || period.effectiveUntil !== null

@@ -156,6 +156,78 @@ test('D1 roster directory returns confirmed active membership and role while kee
   } finally { db.close(); }
 });
 
+test('D1 roster snapshots bulk-read only their nickname histories, preserve projection and reject stale or revoked reads', async () => {
+  const db = await openDatabase();
+  try {
+    const persons = Array.from({ length: 29 }, (_, i) => `person:bulk-fixture-${String(i).padStart(2, '0')}`);
+    const insertNick = db.prepare(`INSERT INTO community_nickname_periods (
+      nickname_period_id, person_ref, nickname, status, source_kind, start_status, effective_from,
+      effective_from_evidence_ref, end_status, effective_until, end_evidence_ref, evidence_ref,
+      identity_link_evidence_ref, confirmed_by, confirmed_at
+    ) VALUES (?, ?, ?, 'confirmed', 'roster-entry', 'confirmed', ?, 'proof:start', ?, ?, 'proof:end',
+      'proof:name', 'proof:identity', 'actor:fixture', '2026-12-01T00:00:00.000Z')`);
+    for (let i = 0; i < persons.length; i++) {
+      insertRoster(db, { person: persons[i], revision: `community-r${i + 1}` });
+      if (i !== 28) insertNick.run(`period:current-${i}`, persons[i], `Fixture ${i}`, '2026-12-01T00:00:00.000Z', 'open', null);
+    }
+    insertNick.run('period:older', persons[0], 'Former fixture name', '2026-11-01T00:00:00.000Z', 'closed', '2026-12-01T00:00:00.000Z');
+    const reads = { roster: 0, histories: 0 };
+    const base = d1Adapter(db);
+    const counted = {
+      prepare(query) {
+        const statement = base.prepare(query);
+        let values = [];
+        const wrapper = {
+          bind(...next) { values = next; statement.bind(...next); return wrapper; },
+          async all() {
+            if (query.includes('FROM community_roster_members')) reads.roster++;
+            if (query.includes('FROM community_nickname_periods')) {
+              reads.histories++;
+              assert.deepEqual(new Set(values), new Set(persons));
+            }
+            return statement.all();
+          },
+        };
+        return wrapper;
+      },
+    };
+    const directory = new D1SteamRosterDirectory(counted, {
+      async profileReferenceFor(personId) { return `opaque-${personId}`; },
+      async resolveProfileReference() { return null; },
+    }, () => NOW);
+    let authCalls = 0;
+    let mode = 'stable';
+    const app = new RosterReadApplication({
+      async authorizeRoster() {
+        authCalls++;
+        if (mode === 'changed' && authCalls === 2) {
+          db.prepare('UPDATE community_nickname_periods SET nickname = ? WHERE nickname_period_id = ?')
+            .run('Renamed fixture', 'period:current-0');
+        }
+        if (mode === 'revoked' && authCalls === 3) return { allowed: false, accessRevision: 'revoked' };
+        return { allowed: true, accessRevision: 'access-r1', fields: ['memberProfile', 'currentMadNickname', 'organizationRole'] };
+      },
+      async authorizeProfile() { return { allowed: false, accessRevision: 'unused' }; },
+    }, directory, { async profile() { return { status: 'not-found' }; } });
+    const context = { principalId: 'synthetic', sessionId: 'synthetic' };
+    const stable = await app.list(context);
+    assert.equal(stable.status, 'ok');
+    assert.equal(authCalls, 3);
+    assert.deepEqual(stable.value.items, persons.map((person, i) => ({
+      profileRef: `opaque-${person}`, nickname: i === 28 ? null : `Fixture ${i}`, role: 'Member',
+    })));
+    assert.deepEqual(reads, { roster: 2, histories: 2 });
+    mode = 'changed'; authCalls = 0; reads.roster = 0; reads.histories = 0;
+    assert.deepEqual(await app.list(context), { status: 'restricted' });
+    assert.equal(authCalls, 3);
+    assert.deepEqual(reads, { roster: 2, histories: 2 });
+    mode = 'revoked'; authCalls = 0; reads.roster = 0; reads.histories = 0;
+    assert.deepEqual(await app.list(context), { status: 'restricted' });
+    assert.equal(authCalls, 3);
+    assert.deepEqual(reads, { roster: 2, histories: 2 });
+  } finally { db.close(); }
+});
+
 test('D1 session store revalidates through the same Community readers and durably revokes after unknown or former membership', async () => {
   const db = await openDatabase();
   try {
