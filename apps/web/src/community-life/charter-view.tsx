@@ -372,7 +372,9 @@ export function CharterView({ locale }: { locale: Locale }) {
         headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'Idempotency-Key': key },
         body: JSON.stringify(payload),
       });
-      if (response.status === 201 || (response.status === 200 && (await response.json())?.status === 'replayed')) {
+      const receipt: unknown = response.status === 200 ? await response.json() : null;
+      if (response.status === 201 || (receipt !== null && typeof receipt === 'object' &&
+        'status' in receipt && receipt.status === 'replayed')) {
         formEl.reset();
         setFullImport(false);
         setSelectedRevisionId(null);
