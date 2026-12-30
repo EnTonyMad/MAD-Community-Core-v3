@@ -187,7 +187,8 @@ test('frontend useCommunityLifeFeed renders persisted live calendar-* / r1 event
   const browser = await chromium.launch({ executablePath: resolveChromiumExecutablePath(), headless: true });
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-    await page.goto(`http://127.0.0.1:${port}/#calendar`, { waitUntil: 'networkidle' });
+    // The persisted event below is the readiness signal, independent of other background requests.
+    await page.goto(`http://127.0.0.1:${port}/#calendar`, { waitUntil: 'domcontentloaded' });
     await page.getByText('Live D1 Training Match').first().waitFor({ timeout: 10_000 });
   } finally {
     await browser.close();
