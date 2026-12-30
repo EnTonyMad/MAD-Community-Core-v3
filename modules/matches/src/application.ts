@@ -707,6 +707,11 @@ export class MatchReadApplication {
         canonical.set(record.matchId, record);
       }
       const records = [...canonical.values()].sort(compareCanonicalMatchRecency);
+      const historicalRecordView = this.admittedArchiveRoster !== undefined && (input.scope === 'all' || input.scope === 'historical');
+      const archiveParticipants = historicalRecordView ? [...new Set(records.flatMap(record => record.participants
+        .filter(row => row.identityStatus === 'confirmed' && row.personId && (row.membershipAtMatch === 'confirmed' || row.membershipAtMatch === 'unknown'))
+        .map(row => row.personId!)))] : [];
+      const beforeArchiveRoster = await this.archiveRoster(archiveParticipants);
       const initialCardAccess = await this.archiveCardDecisions(context, records);
       if (initialCardAccess.some(decision => !decision || decision.accessRevision !== listDecision.accessRevision)) return { status: 'restricted' };
 
@@ -721,6 +726,8 @@ export class MatchReadApplication {
         if (!sameSnapshot) return { status: 'restricted' };
       }
 
+      const afterArchiveRoster = await this.archiveRoster(archiveParticipants);
+      const archiveRoster = new Map([...afterArchiveRoster].filter(([id]) => beforeArchiveRoster.has(id)));
       const finalCardAccess = await this.archiveCardDecisions(context, records);
       if (finalCardAccess.some((decision, index) => !sameDecision(initialCardAccess[index]!, decision))) return { status: 'restricted' };
       const currentList = await this.authorize(() => this.access.authorizeList(context));
@@ -765,7 +772,29 @@ export class MatchReadApplication {
         // statistics are not granted for a visible eligible card, do not infer a maximum.
         // Unknown outcomes remain in the archive's unknown bucket, but cannot supply
         // gameplay records such as a maximum-kills value.
-        if (gameStatisticsAvailable) {
+        if (historicalRecordView) {
+          // The available-archive record is not an official or strict 5×5 award.
+          // Use only admitted current roster identities and known canonical observations.
+          if ((record as { historicalEligibility?: unknown }).historicalEligibility !== 'excluded') {
+            if (!fields.includes('currentMadNickname')) maximumKillFieldsAvailable = false;
+            else for (const participant of record.participants) {
+              if (!participant.personId || participant.identityStatus !== 'confirmed'
+                || (participant.membershipAtMatch !== 'confirmed' && participant.membershipAtMatch !== 'unknown')
+                || record.participants.filter(row => row.personId === participant.personId).length !== 1) continue;
+              const member = archiveRoster.get(participant.personId);
+              const individual = (participant as { result?: unknown }).result;
+              const knownResult = individual === 'win' || individual === 'draw' || individual === 'loss'
+                || (individual === undefined && outcome !== 'unknown');
+              const kills = participant.statistics?.kills;
+              if (!member?.nickname || !knownResult || !Number.isSafeInteger(kills) || kills! < 0) continue;
+              if (maximumKillsValue === null || kills! > maximumKillsValue) {
+                maximumKillsValue = kills!;
+                maximumKillHolders.clear();
+                maximumKillHolders.set(participant.personId, member.nickname);
+              } else if (kills === maximumKillsValue) maximumKillHolders.set(participant.personId, member.nickname);
+            }
+          }
+        } else if (gameStatisticsAvailable) {
           if (!fields.includes('playerStatistics') || !fields.includes('currentMadNickname')) {
             maximumKillFieldsAvailable = false;
           } else {

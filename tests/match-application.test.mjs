@@ -601,3 +601,24 @@ test('isolated Worker instances share an opaque projection fence, preserve unori
   assert.equal(restrictedCard.fields.participants[0].profileRef, undefined);
   assert.equal((await second.profile(allowedContext, ref, { period: 'all', scope: 'all' })).status, 'not-found');
 });
+
+test('available historical records show only verified current member maximum, without claiming strict eligibility', async () => {
+  const entry = record('record-historical-eligible', 'current', 'win');
+  entry.statisticalScope = 'unknown';
+  entry.statistics = 'unknown';
+  entry.historicalEligibility = 'eligible';
+  entry.participants = entry.participants.map((row, index) => ({ ...row, membershipAtMatch: 'unknown', teamAssignment: 'unknown', teamId: null, result: 'win', statistics: { kills: index === 0 ? 39 : 100 } }));
+  const repo = new InMemoryMatchReadRepository([entry]);
+  const access = accessFor({ allowed: true, revision: 'access-records', fields: ['result', 'completeness', 'playerStatistics', 'currentMadNickname'] });
+  const app = new MatchReadApplication(access, repo, async () => new Map([['private-person-a', { nickname: 'Synthetic A', role: null }]]));
+  for (const scope of ['all', 'historical']) {
+    const result = await app.archiveSummary(allowedContext, { period: 'all', scope });
+    assert.equal(result.status, 'ok');
+    assert.deepEqual(result.value.maximumKills, { status: 'confirmed', kills: 39, holders: ['Synthetic A'], coverage: 'unknown' });
+    assert.deepEqual(result.value.chemistry, []);
+  }
+  const strict = await app.archiveSummary(allowedContext, { period: 'all', scope: 'strict' });
+  assert.equal(strict.status, 'ok');
+  assert.equal(strict.value.eligibleMatches, 0);
+  assert.deepEqual(strict.value.maximumKills, { status: 'unknown' });
+});
