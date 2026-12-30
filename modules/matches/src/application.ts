@@ -617,7 +617,7 @@ function project(record: CanonicalMatchReadRecord, fields: readonly MatchReadFie
 export class MatchReadApplication {
   private readonly access: MatchReadAccessPort;
   private readonly matches: MatchReadRepositoryPort;
-  private readonly admittedArchiveRoster?: AdmittedArchiveRosterLookup;
+  private readonly admittedArchiveRoster: AdmittedArchiveRosterLookup | undefined;
 
   constructor(access: MatchReadAccessPort, matches: MatchReadRepositoryPort, admittedArchiveRoster?: AdmittedArchiveRosterLookup) {
     this.access = access;

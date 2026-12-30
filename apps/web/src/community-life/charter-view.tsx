@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import type { CharterRevisionDto } from '../../../../packages/contracts/src/community-charter-http.js';
 import { compareCharterRevisions, isCommunityCharterResponse } from '../../../../modules/community/src/community-charter';
 import { InfoCell, InfoGrid } from '../info-cell';
+import { parseCharterRevisionImport } from './charter-import';
 import './community-life.css';
 
 type Locale = 'ru' | 'uk' | 'en';
@@ -22,6 +23,7 @@ const copy: Record<Locale, {
   previousValue: string; currentValue: string;
   publishHeading: string; revisionId: string; versionLabel: string; effectiveAtInput: string;
   localizedTitle: string; localizedSummary: string; sectionKey: string; sectionTitle: string; sectionParagraph: string;
+  fullImport: string; importFile: string; importHint: string;
   confirmation: string; publishAction: string; publishing: string; published: string; publishConflict: string;
   publishRestricted: string; publishInvalid: string; publishFailed: string; required: string;
 }> = {
@@ -73,6 +75,7 @@ const copy: Record<Locale, {
     currentValue: 'Стало',
     publishHeading: 'Опубликовать новую редакцию', revisionId: 'ID редакции', versionLabel: 'Метка версии', effectiveAtInput: 'Вступает в силу (ISO-8601 UTC)',
     localizedTitle: 'Название', localizedSummary: 'Краткое содержание', sectionKey: 'Стабильный ключ раздела', sectionTitle: 'Название раздела', sectionParagraph: 'Текст пункта',
+    fullImport: 'Загрузить полную редакцию из JSON', importFile: 'Файл утверждённой редакции (JSON)', importHint: 'Файл должен содержать все разделы RU/UK/EN, подтверждённую дату вступления в силу и источник. Публикация выполняется только после подтверждения.',
     confirmation: 'Подтверждаю публикацию новой редакции Хартии', publishAction: 'Опубликовать редакцию', publishing: 'Публикуем…', published: 'Редакция опубликована. Обновляем историю…', publishConflict: 'Редакция с таким ID или конфликтующей версией уже существует (409).',
     publishRestricted: 'Публикация недоступна для этой сессии (403).', publishInvalid: 'Проверьте обязательные поля и дату ISO-8601 UTC (400).', publishFailed: 'Не удалось опубликовать редакцию. Повторите попытку.', required: 'Обязательное поле',
   },
@@ -124,6 +127,7 @@ const copy: Record<Locale, {
     currentValue: 'Стало',
     publishHeading: 'Опублікувати нову редакцію', revisionId: 'ID редакції', versionLabel: 'Мітка версії', effectiveAtInput: 'Набуває чинності (ISO-8601 UTC)',
     localizedTitle: 'Назва', localizedSummary: 'Короткий опис', sectionKey: 'Стабільний ключ розділу', sectionTitle: 'Назва розділу', sectionParagraph: 'Текст пункту',
+    fullImport: 'Завантажити повну редакцію з JSON', importFile: 'Файл затвердженої редакції (JSON)', importHint: 'Файл має містити всі розділи RU/UK/EN, підтверджену дату набуття чинності та джерело. Публікація лише після підтвердження.',
     confirmation: 'Підтверджую публікацію нової редакції Хартії', publishAction: 'Опублікувати редакцію', publishing: 'Публікуємо…', published: 'Редакцію опубліковано. Оновлюємо історію…', publishConflict: 'Редакція з таким ID або конфліктною версією вже існує (409).',
     publishRestricted: 'Публікація недоступна для цієї сесії (403).', publishInvalid: 'Перевірте обов’язкові поля та дату ISO-8601 UTC (400).', publishFailed: 'Не вдалося опублікувати редакцію. Спробуйте ще раз.', required: 'Обов’язкове поле',
   },
@@ -175,6 +179,7 @@ const copy: Record<Locale, {
     currentValue: 'After',
     publishHeading: 'Publish a new revision', revisionId: 'Revision ID', versionLabel: 'Version label', effectiveAtInput: 'Effective at (ISO-8601 UTC)',
     localizedTitle: 'Title', localizedSummary: 'Summary', sectionKey: 'Stable section key', sectionTitle: 'Section title', sectionParagraph: 'Clause text',
+    fullImport: 'Load complete revision from JSON', importFile: 'Approved revision file (JSON)', importHint: 'Include every RU/UK/EN section, the confirmed effective date and the source. Publishing requires explicit confirmation.',
     confirmation: 'I confirm publication of a new Charter revision', publishAction: 'Publish revision', publishing: 'Publishing…', published: 'Revision published. Reloading history…', publishConflict: 'A revision with this ID or a conflicting version already exists (409).',
     publishRestricted: 'Publishing is restricted for this session (403).', publishInvalid: 'Check required fields and the ISO-8601 UTC date (400).', publishFailed: 'Could not publish the revision. Try again.', required: 'Required field',
   },
@@ -208,6 +213,7 @@ export function CharterView({ locale }: { locale: Locale }) {
   const [canPublish, setCanPublish] = useState(false);
   const [publishStatus, setPublishStatus] = useState('');
   const [publishing, setPublishing] = useState(false);
+  const [fullImport, setFullImport] = useState(false);
   const sectionRefs = useRef(new Map<string, HTMLElement | null>());
   const clearCharterState = (nextState: LoadState) => {
     setRevisions([]);
@@ -342,20 +348,29 @@ export function CharterView({ locale }: { locale: Locale }) {
     const formEl = event.currentTarget;
     const form = new FormData(formEl);
     const localized = (prefix: string) => ({ ru: String(form.get(`${prefix}-ru`) ?? ''), uk: String(form.get(`${prefix}-uk`) ?? ''), en: String(form.get(`${prefix}-en`) ?? '') });
+    if (form.get('confirmCritical') !== 'on') { setPublishStatus(t.required); return; }
     setPublishing(true); setPublishStatus('');
     const key = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     try {
+      let payload: Record<string, unknown> | null;
+      if (fullImport) {
+        const file = form.get('revisionFile');
+        if (!(file instanceof File) || file.size === 0 || file.size > 1_000_000) { setPublishStatus(t.publishInvalid); return; }
+        payload = parseCharterRevisionImport(await file.text(), true);
+        if (!payload) { setPublishStatus(t.publishInvalid); return; }
+      } else payload = {
+        revisionId: form.get('revisionId'), versionLabel: form.get('versionLabel'), effectiveAt: form.get('effectiveAt'),
+        sourceRef: `owner-published:${String(form.get('revisionId') ?? '')}`, title: localized('title'), summary: localized('summary'),
+        sections: [{ sectionId: form.get('sectionKey'), number: '1', heading: localized('sectionTitle'), paragraphs: [localized('sectionParagraph')] }], confirmCritical: true,
+      };
       const response = await fetch('/api/community-life/charter/revisions', {
         method: 'POST', credentials: 'same-origin', cache: 'no-store',
         headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'Idempotency-Key': key },
-        body: JSON.stringify({
-          revisionId: form.get('revisionId'), versionLabel: form.get('versionLabel'), effectiveAt: form.get('effectiveAt'),
-          sourceRef: `owner-published:${String(form.get('revisionId') ?? '')}`, title: localized('title'), summary: localized('summary'),
-          sections: [{ sectionId: form.get('sectionKey'), number: '1', heading: localized('sectionTitle'), paragraphs: [localized('sectionParagraph')] }], confirmCritical: form.get('confirmCritical') === 'on',
-        }),
+        body: JSON.stringify(payload),
       });
       if (response.status === 201) {
         formEl.reset();
+        setFullImport(false);
         setSelectedRevisionId(null);
         setPublishStatus(t.published);
         setAttempt(value => value + 1);
@@ -393,6 +408,11 @@ export function CharterView({ locale }: { locale: Locale }) {
     {canPublish && document.querySelector('.public-preview-banner') === null && (state === 'ready' || state === 'empty' || state === 'loading') && <details className="matches-panel charter-publish-panel">
       <summary className="panel-head">{t.publishHeading}</summary>
       <form className="community-life__body community-life__create-form charter-publish-form" onSubmit={publishRevision} onInvalidCapture={() => setPublishStatus(t.required)}>
+        <label><input type="checkbox" checked={fullImport} onChange={event => { setFullImport(event.target.checked); setPublishStatus(''); }} />{t.fullImport}</label>
+        {fullImport ? <>
+          <p className="home-muted">{t.importHint}</p>
+          <label>{t.importFile}<input name="revisionFile" type="file" accept=".json,application/json" required /></label>
+        </> : <>
         <label>{t.revisionId}<input name="revisionId" required maxLength={80} pattern={'[A-Za-z0-9][A-Za-z0-9._\\-]{0,79}'} placeholder="charter-v2" /></label>
         <label>{t.versionLabel}<input name="versionLabel" required maxLength={60} placeholder="v2.0" /></label>
         <label>{t.effectiveAtInput}<input name="effectiveAt" type="text" required pattern={'\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,3})?(?:Z|[+\\-]\\d{2}:\\d{2})'} placeholder="2026-12-28T00:00:00Z" /></label>
@@ -401,6 +421,7 @@ export function CharterView({ locale }: { locale: Locale }) {
           {(['ru', 'uk', 'en'] as const).map(language => <label key={language}>{language.toUpperCase()}<textarea name={`${group}-${language}`} required maxLength={group === 'summary' ? 600 : group === 'sectionParagraph' ? 4000 : 200} /></label>)}
         </fieldset>)}
         <label>{t.sectionKey}<input name="sectionKey" required maxLength={80} pattern={'[A-Za-z0-9][A-Za-z0-9._\\-]{0,79}'} placeholder="section-1" /></label>
+        </>}
         <label className="charter-publish-confirm"><input name="confirmCritical" type="checkbox" required />{t.confirmation}</label>
         <button type="submit" className="button primary" disabled={publishing || state === 'loading'}>{publishing ? t.publishing : t.publishAction}</button>
         {publishStatus && <p role="status" aria-live="polite">{publishStatus}</p>}
