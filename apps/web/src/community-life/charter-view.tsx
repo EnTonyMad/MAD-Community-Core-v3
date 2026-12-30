@@ -23,7 +23,7 @@ const copy: Record<Locale, {
   previousValue: string; currentValue: string;
   publishHeading: string; revisionId: string; versionLabel: string; effectiveAtInput: string;
   localizedTitle: string; localizedSummary: string; sectionKey: string; sectionTitle: string; sectionParagraph: string;
-  fullImport: string; importFile: string; importHint: string;
+  fullImport: string; importFile: string; importText: string; importSource: string; importHint: string;
   confirmation: string; publishAction: string; publishing: string; checking: string; published: string; historical: string; unverified: string; publishConflict: string;
   publishRestricted: string; publishInvalid: string; publishFailed: string; acceptedReadbackUnverified: string; required: string;
 }> = {
@@ -75,7 +75,7 @@ const copy: Record<Locale, {
     currentValue: 'Стало',
     publishHeading: 'Опубликовать новую редакцию', revisionId: 'ID редакции', versionLabel: 'Метка версии', effectiveAtInput: 'Вступает в силу (ISO-8601, если известно)',
     localizedTitle: 'Название', localizedSummary: 'Краткое содержание', sectionKey: 'Стабильный ключ раздела', sectionTitle: 'Название раздела', sectionParagraph: 'Текст пункта',
-    fullImport: 'Загрузить полную редакцию из JSON', importFile: 'Файл утверждённой редакции (JSON)', importHint: 'Файл должен содержать все разделы RU/UK/EN и источник. Если дата вступления в силу неизвестна, укажите null. Публикация только после подтверждения.',
+    importText: 'JSON утверждённой редакции', importSource: 'Способ ввода', fullImport: 'Загрузить полную редакцию из JSON', importFile: 'Файл утверждённой редакции (JSON)', importHint: 'Файл должен содержать все разделы RU/UK/EN и источник. Если дата вступления в силу неизвестна, укажите null. Публикация только после подтверждения.',
     confirmation: 'Подтверждаю публикацию новой редакции Хартии', publishAction: 'Опубликовать редакцию', publishing: 'Публикуем…', checking: 'Проверяем редакцию на сервере…', published: 'Сервер подтвердил действующую редакцию.', historical: 'Редакция есть в истории. Сейчас действует другая версия.', unverified: 'Сервер принял запрос, но редакция не найдена в истории.', publishConflict: 'Редакция с таким ID или конфликтующей версией уже существует (409).',
     publishRestricted: 'Публикация недоступна для этой сессии (403).', publishInvalid: 'Проверьте обязательные поля и дату ISO-8601 UTC (400).', publishFailed: 'Не удалось опубликовать редакцию. Повторите попытку.', acceptedReadbackUnverified: 'Сервер принял запрос, но редакция пока не проверена. Обновите защищённую Хартию и проверьте историю перед повторной отправкой.', required: 'Обязательное поле',
   },
@@ -127,7 +127,7 @@ const copy: Record<Locale, {
     currentValue: 'Стало',
     publishHeading: 'Опублікувати нову редакцію', revisionId: 'ID редакції', versionLabel: 'Мітка версії', effectiveAtInput: 'Набуває чинності (ISO-8601, якщо відомо)',
     localizedTitle: 'Назва', localizedSummary: 'Короткий опис', sectionKey: 'Стабільний ключ розділу', sectionTitle: 'Назва розділу', sectionParagraph: 'Текст пункту',
-    fullImport: 'Завантажити повну редакцію з JSON', importFile: 'Файл затвердженої редакції (JSON)', importHint: 'Файл має містити всі розділи RU/UK/EN і джерело. Якщо дата набуття чинності невідома, вкажіть null. Публікація лише після підтвердження.',
+    importText: 'JSON затвердженої редакції', importSource: 'Спосіб введення', fullImport: 'Завантажити повну редакцію з JSON', importFile: 'Файл затвердженої редакції (JSON)', importHint: 'Файл має містити всі розділи RU/UK/EN і джерело. Якщо дата набуття чинності невідома, вкажіть null. Публікація лише після підтвердження.',
     confirmation: 'Підтверджую публікацію нової редакції Хартії', publishAction: 'Опублікувати редакцію', publishing: 'Публікуємо…', checking: 'Перевіряємо редакцію на сервері…', published: 'Сервер підтвердив чинну редакцію.', historical: 'Редакція є в історії. Зараз чинна інша версія.', unverified: 'Сервер прийняв запит, але редакцію не знайдено в історії.', publishConflict: 'Редакція з таким ID або конфліктною версією вже існує (409).',
     publishRestricted: 'Публікація недоступна для цієї сесії (403).', publishInvalid: 'Перевірте обов’язкові поля та дату ISO-8601 UTC (400).', publishFailed: 'Не вдалося опублікувати редакцію. Спробуйте ще раз.', acceptedReadbackUnverified: 'Сервер прийняв запит, але редакцію ще не перевірено. Оновіть захищену Хартію та перевірте історію перед повторним надсиланням.', required: 'Обов’язкове поле',
   },
@@ -179,7 +179,7 @@ const copy: Record<Locale, {
     currentValue: 'After',
     publishHeading: 'Publish a new revision', revisionId: 'Revision ID', versionLabel: 'Version label', effectiveAtInput: 'Effective at (ISO-8601, if known)',
     localizedTitle: 'Title', localizedSummary: 'Summary', sectionKey: 'Stable section key', sectionTitle: 'Section title', sectionParagraph: 'Clause text',
-    fullImport: 'Load complete revision from JSON', importFile: 'Approved revision file (JSON)', importHint: 'Include every RU/UK/EN section and the source. Use null if the effective date is unknown. Publishing requires explicit confirmation.',
+    importText: 'Approved revision JSON', importSource: 'Input method', fullImport: 'Load complete revision from JSON', importFile: 'Approved revision file (JSON)', importHint: 'Include every RU/UK/EN section and the source. Use null if the effective date is unknown. Publishing requires explicit confirmation.',
     confirmation: 'I confirm publication of a new Charter revision', publishAction: 'Publish revision', publishing: 'Publishing…', checking: 'Checking the revision on the server…', published: 'The server confirmed this revision is current.', historical: 'Revision found in history. A different version is current.', unverified: 'Request accepted, but the revision was not found in history.', publishConflict: 'A revision with this ID or a conflicting version already exists (409).',
     publishRestricted: 'Publishing is restricted for this session (403).', publishInvalid: 'Check required fields and the ISO-8601 UTC date (400).', publishFailed: 'Could not publish the revision. Try again.', acceptedReadbackUnverified: 'The server accepted the request, but the revision is not yet verified. Refresh the protected Charter and inspect its history before retrying.', required: 'Required field',
   },
@@ -222,6 +222,7 @@ export function CharterView({ locale }: { locale: Locale }) {
     : revisions.some(item => item.revisionId === receiptId) ? t.historical : t.unverified;
   const [publishing, setPublishing] = useState(false);
   const [fullImport, setFullImport] = useState(false);
+  const [importMode, setImportMode] = useState<'file' | 'text'>('file');
   const sectionRefs = useRef(new Map<string, HTMLElement | null>());
   const clearCharterState = (nextState: LoadState) => {
     setRevisions([]);
@@ -376,9 +377,17 @@ export function CharterView({ locale }: { locale: Locale }) {
     try {
       let payload: Record<string, unknown> | null;
       if (fullImport) {
-        const file = form.get('revisionFile');
-        if (!(file instanceof File) || file.size === 0 || file.size > 1_000_000) { setPublishStatus(t.publishInvalid); return; }
-        payload = parseCharterRevisionImport(await file.text(), true);
+        let json: string;
+        if (importMode === 'file') {
+          const file = form.get('revisionFile');
+          if (!(file instanceof File) || file.size === 0 || file.size > 1_000_000) { setPublishStatus(t.publishInvalid); return; }
+          json = await file.text();
+        } else {
+          const value = form.get('revisionJson');
+          if (typeof value !== 'string') { setPublishStatus(t.publishInvalid); return; }
+          json = value;
+        }
+        payload = parseCharterRevisionImport(json, true);
         if (!payload) { setPublishStatus(t.publishInvalid); return; }
       } else payload = {
         revisionId: form.get('revisionId'), versionLabel: form.get('versionLabel'), effectiveAt: String(form.get('effectiveAt') ?? '').trim() || null,
@@ -399,6 +408,7 @@ export function CharterView({ locale }: { locale: Locale }) {
         'status' in receipt && receipt.status === 'replayed')) {
         formEl.reset();
         setFullImport(false);
+        setImportMode('file');
         setSelectedRevisionId(null);
         setState('loading');
         setReceiptId(revisionId);
@@ -443,7 +453,13 @@ export function CharterView({ locale }: { locale: Locale }) {
         <label><input type="checkbox" checked={fullImport} onChange={event => { setFullImport(event.target.checked); setReceiptId(null); setPublishStatus(''); }} />{t.fullImport}</label>
         {fullImport ? <>
           <p className="home-muted">{t.importHint}</p>
-          <label>{t.importFile}<input name="revisionFile" type="file" accept=".json,application/json" required /></label>
+          <label>{t.importSource}<select value={importMode} onChange={event => { setImportMode(event.target.value === 'text' ? 'text' : 'file'); setPublishStatus(''); }}>
+            <option value="file">{t.importFile}</option>
+            <option value="text">{t.importText}</option>
+          </select></label>
+          {importMode === 'file'
+            ? <label>{t.importFile}<input name="revisionFile" type="file" accept=".json,application/json" required /></label>
+            : <label>{t.importText}<textarea name="revisionJson" required maxLength={1_000_000} rows={8} spellCheck={false} /></label>}
         </> : <>
         <label>{t.revisionId}<input name="revisionId" required maxLength={80} pattern={'[A-Za-z0-9][A-Za-z0-9._\\-]{0,79}'} placeholder="charter-v2" /></label>
         <label>{t.versionLabel}<input name="versionLabel" required maxLength={60} placeholder="v2.0" /></label>
