@@ -106,7 +106,7 @@ export class D1NicknameHistoryStore implements NicknameHistoryPort {
                   effective_from COLLATE BINARY ASC,
                   nickname_period_id COLLATE BINARY ASC
       `).bind(...chunk).all<unknown>();
-      if (result.success === false || !Array.isArray(result.results) || !result.results.every(isNicknameRow)) {
+      if (result.success !== true || !Array.isArray(result.results) || !result.results.every(isNicknameRow)) {
         throw new Error('Canonical nickname history is unavailable or malformed');
       }
       for (const row of result.results) {
