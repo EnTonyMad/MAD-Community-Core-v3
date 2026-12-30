@@ -159,6 +159,7 @@ test('F20 own-intent change cancels a pending POST, clears stale data, and unloc
   await lobby.getByRole('button', { name: 'Отозвать намерение', exact: true }).click();
   await intentWithdrawn;
   await server.waitForHeldRead();
+  await lobby.getByRole('alert').filter({ hasText: 'Ответ на действие не получен' }).waitFor();
   assert.equal(server.posts, 1, 'prop change aborts the existing request without replay');
   assert.equal(await lobby.getByText('Synthetic Partner', { exact: true }).count(), 0, 'previous active members are hidden before reconciliation');
   assert.equal(await lobby.getByRole('button', { name: 'Пригласить', exact: true }).count(), 0, 'the old ready action is unavailable before reconciliation');
