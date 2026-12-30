@@ -556,3 +556,48 @@ test('protected roster archive profile reads admitted historical observations wi
   revoked = true;
   assert.deepEqual(await app.profile(allowedContext, ref, { period: 'all', scope: 'historical', admittedRosterArchive: true }), { status: 'not-found' });
 });
+
+test('isolated Worker instances share an opaque projection fence, preserve unoriented score and admit only checked historical roster facts', async () => {
+  const historical = record('archive-control', 'canonical-current', 'win');
+  historical.teams = { status: 'unknown' };
+  historical.score = { status: 'confirmed', sides: [{ teamId: 'unverified-side-a', score: 13 }, { teamId: 'unverified-side-b', score: 4 }], evidenceRef: 'private-score' };
+  historical.participants = historical.participants.map((row, index) => ({ ...row, teamId: null, teamAssignment: 'unknown', membershipAtMatch: 'unknown', statistics: { kills: index === 0 ? 14 : 12, deaths: 8, assists: 6, adr: 92.7 } }));
+  const repo = new InMemoryMatchReadRepository([historical]);
+  const state = { allowed: true, revision: 'archive-access', fields: ['result', 'score', 'playerStatistics', 'currentMadNickname', 'memberProfile', 'profileStatistics', 'profileNickname'] };
+  const first = new MatchReadApplication(accessFor(state), repo);
+  // A different module instance has independent isolate-local module state.
+  const { MatchReadApplication: IsolatedApplication } = await import('../modules/matches/src/application.ts?separate-worker-isolate');
+  const ref = await repo.profileReferenceFor('private-person-a');
+  let admitted = true;
+  const lookup = async () => admitted ? new Map([['private-person-a', { nickname: 'Synthetic A', role: null, profileRef: ref }]]) : new Map();
+  const second = new IsolatedApplication(accessFor(state), repo, lookup);
+  const list = await first.list(allowedContext, { limit: 1 });
+  const card = await second.card(allowedContext, list.items[0].cardRef);
+  assert.equal(card.status, 'found');
+  assert.equal(card.projectionContext, list.projectionContext);
+  assert.match(card.projectionContext, /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.deepEqual(list.items[0].fields.score, { status: 'confirmed', sides: [{ score: 13 }, { score: 4 }] });
+  assert.equal(card.fields.participants[0].kind, 'unknown');
+  assert.equal(card.fields.participants[0].side, null);
+  assert.equal(card.fields.participants[0].statistics.kills, 14);
+  assert.equal(card.fields.participants[0].statistics.adr, 92.7);
+  assert.equal(card.fields.participants[0].profileRef, ref);
+  assert.equal(card.fields.participants[1].statistics, undefined);
+  assert.equal(card.fields.participants[1].profileRef, undefined);
+  const profile = await second.profile(allowedContext, ref, { period: 'all', scope: 'all' });
+  assert.equal(profile.status, 'found');
+  assert.equal(profile.projectionContext, card.projectionContext);
+  assert.equal(profile.fields.statistics.matches, 1);
+  assert.equal(profile.fields.statistics.kills, 14);
+  const strict = await second.profile(allowedContext, ref, { period: 'all', scope: 'strict' });
+  assert.equal(strict.status, 'not-found');
+  state.revision = 'changed-access';
+  const changed = (await second.list(allowedContext, { limit: 1 })).projectionContext;
+  assert.notEqual(changed, list.projectionContext);
+  assert.notEqual((await first.list({ ...allowedContext, sessionId: 'session-other' }, { limit: 1 })).projectionContext, changed);
+  admitted = false;
+  const restrictedCard = await second.card(allowedContext, list.items[0].cardRef);
+  assert.equal(restrictedCard.fields.participants[0].statistics, undefined);
+  assert.equal(restrictedCard.fields.participants[0].profileRef, undefined);
+  assert.equal((await second.profile(allowedContext, ref, { period: 'all', scope: 'all' })).status, 'not-found');
+});

@@ -625,7 +625,30 @@ export function createD1SteamAccessComposition(
     },
   };
   const matchRepository = new D1MatchReadRepository(database);
-  const matchApplication = new MatchReadApplication(gatedMatchAccess, matchRepository);
+  const matchApplication = new MatchReadApplication(gatedMatchAccess, matchRepository, async personIds => {
+    const admitted = new Map<string, { nickname: string | null; role: string | null; profileRef?: OpaqueProfileReference }>();
+    // Same current active identity and processing restrictions used by the protected roster profile.
+    // Use existing references only; archive card reads must not allocate new identifiers.
+    for (let offset = 0; offset < personIds.length; offset += 32) {
+      const batch = personIds.slice(offset, offset + 32);
+      const result = await database.prepare(`
+        SELECT m.person_ref, n.nickname, CASE WHEN m.role_status = 'confirmed' THEN m.role_value END AS role,
+          ref.reference
+        FROM community_roster_members m
+        LEFT JOIN community_nickname_periods n ON n.person_ref = m.person_ref AND n.status = 'confirmed' AND n.end_status = 'open'
+        LEFT JOIN match_opaque_references ref ON ref.entity_id = m.person_ref AND ref.reference_kind = 'profile'
+        WHERE m.person_ref IN (${batch.map(() => '?').join(',')}) AND m.identity_status = 'confirmed' AND m.membership_status = 'active'
+          AND NOT EXISTS (SELECT 1 FROM community_processing_restrictions r
+            WHERE r.subject_ref = m.person_ref AND r.status = 'active'
+              AND r.scope IN ('analytics_export', 'all_non_essential'))
+      `).bind(...batch).all<{ person_ref: string; nickname: string | null; role: string | null; reference: string | null }>();
+      for (const row of result.results) {
+        if (batch.includes(row.person_ref)) admitted.set(row.person_ref, { nickname: row.nickname, role: row.role,
+          ...(row.reference ? { profileRef: row.reference as OpaqueProfileReference } : {}) });
+      }
+    }
+    return admitted;
+  });
   const rosterFeature = createD1SteamRosterFeature(database, matchApplication, matchRepository, gatedMatchAccess, access.binding.resolvePrincipal);
   const now = options.now ?? Date.now;
   const community = createD1SteamCommunityReaders(database);

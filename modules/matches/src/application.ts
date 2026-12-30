@@ -108,6 +108,11 @@ export function matchListFilterKey(filters: MatchListFilters = {}): string {
 }
 export type OpaqueMatchReference = string & { readonly __opaqueMatchReference: unique symbol };
 
+/** Checked current roster facts for an already admitted canonical archive participant.
+ * This does not assert membership at match time or grant access to a match. */
+export type AdmittedArchiveRosterMember = Readonly<{ nickname: string | null; role: string | null; profileRef?: OpaqueProfileReference }>;
+export type AdmittedArchiveRosterLookup = (personIds: readonly string[]) => Promise<ReadonlyMap<string, AdmittedArchiveRosterMember>>;
+
 export type RepositoryMatchListPage = {
   status: 'ok';
   items: readonly CanonicalMatchReadRecord[];
@@ -300,7 +305,6 @@ export type MatchProfileResult = { status: 'found'; projectionContext: string; f
 const selectableFields: readonly MatchReadField[] = ['result', 'completeness', 'map', 'composition', 'matchDate', 'matchFormat', 'teamDisplayNames', 'score', 'concession', 'historicalPlayerNickname', 'currentMadNickname', 'organizationRole', 'playerStatistics', 'memberProfile', 'profileNickname', 'profileRole', 'profileAvatar', 'membershipHistory', 'matchHistory', 'profileStatistics'];
 const profileFinalAccessBatchSize = 16;
 const archiveSummaryAccessBatchSize = 16;
-const projectionContexts = new Map<string, string>();
 
 async function mapConcurrentOrdered<T, R>(items: readonly T[], concurrency: number, map: (item: T, index: number) => Promise<R>): Promise<R[]> {
   const results = new Array<R>(items.length);
@@ -316,16 +320,16 @@ async function mapConcurrentOrdered<T, R>(items: readonly T[], concurrency: numb
   return results;
 }
 
-/** Random stable-per-process tag for a granted field set; never encodes Access revision or a client grant. */
-function projectionContext(context: MatchReadContext, accessRevision: string, fields: readonly MatchReadField[]): string {
-  const key = [context.principalId, context.sessionId, accessRevision, ...fields].join('\u0000');
-  let token = projectionContexts.get(key);
-  if (!token) {
-    token = globalThis.crypto.randomUUID();
-    if (projectionContexts.size >= 2048) projectionContexts.delete(projectionContexts.keys().next().value!);
-    projectionContexts.set(key, token);
-  }
-  return token;
+/** An opaque session/field-set fence must survive independent Worker isolates. The server-issued
+ * session UUID supplies high entropy; the domain-separated digest contains no raw identifiers.
+ * This tag is not authorization. Every read still independently checks current Access. */
+async function projectionContext(context: MatchReadContext, accessRevision: string, fields: readonly MatchReadField[]): Promise<string> {
+  const encoded = new TextEncoder().encode(JSON.stringify(['mad-match-projection-context-v1', context.principalId, context.sessionId, accessRevision, fields]));
+  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', encoded)).slice(0, 16);
+  bytes[6] = (bytes[6]! & 0x0f) | 0x80; // UUIDv8, custom opaque digest.
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 function normalizeFields(decision: MatchReadDecision): readonly MatchReadField[] | null {
@@ -519,7 +523,7 @@ function projectStatistics(value: PlayerMatchStatistics | undefined): NonNullabl
 }
 
 /** Explicit allowlist projection: extra repository fields and evidence/provenance never cross this boundary. */
-function project(record: CanonicalMatchReadRecord, fields: readonly MatchReadField[], profileReferences: ReadonlyMap<string, OpaqueProfileReference> = new Map()): MatchReadProjection {
+function project(record: CanonicalMatchReadRecord, fields: readonly MatchReadField[], profileReferences: ReadonlyMap<string, OpaqueProfileReference> = new Map(), admittedRoster: ReadonlyMap<string, AdmittedArchiveRosterMember> = new Map()): MatchReadProjection {
   const output: MatchReadProjection = {};
   // Conflict/review state is service data (C3); it is retained in the canonical record but not disclosed here.
   if (fields.includes('result') && record.outcome !== 'conflicted') output.result = record.outcome;
@@ -559,7 +563,7 @@ function project(record: CanonicalMatchReadRecord, fields: readonly MatchReadFie
     const score = record.score;
     const scoreTeams = record.teams.status === 'confirmed' ? record.teams.value : null;
     if (score?.status === 'confirmed' && score.sides.length === 2 && score.sides.every(side => Number.isSafeInteger(side.score) && side.score >= 0)
-      && scoreTeams?.length === 2 && score.sides.every((side, index) => side.teamId === scoreTeams[index]?.teamId)) {
+      && (record.teams.status === 'unknown' || (scoreTeams?.length === 2 && score.sides.every((side, index) => side.teamId === scoreTeams[index]?.teamId)))) {
       const membersByTeam = new Map<string, Set<string>>();
       for (const participant of record.participants) if (participant.personId && participant.identityStatus === 'confirmed' && participant.membershipAtMatch === 'confirmed' && participant.teamAssignment === 'confirmed' && participant.teamId) {
         const members = membersByTeam.get(participant.teamId) ?? new Set<string>();
@@ -567,7 +571,7 @@ function project(record: CanonicalMatchReadRecord, fields: readonly MatchReadFie
         membersByTeam.set(participant.teamId, members);
       }
       const madTeams = [...membersByTeam].filter(([, members]) => members.size >= 2);
-      const madSide = madTeams.length === 1 ? scoreTeams.findIndex(team => team.teamId === madTeams[0]![0]) : -1;
+      const madSide = madTeams.length === 1 && scoreTeams ? scoreTeams.findIndex(team => team.teamId === madTeams[0]![0]) : -1;
       output.score = {
         status: 'confirmed', sides: [{ score: score.sides[0]!.score }, { score: score.sides[1]!.score }],
         ...(madSide === 0 || madSide === 1 ? { madSide } : {}),
@@ -582,6 +586,10 @@ function project(record: CanonicalMatchReadRecord, fields: readonly MatchReadFie
       const side = confirmedTeams && participant.teamAssignment === 'confirmed' && participant.teamId !== null
         ? confirmedTeams.findIndex(team => team.teamId === participant.teamId) : -1;
       const row: NonNullable<MatchReadProjection['participants']>[number] = { side: side >= 0 ? side : null, kind };
+      // Historical identity can be admitted without proof of membership at match time.
+      // Keep kind/side unknown, and publish only user fields granted by normal Access.
+      const admitted = participant.identityStatus === 'confirmed' && participant.membershipAtMatch === 'unknown' && participant.personId
+        ? admittedRoster.get(participant.personId) : undefined;
       if (fields.includes('historicalPlayerNickname')) {
         if (participant.matchNickname?.status === 'confirmed') row.matchNickname = participant.matchNickname.value.trim().slice(0, 80) || null;
         else row.matchNickname = null;
@@ -592,7 +600,12 @@ function project(record: CanonicalMatchReadRecord, fields: readonly MatchReadFie
         const reference = profileReferences.get(participant.personId);
         if (reference) row.profileRef = reference;
       }
-      if (fields.includes('playerStatistics') && kind !== 'unknown') {
+      if (admitted) {
+        if (fields.includes('currentMadNickname')) row.currentMadNickname = admitted.nickname;
+        if (fields.includes('organizationRole')) row.organizationRole = admitted.role;
+        if (fields.includes('memberProfile') && admitted.profileRef) row.profileRef = admitted.profileRef;
+      }
+      if (fields.includes('playerStatistics') && (kind !== 'unknown' || admitted)) {
         row.statistics = projectStatistics(participant.statistics);
       }
       return row;
@@ -604,10 +617,17 @@ function project(record: CanonicalMatchReadRecord, fields: readonly MatchReadFie
 export class MatchReadApplication {
   private readonly access: MatchReadAccessPort;
   private readonly matches: MatchReadRepositoryPort;
+  private readonly admittedArchiveRoster?: AdmittedArchiveRosterLookup;
 
-  constructor(access: MatchReadAccessPort, matches: MatchReadRepositoryPort) {
+  constructor(access: MatchReadAccessPort, matches: MatchReadRepositoryPort, admittedArchiveRoster?: AdmittedArchiveRosterLookup) {
     this.access = access;
     this.matches = matches;
+    this.admittedArchiveRoster = admittedArchiveRoster;
+  }
+
+  private async archiveRoster(personIds: readonly string[]): Promise<ReadonlyMap<string, AdmittedArchiveRosterMember>> {
+    if (!this.admittedArchiveRoster || personIds.length === 0) return new Map();
+    try { return await this.admittedArchiveRoster(personIds); } catch { return new Map(); }
   }
 
   async archiveCoverage(context: MatchReadContext): Promise<{ status: 'ok'; value: { canonicalMatches: number; canonicalIncompleteMatches: number; eligibleMatches: number; unknownScopeMatches: number; quarantinedMatches: number | null } } | { status: 'restricted' | 'internal-error' }> {
@@ -869,7 +889,7 @@ export class MatchReadApplication {
     if (page.status !== 'ok') return { status: page.status };
     return {
       status: 'ok',
-      projectionContext: projectionContext(context, initial.accessRevision, initial.fields),
+      projectionContext: await projectionContext(context, initial.accessRevision, initial.fields),
       items: page.items.map((record, index) => ({ cardRef: references[index]!, revision: record.revision, fields: project(record, initial.fields, profileReferences) })),
       nextCursor: page.nextCursor,
     };
@@ -897,9 +917,14 @@ export class MatchReadApplication {
     } catch {
       return { status: 'not-found' };
     }
+    const candidateIds = record ? [...new Set(record.participants.filter(row => row.identityStatus === 'confirmed' && row.membershipAtMatch === 'unknown' && row.personId
+      && record!.participants.filter(other => other.personId === row.personId).length === 1).map(row => row.personId!))] : [];
+    const before = await this.archiveRoster(candidateIds);
+    const after = await this.archiveRoster(candidateIds);
+    const admitted = new Map([...after].filter(([id]) => before.has(id) && candidateIds.includes(id)));
     const current = await this.authorize(() => this.access.authorizeCard(context, matchId));
     if (!current || current.accessRevision !== initial.accessRevision || !sameFields(current.fields, initial.fields) || record === null) return { status: 'not-found' };
-    return { status: 'found', projectionContext: projectionContext(context, initial.accessRevision, initial.fields), revision: record.revision, fields: project(record, initial.fields, profileReferences) };
+    return { status: 'found', projectionContext: await projectionContext(context, initial.accessRevision, initial.fields), revision: record.revision, fields: project(record, initial.fields, profileReferences, admitted) };
   }
 
   /** Profile views resolve only opaque references and repeat Access checks for every contributing match. */
@@ -915,7 +940,11 @@ export class MatchReadApplication {
     if (bounds === 'invalid') return { status: 'invalid-period' };
     // Only the protected roster composition can opt in, after checking the target's current
     // confirmed active identity. Historical admission is not proof of membership at match.
-    const archiveRead = input.admittedRosterArchive === true && input.scope !== 'strict';
+    // The existing roster composition already authenticates this option. For a direct card
+    // link, resolve the same exact active roster identity server-side, not from request input.
+    const directArchive = input.admittedRosterArchive === undefined && input.scope !== 'strict'
+      ? (await this.archiveRoster([personId])).get(personId) : undefined;
+    const archiveRead = input.scope !== 'strict' && (input.admittedRosterArchive === true || directArchive !== undefined);
     const participantFor = (record: CanonicalMatchReadRecord, requireInterval = false) => {
       const matches = record.participants.filter(row => row.personId === personId && row.identityStatus === 'confirmed');
       if (archiveRead) return matches.length === 1 && (matches[0]!.membershipAtMatch === 'confirmed' || matches[0]!.membershipAtMatch === 'unknown') ? matches[0] : undefined;
@@ -960,11 +989,11 @@ export class MatchReadApplication {
     const participants = profileAccess.flatMap(({ record }) => { const participant = participantFor(record); return participant ? [participant] : []; });
     if (baseline.fields.includes('profileNickname')) {
       const current = participants.find(row => row.currentMadNickname?.status === 'confirmed')?.currentMadNickname;
-      projection.nickname = current?.status === 'confirmed' ? current.value.trim().slice(0, 80) || null : null;
+      projection.nickname = directArchive?.nickname ?? (current?.status === 'confirmed' ? current.value.trim().slice(0, 80) || null : null);
     }
     if (baseline.fields.includes('profileRole')) {
       const role = participants.find(row => row.organizationRole?.status === 'confirmed')?.organizationRole;
-      projection.role = role?.status === 'confirmed' ? role.value.trim().slice(0, 80) || null : null;
+      projection.role = directArchive?.role ?? (role?.status === 'confirmed' ? role.value.trim().slice(0, 80) || null : null);
     }
     if (baseline.fields.includes('profileAvatar')) projection.avatar = null;
     if (canUsePeriod && baseline.fields.includes('matchHistory') && ['matchDate', 'result', 'map'].some(field => baseline.fields.includes(field as MatchReadField))) {
@@ -1077,6 +1106,7 @@ export class MatchReadApplication {
       })();
       projection.statistics = { ...aggregate, rating, sampleCoverage, ...(wrapped ? { wrapped } : {}) };
     }
+    if (directArchive && !(await this.archiveRoster([personId])).has(personId)) return { status: 'not-found' };
     const current: ({ accessRevision: string; fields: readonly MatchReadField[] } | null)[] = [];
     if (this.access.authorizeCards) {
       const decisions = await this.archiveCardDecisions(context, profileAccess.map(({ record }) => record));
@@ -1088,7 +1118,7 @@ export class MatchReadApplication {
       }
     }
     if (current.some(decision => !decision || decision.accessRevision !== baseline.accessRevision || !sameFields(decision.fields, baseline.fields))) return { status: 'not-found' };
-    return { status: 'found', projectionContext: projectionContext(context, baseline.accessRevision, baseline.fields), fields: projection };
+    return { status: 'found', projectionContext: await projectionContext(context, baseline.accessRevision, baseline.fields), fields: projection };
   }
 
   /** Read fresh ordered Access decisions at each existing validation boundary.
