@@ -8,7 +8,8 @@ test('complete Charter file preserves all localized sections and requires indepe
     sections: Array.from({ length: 9 }, (_, i) => ({ sectionId: `section-${i + 1}`, number: String(i + 1), heading: text, paragraphs: [text, text] })), confirmCritical: false };
   assert.deepEqual(parseCharterRevisionImport(JSON.stringify(draft), true), { ...draft, confirmCritical: true });
   assert.equal(parseCharterRevisionImport(JSON.stringify({ ...draft, confirmCritical: true }), false), null);
-  assert.equal(parseCharterRevisionImport(JSON.stringify({ ...draft, effectiveAt: null }), true), null);
+  assert.equal(parseCharterRevisionImport(JSON.stringify({ ...draft, effectiveAt: null }), true).effectiveAt, null);
+  assert.equal(parseCharterRevisionImport(JSON.stringify({ ...draft, effectiveAt: '' }), true), null);
   assert.equal(parseCharterRevisionImport(JSON.stringify({ ...draft, sections: [] }), true), null);
   assert.equal(parseCharterRevisionImport(JSON.stringify({ ...draft, extra: 'not allowed' }), true), null);
 });

@@ -469,7 +469,7 @@ export function HomeCharterCard({ locale }: { locale: Locale }) {
       {state.status === 'empty' && <p className="home-muted">{t.charterEmpty}</p>}
       {state.status === 'ready' && (
         <div className="cl-home-item">
-          <span className="cl-meta-line">{t.charterActive} · {state.data.versionLabel} · {state.data.effectiveAt}</span>
+          <span className="cl-meta-line">{t.charterActive} · {state.data.versionLabel} · {state.data.effectiveAt ?? '—'}</span>
           <strong>{state.data.title[locale]}</strong>
           <p className="home-muted">{state.data.summary[locale]}</p>
         </div>

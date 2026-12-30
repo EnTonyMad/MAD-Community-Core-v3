@@ -52,7 +52,8 @@ export class CommunityCharterD1Store implements CommunityCharterRepositoryPort {
       revisions.push(Object.freeze({
         revisionId: row.revision_id,
         versionLabel: row.version_label,
-        effectiveAt: row.effective_at,
+        // An explicit non-date marker preserves the existing immutable text column without inventing a date.
+        effectiveAt: row.effective_at === 'unknown' ? null : row.effective_at,
         publishedAt: row.published_at,
         sourceRef: row.source_ref,
         title: parseJson(row.title_json, 'title') as CharterRevisionDto['title'],
@@ -94,7 +95,7 @@ export class CommunityCharterD1Store implements CommunityCharterRepositoryPort {
           title_json, summary_json, sections_json, content_digest, is_current
         ) SELECT ?, ?, COALESCE((SELECT MAX(revision_order) + 1 FROM community_charter_revisions), 1), ?, ?, ?, ?, ?, ?, ?, 1
         WHERE ${gate} AND ${activeEditor} AND ${freshKey} AND ${noRevisionConflict}`)
-        .bind(command.revisionId, command.versionLabel, command.effectiveAt, command.publishedAt, command.sourceRef,
+        .bind(command.revisionId, command.versionLabel, command.effectiveAt ?? 'unknown', command.publishedAt, command.sourceRef,
           JSON.stringify(command.title), JSON.stringify(command.summary), normalizedSections, contentDigest,
           actor, command.commandKey, command.revisionId, command.versionLabel),
       this.db.prepare(`INSERT OR IGNORE INTO event_receipts (event_id, handler_id, payload_checksum, completed_at)

@@ -73,9 +73,9 @@ const copy: Record<Locale, {
     diffRemovedPrefix: 'Удалено',
     previousValue: 'Было',
     currentValue: 'Стало',
-    publishHeading: 'Опубликовать новую редакцию', revisionId: 'ID редакции', versionLabel: 'Метка версии', effectiveAtInput: 'Вступает в силу (ISO-8601 UTC)',
+    publishHeading: 'Опубликовать новую редакцию', revisionId: 'ID редакции', versionLabel: 'Метка версии', effectiveAtInput: 'Вступает в силу (ISO-8601, если известно)',
     localizedTitle: 'Название', localizedSummary: 'Краткое содержание', sectionKey: 'Стабильный ключ раздела', sectionTitle: 'Название раздела', sectionParagraph: 'Текст пункта',
-    fullImport: 'Загрузить полную редакцию из JSON', importFile: 'Файл утверждённой редакции (JSON)', importHint: 'Файл должен содержать все разделы RU/UK/EN, подтверждённую дату вступления в силу и источник. Публикация выполняется только после подтверждения.',
+    fullImport: 'Загрузить полную редакцию из JSON', importFile: 'Файл утверждённой редакции (JSON)', importHint: 'Файл должен содержать все разделы RU/UK/EN и источник. Если дата вступления в силу неизвестна, укажите null. Публикация только после подтверждения.',
     confirmation: 'Подтверждаю публикацию новой редакции Хартии', publishAction: 'Опубликовать редакцию', publishing: 'Публикуем…', published: 'Редакция опубликована. Обновляем историю…', publishConflict: 'Редакция с таким ID или конфликтующей версией уже существует (409).',
     publishRestricted: 'Публикация недоступна для этой сессии (403).', publishInvalid: 'Проверьте обязательные поля и дату ISO-8601 UTC (400).', publishFailed: 'Не удалось опубликовать редакцию. Повторите попытку.', required: 'Обязательное поле',
   },
@@ -125,9 +125,9 @@ const copy: Record<Locale, {
     diffRemovedPrefix: 'Вилучено',
     previousValue: 'Було',
     currentValue: 'Стало',
-    publishHeading: 'Опублікувати нову редакцію', revisionId: 'ID редакції', versionLabel: 'Мітка версії', effectiveAtInput: 'Набуває чинності (ISO-8601 UTC)',
+    publishHeading: 'Опублікувати нову редакцію', revisionId: 'ID редакції', versionLabel: 'Мітка версії', effectiveAtInput: 'Набуває чинності (ISO-8601, якщо відомо)',
     localizedTitle: 'Назва', localizedSummary: 'Короткий опис', sectionKey: 'Стабільний ключ розділу', sectionTitle: 'Назва розділу', sectionParagraph: 'Текст пункту',
-    fullImport: 'Завантажити повну редакцію з JSON', importFile: 'Файл затвердженої редакції (JSON)', importHint: 'Файл має містити всі розділи RU/UK/EN, підтверджену дату набуття чинності та джерело. Публікація лише після підтвердження.',
+    fullImport: 'Завантажити повну редакцію з JSON', importFile: 'Файл затвердженої редакції (JSON)', importHint: 'Файл має містити всі розділи RU/UK/EN і джерело. Якщо дата набуття чинності невідома, вкажіть null. Публікація лише після підтвердження.',
     confirmation: 'Підтверджую публікацію нової редакції Хартії', publishAction: 'Опублікувати редакцію', publishing: 'Публікуємо…', published: 'Редакцію опубліковано. Оновлюємо історію…', publishConflict: 'Редакція з таким ID або конфліктною версією вже існує (409).',
     publishRestricted: 'Публікація недоступна для цієї сесії (403).', publishInvalid: 'Перевірте обов’язкові поля та дату ISO-8601 UTC (400).', publishFailed: 'Не вдалося опублікувати редакцію. Спробуйте ще раз.', required: 'Обов’язкове поле',
   },
@@ -177,9 +177,9 @@ const copy: Record<Locale, {
     diffRemovedPrefix: 'Removed',
     previousValue: 'Before',
     currentValue: 'After',
-    publishHeading: 'Publish a new revision', revisionId: 'Revision ID', versionLabel: 'Version label', effectiveAtInput: 'Effective at (ISO-8601 UTC)',
+    publishHeading: 'Publish a new revision', revisionId: 'Revision ID', versionLabel: 'Version label', effectiveAtInput: 'Effective at (ISO-8601, if known)',
     localizedTitle: 'Title', localizedSummary: 'Summary', sectionKey: 'Stable section key', sectionTitle: 'Section title', sectionParagraph: 'Clause text',
-    fullImport: 'Load complete revision from JSON', importFile: 'Approved revision file (JSON)', importHint: 'Include every RU/UK/EN section, the confirmed effective date and the source. Publishing requires explicit confirmation.',
+    fullImport: 'Load complete revision from JSON', importFile: 'Approved revision file (JSON)', importHint: 'Include every RU/UK/EN section and the source. Use null if the effective date is unknown. Publishing requires explicit confirmation.',
     confirmation: 'I confirm publication of a new Charter revision', publishAction: 'Publish revision', publishing: 'Publishing…', published: 'Revision published. Reloading history…', publishConflict: 'A revision with this ID or a conflicting version already exists (409).',
     publishRestricted: 'Publishing is restricted for this session (403).', publishInvalid: 'Check required fields and the ISO-8601 UTC date (400).', publishFailed: 'Could not publish the revision. Try again.', required: 'Required field',
   },
@@ -191,7 +191,8 @@ function isGuestPreviewShell(): boolean {
     && document.querySelector('.public-preview-banner') !== null;
 }
 
-function formatKyivDate(instant: string, locale: Locale): string {
+function formatKyivDate(instant: string | null, locale: Locale): string {
+  if (instant === null) return '—';
   const date = new Date(instant);
   if (!Number.isFinite(date.getTime())) return '—';
   return new Intl.DateTimeFormat(locale === 'ru' ? 'ru-RU' : locale === 'uk' ? 'uk-UA' : 'en-GB', {
@@ -359,7 +360,7 @@ export function CharterView({ locale }: { locale: Locale }) {
         payload = parseCharterRevisionImport(await file.text(), true);
         if (!payload) { setPublishStatus(t.publishInvalid); return; }
       } else payload = {
-        revisionId: form.get('revisionId'), versionLabel: form.get('versionLabel'), effectiveAt: form.get('effectiveAt'),
+        revisionId: form.get('revisionId'), versionLabel: form.get('versionLabel'), effectiveAt: String(form.get('effectiveAt') ?? '').trim() || null,
         sourceRef: `owner-published:${String(form.get('revisionId') ?? '')}`, title: localized('title'), summary: localized('summary'),
         sections: [{ sectionId: form.get('sectionKey'), number: '1', heading: localized('sectionTitle'), paragraphs: [localized('sectionParagraph')] }], confirmCritical: true,
       };
@@ -391,11 +392,11 @@ export function CharterView({ locale }: { locale: Locale }) {
       <div className="home-panel-body">
         <InfoGrid columns={4}>
           <InfoCell label={t.currentVersion} value={currentRevision ? currentRevision.versionLabel : '—'} unknown={!currentRevision} unknownLabel={t.noData} />
-          <InfoCell label={t.effectiveDate} value={currentRevision ? formatKyivDate(currentRevision.effectiveAt, locale) : '—'} unknown={!currentRevision} unknownLabel={t.noData} />
+          <InfoCell label={t.effectiveDate} value={currentRevision ? formatKyivDate(currentRevision.effectiveAt, locale) : '—'} unknown={!currentRevision || currentRevision.effectiveAt === null} unknownLabel={t.noData} />
           <InfoCell label={t.publishedDate} value={currentRevision ? formatKyivDate(currentRevision.publishedAt, locale) : '—'} unknown={!currentRevision} unknownLabel={t.noData} />
           {historicalSelection && activeRevision && <>
             <InfoCell label={t.selectedVersion} value={activeRevision.versionLabel} unknownLabel={t.noData} />
-            <InfoCell label={t.selectedEffectiveDate} value={formatKyivDate(activeRevision.effectiveAt, locale)} unknownLabel={t.noData} />
+            <InfoCell label={t.selectedEffectiveDate} value={formatKyivDate(activeRevision.effectiveAt, locale)} unknown={activeRevision.effectiveAt === null} unknownLabel={t.noData} />
             <InfoCell label={t.selectedPublishedDate} value={formatKyivDate(activeRevision.publishedAt, locale)} unknownLabel={t.noData} />
           </>}
           <InfoCell label={t.sectionsCount} value={activeRevision ? String(activeRevision.sections.length) : '—'} unknown={!activeRevision} unknownLabel={t.noData} numeric />
@@ -415,7 +416,7 @@ export function CharterView({ locale }: { locale: Locale }) {
         </> : <>
         <label>{t.revisionId}<input name="revisionId" required maxLength={80} pattern={'[A-Za-z0-9][A-Za-z0-9._\\-]{0,79}'} placeholder="charter-v2" /></label>
         <label>{t.versionLabel}<input name="versionLabel" required maxLength={60} placeholder="v2.0" /></label>
-        <label>{t.effectiveAtInput}<input name="effectiveAt" type="text" required pattern={'\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,3})?(?:Z|[+\\-]\\d{2}:\\d{2})'} placeholder="2026-12-28T00:00:00Z" /></label>
+        <label>{t.effectiveAtInput}<input name="effectiveAt" type="text" pattern={'\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,3})?(?:Z|[+\\-]\\d{2}:\\d{2})'} placeholder="2026-12-28T00:00:00Z" /></label>
         {(['title', 'summary', 'sectionTitle', 'sectionParagraph'] as const).map(group => <fieldset className="charter-publish-localized" key={group}>
           <legend>{group === 'title' ? t.localizedTitle : group === 'summary' ? t.localizedSummary : group === 'sectionTitle' ? t.sectionTitle : t.sectionParagraph}</legend>
           {(['ru', 'uk', 'en'] as const).map(language => <label key={language}>{language.toUpperCase()}<textarea name={`${group}-${language}`} required maxLength={group === 'summary' ? 600 : group === 'sectionParagraph' ? 4000 : 200} /></label>)}

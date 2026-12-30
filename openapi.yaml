@@ -1690,7 +1690,7 @@ components:
       properties:
         revisionId: { type: string, minLength: 1, maxLength: 80 }
         versionLabel: { type: string, minLength: 1, maxLength: 60 }
-        effectiveAt: { type: string, format: date-time }
+        effectiveAt: { type: [string, 'null'], format: date-time }
         publishedAt: { type: string, format: date-time }
         sourceRef: { type: string, minLength: 1, maxLength: 200 }
         title: { $ref: '#/components/schemas/CharterLocaleText' }
@@ -1723,7 +1723,7 @@ components:
       properties:
         revisionId: { type: string, minLength: 1, maxLength: 80 }
         versionLabel: { type: string, minLength: 1, maxLength: 60 }
-        effectiveAt: { type: string, format: date-time }
+        effectiveAt: { type: [string, 'null'], format: date-time }
         sourceRef: { type: string, minLength: 1, maxLength: 200 }
         title: { $ref: '#/components/schemas/CharterLocaleText' }
         summary: { $ref: '#/components/schemas/CharterLocaleText' }

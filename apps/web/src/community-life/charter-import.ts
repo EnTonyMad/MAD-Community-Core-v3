@@ -12,7 +12,7 @@ export function parseCharterRevisionImport(text: string, confirmed: boolean): Re
     const keys = ['revisionId', 'versionLabel', 'effectiveAt', 'sourceRef', 'title', 'summary', 'sections'];
     if (Object.keys(row).some(key => !keys.includes(key) && key !== 'confirmCritical')
       || keys.some(key => !Object.hasOwn(row, key))) return null;
-    if (typeof row.effectiveAt !== 'string' || !row.effectiveAt.trim()
+    if ((row.effectiveAt !== null && (typeof row.effectiveAt !== 'string' || !row.effectiveAt.trim()))
       || !Array.isArray(row.sections) || row.sections.length === 0) return null;
     return { ...Object.fromEntries(keys.map(key => [key, row[key]])), confirmCritical: true };
   } catch { return null; }

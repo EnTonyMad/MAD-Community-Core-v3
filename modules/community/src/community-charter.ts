@@ -28,7 +28,7 @@ export interface CommunityCharterRepositoryPort {
 
 export type CharterPublishCommand = Readonly<{
   commandKey: string; requestDigest: string; actorRef: string; revisionId: string; versionLabel: string;
-  effectiveAt: string; publishedAt: string; sourceRef: string; title: CharterLocaleTextDto;
+  effectiveAt: string | null; publishedAt: string; sourceRef: string; title: CharterLocaleTextDto;
   summary: CharterLocaleTextDto; sections: readonly CharterSectionDto[];
 }>;
 
@@ -114,13 +114,13 @@ function validRevision(value: unknown): CharterRevisionDto | null {
   const candidate = value as Record<string, unknown>;
   const revisionId = validText(candidate.revisionId, 80);
   const versionLabel = validText(candidate.versionLabel, 60);
-  const effectiveAt = validText(candidate.effectiveAt, 40);
+  const effectiveAt = candidate.effectiveAt === null ? null : validText(candidate.effectiveAt, 40);
   const publishedAt = validText(candidate.publishedAt, 40);
   const sourceRef = validText(candidate.sourceRef, 200);
   const title = validLocaleText(candidate.title, 200);
   const summary = validLocaleText(candidate.summary, 600);
-  if (!revisionId || !/^[a-z0-9][a-z0-9._-]{0,79}$/i.test(revisionId) || !versionLabel || !effectiveAt || !publishedAt || !sourceRef || !title || !summary) return null;
-  if (!validIsoTimestamp(effectiveAt) || !validIsoTimestamp(publishedAt)) return null;
+  if (!revisionId || !/^[a-z0-9][a-z0-9._-]{0,79}$/i.test(revisionId) || !versionLabel || (candidate.effectiveAt !== null && !effectiveAt) || !publishedAt || !sourceRef || !title || !summary) return null;
+  if ((effectiveAt !== null && !validIsoTimestamp(effectiveAt)) || !validIsoTimestamp(publishedAt)) return null;
   if (!Array.isArray(candidate.sections) || candidate.sections.length === 0) return null;
   const seenSections = new Set<string>();
   const sections: CharterSectionDto[] = [];
@@ -269,9 +269,9 @@ export class CommunityCharterApplication {
     const input = raw as Record<string, unknown>;
     if (Object.keys(input).length !== 8 || input.confirmCritical !== true) return 'invalid';
     const revisionId = validText(input.revisionId, 80); const versionLabel = validText(input.versionLabel, 60);
-    const effectiveAt = validText(input.effectiveAt, 40); const sourceRef = validText(input.sourceRef, 200);
+    const effectiveAt = input.effectiveAt === null ? null : validText(input.effectiveAt, 40); const sourceRef = validText(input.sourceRef, 200);
     const title = validLocaleText(input.title, 200); const summary = validLocaleText(input.summary, 600);
-    if (!revisionId || !/^[a-z0-9][a-z0-9._-]{0,79}$/i.test(revisionId) || !versionLabel || !effectiveAt || !validIsoTimestamp(effectiveAt) || !sourceRef || !title || !summary || !Array.isArray(input.sections) || input.sections.length === 0) return 'invalid';
+    if (!revisionId || !/^[a-z0-9][a-z0-9._-]{0,79}$/i.test(revisionId) || !versionLabel || (input.effectiveAt !== null && (!effectiveAt || !validIsoTimestamp(effectiveAt))) || !sourceRef || !title || !summary || !Array.isArray(input.sections) || input.sections.length === 0) return 'invalid';
     const sections: CharterSectionDto[] = []; const seen = new Set<string>();
     for (const section of input.sections) { const clean = validSection(section); if (!clean || seen.has(clean.sectionId)) return 'invalid'; seen.add(clean.sectionId); sections.push(clean); }
     try {
