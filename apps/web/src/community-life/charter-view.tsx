@@ -24,7 +24,7 @@ const copy: Record<Locale, {
   publishHeading: string; revisionId: string; versionLabel: string; effectiveAtInput: string;
   localizedTitle: string; localizedSummary: string; sectionKey: string; sectionTitle: string; sectionParagraph: string;
   fullImport: string; importFile: string; importHint: string;
-  confirmation: string; publishAction: string; publishing: string; published: string; publishConflict: string;
+  confirmation: string; publishAction: string; publishing: string; checking: string; published: string; historical: string; unverified: string; publishConflict: string;
   publishRestricted: string; publishInvalid: string; publishFailed: string; required: string;
 }> = {
   ru: {
@@ -76,7 +76,7 @@ const copy: Record<Locale, {
     publishHeading: 'Опубликовать новую редакцию', revisionId: 'ID редакции', versionLabel: 'Метка версии', effectiveAtInput: 'Вступает в силу (ISO-8601, если известно)',
     localizedTitle: 'Название', localizedSummary: 'Краткое содержание', sectionKey: 'Стабильный ключ раздела', sectionTitle: 'Название раздела', sectionParagraph: 'Текст пункта',
     fullImport: 'Загрузить полную редакцию из JSON', importFile: 'Файл утверждённой редакции (JSON)', importHint: 'Файл должен содержать все разделы RU/UK/EN и источник. Если дата вступления в силу неизвестна, укажите null. Публикация только после подтверждения.',
-    confirmation: 'Подтверждаю публикацию новой редакции Хартии', publishAction: 'Опубликовать редакцию', publishing: 'Публикуем…', published: 'Редакция опубликована. Обновляем историю…', publishConflict: 'Редакция с таким ID или конфликтующей версией уже существует (409).',
+    confirmation: 'Подтверждаю публикацию новой редакции Хартии', publishAction: 'Опубликовать редакцию', publishing: 'Публикуем…', checking: 'Проверяем редакцию на сервере…', published: 'Сервер подтвердил действующую редакцию.', historical: 'Редакция есть в истории. Сейчас действует другая версия.', unverified: 'Сервер принял запрос, но редакция не найдена в истории.', publishConflict: 'Редакция с таким ID или конфликтующей версией уже существует (409).',
     publishRestricted: 'Публикация недоступна для этой сессии (403).', publishInvalid: 'Проверьте обязательные поля и дату ISO-8601 UTC (400).', publishFailed: 'Не удалось опубликовать редакцию. Повторите попытку.', required: 'Обязательное поле',
   },
   uk: {
@@ -128,7 +128,7 @@ const copy: Record<Locale, {
     publishHeading: 'Опублікувати нову редакцію', revisionId: 'ID редакції', versionLabel: 'Мітка версії', effectiveAtInput: 'Набуває чинності (ISO-8601, якщо відомо)',
     localizedTitle: 'Назва', localizedSummary: 'Короткий опис', sectionKey: 'Стабільний ключ розділу', sectionTitle: 'Назва розділу', sectionParagraph: 'Текст пункту',
     fullImport: 'Завантажити повну редакцію з JSON', importFile: 'Файл затвердженої редакції (JSON)', importHint: 'Файл має містити всі розділи RU/UK/EN і джерело. Якщо дата набуття чинності невідома, вкажіть null. Публікація лише після підтвердження.',
-    confirmation: 'Підтверджую публікацію нової редакції Хартії', publishAction: 'Опублікувати редакцію', publishing: 'Публікуємо…', published: 'Редакцію опубліковано. Оновлюємо історію…', publishConflict: 'Редакція з таким ID або конфліктною версією вже існує (409).',
+    confirmation: 'Підтверджую публікацію нової редакції Хартії', publishAction: 'Опублікувати редакцію', publishing: 'Публікуємо…', checking: 'Перевіряємо редакцію на сервері…', published: 'Сервер підтвердив чинну редакцію.', historical: 'Редакція є в історії. Зараз чинна інша версія.', unverified: 'Сервер прийняв запит, але редакцію не знайдено в історії.', publishConflict: 'Редакція з таким ID або конфліктною версією вже існує (409).',
     publishRestricted: 'Публікація недоступна для цієї сесії (403).', publishInvalid: 'Перевірте обов’язкові поля та дату ISO-8601 UTC (400).', publishFailed: 'Не вдалося опублікувати редакцію. Спробуйте ще раз.', required: 'Обов’язкове поле',
   },
   en: {
@@ -180,7 +180,7 @@ const copy: Record<Locale, {
     publishHeading: 'Publish a new revision', revisionId: 'Revision ID', versionLabel: 'Version label', effectiveAtInput: 'Effective at (ISO-8601, if known)',
     localizedTitle: 'Title', localizedSummary: 'Summary', sectionKey: 'Stable section key', sectionTitle: 'Section title', sectionParagraph: 'Clause text',
     fullImport: 'Load complete revision from JSON', importFile: 'Approved revision file (JSON)', importHint: 'Include every RU/UK/EN section and the source. Use null if the effective date is unknown. Publishing requires explicit confirmation.',
-    confirmation: 'I confirm publication of a new Charter revision', publishAction: 'Publish revision', publishing: 'Publishing…', published: 'Revision published. Reloading history…', publishConflict: 'A revision with this ID or a conflicting version already exists (409).',
+    confirmation: 'I confirm publication of a new Charter revision', publishAction: 'Publish revision', publishing: 'Publishing…', checking: 'Checking the revision on the server…', published: 'The server confirmed this revision is current.', historical: 'Revision found in history. A different version is current.', unverified: 'Request accepted, but the revision was not found in history.', publishConflict: 'A revision with this ID or a conflicting version already exists (409).',
     publishRestricted: 'Publishing is restricted for this session (403).', publishInvalid: 'Check required fields and the ISO-8601 UTC date (400).', publishFailed: 'Could not publish the revision. Try again.', required: 'Required field',
   },
 };
@@ -213,6 +213,11 @@ export function CharterView({ locale }: { locale: Locale }) {
   const [attempt, setAttempt] = useState(0);
   const [canPublish, setCanPublish] = useState(false);
   const [publishStatus, setPublishStatus] = useState('');
+  const [receiptId, setReceiptId] = useState<string | null>(null);
+  const publicationMessage = !receiptId ? publishStatus
+    : state === 'loading' ? t.checking
+    : currentRevisionId === receiptId ? t.published
+    : revisions.some(item => item.revisionId === receiptId) ? t.historical : t.unverified;
   const [publishing, setPublishing] = useState(false);
   const [fullImport, setFullImport] = useState(false);
   const sectionRefs = useRef(new Map<string, HTMLElement | null>());
@@ -224,7 +229,7 @@ export function CharterView({ locale }: { locale: Locale }) {
     setFromRevisionId('');
     setToRevisionId('');
     setSearch('');
-    if (nextState !== 'loading') setCanPublish(false);
+    if (nextState !== 'loading') { setCanPublish(false); setReceiptId(null); setPublishStatus(''); }
     setState(nextState);
   };
 
@@ -349,6 +354,7 @@ export function CharterView({ locale }: { locale: Locale }) {
     const formEl = event.currentTarget;
     const form = new FormData(formEl);
     const localized = (prefix: string) => ({ ru: String(form.get(`${prefix}-ru`) ?? ''), uk: String(form.get(`${prefix}-uk`) ?? ''), en: String(form.get(`${prefix}-en`) ?? '') });
+    setReceiptId(null);
     if (form.get('confirmCritical') !== 'on') { setPublishStatus(t.required); return; }
     setPublishing(true); setPublishStatus('');
     try {
@@ -378,7 +384,8 @@ export function CharterView({ locale }: { locale: Locale }) {
         formEl.reset();
         setFullImport(false);
         setSelectedRevisionId(null);
-        setPublishStatus(t.published);
+        setState('loading');
+        setReceiptId(revisionId);
         setAttempt(value => value + 1);
       } else if (response.status === 409) setPublishStatus(t.publishConflict);
       else if (response.status === 403) setPublishStatus(t.publishRestricted);
@@ -414,7 +421,7 @@ export function CharterView({ locale }: { locale: Locale }) {
     {canPublish && document.querySelector('.public-preview-banner') === null && (state === 'ready' || state === 'empty' || state === 'loading') && <details className="matches-panel charter-publish-panel">
       <summary className="panel-head">{t.publishHeading}</summary>
       <form className="community-life__body community-life__create-form charter-publish-form" onSubmit={publishRevision} onInvalidCapture={() => setPublishStatus(t.required)}>
-        <label><input type="checkbox" checked={fullImport} onChange={event => { setFullImport(event.target.checked); setPublishStatus(''); }} />{t.fullImport}</label>
+        <label><input type="checkbox" checked={fullImport} onChange={event => { setFullImport(event.target.checked); setReceiptId(null); setPublishStatus(''); }} />{t.fullImport}</label>
         {fullImport ? <>
           <p className="home-muted">{t.importHint}</p>
           <label>{t.importFile}<input name="revisionFile" type="file" accept=".json,application/json" required /></label>
@@ -430,7 +437,7 @@ export function CharterView({ locale }: { locale: Locale }) {
         </>}
         <label className="charter-publish-confirm"><input name="confirmCritical" type="checkbox" required />{t.confirmation}</label>
         <button type="submit" className="button primary" disabled={publishing || state === 'loading'}>{publishing ? t.publishing : t.publishAction}</button>
-        {publishStatus && <p role="status" aria-live="polite">{publishStatus}</p>}
+        {publicationMessage && <p role="status" aria-live="polite">{publicationMessage}</p>}
       </form>
     </details>}
 
