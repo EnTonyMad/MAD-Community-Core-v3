@@ -25,7 +25,7 @@ const copy: Record<Locale, {
   localizedTitle: string; localizedSummary: string; sectionKey: string; sectionTitle: string; sectionParagraph: string;
   fullImport: string; importFile: string; importHint: string;
   confirmation: string; publishAction: string; publishing: string; checking: string; published: string; historical: string; unverified: string; publishConflict: string;
-  publishRestricted: string; publishInvalid: string; publishFailed: string; required: string;
+  publishRestricted: string; publishInvalid: string; publishFailed: string; acceptedReadbackUnverified: string; required: string;
 }> = {
   ru: {
     eyebrow: 'MAD ASSEMBLY / ХАРТИЯ',
@@ -77,7 +77,7 @@ const copy: Record<Locale, {
     localizedTitle: 'Название', localizedSummary: 'Краткое содержание', sectionKey: 'Стабильный ключ раздела', sectionTitle: 'Название раздела', sectionParagraph: 'Текст пункта',
     fullImport: 'Загрузить полную редакцию из JSON', importFile: 'Файл утверждённой редакции (JSON)', importHint: 'Файл должен содержать все разделы RU/UK/EN и источник. Если дата вступления в силу неизвестна, укажите null. Публикация только после подтверждения.',
     confirmation: 'Подтверждаю публикацию новой редакции Хартии', publishAction: 'Опубликовать редакцию', publishing: 'Публикуем…', checking: 'Проверяем редакцию на сервере…', published: 'Сервер подтвердил действующую редакцию.', historical: 'Редакция есть в истории. Сейчас действует другая версия.', unverified: 'Сервер принял запрос, но редакция не найдена в истории.', publishConflict: 'Редакция с таким ID или конфликтующей версией уже существует (409).',
-    publishRestricted: 'Публикация недоступна для этой сессии (403).', publishInvalid: 'Проверьте обязательные поля и дату ISO-8601 UTC (400).', publishFailed: 'Не удалось опубликовать редакцию. Повторите попытку.', required: 'Обязательное поле',
+    publishRestricted: 'Публикация недоступна для этой сессии (403).', publishInvalid: 'Проверьте обязательные поля и дату ISO-8601 UTC (400).', publishFailed: 'Не удалось опубликовать редакцию. Повторите попытку.', acceptedReadbackUnverified: 'Сервер принял запрос, но редакция пока не проверена. Обновите защищённую Хартию и проверьте историю перед повторной отправкой.', required: 'Обязательное поле',
   },
   uk: {
     eyebrow: 'MAD ASSEMBLY / ХАРТІЯ',
@@ -129,7 +129,7 @@ const copy: Record<Locale, {
     localizedTitle: 'Назва', localizedSummary: 'Короткий опис', sectionKey: 'Стабільний ключ розділу', sectionTitle: 'Назва розділу', sectionParagraph: 'Текст пункту',
     fullImport: 'Завантажити повну редакцію з JSON', importFile: 'Файл затвердженої редакції (JSON)', importHint: 'Файл має містити всі розділи RU/UK/EN і джерело. Якщо дата набуття чинності невідома, вкажіть null. Публікація лише після підтвердження.',
     confirmation: 'Підтверджую публікацію нової редакції Хартії', publishAction: 'Опублікувати редакцію', publishing: 'Публікуємо…', checking: 'Перевіряємо редакцію на сервері…', published: 'Сервер підтвердив чинну редакцію.', historical: 'Редакція є в історії. Зараз чинна інша версія.', unverified: 'Сервер прийняв запит, але редакцію не знайдено в історії.', publishConflict: 'Редакція з таким ID або конфліктною версією вже існує (409).',
-    publishRestricted: 'Публікація недоступна для цієї сесії (403).', publishInvalid: 'Перевірте обов’язкові поля та дату ISO-8601 UTC (400).', publishFailed: 'Не вдалося опублікувати редакцію. Спробуйте ще раз.', required: 'Обов’язкове поле',
+    publishRestricted: 'Публікація недоступна для цієї сесії (403).', publishInvalid: 'Перевірте обов’язкові поля та дату ISO-8601 UTC (400).', publishFailed: 'Не вдалося опублікувати редакцію. Спробуйте ще раз.', acceptedReadbackUnverified: 'Сервер прийняв запит, але редакцію ще не перевірено. Оновіть захищену Хартію та перевірте історію перед повторним надсиланням.', required: 'Обов’язкове поле',
   },
   en: {
     eyebrow: 'MAD ASSEMBLY / CHARTER',
@@ -181,7 +181,7 @@ const copy: Record<Locale, {
     localizedTitle: 'Title', localizedSummary: 'Summary', sectionKey: 'Stable section key', sectionTitle: 'Section title', sectionParagraph: 'Clause text',
     fullImport: 'Load complete revision from JSON', importFile: 'Approved revision file (JSON)', importHint: 'Include every RU/UK/EN section and the source. Use null if the effective date is unknown. Publishing requires explicit confirmation.',
     confirmation: 'I confirm publication of a new Charter revision', publishAction: 'Publish revision', publishing: 'Publishing…', checking: 'Checking the revision on the server…', published: 'The server confirmed this revision is current.', historical: 'Revision found in history. A different version is current.', unverified: 'Request accepted, but the revision was not found in history.', publishConflict: 'A revision with this ID or a conflicting version already exists (409).',
-    publishRestricted: 'Publishing is restricted for this session (403).', publishInvalid: 'Check required fields and the ISO-8601 UTC date (400).', publishFailed: 'Could not publish the revision. Try again.', required: 'Required field',
+    publishRestricted: 'Publishing is restricted for this session (403).', publishInvalid: 'Check required fields and the ISO-8601 UTC date (400).', publishFailed: 'Could not publish the revision. Try again.', acceptedReadbackUnverified: 'The server accepted the request, but the revision is not yet verified. Refresh the protected Charter and inspect its history before retrying.', required: 'Required field',
   },
 };
 
@@ -214,6 +214,8 @@ export function CharterView({ locale }: { locale: Locale }) {
   const [canPublish, setCanPublish] = useState(false);
   const [publishStatus, setPublishStatus] = useState('');
   const [receiptId, setReceiptId] = useState<string | null>(null);
+  const [acceptedReadbackPending, setAcceptedReadbackPending] = useState(false);
+  const acceptedReadbackPendingRef = useRef(false);
   const publicationMessage = !receiptId ? publishStatus
     : state === 'loading' ? t.checking
     : currentRevisionId === receiptId ? t.published
@@ -229,7 +231,15 @@ export function CharterView({ locale }: { locale: Locale }) {
     setFromRevisionId('');
     setToRevisionId('');
     setSearch('');
-    if (nextState !== 'loading') { setCanPublish(false); setReceiptId(null); setPublishStatus(''); }
+    if (nextState !== 'loading') {
+      setCanPublish(false);
+      const preserveAcceptedNotice = (nextState === 'worker-unavailable' || nextState === 'transient-error')
+        && acceptedReadbackPendingRef.current;
+      setReceiptId(null);
+      setPublishStatus('');
+      acceptedReadbackPendingRef.current = preserveAcceptedNotice;
+      setAcceptedReadbackPending(preserveAcceptedNotice);
+    }
     setState(nextState);
   };
 
@@ -288,8 +298,12 @@ export function CharterView({ locale }: { locale: Locale }) {
           clearCharterState('error'); return;
         }
         if (body.status === 'empty') {
+          acceptedReadbackPendingRef.current = false;
+          setAcceptedReadbackPending(false);
           setCanPublish(body.canPublish === true); setRevisions([]); setCurrentRevisionId(null); setSelectedRevisionId(null); setState('empty'); return;
         }
+        acceptedReadbackPendingRef.current = false;
+        setAcceptedReadbackPending(false);
         setCanPublish(body.canPublish === true);
         setRevisions(body.revisions);
         setCurrentRevisionId(body.currentRevisionId);
@@ -355,6 +369,8 @@ export function CharterView({ locale }: { locale: Locale }) {
     const form = new FormData(formEl);
     const localized = (prefix: string) => ({ ru: String(form.get(`${prefix}-ru`) ?? ''), uk: String(form.get(`${prefix}-uk`) ?? ''), en: String(form.get(`${prefix}-en`) ?? '') });
     setReceiptId(null);
+    acceptedReadbackPendingRef.current = false;
+    setAcceptedReadbackPending(false);
     if (form.get('confirmCritical') !== 'on') { setPublishStatus(t.required); return; }
     setPublishing(true); setPublishStatus('');
     try {
@@ -386,6 +402,8 @@ export function CharterView({ locale }: { locale: Locale }) {
         setSelectedRevisionId(null);
         setState('loading');
         setReceiptId(revisionId);
+        acceptedReadbackPendingRef.current = true;
+        setAcceptedReadbackPending(true);
         setAttempt(value => value + 1);
       } else if (response.status === 409) setPublishStatus(t.publishConflict);
       else if (response.status === 403) setPublishStatus(t.publishRestricted);
@@ -417,6 +435,7 @@ export function CharterView({ locale }: { locale: Locale }) {
         <p className="charter-authority-note">{t.authorityNote}</p>
       </div>
     </section>
+    {acceptedReadbackPending && <p className="charter-authority-note" role="status" aria-live="polite">{t.acceptedReadbackUnverified}</p>}
 
     {canPublish && document.querySelector('.public-preview-banner') === null && (state === 'ready' || state === 'empty' || state === 'loading') && <details className="matches-panel charter-publish-panel">
       <summary className="panel-head">{t.publishHeading}</summary>
