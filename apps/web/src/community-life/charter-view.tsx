@@ -351,7 +351,6 @@ export function CharterView({ locale }: { locale: Locale }) {
     const localized = (prefix: string) => ({ ru: String(form.get(`${prefix}-ru`) ?? ''), uk: String(form.get(`${prefix}-uk`) ?? ''), en: String(form.get(`${prefix}-en`) ?? '') });
     if (form.get('confirmCritical') !== 'on') { setPublishStatus(t.required); return; }
     setPublishing(true); setPublishStatus('');
-    const key = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     try {
       let payload: Record<string, unknown> | null;
       if (fullImport) {
@@ -364,12 +363,16 @@ export function CharterView({ locale }: { locale: Locale }) {
         sourceRef: `owner-published:${String(form.get('revisionId') ?? '')}`, title: localized('title'), summary: localized('summary'),
         sections: [{ sectionId: form.get('sectionKey'), number: '1', heading: localized('sectionTitle'), paragraphs: [localized('sectionParagraph')] }], confirmCritical: true,
       };
+      // Revision IDs are immutable. The server scopes keys to the actor and checks the payload digest.
+      const revisionId = typeof payload.revisionId === 'string' ? payload.revisionId.trim() : '';
+      if (!/^[a-z0-9][a-z0-9._-]{0,79}$/i.test(revisionId)) { setPublishStatus(t.publishInvalid); return; }
+      const key = 'charter:' + revisionId;
       const response = await fetch('/api/community-life/charter/revisions', {
         method: 'POST', credentials: 'same-origin', cache: 'no-store',
         headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'Idempotency-Key': key },
         body: JSON.stringify(payload),
       });
-      if (response.status === 201) {
+      if (response.status === 201 || (response.status === 200 && (await response.json())?.status === 'replayed')) {
         formEl.reset();
         setFullImport(false);
         setSelectedRevisionId(null);
