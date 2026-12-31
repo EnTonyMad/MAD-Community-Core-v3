@@ -98,7 +98,7 @@ test('historical recovery requires exact prior quarantine and atomic gate/suppre
 
   const rejectWithoutMutation = async input => {
     await assert.rejects(runner.ingestRecovery([input]), /CHECK constraint failed/);
-    assert.equal((await db.prepare('SELECT COUNT(*) AS count FROM match_import_receipts').first()).count, 1);
+    assert.equal((await db.prepare('SELECT COUNT(*) AS count FROM match_import_receipts').first()).count, 2, 'both original quarantine receipts remain; rejected recovery adds no receipt');
     assert.equal((await db.prepare('SELECT COUNT(*) AS count FROM match_canonical_records').first()).count, 0);
     assert.equal((await db.prepare('SELECT COUNT(*) AS count FROM match_source_associations').first()).count, 0);
   };
