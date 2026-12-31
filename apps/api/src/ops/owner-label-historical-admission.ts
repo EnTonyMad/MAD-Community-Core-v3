@@ -20,6 +20,7 @@ export const PINNED_ARCHIVE_TARGET = Object.freeze({
 
 export type OwnerLabelEvent = Readonly<{
   action: string;
+  mode?: string;
   label?: { name?: string };
   sender?: { id?: number; login?: string };
   repository?: { id?: number; full_name?: string };
@@ -43,6 +44,21 @@ export function isApprovedOwnerHistoricalLabelEvent(event: OwnerLabelEvent): boo
     && typeof pr.head.sha === 'string' && /^[a-f0-9]{40}$/.test(pr.head.sha);
 }
 
+/** Separate PR #113 admission. It never changes or relaxes the legacy PR #44 check above. */
+export function isApprovedOwnerHistoricalRecoveryEvent(event: OwnerLabelEvent): boolean {
+  const pr = event.pull_request;
+  return event.mode === 'historical-identity-recovery' && event.action === 'labeled'
+    && event.label?.name === 'mad-historical-import-once'
+    && event.sender?.id === 171423972 && event.sender.login === 'EnTonyMad'
+    && event.repository?.id === 1484819914 && event.repository.full_name === 'EnTonyMad/MAD-Community-Core-v3'
+    && pr?.number === 113 && pr.state === 'open' && pr.draft === true
+    && pr.base?.ref === 'main' && pr.base.repo?.id === 1484819914
+    && pr.base.repo.full_name === 'EnTonyMad/MAD-Community-Core-v3'
+    && pr.head?.ref === 'fix/home-explicit-scope-and-private-refresh'
+    && pr.head.repo?.id === 1484819914 && pr.head.repo.full_name === 'EnTonyMad/MAD-Community-Core-v3'
+    && typeof pr.head.sha === 'string' && /^[a-f0-9]{40}$/.test(pr.head.sha);
+}
+
 export type HistoricalArchivePreflight = Readonly<{
   sourceSha256: string;
   sourceGitBlob: string;
@@ -51,6 +67,14 @@ export type HistoricalArchivePreflight = Readonly<{
   recoveryGateState: 'open' | 'locked_pending_reconciliation' | 'unknown';
   suppressionRecordCount: number;
   crosswalk: TargetDerivedCrosswalk;
+  /** Present only after the private recovery scope was verified in the owner-only preflight. */
+  recoveryScopeDigest?: string;
+  recoveryRecords?: readonly Readonly<{
+    sourceRecordId: string;
+    payloadDigest: string;
+    priorQuarantinedPayloadDigest: string;
+    canonicalMatchId: string;
+  }>[];
 }>;
 
 /**
@@ -62,35 +86,61 @@ export function createOwnerLabelHistoricalAdmissionPort(
   event: OwnerLabelEvent,
   readPreflight: () => Promise<HistoricalArchivePreflight>,
 ): HistoricalArchiveAdmissionPort {
-  const eventAllowed = isApprovedOwnerHistoricalLabelEvent(event);
+  const legacyEventAllowed = isApprovedOwnerHistoricalLabelEvent(event);
+  const recoveryEventAllowed = isApprovedOwnerHistoricalRecoveryEvent(event);
   const invocationExpiresAt = Date.now() + 30 * 60 * 1000;
   let cachedAdmission: Promise<SourceAdmission | null> | undefined;
+  let cachedPreflight: Promise<HistoricalArchivePreflight | null> | undefined;
+  const readPreflightOnce = () => {
+    cachedPreflight ??= (async () => { try { return await readPreflight(); } catch { return null; } })();
+    return cachedPreflight;
+  };
+  const readValidatedAdmission = async (sourceId: string): Promise<SourceAdmission | null> => {
+    if (Date.now() >= invocationExpiresAt || sourceId !== PINNED_HISTORICAL_SOURCE.sourceId) return null;
+    const preflight = await readPreflightOnce();
+    if (!preflight || preflight.sourceSha256 !== PINNED_HISTORICAL_SOURCE.sha256
+      || preflight.sourceGitBlob !== PINNED_HISTORICAL_SOURCE.blob
+      || preflight.successfulCi.headSha !== event.pull_request?.head?.sha
+      || preflight.successfulCi.conclusion !== 'success'
+      || preflight.target.bindingName !== PINNED_ARCHIVE_TARGET.bindingName
+      || preflight.target.databaseName !== PINNED_ARCHIVE_TARGET.databaseName
+      || preflight.target.databaseId !== PINNED_ARCHIVE_TARGET.databaseId || !preflight.target.isolated
+      || preflight.recoveryGateState !== 'open' || preflight.suppressionRecordCount !== 6
+      || preflight.crosswalk.crosswalk.suppression.length !== 6
+      || !matchesApprovedHistoricalAggregates(preflight.crosswalk.counts)) return null;
+    return Object.freeze({
+      sourceId: PINNED_HISTORICAL_SOURCE.sourceId,
+      descriptorRevision: `sha256:${PINNED_HISTORICAL_SOURCE.sha256}`,
+      allowed: true,
+      archiveRights: 'confirmed',
+      purpose: 'owner-labeled one-shot MAD 2.2 historical archive transfer',
+      retentionClass: 'permitted-match-archive',
+    });
+  };
   return Object.freeze({
     async readAdmission(sourceId: string): Promise<SourceAdmission | null> {
-      if (!eventAllowed || Date.now() >= invocationExpiresAt || sourceId !== PINNED_HISTORICAL_SOURCE.sourceId) return null;
+      if (!legacyEventAllowed || Date.now() >= invocationExpiresAt || sourceId !== PINNED_HISTORICAL_SOURCE.sourceId) return null;
       cachedAdmission ??= (async () => {
-        let preflight: HistoricalArchivePreflight;
-        try { preflight = await readPreflight(); } catch { return null; }
-        if (preflight.sourceSha256 !== PINNED_HISTORICAL_SOURCE.sha256
-          || preflight.sourceGitBlob !== PINNED_HISTORICAL_SOURCE.blob
-          || preflight.successfulCi.headSha !== event.pull_request?.head?.sha
-          || preflight.successfulCi.conclusion !== 'success'
-          || preflight.target.bindingName !== PINNED_ARCHIVE_TARGET.bindingName
-          || preflight.target.databaseName !== PINNED_ARCHIVE_TARGET.databaseName
-          || preflight.target.databaseId !== PINNED_ARCHIVE_TARGET.databaseId || !preflight.target.isolated
-          || preflight.recoveryGateState !== 'open' || preflight.suppressionRecordCount !== 6
-          || preflight.crosswalk.crosswalk.suppression.length !== 6
-          || !matchesApprovedHistoricalAggregates(preflight.crosswalk.counts)) return null;
-        return Object.freeze({
-          sourceId: PINNED_HISTORICAL_SOURCE.sourceId,
-          descriptorRevision: `sha256:${PINNED_HISTORICAL_SOURCE.sha256}`,
-          allowed: true,
-          archiveRights: 'confirmed',
-          purpose: 'owner-labeled one-shot MAD 2.2 historical archive transfer',
-          retentionClass: 'permitted-match-archive',
-        });
+        return readValidatedAdmission(sourceId);
       })();
       return cachedAdmission;
+    },
+    async readRecoveryAdmission(candidate: {
+      sourceId: string; scopeDigest: string; sourceRecordId: string; payloadDigest: string;
+      priorQuarantinedPayloadDigest: string; canonicalMatchId: string;
+    }): Promise<SourceAdmission | null> {
+      if (!/^sha256:[a-f0-9]{64}$/.test(candidate.scopeDigest) || !/^sha256:[a-f0-9]{64}$/.test(candidate.payloadDigest)
+        || !/^sha256:[a-f0-9]{64}$/.test(candidate.priorQuarantinedPayloadDigest)
+        || !candidate.sourceRecordId || !candidate.canonicalMatchId || !recoveryEventAllowed || Date.now() >= invocationExpiresAt
+        || candidate.sourceId !== PINNED_HISTORICAL_SOURCE.sourceId) return null;
+      const admission = await readValidatedAdmission(candidate.sourceId);
+      const preflight = await readPreflightOnce();
+      const exactRecordCount = preflight?.recoveryRecords?.filter(row => row.sourceRecordId === candidate.sourceRecordId
+        && row.payloadDigest === candidate.payloadDigest
+        && row.priorQuarantinedPayloadDigest === candidate.priorQuarantinedPayloadDigest
+        && row.canonicalMatchId === candidate.canonicalMatchId).length ?? 0;
+      return admission?.allowed && preflight?.recoveryScopeDigest === candidate.scopeDigest
+        && exactRecordCount === 1 ? admission : null;
     },
   });
 }

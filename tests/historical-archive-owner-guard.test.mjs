@@ -55,6 +55,7 @@ test('failed preflight diagnostics contain only named boolean checks', () => {
     pinned_pr: false,
     exact_head_ci: true,
     trusted_bundle: true,
+    recovery_source_commitment: false,
   });
   assert.equal(diagnostic.includes('must not be logged'), false);
 });

@@ -3,6 +3,23 @@ import { join } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 
+export const RECOVERY_SOURCE_FILES = Object.freeze([
+  '.github/workflows/historical-archive-once.yml',
+  'apps/api/src/ops/d1-historical-archive-runner.ts',
+  'apps/api/src/ops/legacy-snapshot-source-normalizer.ts',
+  'apps/api/src/ops/legacy-target-crosswalk.ts',
+  'apps/api/src/ops/owner-label-historical-admission.ts',
+  'modules/community/src/persistence/d1-steam-readers.ts',
+  'modules/matches/src/persistence/d1-historical-import-transaction.ts',
+  'modules/matches/src/persistence/historical-import-repository.ts',
+  'modules/matches/src/persistence/d1-match-statistics-contributions.ts',
+  'modules/matches/src/persistence/statistics-contribution-repository.ts',
+  'tools/d1-apply-0023-and-backfill-projections.mjs',
+  'tools/approved-historical-alias-crosswalk.mjs',
+  'tools/historical-identity-recovery-plan.mjs',
+  'tools/mad22-historical-archive-once.mjs',
+]);
+
 export const TRUSTED_RUNNER_FILES = Object.freeze([
   'apps/api/src/ops/d1-historical-archive-runner.ts',
   'apps/api/src/ops/legacy-snapshot-source-normalizer.ts',
@@ -62,17 +79,17 @@ const sha256 = value => createHash('sha256').update(value).digest('hex');
 const GITHUB_API_ORIGIN = 'https://api.github.com';
 const githubReadDiagnostics = [];
 
-function pinnedEndpoint(urlText) {
+function pinnedEndpoint(urlText, pin = OPERATOR_PIN) {
   let url;
   try { url = new URL(urlText); } catch { return null; }
   if (url.origin !== GITHUB_API_ORIGIN || url.username || url.password || url.hash) return null;
-  const pullPath = `/repos/${OPERATOR_PIN.repository}/pulls/${OPERATOR_PIN.pullRequest}`;
+  const pullPath = `/repos/${pin.repository}/pulls/${pin.pullRequest}`;
   if (url.pathname === pullPath && url.search === '') return 'pull_request';
-  if (url.pathname !== `/repos/${OPERATOR_PIN.repository}/actions/runs`) return null;
+  if (url.pathname !== `/repos/${pin.repository}/actions/runs`) return null;
   const entries = [...url.searchParams.entries()];
   if (entries.length !== 3 || url.searchParams.getAll('head_sha').length !== 1
     || url.searchParams.getAll('event').length !== 1 || url.searchParams.getAll('per_page').length !== 1
-    || url.searchParams.get('head_sha') !== OPERATOR_PIN.headSha
+    || url.searchParams.get('head_sha') !== pin.headSha
     || url.searchParams.get('event') !== 'pull_request' || url.searchParams.get('per_page') !== '100') return null;
   return 'actions_runs';
 }
@@ -99,8 +116,8 @@ export function getGitHubReadDiagnostics() {
 }
 
 /** Read only two pinned GitHub REST resources; never forward the ephemeral token elsewhere. */
-export async function fetchPinnedGitHubJson(urlText, token = process.env.MAD22_GITHUB_READ_TOKEN, fetchImpl = globalThis.fetch) {
-  const endpoint = pinnedEndpoint(urlText);
+export async function fetchPinnedGitHubJson(urlText, token = process.env.MAD22_GITHUB_READ_TOKEN, fetchImpl = globalThis.fetch, pin = OPERATOR_PIN) {
+  const endpoint = pinnedEndpoint(urlText, pin);
   if (!endpoint) {
     recordGitHubRead('request', 'blocked_endpoint');
     return null;
@@ -178,6 +195,45 @@ export const OPERATOR_PIN = Object.freeze({
   targetId: '50d2ebda-2d58-4552-96c6-2dd7442fca1d',
 });
 
+// Dot fills this exact writer SHA after the recovery candidate is reviewed and CI-tested.
+// Until then recovery dispatches fail closed; the legacy #44 pin above is not changed.
+export const RECOVERY_OPERATOR_PIN = Object.freeze({
+  repositoryId: OPERATOR_PIN.repositoryId,
+  repository: OPERATOR_PIN.repository,
+  ownerId: OPERATOR_PIN.ownerId,
+  ownerLogin: OPERATOR_PIN.ownerLogin,
+  pullRequest: 113,
+  baseRef: 'main',
+  headRef: 'fix/home-explicit-scope-and-private-refresh',
+  headSha: '3c80a31e0abe148aac02303f6a065c7f250d9d82',
+  // Dot fills this file-set commitment after the reviewed writer is integrated on main.
+  // It is intentionally separate from the PR CI SHA so the main workflow never runs PR code.
+  recoverySourceCommitment: '5a8799593c79aaf8d8383be3f6e2880017b60df963553003bd1508bb5c69db77',
+  scopeCommitment: 'b6587e44af3b06e77709b18b587253972e693a886c7cc40bb3038a51bfe16a8c',
+  targetId: OPERATOR_PIN.targetId,
+});
+
+export function isRecoveryPinReady(pin = RECOVERY_OPERATOR_PIN) {
+  return typeof pin?.headSha === 'string' && /^[a-f0-9]{40}$/.test(pin.headSha)
+    && typeof pin?.recoverySourceCommitment === 'string' && /^[a-f0-9]{64}$/.test(pin.recoverySourceCommitment)
+    && Number.isSafeInteger(pin.pullRequest) && pin.pullRequest > 0;
+}
+
+export async function recoverySourceCommitment(root) {
+  const entries = [];
+  for (const path of RECOVERY_SOURCE_FILES) {
+    const bytes = await readFile(join(root, path));
+    entries.push([path, createHash('sha256').update(bytes).digest('hex')]);
+  }
+  return createHash('sha256').update(JSON.stringify(entries), 'utf8').digest('hex');
+}
+
+export async function verifyPinnedRecoverySources(root, pin = RECOVERY_OPERATOR_PIN) {
+  try {
+    return isRecoveryPinReady(pin) && await recoverySourceCommitment(root) === pin.recoverySourceCommitment;
+  } catch { return false; }
+}
+
 export function hasValidPinnedSnapshotIntegrity(snapshot) {
   return snapshot?.format === 'mad-dev-d1-sanitized-match-snapshot-v1'
     && snapshot?.integrity?.table_allowlist_exact === true
@@ -203,11 +259,32 @@ export function isPinnedOpenDraftPullRequest(pr) {
     && Array.isArray(pr.labels) && pr.labels.some(label => label?.name === 'mad-historical-import-once');
 }
 
+export function isPinnedOpenDraftRecoveryPullRequest(pr, pin = RECOVERY_OPERATOR_PIN) {
+  return isRecoveryPinReady(pin) && pr?.number === pin.pullRequest && pr?.state === 'open' && pr?.draft === true
+    && pr.base?.ref === pin.baseRef && pr.base?.repo?.id === pin.repositoryId
+    && pr.base?.repo?.full_name === pin.repository
+    && pr.head?.ref === pin.headRef && pr.head?.repo?.id === pin.repositoryId
+    && pr.head?.repo?.full_name === pin.repository && pr.head?.sha === pin.headSha
+    && Array.isArray(pr.labels) && pr.labels.some(label => label?.name === 'mad-historical-import-once');
+}
+
 export async function fetchPinnedPullRequest(fetchJson = fetchPinnedGitHubJson) {
   try {
     const pr = await fetchJson(`https://api.github.com/repos/${OPERATOR_PIN.repository}/pulls/${OPERATOR_PIN.pullRequest}`);
     if (!pr) return null;
     const valid = isPinnedOpenDraftPullRequest(pr);
+    recordGitHubShape('pull_request', valid);
+    return valid ? pr : null;
+  } catch { return null; }
+}
+
+export async function fetchPinnedRecoveryPullRequest(fetchJson = fetchPinnedGitHubJson, pin = RECOVERY_OPERATOR_PIN) {
+  if (!isRecoveryPinReady(pin)) return null;
+  try {
+    const pr = await fetchJson(`https://api.github.com/repos/${pin.repository}/pulls/${pin.pullRequest}`,
+      process.env.MAD22_GITHUB_READ_TOKEN, globalThis.fetch, pin);
+    if (!pr) return null;
+    const valid = isPinnedOpenDraftRecoveryPullRequest(pr, pin);
     recordGitHubShape('pull_request', valid);
     return valid ? pr : null;
   } catch { return null; }
@@ -220,6 +297,17 @@ export function createOwnerLabelEventFromVerifiedDispatch(context, pr) {
     label: Object.freeze({ name: 'mad-historical-import-once' }),
     sender: Object.freeze({ id: OPERATOR_PIN.ownerId, login: OPERATOR_PIN.ownerLogin }),
     repository: Object.freeze({ id: OPERATOR_PIN.repositoryId, full_name: OPERATOR_PIN.repository }),
+    pull_request: pr,
+  });
+}
+
+export function createOwnerLabelRecoveryEventFromVerifiedDispatch(context, pr, pin = RECOVERY_OPERATOR_PIN) {
+  if (!isAuthorizedRecoveryDispatchContext(context, pin) || !isPinnedOpenDraftRecoveryPullRequest(pr, pin)) return null;
+  return Object.freeze({
+    action: 'labeled', mode: 'historical-identity-recovery',
+    label: Object.freeze({ name: 'mad-historical-import-once' }),
+    sender: Object.freeze({ id: pin.ownerId, login: pin.ownerLogin }),
+    repository: Object.freeze({ id: pin.repositoryId, full_name: pin.repository }),
     pull_request: pr,
   });
 }
@@ -239,6 +327,35 @@ export async function hasSuccessfulPinnedCi(headSha = OPERATOR_PIN.headSha, fetc
   } catch { return false; }
 }
 
+export async function hasSuccessfulPinnedRecoveryCi(headSha = RECOVERY_OPERATOR_PIN.headSha,
+  fetchJson = fetchPinnedGitHubJson, pin = RECOVERY_OPERATOR_PIN) {
+  if (!isRecoveryPinReady(pin) || headSha !== pin.headSha) return false;
+  try {
+    const body = await fetchJson(`https://api.github.com/repos/${pin.repository}/actions/runs?head_sha=${headSha}&event=pull_request&per_page=100`,
+      process.env.MAD22_GITHUB_READ_TOKEN, globalThis.fetch, pin);
+    if (!body) return false;
+    const valid = Array.isArray(body.workflow_runs) && body.workflow_runs.every(run => !!run && typeof run === 'object'
+      && typeof run.name === 'string' && typeof run.head_sha === 'string'
+      && typeof run.status === 'string' && typeof run.conclusion === 'string');
+    recordGitHubShape('actions_runs', valid);
+    if (!valid) return false;
+    return body.workflow_runs.some(run => run.name === 'CI'
+      && run.head_sha === headSha && run.status === 'completed' && run.conclusion === 'success');
+  } catch { return false; }
+}
+
+export function isAuthorizedRecoveryDispatchContext(context, pin = RECOVERY_OPERATOR_PIN) {
+  return isRecoveryPinReady(pin) && isAuthorizedDispatchContext(context)
+    && typeof context?.workflowSha === 'string' && /^[a-f0-9]{40}$/.test(context.workflowSha);
+}
+
+export async function verifyRecoveryDispatchAndCi(context, readPullRequest = fetchPinnedRecoveryPullRequest,
+  checkCi = hasSuccessfulPinnedRecoveryCi, pin = RECOVERY_OPERATOR_PIN) {
+  if (!isAuthorizedRecoveryDispatchContext(context, pin)) return false;
+  const pr = await readPullRequest(undefined, pin);
+  return isPinnedOpenDraftRecoveryPullRequest(pr, pin) && await checkCi(pr.head.sha, undefined, pin);
+}
+
 export async function verifyPinnedSourceBytes(bytes, pin = OPERATOR_PIN) {
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   const gitBlob = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
@@ -253,7 +370,7 @@ export async function verifyDispatchAndCi(context, readPullRequest = fetchPinned
 }
 
 const PREFLIGHT_CHECK_NAMES = Object.freeze([
-  'dispatch_context', 'pinned_pr', 'exact_head_ci', 'trusted_bundle',
+  'dispatch_context', 'pinned_pr', 'exact_head_ci', 'trusted_bundle', 'recovery_source_commitment',
 ]);
 
 export function formatPreflightChecks(checks) {
@@ -267,6 +384,7 @@ const OPERATOR_STAGE_CODES = Object.freeze([
 ]);
 const OPERATOR_CHECK_NAMES = Object.freeze([
   'dispatch_context_verified', 'pinned_pr_verified', 'exact_ci_verified', 'trusted_bundle_verified',
+  'recovery_source_commitment_verified',
   'pinned_snapshot_verified', 'snapshot_structure_valid', 'cloudflare_target_verified',
   'remote_binding_initialized', 'recovery_gate_open', 'suppression_valid', 'canonical_crosswalk_valid',
   'receipts_preflight_valid', 'admission_verified', 'import_complete', 'receipt_readback_valid', 'position_readback_valid',
@@ -295,17 +413,28 @@ if (process.argv[1] && new URL(import.meta.url).pathname === process.argv[1]) {
     repository: process.env.MAD22_CONTEXT_REPOSITORY,
     ref: process.env.MAD22_CONTEXT_REF,
     triggeringActor: process.env.MAD22_CONTEXT_TRIGGERING_ACTOR,
+    workflowSha: process.env.MAD22_WORKFLOW_SHA,
   };
-  const pr = await fetchPinnedPullRequest();
+  const mode = process.env.MAD22_MODE ?? 'legacy-import';
+  const recoveryMode = mode === 'recovery-dry-run' || mode === 'recovery-apply';
+  const scopeOk = !recoveryMode || process.env.MAD22_RECOVERY_SCOPE_COMMITMENT === RECOVERY_OPERATOR_PIN.scopeCommitment;
+  const planText = process.env.MAD22_RECOVERY_PLAN_DIGEST ?? '';
+  const planOk = mode === 'recovery-apply' ? /^[a-f0-9]{64}$/.test(planText)
+    : planText === '';
+  const pr = recoveryMode ? await fetchPinnedRecoveryPullRequest() : await fetchPinnedPullRequest();
   const checks = {
-    dispatch_context: isAuthorizedDispatchContext(context),
-    pinned_pr: isPinnedOpenDraftPullRequest(pr),
+    dispatch_context: recoveryMode ? isAuthorizedRecoveryDispatchContext(context) : isAuthorizedDispatchContext(context),
+    pinned_pr: recoveryMode ? isPinnedOpenDraftRecoveryPullRequest(pr) : isPinnedOpenDraftPullRequest(pr),
     exact_head_ci: false,
     trusted_bundle: await verifyTrustedRunnerBundle(process.cwd()),
+    recovery_source_commitment: !recoveryMode || await verifyPinnedRecoverySources(process.cwd()),
   };
-  checks.exact_head_ci = await hasSuccessfulPinnedCi(OPERATOR_PIN.headSha);
+  checks.exact_head_ci = recoveryMode
+    ? await hasSuccessfulPinnedRecoveryCi(pr?.head?.sha)
+    : await hasSuccessfulPinnedCi(OPERATOR_PIN.headSha);
   delete process.env.MAD22_GITHUB_READ_TOKEN;
-  if (Object.values(checks).some(value => value !== true)) {
+  if (!['legacy-import', 'recovery-dry-run', 'recovery-apply'].includes(mode) || !scopeOk || !planOk
+    || Object.values(checks).some(value => value !== true)) {
     process.stderr.write(`historical_archive_preflight_checks=${formatPreflightChecks(checks)} github_reads=${formatGitHubReadDiagnostics()}\n`);
     throw new Error('historical archive dispatch preflight failed');
   }
