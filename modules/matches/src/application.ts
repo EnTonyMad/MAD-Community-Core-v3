@@ -957,7 +957,7 @@ export class MatchReadApplication {
   }
 
   /** Profile views resolve only opaque references and repeat Access checks for every contributing match. */
-  async profile(context: MatchReadContext, reference: OpaqueProfileReference, input: { period: MatchProfilePeriod; scope?: MatchStatisticsScope; from?: string; to?: string; now?: string; admittedRosterArchive?: boolean }): Promise<MatchProfileResult> {
+  async profile(context: MatchReadContext, reference: OpaqueProfileReference, input: { period: MatchProfilePeriod; scope?: MatchStatisticsScope; from?: string; to?: string; now?: string; admittedRosterArchive?: boolean; referenceMode?: 'allocate' | 'existing-only' }): Promise<MatchProfileResult> {
     if (!['all', 'current-month', 'current-year', 'custom'].includes(input.period)) return { status: 'invalid-period' };
     if (periodBounds(input) === 'invalid') return { status: 'invalid-period' };
     let personId: string | null;
@@ -1026,11 +1026,18 @@ export class MatchReadApplication {
     }
     if (baseline.fields.includes('profileAvatar')) projection.avatar = null;
     if (canUsePeriod && baseline.fields.includes('matchHistory') && ['matchDate', 'result', 'map'].some(field => baseline.fields.includes(field as MatchReadField))) {
-      const references = archiveRead && this.matches.existingMatchReferencesForPerson ? await this.matches.existingMatchReferencesForPerson(personId) : null;
+      const existingOnly = input.referenceMode === 'existing-only';
+      const references = existingOnly
+        ? this.matches.existingMatchReferencesForPerson
+          ? await this.matches.existingMatchReferencesForPerson(personId)
+          : new Map<string, OpaqueMatchReference>()
+        : archiveRead && this.matches.existingMatchReferencesForPerson
+          ? await this.matches.existingMatchReferencesForPerson(personId)
+          : null;
       projection.history = await Promise.all(authorized.map(async ({ record }) => {
       const participant = participantFor(record);
       const stats = baseline.fields.includes('playerStatistics') ? projectStatistics(participant?.statistics) : undefined;
-      const cardRef = references ? references.get(record.matchId) : await this.matches.referenceFor(record.matchId);
+      const cardRef = references ? references.get(record.matchId) : existingOnly ? undefined : await this.matches.referenceFor(record.matchId);
       return {
         ...(cardRef !== undefined ? { cardRef } : {}),
         ...(baseline.fields.includes('matchDate') ? { date: project(record, ['matchDate']).matchDate ?? { status: 'unknown' as const } } : {}),

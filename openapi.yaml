@@ -2962,6 +2962,25 @@ components:
         holders:
           type: array
           items: { $ref: '#/components/schemas/AchievementHolderOption' }
+        candidateProgress:
+          type: object
+          additionalProperties: false
+          required: [status, scope, p02Matches, p03Wins, s07MaximumObservedKills]
+          properties:
+            status: { type: string, enum: [available, unknown] }
+            scope: { type: string, const: historical }
+            p02Matches: { $ref: '#/components/schemas/CommunityAchievementCandidateMetric' }
+            p03Wins: { $ref: '#/components/schemas/CommunityAchievementCandidateMetric' }
+            s07MaximumObservedKills: { $ref: '#/components/schemas/CommunityAchievementCandidateMetric' }
+    CommunityAchievementCandidateMetric:
+      type: object
+      additionalProperties: false
+      required: [status, value, knownMatches, totalMatches]
+      properties:
+        status: { type: string, enum: [observed, unknown] }
+        value: { type: [integer, 'null'], minimum: 0 }
+        knownMatches: { type: [integer, 'null'], minimum: 0 }
+        totalMatches: { type: [integer, 'null'], minimum: 0 }
     CommunityAchievementCreateRequest:
       type: object
       additionalProperties: false

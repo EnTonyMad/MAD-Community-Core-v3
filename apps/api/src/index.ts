@@ -45,6 +45,7 @@ import {
   CommunityAchievementsApplication,
 } from '../../../modules/community/src/community-achievements.ts';
 import { createCommunityAchievementsD1Store } from './community-achievements-d1-store.ts';
+import { createCommunityAchievementsCandidateReadPort } from './community-achievements-candidate-read.ts';
 import { createCommunityAchievementsHttpAdapter } from './community-achievements-http-adapter.ts';
 import { STEAM_LOGOUT_PATH } from './steam-openid-adapter.ts';
 import {
@@ -581,6 +582,8 @@ function createD1CommunityAchievementsRouteMount(
   database: D1Database,
   binding: SteamPrivateRouteBinding,
   now: () => number,
+  matchApplication: MatchReadApplication,
+  matchRepository: D1MatchReadRepository,
 ): { basePath: string; application: Hono } {
   const achievementsStore = createCommunityAchievementsD1Store(database);
   const community = createD1SteamCommunityReaders(database);
@@ -594,7 +597,7 @@ function createD1CommunityAchievementsRouteMount(
         canManage: ACHIEVEMENTS_MANAGER_ROLES.has(resolved.role),
       };
     },
-  }, achievementsStore, now);
+  }, achievementsStore, now, createCommunityAchievementsCandidateReadPort(matchApplication, matchRepository));
   return { basePath: '/api', application: createCommunityAchievementsHttpAdapter(achievementsApplication, binding.resolvePrincipal) };
 }
 
@@ -716,7 +719,7 @@ export function createD1SteamAccessComposition(
     createD1CommunityAssemblyRouteMount(database, access.binding, now),
     createD1CommunityChronicleRouteMount(database, access.binding, now),
     createD1CommunityAdminRouteMount(database, access.binding, now),
-    createD1CommunityAchievementsRouteMount(database, access.binding, now),
+    createD1CommunityAchievementsRouteMount(database, access.binding, now, matchApplication, matchRepository),
     { basePath: '/api', application: lifeRouter },
   ];
   const dependencies: UnifiedApplicationCompositionDependencies = {
@@ -777,8 +780,10 @@ export function createD1SteamMatchComposition(
   if (!matchAccess || typeof matchAccess.authorizeList !== 'function' || typeof matchAccess.authorizeCard !== 'function') {
     throw new TypeError('D1 protected reads require an explicit trusted match Access port');
   }
+  const matchReadRepository = new D1MatchReadRepository(database);
+  const matchReadApplication = new MatchReadApplication(matchAccess, matchReadRepository);
   const reads: UnifiedApplicationCompositionDependencies['reads'] = {
-    matches: createD1MatchReadFeature(database, matchAccess, binding.resolvePrincipal),
+    matches: { application: matchReadApplication, resolvePrincipal: binding.resolvePrincipal },
   };
   const now = options.now ?? Date.now;
   const routeMounts: NonNullable<UnifiedApplicationCompositionDependencies['routeMounts']>[number][] = [
@@ -789,7 +794,7 @@ export function createD1SteamMatchComposition(
     createD1CommunityAssemblyRouteMount(database, binding, now),
     createD1CommunityChronicleRouteMount(database, binding, now),
     createD1CommunityAdminRouteMount(database, binding, now),
-    createD1CommunityAchievementsRouteMount(database, binding, now),
+    createD1CommunityAchievementsRouteMount(database, binding, now, matchReadApplication, matchReadRepository),
   ];
   if (options.communityLife) {
     const calendarOptions = options.communityLife;

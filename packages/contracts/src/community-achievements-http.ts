@@ -33,11 +33,28 @@ export interface CommunityAchievementsPermissionsDto {
   readonly canManage: boolean;
 }
 
+export interface CommunityAchievementCandidateMetricDto {
+  readonly status: 'observed' | 'unknown';
+  readonly value: number | null;
+  readonly knownMatches: number | null;
+  readonly totalMatches: number | null;
+}
+
+/** Read-only evidence from the current protected historical profile; never an earned/granted award. */
+export interface CommunityAchievementsCandidateProgressDto {
+  readonly status: 'available' | 'unknown';
+  readonly scope: 'historical';
+  readonly p02Matches: CommunityAchievementCandidateMetricDto;
+  readonly p03Wins: CommunityAchievementCandidateMetricDto;
+  readonly s07MaximumObservedKills: CommunityAchievementCandidateMetricDto;
+}
+
 export interface CommunityAchievementsListResponseDto {
   readonly status: 'ready' | 'empty';
   readonly items: readonly CommunityAchievementDto[];
   readonly permissions: CommunityAchievementsPermissionsDto;
   readonly holders?: readonly AchievementHolderOptionDto[];
+  readonly candidateProgress?: CommunityAchievementsCandidateProgressDto;
 }
 
 export interface CommunityAchievementCreateRequestDto {

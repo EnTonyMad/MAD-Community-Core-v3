@@ -262,6 +262,14 @@ export class D1MatchReadRepository implements MatchReadRepositoryPort {
     return await this.#reference('profile', personId) as OpaqueProfileReference;
   }
 
+  /** Read an existing profile reference without allocating one. Safe for read-only projections. */
+  async existingProfileReferenceFor(personId: string): Promise<OpaqueProfileReference | null> {
+    const row = await this.database.prepare(
+      "SELECT reference FROM match_opaque_references WHERE reference_kind = 'profile' AND entity_id = ?",
+    ).bind(personId).first<{ reference: string }>();
+    return row?.reference ? row.reference as OpaqueProfileReference : null;
+  }
+
   async resolveProfileReference(reference: OpaqueProfileReference): Promise<string | null> {
     return this.#resolveReference('profile', reference);
   }

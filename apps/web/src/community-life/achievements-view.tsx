@@ -5,8 +5,9 @@ import type {
   AchievementDatePrecisionDto,
   AchievementHolderOptionDto,
   CommunityAchievementDto,
+  CommunityAchievementsCandidateProgressDto,
 } from '../../../../packages/contracts/src/community-achievements-http.ts';
-import { isCommunityAchievementsListResponse } from '../../../../modules/community/src/community-achievements.ts';
+import { isCommunityAchievementsListResponse, MAD_LEGACY_CATALOG_DIMENSIONS, MAD_LEGACY_DEFINITION_CATALOG, unknownCandidateProgress } from '../../../../modules/community/src/community-achievements.ts';
 import { ArchiveSummaryPanel } from '../archive-summary.tsx';
 import { InfoCell, InfoGrid } from '../info-cell.tsx';
 import './community-life.css';
@@ -78,6 +79,12 @@ const copy = {
     validationErr: 'Проверьте обязательное основание, дату и заполнение RU/UA/EN.',
     genericErr: 'Не удалось выполнить операцию.',
     noFiltered: 'В выбранной категории записей пока нет.',
+    legacyCatalogTitle: 'Каталог MAD LEGACY 1.0',
+    legacyCatalogNote: 'Определения и пороги отделены от полученных наград. Наличие записи в каталоге не подтверждает основание, не начисляет достижение и не меняет существующие записи.',
+    candidateTitle: 'Наблюдаемые данные для кандидатов', candidateNote: 'Только ваша разрешённая историческая статистика. Это ориентир по данным, не подтверждение eligibility и не начисленная награда.', candidateMatches: 'Подтверждённые матчи', candidateWins: 'Подтверждённые победы', candidateKills: 'Максимум наблюдаемых убийств за матч', candidateUnknown: 'Недостаточно разрешённых данных', candidateCoverage: 'Матчи с наблюдаемыми значениями',
+    legacyCatalogGroups: { PATH: 'Путь', SIGNS: 'Знаки', HONOR: 'Честь', MADNESS: 'Безумие', GLORY: 'Слава' },
+    legacyThemes: 'Темы (не назначены отдельным определениям)', legacyForms: 'Формы (не назначены отдельным определениям)', legacyRarity: 'Редкость не задана для определений и не является общим рейтингом.',
+    legacyTiers: 'Пороги', legacyEvidence: { 'individual-unknown': 'Индивидуальное основание не проверено', 'aggregate-only': 'Есть только агрегированное покрытие; индивидуальное основание и допуск не проверены', blocked: 'Оценка отключена до подтверждения правила', 'manual-decision': 'Требуются доказательства и отдельное решение уполномоченного лица', inactive: 'Неактивно' },
   },
   uk: {
     eyebrow: 'ДОСЯГНЕННЯ ТА РЕКОРДИ · F06',
@@ -143,6 +150,12 @@ const copy = {
     validationErr: 'Перевірте обов’язкову підставу, дату та заповнення RU/UA/EN.',
     genericErr: 'Не вдалося виконати операцію.',
     noFiltered: 'У вибраній категорії записів поки немає.',
+    legacyCatalogTitle: 'Каталог MAD LEGACY 1.0',
+    legacyCatalogNote: 'Визначення й пороги відокремлені від отриманих нагород. Наявність запису в каталозі не підтверджує підставу, не нараховує досягнення та не змінює наявні записи.',
+    candidateTitle: 'Спостережувані дані для кандидатів', candidateNote: 'Лише ваша дозволена історична статистика. Це орієнтир за даними, а не підтвердження eligibility і не нарахована нагорода.', candidateMatches: 'Підтверджені матчі', candidateWins: 'Підтверджені перемоги', candidateKills: 'Максимум спостережуваних убивств за матч', candidateUnknown: 'Недостатньо дозволених даних', candidateCoverage: 'Матчі зі спостережуваними значеннями',
+    legacyCatalogGroups: { PATH: 'Шлях', SIGNS: 'Знаки', HONOR: 'Честь', MADNESS: 'Божевілля', GLORY: 'Слава' },
+    legacyThemes: 'Теми (не призначені окремим визначенням)', legacyForms: 'Форми (не призначені окремим визначенням)', legacyRarity: 'Рідкість не задана для визначень і не є загальним рейтингом.',
+    legacyTiers: 'Пороги', legacyEvidence: { 'individual-unknown': 'Індивідуальну підставу не перевірено', 'aggregate-only': 'Є лише агреговане покриття; індивідуальну підставу й допуск не перевірено', blocked: 'Оцінювання вимкнено до підтвердження правила', 'manual-decision': 'Потрібні докази та окреме рішення уповноваженої особи', inactive: 'Неактивно' },
   },
   en: {
     eyebrow: 'ACHIEVEMENTS & RECORDS · F06',
@@ -208,6 +221,12 @@ const copy = {
     validationErr: 'Check required basis, date format, and RU/UA/EN fields.',
     genericErr: 'Could not complete the operation.',
     noFiltered: 'No entries in this category yet.',
+    legacyCatalogTitle: 'MAD LEGACY 1.0 catalogue',
+    legacyCatalogNote: 'Definitions and thresholds are separate from earned awards. A catalogue entry does not verify evidence, grant an achievement, or change existing records.',
+    candidateTitle: 'Observed data for candidates', candidateNote: 'Only your permitted historical statistics. This is a data indicator, not verified eligibility or an earned award.', candidateMatches: 'Confirmed matches', candidateWins: 'Confirmed wins', candidateKills: 'Maximum observed kills in one match', candidateUnknown: 'Not enough permitted data', candidateCoverage: 'Matches with observed values',
+    legacyCatalogGroups: { PATH: 'Path', SIGNS: 'Signs', HONOR: 'Honor', MADNESS: 'Madness', GLORY: 'Glory' },
+    legacyThemes: 'Themes (not assigned per definition)', legacyForms: 'Forms (not assigned per definition)', legacyRarity: 'Rarity is not set per definition and is not a global ranking.',
+    legacyTiers: 'Thresholds', legacyEvidence: { 'individual-unknown': 'Individual evidence has not been verified', 'aggregate-only': 'Aggregate coverage only; individual evidence and eligibility are unverified', blocked: 'Evaluation is disabled until the rule is confirmed', 'manual-decision': 'Requires evidence and a separate authorized decision', inactive: 'Inactive' },
   },
 } as const;
 
@@ -218,6 +237,7 @@ type LoadState =
       items: readonly CommunityAchievementDto[];
       canManage: boolean;
       holders: readonly AchievementHolderOptionDto[];
+      candidateProgress: CommunityAchievementsCandidateProgressDto;
     }
   | { status: 'restricted' }
   | { status: 'unavailable' }
@@ -306,6 +326,7 @@ export function AchievementsView({ locale }: { locale: Locale }) {
           items: body.items,
           canManage: body.permissions.canManage,
           holders: body.permissions.canManage ? body.holders ?? [] : [],
+          candidateProgress: body.candidateProgress ?? unknownCandidateProgress(),
         });
       } catch {
         if (!controller.signal.aborted && seq === seqRef.current) setState({ status: 'error' });
@@ -357,7 +378,7 @@ export function AchievementsView({ locale }: { locale: Locale }) {
       const body: unknown = res.ok ? await res.json().catch(() => null) : null;
       if (seq !== seqRef.current) return;
       if (isCommunityAchievementsListResponse(body)) {
-        setState({ status: body.status, items: body.items, canManage: body.permissions.canManage, holders: body.holders ?? [] });
+        setState({ status: body.status, items: body.items, canManage: body.permissions.canManage, holders: body.holders ?? [], candidateProgress: body.candidateProgress ?? unknownCandidateProgress() });
       } else setState({ status: 'error' });
     } catch {
       if (seq === seqRef.current) setState({ status: 'error' });
@@ -499,7 +520,7 @@ export function AchievementsView({ locale }: { locale: Locale }) {
           return;
         }
         if (!latestBody.permissions.canManage) {
-          setState({ status: latestBody.status, items: latestBody.items, canManage: false, holders: [] });
+          setState({ status: latestBody.status, items: latestBody.items, canManage: false, holders: [], candidateProgress: latestBody.candidateProgress ?? unknownCandidateProgress() });
           setEditing(null); setShowCreate(false);
           setTitleRu(''); setTitleUk(''); setTitleEn(''); setDescRu(''); setDescUk(''); setDescEn('');
           setHolderMemberRef(''); setMetricValue(''); setEvidenceNote(''); setAchievedDate('');
@@ -509,11 +530,11 @@ export function AchievementsView({ locale }: { locale: Locale }) {
         const latest = latestBody.items.find(item => item.id === draft.itemId);
         if (!latest) {
           setEditing(null);
-          setState({ status: latestBody.status, items: latestBody.items, canManage: latestBody.permissions.canManage, holders: latestBody.holders ?? [] });
+          setState({ status: latestBody.status, items: latestBody.items, canManage: latestBody.permissions.canManage, holders: latestBody.holders ?? [], candidateProgress: latestBody.candidateProgress ?? unknownCandidateProgress() });
           setFeedback({ kind: 'error', message: t.genericErr });
           return;
         }
-        setState({ status: latestBody.status, items: latestBody.items, canManage: latestBody.permissions.canManage, holders: latestBody.holders ?? [] });
+        setState({ status: latestBody.status, items: latestBody.items, canManage: latestBody.permissions.canManage, holders: latestBody.holders ?? [], candidateProgress: latestBody.candidateProgress ?? unknownCandidateProgress() });
         setEditing({
           ...draft,
           expectedRevision: latest.revision,
@@ -581,6 +602,44 @@ export function AchievementsView({ locale }: { locale: Locale }) {
 
         {(state.status === 'ready' || state.status === 'empty') && (
           <>
+            <section className="cl-page" aria-labelledby="mad-legacy-catalog-heading">
+              <h2 id="mad-legacy-catalog-heading">{t.legacyCatalogTitle}</h2>
+              <p className="cl-subtitle">{t.legacyCatalogNote}</p>
+              <p className="cl-note"><strong>{t.legacyThemes}:</strong> {MAD_LEGACY_CATALOG_DIMENSIONS.themes.join(' · ')}</p>
+              <p className="cl-note"><strong>{t.legacyForms}:</strong> {MAD_LEGACY_CATALOG_DIMENSIONS.forms.join(' · ')}</p>
+              <p className="cl-note">{t.legacyRarity}</p>
+              <div className="cl-card-list">
+                {MAD_LEGACY_DEFINITION_CATALOG.map(group => (
+                  <section className="cl-item-card" key={group.family} aria-labelledby={`mad-legacy-${group.family.toLowerCase()}`}>
+                    <h3 id={`mad-legacy-${group.family.toLowerCase()}`}>{t.legacyCatalogGroups[group.family]}</h3>
+                    <div className="cl-card-list">
+                      {group.definitions.map(definition => (
+                        <article className="cl-item-card" key={definition.id}>
+                          <div className="cl-item-head">
+                            <h4>{definition.name[locale]} <code>{definition.id}</code></h4>
+                            <span className="cl-meta-line">{t.legacyEvidence[definition.evidenceState]}</span>
+                          </div>
+                          <p className="cl-item-body">{definition.criteria[locale]}</p>
+                          {definition.tiers.length > 0 && <p className="cl-meta-line">{t.legacyTiers}: {definition.tiers.join(' · ')}</p>}
+                        </article>
+                      ))}
+                    </div>
+                  </section>
+                ))}
+              </div>
+            </section>
+
+            <section className="cl-page" aria-labelledby="mad-legacy-candidate-heading">
+              <h2 id="mad-legacy-candidate-heading">{t.candidateTitle}</h2>
+              <p className="cl-subtitle">{t.candidateNote}</p>
+              {state.candidateProgress.status === 'unknown' ? <p className="cl-state" role="status">{t.candidateUnknown}</p> : <InfoGrid columns={3}>
+                {[[t.candidateMatches, state.candidateProgress.p02Matches], [t.candidateWins, state.candidateProgress.p03Wins], [t.candidateKills, state.candidateProgress.s07MaximumObservedKills]].map(([label, metric]) => {
+                  const value = metric as CommunityAchievementsCandidateProgressDto['p02Matches'];
+                  return <InfoCell key={String(label)} label={String(label)} value={value.status === 'observed' ? <>{value.value}<small className="cl-meta-line">{t.candidateCoverage}: {value.knownMatches}/{value.totalMatches}</small></> : t.candidateUnknown} numeric unknownLabel={t.candidateUnknown} />;
+                })}
+              </InfoGrid>}
+            </section>
+
             <InfoGrid columns={2}>
               <InfoCell label={t.totalLabel} value={String(items.length)} numeric unknownLabel={t.noData} />
               <InfoCell label={t.verifiedLabel} value={String(items.filter(i => i.status === 'verified').length)} numeric unknownLabel={t.noData} />
