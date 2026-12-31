@@ -312,6 +312,41 @@ export class D1HistoricalImportTransactionBoundary implements HistoricalImportTr
         const scopeColumns = projectCanonicalScopeColumns(record);
         const hasScopeProjection = await this.hasCanonicalScopeProjection();
         const statements: D1PreparedStatement[] = [];
+        if (input.recoveryGuard) {
+          const expectedSuppressionJson = JSON.stringify(input.recoveryGuard.expectedSuppressionPairs);
+          // This intentionally violates the receipt disposition CHECK when any recovery
+          // precondition changed. It is the first statement in the same D1 batch as the
+          // canonical revision, association, participation, outbox and new receipt writes.
+          statements.push(this.database.prepare(`
+            INSERT INTO match_import_receipts(
+              receipt_key, source_key, receipt_id, source_id, source_record_id, source_record_version,
+              reliable_version, payload_digest, processing_key, disposition, result_json, source_position
+            )
+            SELECT '__historical_recovery_guard__', '__historical_recovery_guard__',
+              '__historical_recovery_guard__', '__historical_recovery_guard__',
+              '__historical_recovery_guard__', NULL, 0, '__historical_recovery_guard__',
+              '__historical_recovery_guard__', 'invalid-recovery-guard', '{}', NULL
+            WHERE NOT (
+              EXISTS (SELECT 1 FROM community_recovery_gate WHERE gate_id = 'primary' AND state = 'open')
+              AND (SELECT COUNT(*) FROM match_import_receipts
+                WHERE source_id = ? AND source_record_id = ? AND payload_digest = ? AND disposition = 'quarantined') = 1
+              AND NOT EXISTS (SELECT 1 FROM match_source_associations WHERE source_id = ? AND source_record_id = ?)
+              AND NOT EXISTS (SELECT 1 FROM match_canonical_records WHERE match_id = ?)
+              AND (SELECT COUNT(*) FROM community_roster_import_suppressions) = json_array_length(?)
+              AND NOT EXISTS (
+                SELECT 1 FROM community_roster_import_suppressions AS current_suppression
+                WHERE NOT EXISTS (
+                  SELECT 1 FROM json_each(?) AS expected_suppression
+                  WHERE json_extract(expected_suppression.value, '$[0]') = current_suppression.digest_kind
+                    AND json_extract(expected_suppression.value, '$[1]') = current_suppression.subject_digest
+                )
+              )
+            )`).bind(
+            input.identity.sourceId, input.identity.sourceRecordId, input.recoveryGuard.priorQuarantinedPayloadDigest,
+            input.identity.sourceId, input.identity.sourceRecordId, matchId,
+            expectedSuppressionJson, expectedSuppressionJson,
+          ));
+        }
         if (confirmedPeople.length) {
           // community_processing_restrictions is the canonical Core policy table. Keep this
           // exact-subject check in the same D1 batch as the canonical write, receipt, outbox,

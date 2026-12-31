@@ -2,6 +2,24 @@ name: MAD historical archive one-shot
 
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Select the existing full import or the bounded identity recovery path
+        type: choice
+        required: true
+        default: legacy-import
+        options:
+          - legacy-import
+          - recovery-dry-run
+          - recovery-apply
+      recovery_scope_commitment:
+        description: Exact owner-approved scope commitment (recovery modes only)
+        type: string
+        required: false
+      recovery_plan_digest:
+        description: Exact digest returned by a matching recovery dry run (apply only)
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -36,6 +54,10 @@ jobs:
       - name: Verify owner dispatch, pinned PR, exact-head CI, and trusted bundle
         id: preflight
         env:
+          MAD22_MODE: ${{ inputs.mode }}
+          MAD22_RECOVERY_SCOPE_COMMITMENT: ${{ inputs.recovery_scope_commitment }}
+          MAD22_RECOVERY_PLAN_DIGEST: ${{ inputs.recovery_plan_digest }}
+          MAD22_WORKFLOW_SHA: ${{ github.sha }}
           MAD22_CONTEXT_ACTOR_ID: ${{ github.actor_id }}
           MAD22_CONTEXT_ACTOR: ${{ github.actor }}
           MAD22_CONTEXT_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
@@ -73,6 +95,10 @@ jobs:
         run: node tools/download-pinned-historical-snapshot.mjs
       - name: Run pinned one-shot archive operator with local remote D1 binding
         env:
+          MAD22_MODE: ${{ inputs.mode }}
+          MAD22_RECOVERY_SCOPE_COMMITMENT: ${{ inputs.recovery_scope_commitment }}
+          MAD22_RECOVERY_PLAN_DIGEST: ${{ inputs.recovery_plan_digest }}
+          MAD22_WORKFLOW_SHA: ${{ github.sha }}
           MAD22_CONTEXT_ACTOR_ID: ${{ github.actor_id }}
           MAD22_CONTEXT_ACTOR: ${{ github.actor }}
           MAD22_CONTEXT_TRIGGERING_ACTOR: ${{ github.triggering_actor }}

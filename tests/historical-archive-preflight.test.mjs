@@ -99,6 +99,35 @@ test('owner label admission is exact and fails closed on source, recovery, targe
     .readAdmission(PINNED_HISTORICAL_SOURCE.sourceId), null);
 });
 
+test('recovery admission cannot use the legacy source-wide admission path', async () => {
+  const legacy = ownerLabelEvent();
+  const event = { ...legacy, mode: 'historical-identity-recovery', pull_request: {
+    ...legacy.pull_request, number: 113,
+    base: { ref: 'main', repo: { id: 1484819914, full_name: 'EnTonyMad/MAD-Community-Core-v3' } },
+    head: { ...legacy.pull_request.head, ref: 'fix/home-explicit-scope-and-private-refresh' },
+  } };
+  const scopeDigest = `sha256:${'d'.repeat(64)}`;
+  const record = { sourceRecordId: 'synthetic-record', payloadDigest: `sha256:${'e'.repeat(64)}`,
+    priorQuarantinedPayloadDigest: `sha256:${'f'.repeat(64)}`, canonicalMatchId: 'synthetic-canonical' };
+  const validPreflight = {
+    sourceSha256: PINNED_HISTORICAL_SOURCE.sha256, sourceGitBlob: PINNED_HISTORICAL_SOURCE.blob,
+    successfulCi: { headSha: event.pull_request.head.sha, conclusion: 'success' }, target: { ...PINNED_ARCHIVE_TARGET },
+    recoveryGateState: 'open', suppressionRecordCount: 6,
+    crosswalk: { crosswalk: { crosswalk: [], suppression: Array.from({ length: 6 }, (_, index) => ({
+      digestKind: index < 4 ? 'legacy-source-id' : 'steam-id64', subjectDigest: String(index).padStart(64, '0'), evidence: 'synthetic',
+    })) }, counts: { linked: 5587, unresolved: 411, suppressed: 5, conflicts: 0 } },
+    recoveryScopeDigest: scopeDigest, recoveryRecords: [record],
+  };
+  let calls = 0;
+  const port = createOwnerLabelHistoricalAdmissionPort(event, async () => { calls += 1; return validPreflight; });
+  assert.equal(await port.readAdmission(PINNED_HISTORICAL_SOURCE.sourceId), null,
+    'recovery event cannot obtain source-wide legacy admission');
+  assert.equal((await port.readRecoveryAdmission({ sourceId: PINNED_HISTORICAL_SOURCE.sourceId, scopeDigest, ...record }))?.allowed, true);
+  assert.equal(calls, 1);
+  assert.equal(await port.readRecoveryAdmission({ sourceId: PINNED_HISTORICAL_SOURCE.sourceId, scopeDigest,
+    ...record, canonicalMatchId: 'out-of-scope-canonical' }), null);
+});
+
 test('D1 recovery gate read adapter fails closed on missing or malformed state', async () => {
   const database = state => ({ prepare(sql) {
     assert.match(sql, /community_recovery_gate/);

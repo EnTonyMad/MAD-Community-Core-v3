@@ -68,6 +68,12 @@ export type ImportCommitInput = {
   archiveDigest: string | null;
   /** Collector-owned ordered position, absent for manual and non-stream imports. */
   sourcePosition?: { sourceId: string; sequence: number };
+  /** Internal one-shot recovery precondition. Never accepted from an HTTP or source payload. */
+  recoveryGuard?: {
+    scopeDigest: string;
+    priorQuarantinedPayloadDigest: string;
+    expectedSuppressionPairs: readonly (readonly [digestKind: 'legacy-source-id' | 'steam-id64', subjectDigest: string])[];
+  };
 };
 
 export interface HistoricalImportTransactionPort {
@@ -99,6 +105,14 @@ function validObservation(input: ImportCommitInput): boolean {
   if (input.archiveReference === null && input.archiveDigest !== null) return false;
   if (input.archiveReference !== null && input.archiveDigest === null) return false;
   if (input.admission.retentionClass === 'permitted-match-archive' && !input.archiveReference) return false;
+  if (input.recoveryGuard && (input.sourcePosition
+    || !/^sha256:[a-f0-9]{64}$/.test(input.recoveryGuard.scopeDigest)
+    || !/^sha256:[a-f0-9]{64}$/.test(input.recoveryGuard.priorQuarantinedPayloadDigest)
+    || input.identity.sourceRecordVersion !== `recovery-v1:${input.recoveryGuard.scopeDigest}`
+    || input.association.status !== 'accepted' || input.association.expectedRevision !== null
+    || new Set(input.recoveryGuard.expectedSuppressionPairs.map(pair => JSON.stringify(pair))).size !== input.recoveryGuard.expectedSuppressionPairs.length
+    || input.recoveryGuard.expectedSuppressionPairs.some(pair => !Array.isArray(pair) || pair.length !== 2
+      || !['legacy-source-id', 'steam-id64'].includes(pair[0]) || !/^[a-f0-9]{64}$/.test(pair[1])))) return false;
   return true;
 }
 

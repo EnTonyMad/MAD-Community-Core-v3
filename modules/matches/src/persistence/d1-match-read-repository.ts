@@ -322,7 +322,26 @@ export class D1MatchReadRepository implements MatchReadRepositoryPort {
         SUM(CASE WHEN json_extract(record_json, '$.statisticalScope') = 'eligible' THEN 1 ELSE 0 END) AS eligibleMatches,
         SUM(CASE WHEN json_extract(record_json, '$.statisticalScope') = 'unknown' THEN 1 ELSE 0 END) AS unknownScopeMatches
       FROM match_canonical_records`).first<{ canonicalMatches: number | null; canonicalIncompleteMatches: number | null; eligibleMatches: number | null; unknownScopeMatches: number | null }>();
-    const quarantined = await this.database.prepare("SELECT COUNT(*) AS quarantinedMatches FROM match_import_receipts WHERE disposition = 'quarantined'")
+    const quarantined = await this.database.prepare(`
+      SELECT COUNT(*) AS quarantinedMatches
+      FROM match_import_receipts AS original_quarantine
+      WHERE original_quarantine.disposition = 'quarantined'
+        AND NOT EXISTS (
+          SELECT 1
+          FROM match_import_receipts AS recovery_receipt
+          JOIN match_source_associations AS recovery_association
+            ON recovery_association.source_id = recovery_receipt.source_id
+            AND recovery_association.source_record_id = recovery_receipt.source_record_id
+            AND recovery_association.source_record_version = recovery_receipt.source_record_version
+            AND recovery_association.payload_digest = recovery_receipt.payload_digest
+          JOIN match_canonical_records AS current_canonical
+            ON current_canonical.match_id = recovery_association.match_id
+            AND current_canonical.revision = recovery_receipt.payload_digest
+          WHERE recovery_receipt.source_id = original_quarantine.source_id
+            AND recovery_receipt.source_record_id = original_quarantine.source_record_id
+            AND recovery_receipt.disposition IN ('accepted', 'incomplete')
+            AND recovery_receipt.source_record_version LIKE 'recovery-v1:sha256:%'
+        )`)
       .first<{ quarantinedMatches: number | null }>();
     return {
       canonicalMatches: Number(canonical?.canonicalMatches ?? 0),
