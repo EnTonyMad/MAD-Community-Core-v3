@@ -673,14 +673,29 @@ test('Cloudflare Worker composes D1 match and Lobby flows with current session A
   try { await browserPage.getByLabel('Участник MAD Junior').waitFor({ timeout: 5000 }); }
   catch { throw new Error(`Junior activity selector missing; page=${await browserPage.locator('body').innerText()}`); }
   const juniorActivitySelect = browserPage.getByLabel('Участник MAD Junior');
+  const existingJuniorCardRef = await new D1MatchReadRepository(database).referenceFor(juniorRecord.matchId);
+  const juniorProfileReadPromise = browserPage.waitForResponse(response => new URL(response.url()).pathname.startsWith('/api/roster/profiles/'));
   await juniorActivitySelect.selectOption({ label: 'JuniorTest' });
-  const juniorProfileRead = await browserPage.waitForResponse(response => new URL(response.url()).pathname.startsWith('/api/roster/profiles/'));
+  const juniorProfileRead = await juniorProfileReadPromise;
   assert.equal(juniorProfileRead.status(), 200, 'selecting one current Junior member reads their existing protected profile through the Worker');
+  const juniorProfileUrl = new URL(juniorProfileRead.url());
+  assert.equal(juniorProfileUrl.searchParams.get('period'), 'all');
+  assert.equal(juniorProfileUrl.searchParams.get('scope'), 'all', 'card links are requested only with explicit profile scope');
   const juniorProfilePayload = await juniorProfileRead.json();
   assert.ok(juniorProfilePayload.history?.length, `the canonical Junior profile history is expected from the isolated match fixture: ${JSON.stringify(juniorProfilePayload)}`);
   assert.deepEqual(juniorProfilePayload.history[0].map, { status: 'confirmed', name: 'Junior Test Map' });
-  assert.ok(juniorProfilePayload.history.every(row => !('cardRef' in row) && !('matchId' in row) && !('personId' in row)),
-    'the existing protected profile contract exposes no card link or internal identity/match identifier');
+  assert.ok(juniorProfilePayload.history.some(row => row.cardRef === existingJuniorCardRef), 'explicit all scope may return the already-existing authorized opaque card reference');
+  assert.ok(juniorProfilePayload.history.every(row => row.cardRef === undefined || /^[A-Za-z0-9_-]{1,128}$/.test(row.cardRef)),
+    'profile history card links use only the opaque reference format');
+  assert.ok(juniorProfilePayload.history.every(row => !('matchId' in row) && !('personId' in row)),
+    'profile history never exposes internal match or person identifiers');
+  assert.doesNotMatch(JSON.stringify(juniorProfilePayload), new RegExp(`${JUNIOR_PERSON_REF}|${juniorRecord.matchId}`),
+    'the response never includes raw canonical identity or match references');
+  const legacyScopeProfile = await worker.fetch(new Request(`https://worker.invalid${juniorProfileUrl.pathname}?period=all`, { headers: { cookie } }), bindings);
+  assert.equal(legacyScopeProfile.status, 200);
+  const legacyScopePayload = await legacyScopeProfile.json();
+  assert.ok(legacyScopePayload.history?.length);
+  assert.ok(legacyScopePayload.history.every(row => !('cardRef' in row)), 'legacy no-scope reads do not expose card links');
   await browserPage.getByText(/Junior Test Map/).waitFor();
   await browserPage.getByText(/Исход неизвестен/).waitFor();
   assert.equal(await browserPage.getByText(/индивидуальная история выбранного участника/i).count(), 1,
