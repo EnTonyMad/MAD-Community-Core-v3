@@ -130,3 +130,40 @@ test('Home Faces opens only the profile confirmed by a fresh roster and falls ba
   assert.equal(await denied.page.evaluate(ref => !location.href.includes(ref), profileRef), true);
   await denied.context.close();
 });
+
+test('Junior recent activity requests authorized all-history scope for the selected Junior only', { timeout: 60000 }, async t => {
+  const server = await startServer();
+  const chromiumPath = resolveChromiumExecutablePath(chromium);
+  const browser = await chromium.launch({ headless: true, ...(chromiumPath ? { executablePath: chromiumPath } : {}) });
+  t.after(async () => { await browser.close(); await server.close(); });
+  const context = await browser.newContext({ viewport: { width: 393, height: 844 } });
+  const page = await context.newPage();
+  const juniorRef = `preview-${'b'.repeat(64)}`;
+  const matchRef = `preview-${'c'.repeat(64)}`;
+  const requests = [];
+  await page.route('**/api/**', async route => {
+    const url = new URL(route.request().url());
+    const response = body => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+    if (url.pathname === '/api/roster') return response(listResponse([
+      rosterItem, { profileRef: juniorRef, nickname: 'Synthetic Junior', role: 'MAD Junior' },
+    ]));
+    if (url.pathname.startsWith('/api/roster/profiles/')) {
+      requests.push({ path: url.pathname, period: url.searchParams.get('period'), scope: url.searchParams.get('scope') });
+      // The backend requires an explicit non-strict scope for historical admission and card references.
+      const history = url.searchParams.get('scope') === 'all' ? [{
+        cardRef: matchRef, date: { status: 'confirmed', precision: 'day', day: '2025-01-01' },
+        result: 'win', map: { status: 'confirmed', name: 'de_vertigo' },
+      }] : [];
+      return response({ projectionContext, nickname: 'Synthetic Junior', role: 'MAD Junior', history });
+    }
+    return route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"unavailable"}' });
+  });
+  await page.goto(`${server.url}/index.html#roster/junior`, { waitUntil: 'domcontentloaded' });
+  const selector = page.locator('#junior-activity-member');
+  await selector.waitFor();
+  assert.equal(await selector.locator(`option[value="${rosterItem.profileRef}"]`).count(), 0);
+  await selector.selectOption(juniorRef);
+  await page.getByRole('button', { name: 'Открыть матч', exact: true }).waitFor();
+  assert.deepEqual(requests, [{ path: `/api/roster/profiles/${juniorRef}`, period: 'all', scope: 'all' }]);
+  await context.close();
+});

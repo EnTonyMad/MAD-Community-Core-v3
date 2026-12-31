@@ -215,7 +215,7 @@ export function RosterView({ locale, mode = 'all', onOpenMatch, initialProfileRe
     const controller = new AbortController(); activityAbort.current = controller;
     setActivityState('loading');
     try {
-      const response = await fetch(`/api/roster/profiles/${encodeURIComponent(member.profileRef)}?period=all`, {
+      const response = await fetch(`/api/roster/profiles/${encodeURIComponent(member.profileRef)}?period=all&scope=all`, {
         credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal: controller.signal,
       });
       if (sequence !== activitySequence.current || controller.signal.aborted) return;
