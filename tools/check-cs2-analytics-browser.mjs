@@ -16,6 +16,8 @@ try {
     let chemistryOverride = null;
     let wrappedMetricOverride = null;
     let wrappedMetricProfileIndex = 0;
+    let ratioOverride = null;
+    let ratioProfileIndex = 0;
     const chemistryPairs = [
       { members: ['CurrentNickA', 'CurrentNickB'], eligibleMatches: 6, confirmedOutcomes: { wins: 3, draws: 1, losses: 1 }, unknownOutcomeMatches: 1, winPercent: 60, coverage: 'unknown' },
       { members: ['CurrentNickA', 'MAD-3'], eligibleMatches: 5, confirmedOutcomes: { wins: 2, draws: 1, losses: 1 }, unknownOutcomeMatches: 1, winPercent: 50, coverage: 'unknown' },
@@ -57,10 +59,10 @@ try {
         : route.continue();
     });
     await page.route('**/api/roster/profiles/**', async route => {
-      if (!wrappedMetricOverride) { await route.fallback(); return; }
+      if (!wrappedMetricOverride && !ratioOverride) { await route.fallback(); return; }
       const response = await route.fetch();
       const body = await response.json();
-      if (body.statistics?.wrapped) {
+      if (wrappedMetricOverride && body.statistics?.wrapped) {
         const side = wrappedMetricProfileIndex++ % 2;
         if (wrappedMetricOverride === 'both-absent' || (wrappedMetricOverride === 'one-zero' && side === 0)) {
           delete body.statistics.wrapped;
@@ -68,6 +70,18 @@ try {
           const wrapped = body.statistics.wrapped;
           wrapped.unknownOutcomeMatches = 0;
           wrapped.eligibleMatches = wrapped.knownOutcomeMatches;
+        }
+      }
+      if (ratioOverride && body.statistics) {
+        const side = ratioProfileIndex++ % 2;
+        if (ratioOverride === 'different-denominators') {
+          body.statistics.winPercent = side === 0
+            ? { status: 'confirmed', numerator: 1, denominator: 2, coverage: 'incomplete' }
+            : { status: 'confirmed', numerator: 2, denominator: 5, coverage: 'complete' };
+        } else if (ratioOverride === 'one-unknown') {
+          body.statistics.accuracy = side === 0
+            ? { status: 'unknown' }
+            : { status: 'confirmed', numerator: 12, denominator: 20, coverage: 'complete' };
         }
       }
       await route.fulfill({ response, json: body });
@@ -86,8 +100,15 @@ try {
       .locator('xpath=..')
       .locator('.info-cell__value')
       .filter({ hasText: new RegExp(`^${String(value)}$`) });
-    await cell(archiveMetrics, 'Доступные матчи архива', 5).waitFor();
+    // All six visible archive cards count, including the unknown concession;
+    // strict keeps only the five eligible cards and its single unknown outcome.
+    await cell(archiveMetrics, 'Доступные матчи архива', 6).waitFor();
+    await cell(archiveMetrics, 'Неизвестный исход', 2).waitFor();
+    await archive.getByLabel('Выборка статистики').selectOption('strict');
+    await cell(archiveMetrics, 'Подтверждённые CS2 5×5', 5).waitFor();
     await cell(archiveMetrics, 'Неизвестный исход', 1).waitFor();
+    await archive.getByLabel('Выборка статистики').selectOption('all');
+    await cell(archiveMetrics, 'Доступные матчи архива', 6).waitFor();
     const chemistry = archive.getByRole('region', { name: 'MAD Chemistry' });
     const chemistryCopy = {
       RU: { absent: 'Сервер не вернул данные MAD Chemistry для выбранного периода; причина по этому ответу неизвестна.', empty: 'В доступных данных за выбранный период нет пары, достигшей порога в 5 совместных матчей.' },
@@ -235,6 +256,35 @@ try {
     await cell(comparison, 'Убийства · CurrentNickA', 42).waitFor();
     await cell(comparison, 'Матчи · CurrentNickA', 4).waitFor();
     assert.equal(await page.evaluate(() => document.activeElement?.id), 'analytics-results-heading', 'an explicit comparison focuses its results');
+    ratioOverride = 'different-denominators';
+    ratioProfileIndex = 0;
+    const differentDenominatorResponses = Promise.all([0, 1].map(() => page.waitForResponse(response => new URL(response.url()).pathname.startsWith('/api/roster/profiles/') && response.status() === 200)));
+    await page.getByRole('button', { name: 'Сравнить', exact: true }).click();
+    await differentDenominatorResponses;
+    await comparison.getByText('50,0% · 1/2 · Неполное покрытие', { exact: true }).waitFor();
+    await comparison.getByText('40,0% · 2/5 · Полное покрытие', { exact: true }).waitFor();
+    const readMetricCells = async () => Promise.all([
+      comparison.locator('dt.info-cell__label').allTextContents(),
+      comparison.locator('dd.info-cell__value').allTextContents(),
+    ]);
+    let [metricLabels, metricValues] = await readMetricCells();
+    const winText = metricLabels.map((label, index) => `${label}: ${metricValues[index] ?? ''}`).filter(value => value.startsWith('WIN% ·')).join(' | ');
+    assert.match(winText, /50,0% · 1\/2 · Неполное покрытие/, 'the first server-issued value, numerator/denominator and incomplete coverage remain visible');
+    assert.match(winText, /40,0% · 2\/5 · Полное покрытие/, 'the second server-issued value, numerator/denominator and complete coverage remain visible');
+    await comparison.getByText('WIN%: Разные знаменатели — значения нельзя напрямую сравнивать', { exact: true }).waitFor();
+    ratioOverride = 'one-unknown';
+    ratioProfileIndex = 0;
+    const oneUnknownRatioResponses = Promise.all([0, 1].map(() => page.waitForResponse(response => new URL(response.url()).pathname.startsWith('/api/roster/profiles/') && response.status() === 200)));
+    await page.getByRole('button', { name: 'Сравнить', exact: true }).click();
+    await oneUnknownRatioResponses;
+    await comparison.getByText('60,0% · 12/20 · Полное покрытие', { exact: true }).waitFor();
+    [metricLabels, metricValues] = await readMetricCells();
+    const accuracyValues = metricLabels.map((label, index) => ({ label, value: metricValues[index] ?? '' }))
+      .filter(cell => cell.label.startsWith('S.ACC ·')).map(cell => cell.value.trim());
+    assert.equal(accuracyValues.filter(value => value.includes('—')).length, 1, 'an unknown ratio remains unknown rather than becoming zero');
+    assert.equal(accuracyValues.filter(value => value.includes('60,0% · 12/20 · Полное покрытие')).length, 1, 'the independently confirmed paired ratio remains visible');
+    assert.equal(await comparison.getByText(/^S\.ACC:/).count(), 0, 'an unknown ratio does not receive a false denominator comparison warning');
+    ratioOverride = null;
     wrappedMetricOverride = 'one-zero';
     wrappedMetricProfileIndex = 0;
     const oneWrappedResponses = Promise.all([0, 1].map(() => page.waitForResponse(response => new URL(response.url()).pathname.startsWith('/api/roster/profiles/') && response.status() === 200)));

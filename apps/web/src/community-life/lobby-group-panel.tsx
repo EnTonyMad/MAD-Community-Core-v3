@@ -32,6 +32,7 @@ const copy = {
     cancel: 'Отозвать',
     sentOk: 'Приглашение отправлено.',
     updatedOk: 'Статус приглашения обновлён.',
+    actionUncertain: 'Ответ на действие не получен. Проверяем актуальное состояние; повторять действие пока нельзя.',
     actionErr: 'Не удалось обновить приглашение.',
     restricted: 'Доступ к приглашениям ограничен.',
     loading: 'Загружаем приглашения…',
@@ -64,6 +65,7 @@ const copy = {
     cancel: 'Відкликати',
     sentOk: 'Запрошення надіслано.',
     updatedOk: 'Статус запрошення оновлено.',
+    actionUncertain: 'Відповідь на дію не отримано. Перевіряємо актуальний стан; повторювати дію поки не можна.',
     actionErr: 'Не вдалося оновити запрошення.',
     restricted: 'Доступ до запрошень обмежено.',
     loading: 'Завантажуємо запрошення…',
@@ -96,6 +98,7 @@ const copy = {
     cancel: 'Cancel',
     sentOk: 'Invitation sent.',
     updatedOk: 'Invitation updated.',
+    actionUncertain: 'The action response was not received. Checking the current state; do not retry yet.',
     actionErr: 'Could not update invitation.',
     restricted: 'Invitation access is restricted.',
     loading: 'Loading invitations…',
@@ -131,12 +134,16 @@ export function LobbyGroupPanel({
   const [busy, setBusy] = useState(false);
   const [inviteNote, setInviteNote] = useState('');
   const [notice, setNotice] = useState<{ kind: 'ok' | 'error'; message: string } | null>(null);
-  const [readState, setReadState] = useState<'loading' | 'ready' | 'restricted' | 'error' | 'limited'>('loading');
+  const [readState, setReadState] = useState<'loading' | 'ready' | 'restricted' | 'error' | 'limited' | 'uncertain'>('loading');
   const pendingRef = useRef(false);
+  const observedOwnIntentRef = useRef(ownIntentActive);
   const accessPausedRef = useRef(false);
   const retryDeadlineRef = useRef(0);
   const readSequenceRef = useRef(0);
   const readControllerRef = useRef<AbortController | null>(null);
+  const mutationControllerRef = useRef<AbortController | null>(null);
+  const mutationSequenceRef = useRef(0);
+  const mutationUncertainRef = useRef(false);
   const readActiveRef = useRef(false);
   const resumeReadRef = useRef(false);
   const clearPollRef = useRef<() => void>(() => {});
@@ -184,24 +191,27 @@ export function LobbyGroupPanel({
           if (disposed || controller.signal.aborted || sequence !== readSequenceRef.current) return;
           if (res.status === 401 || res.status === 403) {
             accessPausedRef.current = true; retryDeadlineRef.current = 0; resumeReadRef.current = false;
-            setMembers(null); setInvitations([]); setReadState('restricted'); return;
+            mutationUncertainRef.current = false;
+            setMembers(null); setInvitations([]); setNotice(null); setReadState('restricted'); return;
           }
           if (res.status === 429 || res.status === 503) {
             retryDeadlineRef.current = parseRetryAfterDeadline(res.headers.get('Retry-After'), Date.now());
-            setMembers(null); setInvitations([]); setReadState('limited'); retryDelay = retryDeadlineRef.current - Date.now(); return;
+            setMembers(null); setInvitations([]); setReadState(mutationUncertainRef.current ? 'uncertain' : 'limited'); retryDelay = retryDeadlineRef.current - Date.now(); return;
           }
-          if (!res.ok) { setMembers(null); setInvitations([]); setReadState('error'); retryDelay = invitationRefreshIntervalMs; return; }
+          if (!res.ok) { setMembers(null); setInvitations([]); setReadState(mutationUncertainRef.current ? 'uncertain' : 'error'); retryDelay = invitationRefreshIntervalMs; return; }
           const body: unknown = await res.json().catch(() => null);
           if (disposed || controller.signal.aborted || sequence !== readSequenceRef.current) return;
-          if (!isCommunityLobbyActiveResponse(body)) { setMembers(null); setInvitations([]); setReadState('error'); retryDelay = invitationRefreshIntervalMs; return; }
+          if (!isCommunityLobbyActiveResponse(body)) { setMembers(null); setInvitations([]); setReadState(mutationUncertainRef.current ? 'uncertain' : 'error'); retryDelay = invitationRefreshIntervalMs; return; }
           accessPausedRef.current = false; retryDeadlineRef.current = 0; resumeReadRef.current = false;
+          if (mutationUncertainRef.current) setNotice(null);
+          mutationUncertainRef.current = false;
           setMembers(body.activeMembers); setInvitations(body.invitations); setReadState('ready');
           retryDelay = invitationRefreshIntervalMs;
         } catch {
           if (!disposed && sequence === readSequenceRef.current && !controller.signal.aborted) {
-            setMembers(null); setInvitations([]); setReadState('error'); retryDelay = invitationRefreshIntervalMs;
+            setMembers(null); setInvitations([]); setReadState(mutationUncertainRef.current ? 'uncertain' : 'error'); retryDelay = invitationRefreshIntervalMs;
           } else if (!disposed && timedOut && sequence === readSequenceRef.current && document.visibilityState === 'visible') {
-            setMembers(null); setInvitations([]); setReadState('error'); retryDelay = invitationRefreshIntervalMs;
+            setMembers(null); setInvitations([]); setReadState(mutationUncertainRef.current ? 'uncertain' : 'error'); retryDelay = invitationRefreshIntervalMs;
           }
         } finally {
           window.clearTimeout(timeout);
@@ -238,14 +248,34 @@ export function LobbyGroupPanel({
     read();
     return () => {
       disposed = true; clearTimer(); readSequenceRef.current += 1; readControllerRef.current?.abort(); readControllerRef.current = null;
+      mutationSequenceRef.current += 1; mutationControllerRef.current?.abort(); mutationControllerRef.current = null; pendingRef.current = false;
       readActiveRef.current = false; clearPollRef.current = () => {}; refreshRef.current = () => {};
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('focus', onFocus);
     };
+  }, []);
+
+  useEffect(() => {
+    if (observedOwnIntentRef.current === ownIntentActive) return;
+    observedOwnIntentRef.current = ownIntentActive;
+    const uncertain = pendingRef.current || mutationUncertainRef.current;
+    mutationSequenceRef.current += 1;
+    mutationControllerRef.current?.abort(); mutationControllerRef.current = null;
+    pendingRef.current = false; setBusy(false);
+    readSequenceRef.current += 1; readControllerRef.current?.abort(); readControllerRef.current = null; readActiveRef.current = false;
+    setMembers(null); setInvitations([]);
+    if (accessPausedRef.current) { setReadState('restricted'); setNotice(null); return; }
+    mutationUncertainRef.current = uncertain;
+    setReadState(uncertain ? 'uncertain' : 'loading');
+    setNotice(uncertain ? { kind: 'error', message: t.actionUncertain } : null);
+    if (document.visibilityState === 'visible') refreshRef.current();
+    else resumeReadRef.current = true;
   }, [ownIntentActive]);
 
   const denyAccess = () => {
     accessPausedRef.current = true; retryDeadlineRef.current = 0; resumeReadRef.current = false;
+    mutationSequenceRef.current += 1; mutationControllerRef.current?.abort(); mutationControllerRef.current = null;
+    pendingRef.current = false; setBusy(false); mutationUncertainRef.current = false;
     clearPollRef.current(); readSequenceRef.current += 1; readActiveRef.current = false;
     readControllerRef.current?.abort(); readControllerRef.current = null;
     setMembers(null); setInvitations([]); setReadState('restricted');
@@ -254,12 +284,28 @@ export function LobbyGroupPanel({
     clearPollRef.current(); readSequenceRef.current += 1; readActiveRef.current = false;
     readControllerRef.current?.abort(); readControllerRef.current = null;
   };
-  const finishMutation = (retryAfter?: string | null) => {
+  const finishMutation = (retryAfter?: string | null, uncertain = false) => {
     pendingRef.current = false; setBusy(false);
     if (retryAfter !== undefined) retryDeadlineRef.current = parseRetryAfterDeadline(retryAfter, Date.now());
-    setReadState('loading');
+    if (uncertain) {
+      mutationUncertainRef.current = true; setMembers(null); setInvitations([]);
+      setReadState('uncertain'); setNotice({ kind: 'error', message: t.actionUncertain });
+    } else setReadState('loading');
     if (document.visibilityState === 'visible') refreshRef.current();
     else resumeReadRef.current = true;
+  };
+
+  const postWithTimeout = async (url: string, init: RequestInit, controller: AbortController): Promise<Response> => {
+    let timedOut = false;
+    const timeout = window.setTimeout(() => { timedOut = true; controller.abort(); }, invitationRequestTimeoutMs);
+    try {
+      return await fetch(url, { ...init, signal: controller.signal });
+    } catch (error) {
+      if (timedOut) throw new Error('lobby_mutation_timeout');
+      throw error;
+    } finally {
+      window.clearTimeout(timeout);
+    }
   };
 
   const canMutate = readState === 'ready' && Date.now() >= retryDeadlineRef.current;
@@ -267,11 +313,13 @@ export function LobbyGroupPanel({
   const sendInvite = async (targetMemberRef: string) => {
     if (pendingRef.current || !canMutate || !ownIntentActive || document.visibilityState !== 'visible') return;
     pendingRef.current = true; beginMutation(); setBusy(true);
+    const sequence = ++mutationSequenceRef.current;
+    const controller = new AbortController(); mutationControllerRef.current = controller;
     setNotice(null);
     let retryAfter: string | null | undefined;
     let denied = false;
     try {
-      const res = await fetch(LOBBY_INVITES_PATH, {
+      const res = await postWithTimeout(LOBBY_INVITES_PATH, {
         method: 'POST',
         credentials: 'same-origin',
         headers: {
@@ -280,7 +328,8 @@ export function LobbyGroupPanel({
           'Idempotency-Key': makeIdempotencyKey(),
         },
         body: JSON.stringify({ targetMemberRef, note: inviteNote.trim() || null }),
-      });
+      }, controller);
+      if (sequence !== mutationSequenceRef.current) return;
       if (res.status === 401 || res.status === 403) {
         denied = true; denyAccess(); setNotice({ kind: 'error', message: t.restricted });
       } else if (res.status === 409) {
@@ -294,26 +343,32 @@ export function LobbyGroupPanel({
         setNotice({ kind: 'ok', message: t.sentOk });
       }
     } catch {
-      setNotice({ kind: 'error', message: t.actionErr });
+      if (sequence === mutationSequenceRef.current) { mutationUncertainRef.current = true; setMembers(null); setInvitations([]); setReadState('uncertain'); setNotice({ kind: 'error', message: t.actionUncertain }); }
     } finally {
-      if (denied) { pendingRef.current = false; setBusy(false); }
-      else finishMutation(retryAfter);
+      if (sequence === mutationSequenceRef.current) {
+        mutationControllerRef.current = null;
+        if (denied) { pendingRef.current = false; setBusy(false); }
+        else finishMutation(retryAfter, mutationUncertainRef.current);
+      }
     }
   };
 
   const respondInvite = async (invitation: LobbyInvitationDto, action: 'accept' | 'decline' | 'cancel') => {
     if (pendingRef.current || !canMutate || document.visibilityState !== 'visible') return;
     pendingRef.current = true; beginMutation(); setBusy(true);
+    const sequence = ++mutationSequenceRef.current;
+    const controller = new AbortController(); mutationControllerRef.current = controller;
     setNotice(null);
     let retryAfter: string | null | undefined;
     let denied = false;
     try {
-      const res = await fetch(`${LOBBY_INVITES_PATH}/${encodeURIComponent(invitation.id)}/respond`, {
+      const res = await postWithTimeout(`${LOBBY_INVITES_PATH}/${encodeURIComponent(invitation.id)}/respond`, {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({ expectedRevision: invitation.revision, action }),
-      });
+      }, controller);
+      if (sequence !== mutationSequenceRef.current) return;
       if (res.status === 401 || res.status === 403) {
         denied = true; denyAccess(); setNotice({ kind: 'error', message: t.restricted });
       } else if (res.status === 409) {
@@ -327,10 +382,13 @@ export function LobbyGroupPanel({
         setNotice({ kind: 'ok', message: t.updatedOk });
       }
     } catch {
-      setNotice({ kind: 'error', message: t.actionErr });
+      if (sequence === mutationSequenceRef.current) { mutationUncertainRef.current = true; setMembers(null); setInvitations([]); setReadState('uncertain'); setNotice({ kind: 'error', message: t.actionUncertain }); }
     } finally {
-      if (denied) { pendingRef.current = false; setBusy(false); }
-      else finishMutation(retryAfter);
+      if (sequence === mutationSequenceRef.current) {
+        mutationControllerRef.current = null;
+        if (denied) { pendingRef.current = false; setBusy(false); }
+        else finishMutation(retryAfter, mutationUncertainRef.current);
+      }
     }
   };
 
@@ -342,6 +400,10 @@ export function LobbyGroupPanel({
   if (readState === 'error' && members === null) return <div className="cl-lobby-group">
     <p className="community-life__note" role="status">{t.readError}</p>
     <button type="button" className="button quiet" onClick={() => { setReadState('loading'); refreshRef.current(true); }}>{t.retry}</button>
+  </div>;
+  if (readState === 'uncertain' && members === null) return <div className="cl-lobby-group">
+    <p className="cl-feedback is-error" role="alert">{t.actionUncertain}</p>
+    <button type="button" className="button quiet" disabled={Date.now() < retryDeadlineRef.current} onClick={() => { setReadState('loading'); refreshRef.current(true); }}>{t.retry}</button>
   </div>;
   if (members === null) return <div className="cl-lobby-group">
     <p className="community-life__note" role="status">{t.limited}</p>

@@ -114,12 +114,14 @@ test('approved member session policy grants current internal match reads and bin
     assert.ok(list.fields.includes('result'));
     assert.ok(list.fields.includes('playerStatistics'));
     assert.deepEqual(await access.authorizeCard(context, 'match-canonical-01'), list);
+    assert.deepEqual(await access.authorizeCards(context, ['match-canonical-01', '', 'match-canonical-02']), [list, { allowed: false, accessRevision: 'access-denied' }, list]);
     assert.deepEqual(await access.authorizeCard(context, ''), { allowed: false, accessRevision: 'access-denied' });
 
     // A change to the canonical membership revision makes the session's access revision stale.
     db.prepare('UPDATE community_roster_members SET revision = ? WHERE person_ref = ?')
       .run('community-policy-r2', PERSON);
     assert.deepEqual(await access.authorizeList(context), { allowed: false, accessRevision: 'access-denied' });
+    assert.deepEqual(await access.authorizeCards(context, ['match-canonical-01']), [{ allowed: false, accessRevision: 'access-denied' }]);
     const persisted = db.prepare('SELECT revoked_at FROM access_sessions WHERE session_id = ?').get(principal.sessionId);
     assert.equal(persisted.revoked_at, NOW + 1);
   } finally { db.close(); }

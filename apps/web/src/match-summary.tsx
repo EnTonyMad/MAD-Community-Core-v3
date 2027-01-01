@@ -2,9 +2,9 @@ import type { MatchListItemDto } from "../../../packages/contracts/src/index.js"
 import { formatMatchDate } from "./match-date";
 
 const labels = {
-  ru: { match: "Матч", score: "Счёт", map: "Карта", date: "Дата", teams: "Команды", win: "Победа", draw: "Ничья", loss: "Поражение", result: "Исход", concession: "Капитуляция", complete: "Полные данные", incomplete: "Неполные данные", unknown: "Нет данных", unknownOutcome: "исход неизвестен", unknownComposition: "состав не подтверждён", unknownPlayerMetrics: "часть доступной личной статистики неизвестна", openDetails: "Откройте карточку матча для доступных подробностей" },
-  uk: { match: "Матч", score: "Рахунок", map: "Мапа", date: "Дата", teams: "Команди", win: "Перемога", draw: "Нічия", loss: "Поразка", result: "Результат", concession: "Капітуляція", complete: "Повні дані", incomplete: "Неповні дані", unknown: "Немає даних", unknownOutcome: "результат невідомий", unknownComposition: "склад не підтверджено", unknownPlayerMetrics: "частина доступної особистої статистики невідома", openDetails: "Відкрийте картку матчу для доступних подробиць" },
-  en: { match: "Match", score: "Score", map: "Map", date: "Date", teams: "Teams", win: "Win", draw: "Draw", loss: "Loss", result: "Outcome", concession: "Concession", complete: "Complete data", incomplete: "Incomplete data", unknown: "No data", unknownOutcome: "outcome unknown", unknownComposition: "line-up unconfirmed", unknownPlayerMetrics: "some available player statistics are unknown", openDetails: "Open the match card for available details" },
+  ru: { match: "Матч", score: "Счёт", map: "Карта", date: "Дата", teams: "Команды", win: "Победа", draw: "Ничья", loss: "Поражение", result: "Исход", concession: "Капитуляция", complete: "Полные данные", incomplete: "Неполные данные", unknown: "Нет данных", unknownOutcome: "исход неизвестен", unknownComposition: "состав не подтверждён", unknownPlayerMetrics: "часть доступной личной статистики неизвестна", openDetails: "Откройте карточку матча для доступных подробностей", madSide: "MAD", otherSide: "Соперник", sideNotConfirmed: "Счёт без привязки к стороне MAD" },
+  uk: { match: "Матч", score: "Рахунок", map: "Мапа", date: "Дата", teams: "Команди", win: "Перемога", draw: "Нічия", loss: "Поразка", result: "Результат", concession: "Капітуляція", complete: "Повні дані", incomplete: "Неповні дані", unknown: "Немає даних", unknownOutcome: "результат невідомий", unknownComposition: "склад не підтверджено", unknownPlayerMetrics: "частина доступної особистої статистики невідома", openDetails: "Відкрийте картку матчу для доступних подробиць", madSide: "MAD", otherSide: "Суперник", sideNotConfirmed: "Рахунок без прив’язки до сторони MAD" },
+  en: { match: "Match", score: "Score", map: "Map", date: "Date", teams: "Teams", win: "Win", draw: "Draw", loss: "Loss", result: "Outcome", concession: "Concession", complete: "Complete data", incomplete: "Incomplete data", unknown: "No data", unknownOutcome: "outcome unknown", unknownComposition: "line-up unconfirmed", unknownPlayerMetrics: "some available player statistics are unknown", openDetails: "Open the match card for available details", madSide: "MAD", otherSide: "Opponent", sideNotConfirmed: "Score is not assigned to a confirmed MAD side" },
 };
 
 function incompleteReasons(match: MatchListItemDto, t: (typeof labels)[keyof typeof labels]): string[] {
@@ -35,7 +35,8 @@ export function MatchSummary({ id, match, locale, compact = false }: {
   const t = labels[locale];
   const { teams, score, result, map, matchDate: date, matchFormat, completeness, concession } = match;
   const reasons = completeness === "incomplete" ? incompleteReasons(match, t) : [];
-  const first = score?.status === "confirmed" && score.madSide === 1 ? 1 : 0;
+  const orientationConfirmed = score?.status === "confirmed" && (score.madSide === 0 || score.madSide === 1);
+  const first = orientationConfirmed && score.madSide === 1 ? 1 : 0;
   const second = first === 0 ? 1 : 0;
   const unknown = <><span aria-hidden="true">—</span><span className="sr-only">{t.unknown}</span></>;
   const name = (side: 0 | 1) => teams?.status === "confirmed" && teams.sides[side].name
@@ -61,8 +62,12 @@ export function MatchSummary({ id, match, locale, compact = false }: {
     </div>
     {(score || result) && <div className="match-outcome">
       {score && <strong className="match-score"><span className="sr-only">{t.score} </span>
-        {score.status === "confirmed" ? `${score.sides[first].score} : ${score.sides[second].score}` : unknown}
+        {score.status === "confirmed" ? orientationConfirmed
+          ? <>{t.madSide} {score.sides[first].score} : {score.sides[second].score} {t.otherSide}</>
+          : `${score.sides[0].score} : ${score.sides[1].score}`
+          : unknown}
       </strong>}
+      {score?.status === "confirmed" && !orientationConfirmed && <span className="match-result">{t.sideNotConfirmed}</span>}
       {result && <span className="match-result" data-result={result}>
         <span className="sr-only">{t.result} </span>{result === "unknown" ? unknown : t[result]}
       </span>}

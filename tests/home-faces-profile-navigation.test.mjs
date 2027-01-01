@@ -57,7 +57,11 @@ test('Home Faces opens only the profile confirmed by a fresh roster and falls ba
       if (url.pathname.startsWith('/api/roster/profiles/')) {
         profilePaths.push(url.pathname);
         if (mode === 'denied') return route.fulfill({ status: 403, contentType: 'application/json', body: '{"error":"restricted"}' });
-        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ projectionContext, nickname: 'Synthetic authorized profile', role: 'Synthetic Member', history: [], membershipHistory: 'unknown' }) });
+        const profile = { projectionContext, nickname: 'Synthetic authorized profile', role: 'Synthetic Member', history: [] };
+        if (mode !== 'history-omitted') profile.membershipHistory = mode === 'history-confirmed'
+          ? [{ from: { status: 'confirmed', precision: 'day', day: '2022-01-01' }, to: null }]
+          : 'unknown';
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(profile) });
       }
       return route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"unavailable"}' });
     });
@@ -88,7 +92,29 @@ test('Home Faces opens only the profile confirmed by a fresh roster and falls ba
   assert.equal(allowed.rosterReads, 2, 'the profile is matched against the fresh roster response');
   assert.equal(allowed.profilePaths.length, 1, 'a confirmed reference uses the existing protected profile endpoint');
   assert.equal(await allowed.page.evaluate(ref => !location.href.includes(ref), profileRef), true, 'the opaque ref is not placed in the URL');
+  await allowed.page.getByRole('heading', { name: 'Периоды членства', exact: true }).waitFor();
+  await allowed.page.getByText(/История членства неизвестна/).waitFor();
+  for (const [locale, heading, unknown] of [
+    ['UK', 'Періоди членства', 'Історія членства невідома'],
+    ['EN', 'Membership periods', 'Membership history is unknown'],
+    ['RU', 'Периоды членства', 'История членства неизвестна'],
+  ]) {
+    await allowed.page.getByRole('button', { name: locale, exact: true }).click();
+    await allowed.page.getByRole('heading', { name: heading, exact: true }).waitFor();
+    await allowed.page.getByText(new RegExp(unknown)).waitFor();
+  }
   await allowed.context.close();
+
+  const omitted = await visit('history-omitted');
+  await omitted.page.getByRole('heading', { name: 'Synthetic authorized profile', exact: true }).waitFor();
+  assert.equal(await omitted.page.getByRole('heading', { name: 'Периоды членства', exact: true }).count(), 0,
+    'an omitted field is not represented as an unknown or empty membership history');
+  await omitted.context.close();
+
+  const confirmed = await visit('history-confirmed');
+  await confirmed.page.getByRole('heading', { name: 'Synthetic authorized profile', exact: true }).waitFor();
+  await confirmed.page.getByText(/2022.*по настоящее время/).waitFor();
+  await confirmed.context.close();
 
   const missing = await visit('missing');
   await missing.page.locator('#roster-list-heading').waitFor();
@@ -103,4 +129,63 @@ test('Home Faces opens only the profile confirmed by a fresh roster and falls ba
   assert.equal(await denied.page.getByRole('heading', { name: 'Synthetic authorized profile', exact: true }).count(), 0);
   assert.equal(await denied.page.evaluate(ref => !location.href.includes(ref), profileRef), true);
   await denied.context.close();
+});
+
+test('Junior activity keeps authorized all-history scope and can manually retry a timed-out read', { timeout: 60000 }, async t => {
+  const server = await startServer();
+  const chromiumPath = resolveChromiumExecutablePath(chromium);
+  const browser = await chromium.launch({ headless: true, ...(chromiumPath ? { executablePath: chromiumPath } : {}) });
+  let releaseHangingProfile;
+  t.after(async () => { releaseHangingProfile?.(); await browser.close(); await server.close(); });
+  const context = await browser.newContext({ viewport: { width: 393, height: 844 } });
+  const page = await context.newPage();
+  const juniorRef = `preview-${'b'.repeat(64)}`;
+  const matchRef = `preview-${'c'.repeat(64)}`;
+  const requests = [];
+  let hangNextProfile = false;
+  await page.route('**/api/**', async route => {
+    const url = new URL(route.request().url());
+    const response = body => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+    if (url.pathname === '/api/roster') return response(listResponse([
+      rosterItem, { profileRef: juniorRef, nickname: 'Synthetic Junior', role: 'MAD Junior' },
+    ]));
+    if (url.pathname.startsWith('/api/roster/profiles/')) {
+      requests.push({ path: url.pathname, period: url.searchParams.get('period'), scope: url.searchParams.get('scope') });
+      if (hangNextProfile) {
+        hangNextProfile = false;
+        await new Promise(resolveHangingProfile => { releaseHangingProfile = resolveHangingProfile; });
+        try { return await response({ projectionContext, nickname: 'Synthetic Junior', role: 'MAD Junior', history: [] }); }
+        catch { return; } // The client's bounded read timeout has already cancelled this synthetic request.
+      }
+      // The backend requires an explicit non-strict scope for historical admission and card references.
+      const history = url.searchParams.get('scope') === 'all' ? [{
+        cardRef: matchRef, date: { status: 'confirmed', precision: 'day', day: '2025-01-01' },
+        result: 'win', map: { status: 'confirmed', name: 'de_vertigo' },
+      }] : [];
+      return response({ projectionContext, nickname: 'Synthetic Junior', role: 'MAD Junior', history });
+    }
+    return route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"unavailable"}' });
+  });
+  await page.goto(`${server.url}/index.html#roster/junior`, { waitUntil: 'domcontentloaded' });
+  const selector = page.locator('#junior-activity-member');
+  await selector.waitFor();
+  assert.equal(await selector.locator(`option[value="${rosterItem.profileRef}"]`).count(), 0);
+  await selector.selectOption(juniorRef);
+  await page.getByRole('button', { name: 'Открыть матч', exact: true }).waitFor();
+  assert.deepEqual(requests, [{ path: `/api/roster/profiles/${juniorRef}`, period: 'all', scope: 'all' }]);
+  await selector.selectOption('');
+  hangNextProfile = true;
+  await selector.selectOption(juniorRef);
+  await page.getByText('Не удалось загрузить активность.', { exact: true }).waitFor({ timeout: 15_000 });
+  assert.equal(await selector.inputValue(), juniorRef, 'the selected Junior stays selected after a timed-out activity read');
+  assert.equal(await page.getByRole('button', { name: 'Открыть матч', exact: true }).count(), 0, 'stale activity is cleared while the profile read is uncertain');
+  assert.equal(await page.getByRole('button', { name: 'Повторить чтение', exact: true }).count(), 1, 'timeout exposes the existing manual retry');
+  assert.deepEqual(requests.at(-1), { path: `/api/roster/profiles/${juniorRef}`, period: 'all', scope: 'all' });
+  releaseHangingProfile?.();
+  releaseHangingProfile = undefined;
+  await page.getByRole('button', { name: 'Повторить чтение', exact: true }).click();
+  await page.getByRole('button', { name: 'Открыть матч', exact: true }).waitFor();
+  assert.equal(requests.length, 3, 'recovery is one deliberate retry rather than an automatic repeated request');
+  assert.ok(requests.every(request => request.period === 'all' && request.scope === 'all'), 'the bounded retry preserves all-history scope');
+  await context.close();
 });

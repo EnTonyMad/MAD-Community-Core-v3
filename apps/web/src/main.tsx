@@ -275,6 +275,7 @@ function useCommunityLifeFeed() {
     let sequence = 0;
     let timer: number | undefined;
     let accessDenied = false;
+    let pauseAfter503 = false;
     let wasHidden = document.visibilityState !== "visible";
     let controller: AbortController | null = null;
     const scheduleNext = (delayMs: number) => {
@@ -287,7 +288,7 @@ function useCommunityLifeFeed() {
       }, Math.min(Math.max(COMMUNITY_LIFE_POLL_INTERVAL_MS, delayMs), 2_147_483_647));
     };
     const load = async () => {
-      if (disposed || document.visibilityState !== "visible" || refreshingRef.current) return;
+      if (disposed || pauseAfter503 || document.visibilityState !== "visible" || refreshingRef.current) return;
       const deferredMs = communityLifeRetryAfterUntil - Date.now();
       if (deferredMs > 0) { scheduleNext(deferredMs); return; }
       refreshingRef.current = true;
@@ -302,8 +303,9 @@ function useCommunityLifeFeed() {
       try {
         const response = await fetch("/api/community-life/home", { method: "GET", credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" }, signal: request.signal });
         if (disposed || request.signal.aborted || current !== sequence) return;
-        communityLifeRetryAfterUntil = response.status === 429
-          ? parseRetryAfterDeadline(response.headers.get("Retry-After"), Date.now())
+        const retryAfter = response.headers.get("Retry-After");
+        communityLifeRetryAfterUntil = response.status === 429 || (response.status === 503 && retryAfter !== null)
+          ? parseRetryAfterDeadline(retryAfter, Date.now())
           : 0;
         if (!response.ok) {
           if (response.status === 401 || response.status === 403) {
@@ -311,6 +313,13 @@ function useCommunityLifeFeed() {
             const restricted = failedCommunityLifeFeed("restricted");
             lastResolvedFeed.current = restricted;
             setFeed(restricted);
+          } else if (response.status === 503) {
+            // A temporary unavailable response must not drive an endless background read loop.
+            // Keep protected data hidden until a new, explicit retry confirms access.
+            pauseAfter503 = true;
+            const failed = failedCommunityLifeFeed("error");
+            lastResolvedFeed.current = failed;
+            setFeed(failed);
           } else if (response.status === 408 || response.status === 429 || response.status >= 500) {
             if (lastResolvedFeed.current === null) {
               const failed = failedCommunityLifeFeed("error");
@@ -354,7 +363,7 @@ function useCommunityLifeFeed() {
         if (!disposed && current === sequence) {
           refreshingRef.current = false;
           setRefreshing(false);
-          if (!accessDenied && document.visibilityState === "visible") {
+          if (!accessDenied && !pauseAfter503 && document.visibilityState === "visible") {
             scheduleNext(Math.max(COMMUNITY_LIFE_POLL_INTERVAL_MS, communityLifeRetryAfterUntil - Date.now()));
           }
         }

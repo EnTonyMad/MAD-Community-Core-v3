@@ -45,6 +45,7 @@ import {
   CommunityAchievementsApplication,
 } from '../../../modules/community/src/community-achievements.ts';
 import { createCommunityAchievementsD1Store } from './community-achievements-d1-store.ts';
+import { createCommunityAchievementsCandidateReadPort } from './community-achievements-candidate-read.ts';
 import { createCommunityAchievementsHttpAdapter } from './community-achievements-http-adapter.ts';
 import { STEAM_LOGOUT_PATH } from './steam-openid-adapter.ts';
 import {
@@ -370,7 +371,27 @@ function createD1SteamRosterFeature(
   const directory = new D1SteamRosterDirectory(database, profileReferences);
   const profiles = {
     async profile(context: RosterReadContext, profileRef: string, range: RosterProfileRange) {
-      const result = await matchApplication.profile(context, profileRef as OpaqueProfileReference, range);
+      // Called only inside RosterReadApplication's checked active, confirmed target profile read.
+      // The archive option is server-owned. Keep processing restrictions fail-closed before and after the read.
+      const admittedRosterArchive = range.scopeProvided === true && range.scope !== 'strict';
+      const mayReadArchive = async () => {
+        if (!admittedRosterArchive) return true;
+        try {
+          const personId = await profileReferences.resolveProfileReference(profileRef);
+          if (!personId) return false;
+          const row = await database.prepare(`
+            SELECT 1 AS allowed FROM community_roster_members m
+             WHERE m.person_ref = ? AND m.identity_status = 'confirmed' AND m.membership_status = 'active'
+               AND NOT EXISTS (SELECT 1 FROM community_processing_restrictions r
+                 WHERE r.subject_ref = m.person_ref AND r.status = 'active'
+                   AND r.scope IN ('analytics_export', 'all_non_essential'))
+          `).bind(personId).first<{ allowed: number }>();
+          return row?.allowed === 1;
+        } catch { return false; }
+      };
+      if (!(await mayReadArchive())) return { status: 'not-found' as const };
+      const result = await matchApplication.profile(context, profileRef as OpaqueProfileReference, { ...range, admittedRosterArchive });
+      if (result.status === 'found' && !(await mayReadArchive())) return { status: 'not-found' as const };
       return result.status === 'found' ? { status: 'found' as const, fields: rosterProfileFields(result.fields) } : { status: result.status };
     },
   };
@@ -561,6 +582,8 @@ function createD1CommunityAchievementsRouteMount(
   database: D1Database,
   binding: SteamPrivateRouteBinding,
   now: () => number,
+  matchApplication: MatchReadApplication,
+  matchRepository: D1MatchReadRepository,
 ): { basePath: string; application: Hono } {
   const achievementsStore = createCommunityAchievementsD1Store(database);
   const community = createD1SteamCommunityReaders(database);
@@ -574,7 +597,7 @@ function createD1CommunityAchievementsRouteMount(
         canManage: ACHIEVEMENTS_MANAGER_ROLES.has(resolved.role),
       };
     },
-  }, achievementsStore, now);
+  }, achievementsStore, now, createCommunityAchievementsCandidateReadPort(matchApplication, matchRepository));
   return { basePath: '/api', application: createCommunityAchievementsHttpAdapter(achievementsApplication, binding.resolvePrincipal) };
 }
 
@@ -599,9 +622,36 @@ export function createD1SteamAccessComposition(
       if (!(await isRecoveryGateOpen(database))) return { allowed: false, accessRevision: 'recovery-gate-locked' };
       return access.matchAccess.authorizeCard(context, matchId);
     },
+    async authorizeCards(context, matchIds) {
+      if (!(await isRecoveryGateOpen(database))) return matchIds.map(() => ({ allowed: false as const, accessRevision: 'recovery-gate-locked' }));
+      return access.matchAccess.authorizeCards(context, matchIds);
+    },
   };
   const matchRepository = new D1MatchReadRepository(database);
-  const matchApplication = new MatchReadApplication(gatedMatchAccess, matchRepository);
+  const matchApplication = new MatchReadApplication(gatedMatchAccess, matchRepository, async personIds => {
+    const admitted = new Map<string, { nickname: string | null; role: string | null; profileRef?: OpaqueProfileReference }>();
+    // Same current active identity and processing restrictions used by the protected roster profile.
+    // Use existing references only; archive card reads must not allocate new identifiers.
+    for (let offset = 0; offset < personIds.length; offset += 32) {
+      const batch = personIds.slice(offset, offset + 32);
+      const result = await database.prepare(`
+        SELECT m.person_ref, n.nickname, CASE WHEN m.role_status = 'confirmed' THEN m.role_value END AS role,
+          ref.reference
+        FROM community_roster_members m
+        LEFT JOIN community_nickname_periods n ON n.person_ref = m.person_ref AND n.status = 'confirmed' AND n.end_status = 'open'
+        LEFT JOIN match_opaque_references ref ON ref.entity_id = m.person_ref AND ref.reference_kind = 'profile'
+        WHERE m.person_ref IN (${batch.map(() => '?').join(',')}) AND m.identity_status = 'confirmed' AND m.membership_status = 'active'
+          AND NOT EXISTS (SELECT 1 FROM community_processing_restrictions r
+            WHERE r.subject_ref = m.person_ref AND r.status = 'active'
+              AND r.scope IN ('analytics_export', 'all_non_essential'))
+      `).bind(...batch).all<{ person_ref: string; nickname: string | null; role: string | null; reference: string | null }>();
+      for (const row of result.results) {
+        if (batch.includes(row.person_ref)) admitted.set(row.person_ref, { nickname: row.nickname, role: row.role,
+          ...(row.reference ? { profileRef: row.reference as OpaqueProfileReference } : {}) });
+      }
+    }
+    return admitted;
+  });
   const rosterFeature = createD1SteamRosterFeature(database, matchApplication, matchRepository, gatedMatchAccess, access.binding.resolvePrincipal);
   const now = options.now ?? Date.now;
   const community = createD1SteamCommunityReaders(database);
@@ -669,7 +719,7 @@ export function createD1SteamAccessComposition(
     createD1CommunityAssemblyRouteMount(database, access.binding, now),
     createD1CommunityChronicleRouteMount(database, access.binding, now),
     createD1CommunityAdminRouteMount(database, access.binding, now),
-    createD1CommunityAchievementsRouteMount(database, access.binding, now),
+    createD1CommunityAchievementsRouteMount(database, access.binding, now, matchApplication, matchRepository),
     { basePath: '/api', application: lifeRouter },
   ];
   const dependencies: UnifiedApplicationCompositionDependencies = {
@@ -730,8 +780,10 @@ export function createD1SteamMatchComposition(
   if (!matchAccess || typeof matchAccess.authorizeList !== 'function' || typeof matchAccess.authorizeCard !== 'function') {
     throw new TypeError('D1 protected reads require an explicit trusted match Access port');
   }
+  const matchReadRepository = new D1MatchReadRepository(database);
+  const matchReadApplication = new MatchReadApplication(matchAccess, matchReadRepository);
   const reads: UnifiedApplicationCompositionDependencies['reads'] = {
-    matches: createD1MatchReadFeature(database, matchAccess, binding.resolvePrincipal),
+    matches: { application: matchReadApplication, resolvePrincipal: binding.resolvePrincipal },
   };
   const now = options.now ?? Date.now;
   const routeMounts: NonNullable<UnifiedApplicationCompositionDependencies['routeMounts']>[number][] = [
@@ -742,7 +794,7 @@ export function createD1SteamMatchComposition(
     createD1CommunityAssemblyRouteMount(database, binding, now),
     createD1CommunityChronicleRouteMount(database, binding, now),
     createD1CommunityAdminRouteMount(database, binding, now),
-    createD1CommunityAchievementsRouteMount(database, binding, now),
+    createD1CommunityAchievementsRouteMount(database, binding, now, matchReadApplication, matchReadRepository),
   ];
   if (options.communityLife) {
     const calendarOptions = options.communityLife;

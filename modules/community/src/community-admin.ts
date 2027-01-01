@@ -443,6 +443,16 @@ export function isCommunityAdminAuditResponse(value: unknown): value is Communit
 
 export function isCommunityAdminReadinessResponse(value: unknown): value is CommunityAdminReadinessResponseDto {
   if (!isRecord(value) || (value.status !== 'ready' && value.status !== 'degraded')) return false;
+  const recoveryEvidence = value.recoveryEvidence;
+  if (!isRecord(recoveryEvidence)
+    || (recoveryEvidence.status !== 'verified' && recoveryEvidence.status !== 'unknown')) return false;
+  if (recoveryEvidence.status === 'unknown') {
+    if (recoveryEvidence.backupCreatedAt !== null) return false;
+  } else {
+    if (typeof recoveryEvidence.backupCreatedAt !== 'string') return false;
+    const timestamp = Date.parse(recoveryEvidence.backupCreatedAt);
+    if (!Number.isFinite(timestamp) || new Date(timestamp).toISOString() !== recoveryEvidence.backupCreatedAt) return false;
+  }
   if (typeof value.schemaComplete !== 'boolean'
     || !Number.isSafeInteger(value.presentTablesCount)
     || !Number.isSafeInteger(value.expectedTablesCount)

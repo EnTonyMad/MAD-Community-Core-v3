@@ -914,6 +914,15 @@ export function AdminPanelControl({ locale }: { locale: Locale }) {
                       <InfoCell label="Site Administrator" value={String(readinessData.domainCounts.activeSiteAdministrators)} numeric unknownLabel="—" />
                       <InfoCell label={locale === 'ru' ? 'Записи аудита' : locale === 'uk' ? 'Записи аудиту' : 'Audit entries'} value={String(readinessData.domainCounts.auditEntries)} numeric unknownLabel="—" />
                     </InfoGrid>
+                    <p className="cl-note" role="status">
+                      {locale === 'ru' ? 'Копия, использованная при последнем подтверждённом восстановлении' : locale === 'uk' ? 'Копія, використана під час останнього підтвердженого відновлення' : 'Backup used by the last confirmed restore'}: {' '}
+                      {readinessData.recoveryEvidence.status === 'verified' && readinessData.recoveryEvidence.backupCreatedAt
+                        ? new Date(readinessData.recoveryEvidence.backupCreatedAt).toLocaleString(locale === 'uk' ? 'uk-UA' : locale === 'ru' ? 'ru-RU' : 'en-GB', { timeZone: 'UTC', timeZoneName: 'short' })
+                        : locale === 'ru' ? 'неизвестно — запись о проверенной копии отсутствует' : locale === 'uk' ? 'невідомо — запис перевіреної копії відсутній' : 'unknown — no verified backup record'}
+                    </p>
+                    <p className="cl-note">
+                      {locale === 'ru' ? 'Обычные локальные манифесты резервных копий не входят в состояние D1.' : locale === 'uk' ? 'Звичайні локальні маніфести резервних копій не входять до стану D1.' : 'Ordinary local backup manifests are not part of D1 state.'}
+                    </p>
                     <p className="cl-note">
                       DP-03: {locale === 'ru'
                         ? `бэкапы ${readinessData.policyTargets.backupRetentionDays} дн. · аудит ${readinessData.policyTargets.auditRetentionDays} дн. · сессии ≤ ${readinessData.policyTargets.sessionMaxDays} дн.`

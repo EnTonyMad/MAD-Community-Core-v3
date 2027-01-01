@@ -20,9 +20,13 @@ export interface RosterReadAccessPort {
   authorizeProfile(context: RosterReadContext, personId: string): Promise<RosterReadDecision>;
 }
 
+export type RosterMembershipHistory = NonNullable<RosterProfileResponseDto['membershipHistory']>;
+
 export interface RosterDirectoryPort {
   listMembers(): Promise<{ revision: string; items: readonly RosterMemberRecord[] }>;
   getMember(personId: string): Promise<RosterMemberRecord | null>;
+  /** Canonical Community periods, when supplied by the directory; separate from match snapshots. */
+  readMembershipHistory?(personId: string): Promise<RosterMembershipHistory | undefined>;
   profileReferenceFor(personId: string): Promise<string>;
   resolveProfileReference(reference: string): Promise<string | null>;
 }
@@ -130,11 +134,15 @@ export class RosterReadApplication {
       const projection: Omit<RosterProfileResponseDto, 'projectionContext'> = {};
       if (fields.includes('profileNickname')) projection.nickname = member.nickname.status === 'confirmed' ? safeText(member.nickname.value) : null;
       if (fields.includes('profileRole')) projection.role = member.role.status === 'confirmed' ? safeText(member.role.value) : null;
+      if (fields.includes('membershipHistory') && this.directory.readMembershipHistory) {
+        const history = await this.directory.readMembershipHistory(personId);
+        if (history !== undefined) projection.membershipHistory = history;
+      }
       if (aggregate.status === 'found') {
         const value = aggregate.fields;
         // Match snapshots and external observations never fill an unknown current nickname.
         if (fields.includes('profileRole') && member.role.status !== 'confirmed' && value.role !== undefined) projection.role = value.role;
-        if (fields.includes('membershipHistory') && value.membershipHistory !== undefined) projection.membershipHistory = value.membershipHistory;
+        if (fields.includes('membershipHistory') && !this.directory.readMembershipHistory && value.membershipHistory !== undefined) projection.membershipHistory = value.membershipHistory;
         if (fields.includes('matchHistory') && value.history !== undefined) projection.history = value.history.map(row => {
           const { cardRef, date, result, map } = row as { cardRef?: string; date?: NonNullable<RosterProfileResponseDto['history']>[number]['date']; result?: NonNullable<RosterProfileResponseDto['history']>[number]['result']; map?: NonNullable<RosterProfileResponseDto['history']>[number]['map'] };
           return {

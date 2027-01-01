@@ -132,6 +132,8 @@ test('F15 response validation requires strict zoned ISO timestamps and exposes p
   assert.equal(isCommunityCharterResponse({ ...response, canPublish: true }), true);
   assert.equal(isCommunityCharterResponse({ ...response, canPublish: 'yes' }), false);
   assert.equal(response.revisions[0].publishedAt, '2026-02-28T10:30:00Z');
+  assert.equal(isCommunityCharterResponse({ ...response, revisions: [{ ...revision, effectiveAt: null }] }), true);
+  assert.equal(isCommunityCharterResponse({ ...response, revisions: [{ ...revision, effectiveAt: 'unknown' }] }), false);
   for (const effectiveAt of ['2026', '2026-02-28T12:30:00', '2026-02-30T12:30:00Z', '2026-13-01T00:00:00Z']) {
     assert.equal(isCommunityCharterResponse({ ...response, revisions: [{ ...revision, effectiveAt }] }), false, effectiveAt);
   }
@@ -267,9 +269,10 @@ test('F15 MAD Charter serves empty until verified revisions are loaded, enforces
     assert.equal((await worker.fetch(new Request(publishUrl, { method: 'POST', headers: { cookie: presidentCookie, 'content-type': 'application/json', 'idempotency-key': 'charter-no-confirm' }, body: JSON.stringify({ ...publishPayload, confirmCritical: false }) }), { DB: d1 })).status, 400);
     const publishedResponse = await worker.fetch(new Request(publishUrl, { method: 'POST', headers: { cookie: presidentCookie, 'content-type': 'application/json', 'idempotency-key': 'charter-publish-001' }, body: JSON.stringify(publishPayload) }), { DB: d1 });
     assert.equal(publishedResponse.status, 201);
-    assert.equal((await worker.fetch(new Request(publishUrl, { method: 'POST', headers: { cookie: dadCookie, 'content-type': 'application/json', 'idempotency-key': 'charter-publish-002' }, body: JSON.stringify({ ...publishPayload, revisionId: 'test-rev-4', versionLabel: 'v4.0-test' }) }), { DB: d1 })).status, 201);
+    assert.equal((await worker.fetch(new Request(publishUrl, { method: 'POST', headers: { cookie: dadCookie, 'content-type': 'application/json', 'idempotency-key': 'charter-publish-002' }, body: JSON.stringify({ ...publishPayload, revisionId: 'test-rev-4', versionLabel: 'v4.0-test', effectiveAt: null }) }), { DB: d1 })).status, 201);
     assert.equal(db.prepare(`SELECT COUNT(*) AS count FROM community_charter_revisions WHERE is_current = 1`).get().count, 1);
     assert.equal(db.prepare(`SELECT revision_id FROM community_charter_revisions WHERE is_current = 1`).get().revision_id, 'test-rev-4');
+    assert.equal(db.prepare(`SELECT effective_at FROM community_charter_revisions WHERE is_current = 1`).get().effective_at, 'unknown');
     assert.equal((await worker.fetch(new Request(publishUrl, { method: 'POST', headers: { cookie: presidentCookie, 'content-type': 'application/json', 'idempotency-key': 'charter-publish-003' }, body: JSON.stringify({ ...publishPayload, revisionId: 'test-rev-5' }) }), { DB: d1 })).status, 409);
     const revisionsAfterPublish = db.prepare(`SELECT revision_id, version_label FROM community_charter_revisions ORDER BY revision_order`).all();
     assert.deepEqual(revisionsAfterPublish.map(row => row.revision_id), ['test-rev-1', 'test-rev-2', 'test-rev-3', 'test-rev-4']);
@@ -281,8 +284,9 @@ test('F15 MAD Charter serves empty until verified revisions are loaded, enforces
     assert.equal(isCommunityCharterResponse(loadedBody), true);
     assert.equal(loadedBody.status, 'ready');
     assert.equal(loadedBody.currentRevisionId, 'test-rev-4');
+    assert.equal(loadedBody.revisions[0].effectiveAt, null);
     assert.deepEqual(loadedBody.revisions.map(r => r.revisionId), ['test-rev-4', 'test-rev-3', 'test-rev-2', 'test-rev-1']);
-    assert.match(loadedBody.revisions[0].publishedAt, /^2026-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    assert.match(loadedBody.revisions[0].publishedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
     const publishedDiff = compareCharterRevisions(loadedBody.revisions.find(r => r.revisionId === 'test-rev-2'), loadedBody.revisions.find(r => r.revisionId === 'test-rev-3'));
     assert.equal(publishedDiff.summary.changed, 1);
 

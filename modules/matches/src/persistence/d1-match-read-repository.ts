@@ -262,6 +262,14 @@ export class D1MatchReadRepository implements MatchReadRepositoryPort {
     return await this.#reference('profile', personId) as OpaqueProfileReference;
   }
 
+  /** Read an existing profile reference without allocating one. Safe for read-only projections. */
+  async existingProfileReferenceFor(personId: string): Promise<OpaqueProfileReference | null> {
+    const row = await this.database.prepare(
+      "SELECT reference FROM match_opaque_references WHERE reference_kind = 'profile' AND entity_id = ?",
+    ).bind(personId).first<{ reference: string }>();
+    return row?.reference ? row.reference as OpaqueProfileReference : null;
+  }
+
   async resolveProfileReference(reference: OpaqueProfileReference): Promise<string | null> {
     return this.#resolveReference('profile', reference);
   }
@@ -276,6 +284,16 @@ export class D1MatchReadRepository implements MatchReadRepositoryPort {
       .bind(personId)
       .all<Pick<ReadRow, 'record_json'>>();
     return result.results.map(decodeRecord);
+  }
+
+  async existingMatchReferencesForPerson(personId: string): Promise<ReadonlyMap<string, OpaqueMatchReference>> {
+    const result = await this.database.prepare(`
+      SELECT ref.entity_id, ref.reference
+        FROM match_opaque_references ref
+        JOIN match_participations p ON p.match_id = ref.entity_id
+       WHERE ref.reference_kind = 'match' AND p.person_id = ?
+    `).bind(personId).all<{ entity_id: string; reference: string }>();
+    return new Map(result.results.map(row => [row.entity_id, row.reference as OpaqueMatchReference]));
   }
 
   async readCanonicalSnapshot(): Promise<CanonicalMatchReadSnapshot> {
@@ -304,15 +322,38 @@ export class D1MatchReadRepository implements MatchReadRepositoryPort {
         SUM(CASE WHEN json_extract(record_json, '$.statisticalScope') = 'eligible' THEN 1 ELSE 0 END) AS eligibleMatches,
         SUM(CASE WHEN json_extract(record_json, '$.statisticalScope') = 'unknown' THEN 1 ELSE 0 END) AS unknownScopeMatches
       FROM match_canonical_records`).first<{ canonicalMatches: number | null; canonicalIncompleteMatches: number | null; eligibleMatches: number | null; unknownScopeMatches: number | null }>();
-    const quarantined = await this.database.prepare("SELECT COUNT(*) AS quarantinedMatches FROM match_import_receipts WHERE disposition = 'quarantined'")
-      .first<{ quarantinedMatches: number | null }>();
     return {
       canonicalMatches: Number(canonical?.canonicalMatches ?? 0),
       canonicalIncompleteMatches: Number(canonical?.canonicalIncompleteMatches ?? 0),
       eligibleMatches: Number(canonical?.eligibleMatches ?? 0),
       unknownScopeMatches: Number(canonical?.unknownScopeMatches ?? 0),
-      quarantinedMatches: Number(quarantined?.quarantinedMatches ?? 0),
+      quarantinedMatches: await this.readEffectiveQuarantineCount(),
     };
+  }
+
+  async readEffectiveQuarantineCount(): Promise<number> {
+    const quarantined = await this.database.prepare(`
+      SELECT COUNT(*) AS quarantinedMatches
+      FROM match_import_receipts AS original_quarantine
+      WHERE original_quarantine.disposition = 'quarantined'
+        AND NOT EXISTS (
+          SELECT 1
+          FROM match_import_receipts AS recovery_receipt
+          JOIN match_source_associations AS recovery_association
+            ON recovery_association.source_id = recovery_receipt.source_id
+            AND recovery_association.source_record_id = recovery_receipt.source_record_id
+            AND recovery_association.source_record_version = recovery_receipt.source_record_version
+            AND recovery_association.payload_digest = recovery_receipt.payload_digest
+          JOIN match_canonical_records AS current_canonical
+            ON current_canonical.match_id = recovery_association.match_id
+            AND current_canonical.revision = recovery_receipt.payload_digest
+          WHERE recovery_receipt.source_id = original_quarantine.source_id
+            AND recovery_receipt.source_record_id = original_quarantine.source_record_id
+            AND recovery_receipt.disposition IN ('accepted', 'incomplete')
+            AND recovery_receipt.source_record_version LIKE 'recovery-v1:sha256:%'
+        )`)
+      .first<{ quarantinedMatches: number | null }>();
+    return Number(quarantined?.quarantinedMatches ?? 0);
   }
 
   async #reference(kind: 'match' | 'profile', entityId: string): Promise<string> {

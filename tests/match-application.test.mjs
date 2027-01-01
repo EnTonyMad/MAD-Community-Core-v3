@@ -475,3 +475,150 @@ test('review conflict is not exposed as a user field while unknown remains expli
     nextCursor: null,
   });
 });
+
+
+test('explicit historical/archive scopes do not erase admitted historical outcomes or promote them to strict Chemistry', async () => {
+  const fields = ['result', 'completeness', 'playerStatistics', 'currentMadNickname'];
+  const strict = record('strict', 'r1', 'win');
+  const historical = { ...record('historical', 'r1', 'loss'), statisticalScope: 'unknown', historicalEligibility: 'eligible' };
+  const unclassified = { ...record('unknown', 'r1', 'win'), statisticalScope: 'unknown', historicalEligibility: 'unknown', opposingResults: true };
+  const repository = new InMemoryMatchReadRepository([strict, historical, unclassified]);
+  const decision = { allowed: true, accessRevision: 'r1', fields };
+  let batches = 0;
+  let revoked = false;
+  const access = {
+    async authorizeList() { return decision; },
+    async authorizeCard() { throw new Error('uniform port must use its checked batch'); },
+    async authorizeCards(_context, ids) {
+      batches++;
+      return ids.map(() => revoked && batches % 2 === 0 ? { allowed: false, accessRevision: 'revoked' } : decision);
+    },
+  };
+  const app = new MatchReadApplication(access, repository);
+  const strictResult = await app.archiveSummary(allowedContext, { period: 'all', scope: 'strict' });
+  assert.equal(strictResult.status, 'ok');
+  assert.equal(strictResult.value.eligibleMatches, 1);
+  const historicResult = await app.archiveSummary(allowedContext, { period: 'all', scope: 'historical' });
+  assert.equal(historicResult.status, 'ok');
+  assert.deepEqual(historicResult.value.confirmedOutcomes, { wins: 0, draws: 0, losses: 1 });
+  assert.deepEqual(historicResult.value.chemistry, []);
+  const allResult = await app.archiveSummary(allowedContext, { period: 'all', scope: 'all' });
+  assert.equal(allResult.status, 'ok');
+  assert.equal(allResult.value.eligibleMatches, 3);
+  assert.equal(allResult.value.unknownOutcomeMatches, 1);
+  assert.equal(allResult.value.winPercent, 50);
+  assert.deepEqual(allResult.value.chemistry, []);
+  assert.equal(batches, 6, 'two fresh ordered batch checks per summary');
+  revoked = true;
+  assert.deepEqual(await app.archiveSummary(allowedContext, { period: 'all', scope: 'historical' }), { status: 'restricted' });
+});
+
+
+test('protected roster archive profile reads admitted historical observations without asserting strict membership', async () => {
+  const personId = 'private-person-a';
+  const date = { status: 'confirmed', precision: 'day', day: '2026-11-24', evidenceRef: 'known-date' };
+  const historic = (id, result, extra = {}) => ({
+    ...record(id, 'r1', 'win'), matchDate: date, statisticalScope: 'unknown', statistics: 'unknown',
+    historicalEligibility: 'eligible', opposingResults: true,
+    participants: [{ personId, identityStatus: 'confirmed', membershipAtMatch: 'unknown', teamAssignment: 'unknown', teamId: null, result, statistics: { kills: 12, deaths: 10, assists: 6 } }], ...extra,
+  });
+  const historicWin = historic('h-win', 'win'), historicLoss = historic('h-loss', 'loss');
+  const unknown = historic('h-unknown', 'unknown', { historicalEligibility: 'unknown' });
+  const repo = new InMemoryMatchReadRepository([historicWin, historicLoss, unknown]);
+  const ref = await repo.profileReferenceFor(personId);
+  repo.existingMatchReferencesForPerson = async () => new Map([['h-win', 'opaque-existing-win']]);
+  const fields = ['memberProfile', 'profileStatistics', 'matchHistory', 'matchDate', 'result', 'map'];
+  let revoked = false;
+  const decision = { allowed: true, accessRevision: 'r1', fields };
+  const access = {
+    async authorizeList() { return decision; },
+    async authorizeCard() { throw new Error('must batch'); },
+    async authorizeCards(_ctx, ids) { return ids.map(() => revoked ? { allowed: false, accessRevision: 'revoked' } : decision); },
+  };
+  const app = new MatchReadApplication(access, repo);
+  const ordinary = await app.profile(allowedContext, ref, { period: 'all', scope: 'historical' });
+  assert.equal(ordinary.status, 'not-found', 'opaque ref alone cannot enable archived participation reads');
+  const strict = await app.profile(allowedContext, ref, { period: 'all', scope: 'strict', admittedRosterArchive: true });
+  assert.equal(strict.status, 'not-found', 'archived identity never establishes strict membership');
+  const historical = await app.profile(allowedContext, ref, { period: 'all', scope: 'historical', admittedRosterArchive: true });
+  assert.equal(historical.status, 'found');
+  assert.equal(historical.fields.statistics.matches, 2);
+  assert.equal(historical.fields.statistics.wins, 1);
+  assert.equal(historical.fields.statistics.losses, 1);
+  assert.equal(historical.fields.statistics.kills, 24);
+  assert.equal(historical.fields.statistics.deaths, 20);
+  assert.deepEqual(historical.fields.history.map(row => [row.result, row.cardRef]).sort(), [['loss', undefined], ['win', 'opaque-existing-win']]);
+  const all = await app.profile(allowedContext, ref, { period: 'all', scope: 'all', admittedRosterArchive: true });
+  assert.equal(all.status, 'found');
+  assert.equal(all.fields.statistics.matches, 3);
+  assert.equal(all.fields.statistics.wrapped.unknownOutcomeMatches, 1);
+  assert.equal(all.fields.statistics.wrapped.winPercent, 50);
+  revoked = true;
+  assert.deepEqual(await app.profile(allowedContext, ref, { period: 'all', scope: 'historical', admittedRosterArchive: true }), { status: 'not-found' });
+});
+
+test('isolated Worker instances share an opaque projection fence, preserve unoriented score and admit only checked historical roster facts', async () => {
+  const historical = record('archive-control', 'canonical-current', 'win');
+  historical.teams = { status: 'unknown' };
+  historical.score = { status: 'confirmed', sides: [{ teamId: 'unverified-side-a', score: 13 }, { teamId: 'unverified-side-b', score: 4 }], evidenceRef: 'private-score' };
+  historical.participants = historical.participants.map((row, index) => ({ ...row, teamId: null, teamAssignment: 'unknown', membershipAtMatch: 'unknown', statistics: { kills: index === 0 ? 14 : 12, deaths: 8, assists: 6, adr: 92.7 } }));
+  const repo = new InMemoryMatchReadRepository([historical]);
+  const state = { allowed: true, revision: 'archive-access', fields: ['result', 'score', 'playerStatistics', 'currentMadNickname', 'memberProfile', 'profileStatistics', 'profileNickname'] };
+  const first = new MatchReadApplication(accessFor(state), repo);
+  // A different module instance has independent isolate-local module state.
+  const { MatchReadApplication: IsolatedApplication } = await import('../modules/matches/src/application.ts?separate-worker-isolate');
+  const ref = await repo.profileReferenceFor('private-person-a');
+  let admitted = true;
+  const lookup = async () => admitted ? new Map([['private-person-a', { nickname: 'Synthetic A', role: null, profileRef: ref }]]) : new Map();
+  const second = new IsolatedApplication(accessFor(state), repo, lookup);
+  const list = await first.list(allowedContext, { limit: 1 });
+  const card = await second.card(allowedContext, list.items[0].cardRef);
+  assert.equal(card.status, 'found');
+  assert.equal(card.projectionContext, list.projectionContext);
+  assert.match(card.projectionContext, /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.deepEqual(list.items[0].fields.score, { status: 'confirmed', sides: [{ score: 13 }, { score: 4 }] });
+  assert.equal(card.fields.participants[0].kind, 'unknown');
+  assert.equal(card.fields.participants[0].side, null);
+  assert.equal(card.fields.participants[0].statistics.kills, 14);
+  assert.equal(card.fields.participants[0].statistics.adr, 92.7);
+  assert.equal(card.fields.participants[0].profileRef, ref);
+  assert.equal(card.fields.participants[1].statistics, undefined);
+  assert.equal(card.fields.participants[1].profileRef, undefined);
+  const profile = await second.profile(allowedContext, ref, { period: 'all', scope: 'all' });
+  assert.equal(profile.status, 'found');
+  assert.equal(profile.projectionContext, card.projectionContext);
+  assert.equal(profile.fields.statistics.matches, 1);
+  assert.equal(profile.fields.statistics.kills, 14);
+  const strict = await second.profile(allowedContext, ref, { period: 'all', scope: 'strict' });
+  assert.equal(strict.status, 'not-found');
+  state.revision = 'changed-access';
+  const changed = (await second.list(allowedContext, { limit: 1 })).projectionContext;
+  assert.notEqual(changed, list.projectionContext);
+  assert.notEqual((await first.list({ ...allowedContext, sessionId: 'session-other' }, { limit: 1 })).projectionContext, changed);
+  admitted = false;
+  const restrictedCard = await second.card(allowedContext, list.items[0].cardRef);
+  assert.equal(restrictedCard.fields.participants[0].statistics, undefined);
+  assert.equal(restrictedCard.fields.participants[0].profileRef, undefined);
+  assert.equal((await second.profile(allowedContext, ref, { period: 'all', scope: 'all' })).status, 'not-found');
+});
+
+test('available historical records show only verified current member maximum, without claiming strict eligibility', async () => {
+  const entry = record('record-historical-eligible', 'current', 'win');
+  entry.statisticalScope = 'unknown';
+  entry.statistics = 'unknown';
+  entry.historicalEligibility = 'eligible';
+  entry.participants = entry.participants.map((row, index) => ({ ...row, membershipAtMatch: 'unknown', teamAssignment: 'unknown', teamId: null, result: 'win', statistics: { kills: index === 0 ? 39 : 100 } }));
+  const repo = new InMemoryMatchReadRepository([entry]);
+  const access = accessFor({ allowed: true, revision: 'access-records', fields: ['result', 'completeness', 'playerStatistics', 'currentMadNickname'] });
+  const app = new MatchReadApplication(access, repo, async () => new Map([['private-person-a', { nickname: 'Synthetic A', role: null }]]));
+  for (const scope of ['all', 'historical']) {
+    const result = await app.archiveSummary(allowedContext, { period: 'all', scope });
+    assert.equal(result.status, 'ok');
+    assert.deepEqual(result.value.maximumKills, { status: 'confirmed', kills: 39, holders: ['Synthetic A'], coverage: 'unknown' });
+    assert.deepEqual(result.value.chemistry, []);
+  }
+  const strict = await app.archiveSummary(allowedContext, { period: 'all', scope: 'strict' });
+  assert.equal(strict.status, 'ok');
+  assert.equal(strict.value.eligibleMatches, 0);
+  assert.deepEqual(strict.value.maximumKills, { status: 'unknown' });
+});

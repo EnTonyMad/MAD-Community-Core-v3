@@ -309,7 +309,12 @@ test('AG-03 isolated E2E: Steam OpenID -> D1 Session -> Access -> F01 Home & AG-
   });
 
   // Step 3: Verify F01 Home renders live D1 Chronicle entry + real AG-01/AG-02 cards + Admin Panel F13 tab
+  const allSummaryRequest = page.waitForRequest(request => {
+    const url = new URL(request.url());
+    return url.pathname === '/api/matches/summary' && url.searchParams.get('scope') === 'all';
+  });
   await page.goto(`${uiUrl}/#home`, { waitUntil: 'domcontentloaded' });
+  await allSummaryRequest;
   await page.getByText('Основание MAD (D1)').waitFor({ state: 'visible', timeout: 8000 });
   assert.equal(await page.locator('#main-nav-list .nav-button').count(), 7, 'primary navigation remains strictly 7 items');
   await page.locator('.cl-admin-trigger').waitFor({ state: 'visible', timeout: 8000 });
@@ -505,8 +510,21 @@ test('AG-03 isolated E2E: Steam OpenID -> D1 Session -> Access -> F01 Home & AG-
   const assemblyThreadId = sqlite.prepare(`SELECT thread_id FROM community_assembly_threads WHERE title = ?`).get('Изолированная тема для повтора').thread_id;
   assert.equal(sqlite.prepare(`SELECT COUNT(*) AS count FROM community_assembly_replies WHERE thread_id = ?`).get(assemblyThreadId).count, 1,
     'the lost-response scenario has exactly one durable reply before retry');
+  const persistedAssemblyRead = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/community-life/assembly'
+      && response.request().method() === 'GET' && response.status() === 200;
+  });
   await page.getByRole('button', { name: 'Повторить ту же реплику' }).click();
-  await page.getByText(lostReplyBody, { exact: true }).waitFor({ state: 'visible', timeout: 5000 });
+  const persistedAssemblyResponse = await persistedAssemblyRead;
+  const persistedAssemblyBody = await persistedAssemblyResponse.json();
+  const persistedThread = persistedAssemblyBody.threads.find(thread => thread.title === 'Изолированная тема для повтора');
+  assert.equal(persistedThread?.replies.filter(reply => reply.body === lostReplyBody).length, 1,
+    'the protected readback contains the committed reply exactly once');
+  const persistedLostReply = page.locator('.community-life__body .community-life__list .community-life__record p')
+    .filter({ hasText: lostReplyBody });
+  await persistedLostReply.waitFor({ state: 'visible', timeout: 5000 });
+  assert.equal(await persistedLostReply.count(), 1, 'the confirmed reply is visible in the persisted reply list');
   assert.equal(replayedReplyCommandKey, firstReplyCommandKey, 'the conscious retry reuses the exact idempotency key');
   assert.equal(sqlite.prepare(`SELECT COUNT(*) AS count FROM community_assembly_replies WHERE thread_id = ?`).get(assemblyThreadId).count, 1,
     'the retry replays the stored D1 command instead of inserting a duplicate');
@@ -515,7 +533,8 @@ test('AG-03 isolated E2E: Steam OpenID -> D1 Session -> Access -> F01 Home & AG-
   await page.getByText('Изолированная тема для повтора', { exact: true }).waitFor({ state: 'visible', timeout: 5000 });
   await page.locator('.community-life__record').filter({ hasText: 'Изолированная тема для повтора' })
     .getByRole('button', { name: 'Открыть обсуждение' }).click();
-  await page.getByText(lostReplyBody, { exact: true }).waitFor({ state: 'visible', timeout: 5000 });
+  await page.locator('.community-life__body .community-life__list .community-life__record p')
+    .filter({ hasText: lostReplyBody }).waitFor({ state: 'visible', timeout: 5000 });
 
   // Revoke the second session before a new reply; UI and Worker fail closed and
   // the existing reply count stays unchanged.
@@ -533,7 +552,8 @@ test('AG-03 isolated E2E: Steam OpenID -> D1 Session -> Access -> F01 Home & AG-
   await page.getByRole('button', { name: 'Отправить реплику' }).click();
   await page.getByText('Доступ к обсуждениям MAD Assembly ограничен для текущей сессии.', { exact: true }).waitFor({ state: 'visible', timeout: 5000 });
   expectedRevokedAssemblyRead = false;
-  assert.equal(await page.getByText(lostReplyBody, { exact: true }).count(), 0, 'revoked UI session clears the protected thread projection');
+  assert.equal(await page.locator('.community-life__body .community-life__list .community-life__record p')
+    .filter({ hasText: lostReplyBody }).count(), 0, 'revoked UI session clears the protected thread projection');
   assert.equal(sqlite.prepare(`SELECT COUNT(*) AS count FROM community_assembly_replies WHERE thread_id = ?`).get(assemblyThreadId).count, 1,
     'revoked-session POST does not append another reply');
   uiSessionCookieHeader = sessionCookieHeader;
@@ -597,6 +617,9 @@ test('AG-03 isolated E2E: Steam OpenID -> D1 Session -> Access -> F01 Home & AG-
   uiSessionCookieHeader = logoutCookieHeader;
   await page.goto(`${uiUrl}/#assembly/charter`, { waitUntil: 'domcontentloaded' });
   await page.getByRole('heading', { name: 'Хартия MAD', exact: true }).waitFor();
+  await page.goto(`${uiUrl}/#home`, { waitUntil: 'domcontentloaded' });
+  await page.getByText('Основание MAD (D1)', { exact: true }).waitFor({ state: 'visible', timeout: 8000 });
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
 
   // Step 4: Logout revokes D1 session immediately and drops API access to 403
   const logoutRes = await worker.fetch(new Request(`${PUBLIC_ORIGIN}/auth/steam/logout`, {
@@ -612,7 +635,12 @@ test('AG-03 isolated E2E: Steam OpenID -> D1 Session -> Access -> F01 Home & AG-
     headers: { cookie: logoutCookieHeader },
   }), { DB: db });
   assert.ok([401, 403].includes(revokedCharterRead.status), 'the same revoked D1 session is denied by the Charter Worker route');
-  await page.reload({ waitUntil: 'domcontentloaded' });
+  const homeDenied = page.waitForResponse(response => new URL(response.url()).pathname === '/api/community-life/chronicle' && response.status() === 403);
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await homeDenied;
+  await page.getByRole('region', { name: 'Хроника MAD', exact: true }).getByText('Доступ ограничен.', { exact: true }).waitFor();
+  assert.equal(await page.getByText('Основание MAD (D1)', { exact: true }).count(), 0, 'revoked session clears stale protected Home Chronicle content on focus');
+  await page.goto(`${uiUrl}/#assembly/charter`, { waitUntil: 'domcontentloaded' });
   try { await page.getByText('Доступ к Хартии ограничен для текущей сессии.', { exact: true }).waitFor({ timeout: 5000 }); }
   catch { throw new Error(`Revoked Charter UI state missing: ${await page.locator('body').innerText()}`); }
   assert.equal(await page.locator('.charter-diff-section').count(), 0, 'the revoked Worker session renders no protected revision comparison');

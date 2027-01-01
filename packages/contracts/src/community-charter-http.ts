@@ -10,7 +10,8 @@ export type CharterSectionDto = Readonly<{
 export type CharterRevisionDto = Readonly<{
   revisionId: string;
   versionLabel: string;
-  effectiveAt: string;
+  /** Unknown governing effective date is explicit; publishedAt remains the actual publication instant. */
+  effectiveAt: string | null;
   publishedAt: string;
   sourceRef: string;
   title: CharterLocaleTextDto;

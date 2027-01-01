@@ -143,30 +143,62 @@ function useLiveResource<T>(
       setState({ status: 'restricted' });
       return;
     }
-    const controller = new AbortController();
-    void (async () => {
+    let controller: AbortController | null = null;
+    let needsRefresh = document.visibilityState !== 'visible';
+    let disposed = false;
+    const load = async () => {
+      if (disposed || document.visibilityState !== 'visible') return;
+      needsRefresh = false;
+      controller?.abort();
+      const request = new AbortController();
+      controller = request;
+      const current = () => !disposed && controller === request && !request.signal.aborted;
+      // Never keep previously granted private content on screen while rechecking Access.
+      setState({ status: 'loading' });
       try {
         const res = await fetch(url, {
           method: 'GET',
           credentials: 'same-origin',
           cache: 'no-store',
           headers: { Accept: 'application/json' },
-          signal: controller.signal,
+          signal: AbortSignal.any([request.signal, AbortSignal.timeout(8000)]),
         });
-        if (controller.signal.aborted) return;
+        if (!current()) return;
         if (res.status === 404) { setState({ status: 'not_mounted' }); return; }
         if (res.status === 401 || res.status === 403) { setState({ status: 'restricted' }); return; }
         if (!res.ok) { setState({ status: 'unavailable' }); return; }
         const body: unknown = await res.json().catch(() => null);
-        if (controller.signal.aborted) return;
+        if (!current()) return;
         const parsed = parse(body);
         if (!parsed) { setState({ status: 'unavailable' }); return; }
         setState(parsed);
       } catch {
-        if (!controller.signal.aborted) setState({ status: 'unavailable' });
+        if (current()) setState({ status: 'unavailable' });
+      } finally {
+        if (controller === request) controller = null;
       }
-    })();
-    return () => controller.abort();
+    };
+    const onBlur = () => { needsRefresh = true; };
+    const onFocus = () => { if (needsRefresh && document.visibilityState === 'visible') void load(); };
+    const onVisibility = () => {
+      if (document.visibilityState !== 'visible') {
+        needsRefresh = true;
+        controller?.abort();
+        controller = null;
+        setState({ status: 'loading' });
+      } else onFocus();
+    };
+    if (!needsRefresh) void load();
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      disposed = true;
+      controller?.abort();
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [url]);
 
   return state;
@@ -437,7 +469,7 @@ export function HomeCharterCard({ locale }: { locale: Locale }) {
       {state.status === 'empty' && <p className="home-muted">{t.charterEmpty}</p>}
       {state.status === 'ready' && (
         <div className="cl-home-item">
-          <span className="cl-meta-line">{t.charterActive} · {state.data.versionLabel} · {state.data.effectiveAt}</span>
+          <span className="cl-meta-line">{t.charterActive} · {state.data.versionLabel} · {state.data.effectiveAt ?? '—'}</span>
           <strong>{state.data.title[locale]}</strong>
           <p className="home-muted">{state.data.summary[locale]}</p>
         </div>

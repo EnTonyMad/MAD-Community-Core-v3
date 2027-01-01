@@ -1690,7 +1690,7 @@ components:
       properties:
         revisionId: { type: string, minLength: 1, maxLength: 80 }
         versionLabel: { type: string, minLength: 1, maxLength: 60 }
-        effectiveAt: { type: string, format: date-time }
+        effectiveAt: { type: [string, 'null'], format: date-time }
         publishedAt: { type: string, format: date-time }
         sourceRef: { type: string, minLength: 1, maxLength: 200 }
         title: { $ref: '#/components/schemas/CharterLocaleText' }
@@ -1723,7 +1723,7 @@ components:
       properties:
         revisionId: { type: string, minLength: 1, maxLength: 80 }
         versionLabel: { type: string, minLength: 1, maxLength: 60 }
-        effectiveAt: { type: string, format: date-time }
+        effectiveAt: { type: [string, 'null'], format: date-time }
         sourceRef: { type: string, minLength: 1, maxLength: 200 }
         title: { $ref: '#/components/schemas/CharterLocaleText' }
         summary: { $ref: '#/components/schemas/CharterLocaleText' }
@@ -2805,7 +2805,7 @@ components:
     CommunityAdminReadinessResponse:
       type: object
       additionalProperties: false
-      required: [status, schemaComplete, presentTablesCount, expectedTablesCount, missingTables, mandatoryGuardsEnforced, domainCounts, policyTargets, checkedAt]
+      required: [status, schemaComplete, presentTablesCount, expectedTablesCount, missingTables, mandatoryGuardsEnforced, recoveryEvidence, domainCounts, policyTargets, checkedAt]
       properties:
         status: { type: string, enum: [ready, degraded] }
         schemaComplete: { type: boolean }
@@ -2815,6 +2815,13 @@ components:
           type: array
           items: { type: string }
         mandatoryGuardsEnforced: { type: boolean }
+        recoveryEvidence:
+          type: object
+          additionalProperties: false
+          required: [status, backupCreatedAt]
+          properties:
+            status: { type: string, enum: [verified, unknown] }
+            backupCreatedAt: { type: [string, 'null'], format: date-time }
         domainCounts:
           type: object
           additionalProperties: false
@@ -2955,6 +2962,25 @@ components:
         holders:
           type: array
           items: { $ref: '#/components/schemas/AchievementHolderOption' }
+        candidateProgress:
+          type: object
+          additionalProperties: false
+          required: [status, scope, p02Matches, p03Wins, s07MaximumObservedKills]
+          properties:
+            status: { type: string, enum: [available, unknown] }
+            scope: { type: string, const: historical }
+            p02Matches: { $ref: '#/components/schemas/CommunityAchievementCandidateMetric' }
+            p03Wins: { $ref: '#/components/schemas/CommunityAchievementCandidateMetric' }
+            s07MaximumObservedKills: { $ref: '#/components/schemas/CommunityAchievementCandidateMetric' }
+    CommunityAchievementCandidateMetric:
+      type: object
+      additionalProperties: false
+      required: [status, value, knownMatches, totalMatches]
+      properties:
+        status: { type: string, enum: [observed, unknown] }
+        value: { type: [integer, 'null'], minimum: 0 }
+        knownMatches: { type: [integer, 'null'], minimum: 0 }
+        totalMatches: { type: [integer, 'null'], minimum: 0 }
     CommunityAchievementCreateRequest:
       type: object
       additionalProperties: false

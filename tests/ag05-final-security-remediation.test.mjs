@@ -453,13 +453,32 @@ test('AG-05 #2: Missing mandatory MAC-06 guard row is treated as a violation in 
   restoreD1Backup(backupPath, dbPath, { manifestPath, now: now + 10_000 });
   const sqlite = new DatabaseSync(dbPath);
   try {
-    // Open gate to isolate mandatory guard check in operational readiness
+    // An open bit without the actual reconciliation evidence is not a confirmed restore.
     sqlite.prepare(`UPDATE community_recovery_gate SET state = 'open' WHERE gate_id = 'primary'`).run();
     const adminStore = createCommunityAdminD1Store(sqliteD1(sqlite));
+
+    const missingReconciliationProof = await adminStore.readOperationalReadiness(now);
+    assert.equal(missingReconciliationProof.recoveryEvidence.status, 'unknown');
+    sqlite.prepare(`UPDATE community_recovery_gate SET
+      reconciled_by_ref = 'person:synthetic-admin', reconciled_at = ?,
+      reconciled_ledger_sha256 = ?, authority_key_fingerprint = ? WHERE gate_id = 'primary'`
+    ).run(now + 1000, 'a'.repeat(64), 'b'.repeat(64));
 
     const healthy = await adminStore.readOperationalReadiness(now);
     assert.equal(healthy.status, 'ready');
     assert.equal(healthy.mandatoryGuardsEnforced, true);
+    assert.deepEqual(healthy.recoveryEvidence, {
+      status: 'verified', backupCreatedAt: new Date(now).toISOString(),
+    });
+
+    // A pending gate or incomplete restore-bound proof must not read as a confirmed restore.
+    sqlite.prepare(`UPDATE community_recovery_gate SET state = 'locked_pending_reconciliation' WHERE gate_id = 'primary'`).run();
+    const noRecordedRestore = await adminStore.readOperationalReadiness(now);
+    assert.deepEqual(noRecordedRestore.recoveryEvidence, { status: 'unknown', backupCreatedAt: null });
+    sqlite.prepare(`UPDATE community_recovery_gate SET state = 'open', authority_key_fingerprint = NULL WHERE gate_id = 'primary'`).run();
+    const incompleteProof = await adminStore.readOperationalReadiness(now);
+    assert.deepEqual(incompleteProof.recoveryEvidence, { status: 'unknown', backupCreatedAt: null });
+    sqlite.prepare(`UPDATE community_recovery_gate SET authority_key_fingerprint = ? WHERE gate_id = 'primary'`).run('b'.repeat(64));
 
     // Delete ONE mandatory guard row -> MUST report degraded & mandatoryGuardsEnforced: false!
     sqlite.prepare(`DELETE FROM community_automation_controls WHERE control_key = 'security_access_revocation_guard'`).run();

@@ -13,21 +13,22 @@ import './roster-view.css';
 
 type Locale = 'ru' | 'uk' | 'en';
 type Period = 'all' | 'current-month' | 'current-year' | 'previous-month' | 'previous-year' | 'custom';
+const PROFILE_READ_TIMEOUT_MS = 8_000;
 type SelectedMember = { member: RosterMemberDto; index: number };
 type ProfileRestore = { profileRef: string; period: Period; from: string; to: string; scope: 'all' | 'historical' | 'strict' };
 type Copy = {
   title: string; eyebrow: string; mock: string; list: string; loading: string; empty: string; emptyBody: string;
   error: string; retry: string; restricted: string; unknown: string; role: string; open: string; back: string;
-  period: string; all: string; month: string; year: string; previousMonth: string; previousYear: string; custom: string; from: string; to: string; profileUnavailable: string; profileError: string;
+  period: string; all: string; month: string; year: string; previousMonth: string; previousYear: string; custom: string; from: string; to: string; profileUnavailable: string; profileError: string; profileRetry: string;
   noData: string; incomplete: string; matches: string; wins: string; draws: string; losses: string; kills: string;
   deaths: string; assists: string; plusMinus: string; kd: string; adr: string; hs: string; winRate: string;
   kast: string; rating: string; accuracy: string; history: string; membershipHistory: string; present: string;
   win: string; draw: string; loss: string; unknownOutcome: string;
 };
 const copy: Record<Locale, Copy> = {
-  ru: { title: 'Ростер', eyebrow: 'MAD / УЧАСТНИКИ', mock: 'Синтетическая демонстрация', list: 'Активные участники', loading: 'Загружаем ростер…', empty: 'Ростер пуст', emptyBody: 'Подтверждённые активные участники пока не отображаются.', error: 'Не удалось подтвердить ростер', retry: 'Обновить ростер', restricted: 'Доступ к ростеру запрещён (403).', unknown: 'Нет данных', role: 'Ростер участников', open: 'Открыть профиль', back: 'Вернуться к ростеру', period: 'Период статистики', all: 'Всё время', month: 'Текущий месяц · Europe/Kyiv', year: 'Текущий год · Europe/Kyiv', previousMonth: 'Предыдущий месяц · Europe/Kyiv', previousYear: 'Предыдущий год · Europe/Kyiv', custom: 'Выбрать даты', from: 'С даты', to: 'По дату (не включая)', profileUnavailable: 'Профиль недоступен', profileError: 'Не удалось загрузить профиль', noData: 'Нет данных', incomplete: 'неполные', matches: 'Матчи', wins: 'Победы', draws: 'Ничьи', losses: 'Поражения', kills: 'Убийства', deaths: 'Смерти', assists: 'Помощь', plusMinus: '+/-', kd: 'K/D', adr: 'ADR', hs: 'HS%', winRate: 'WIN%', kast: 'KAST', rating: 'Rating', accuracy: 'S.ACC', history: 'История матчей', membershipHistory: 'Периоды членства', present: 'по настоящее время', win: 'Победа', draw: 'Ничья', loss: 'Поражение', unknownOutcome: 'Исход неизвестен' },
-  uk: { title: 'Ростер', eyebrow: 'MAD / УЧАСНИКИ', mock: 'Синтетична демонстрація', list: 'Активні учасники', loading: 'Завантажуємо ростер…', empty: 'Ростер порожній', emptyBody: 'Підтверджені активні учасники поки не відображаються.', error: 'Не вдалося підтвердити ростер', retry: 'Оновити ростер', restricted: 'Доступ до ростеру заборонено (403).', unknown: 'Немає даних', role: 'Ростер учасників', open: 'Відкрити профіль', back: 'Повернутися до ростеру', period: 'Період статистики', all: 'Увесь час', month: 'Поточний місяць · Europe/Kyiv', year: 'Поточний рік · Europe/Kyiv', previousMonth: 'Попередній місяць · Europe/Kyiv', previousYear: 'Попередній рік · Europe/Kyiv', custom: 'Обрати дати', from: 'Від дати', to: 'До дати (не включно)', profileUnavailable: 'Профіль недоступний', profileError: 'Не вдалося завантажити профіль', noData: 'Немає даних', incomplete: 'неповні', matches: 'Матчі', wins: 'Перемоги', draws: 'Нічиї', losses: 'Поразки', kills: 'Убивства', deaths: 'Смерті', assists: 'Асисти', plusMinus: '+/-', kd: 'K/D', adr: 'ADR', hs: 'HS%', winRate: 'WIN%', kast: 'KAST', rating: 'Rating', accuracy: 'S.ACC', history: 'Історія матчів', membershipHistory: 'Періоди членства', present: 'до сьогодні', win: 'Перемога', draw: 'Нічия', loss: 'Поразка', unknownOutcome: 'Результат невідомий' },
-  en: { title: 'Roster', eyebrow: 'MAD / MEMBERS', mock: 'Synthetic demo', list: 'Active members', loading: 'Loading roster…', empty: 'Roster is empty', emptyBody: 'No confirmed active members are available.', error: 'Could not verify roster', retry: 'Refresh roster', restricted: 'Roster access denied (403).', unknown: 'No data', role: 'Member roster', open: 'Open profile', back: 'Return to roster', period: 'Statistics period', all: 'All time', month: 'Current month · Europe/Kyiv', year: 'Current year · Europe/Kyiv', previousMonth: 'Previous month · Europe/Kyiv', previousYear: 'Previous year · Europe/Kyiv', custom: 'Choose dates', from: 'From date', to: 'To date (exclusive)', profileUnavailable: 'Profile unavailable', profileError: 'Could not load profile', noData: 'No data', incomplete: 'incomplete', matches: 'Matches', wins: 'Wins', draws: 'Draws', losses: 'Losses', kills: 'Kills', deaths: 'Deaths', assists: 'Assists', plusMinus: '+/-', kd: 'K/D', adr: 'ADR', hs: 'HS%', winRate: 'WIN%', kast: 'KAST', rating: 'Rating', accuracy: 'S.ACC', history: 'Match history', membershipHistory: 'Membership periods', present: 'current', win: 'Win', draw: 'Draw', loss: 'Loss', unknownOutcome: 'Outcome unknown' },
+  ru: { title: 'Ростер', eyebrow: 'MAD / УЧАСТНИКИ', mock: 'Синтетическая демонстрация', list: 'Активные участники', loading: 'Загружаем ростер…', empty: 'Ростер пуст', emptyBody: 'Подтверждённые активные участники пока не отображаются.', error: 'Не удалось подтвердить ростер', retry: 'Обновить ростер', restricted: 'Доступ к ростеру запрещён (403).', unknown: 'Нет данных', role: 'Ростер участников', open: 'Открыть профиль', back: 'Вернуться к ростеру', period: 'Период статистики', all: 'Всё время', month: 'Текущий месяц · Europe/Kyiv', year: 'Текущий год · Europe/Kyiv', previousMonth: 'Предыдущий месяц · Europe/Kyiv', previousYear: 'Предыдущий год · Europe/Kyiv', custom: 'Выбрать даты', from: 'С даты', to: 'По дату (не включая)', profileUnavailable: 'Профиль недоступен', profileError: 'Не удалось загрузить профиль', profileRetry: 'Повторить чтение профиля', noData: 'Нет данных', incomplete: 'неполные', matches: 'Матчи', wins: 'Победы', draws: 'Ничьи', losses: 'Поражения', kills: 'Убийства', deaths: 'Смерти', assists: 'Помощь', plusMinus: '+/-', kd: 'K/D', adr: 'ADR', hs: 'HS%', winRate: 'WIN%', kast: 'KAST', rating: 'Rating', accuracy: 'S.ACC', history: 'История матчей', membershipHistory: 'Периоды членства', present: 'по настоящее время', win: 'Победа', draw: 'Ничья', loss: 'Поражение', unknownOutcome: 'Исход неизвестен' },
+  uk: { title: 'Ростер', eyebrow: 'MAD / УЧАСНИКИ', mock: 'Синтетична демонстрація', list: 'Активні учасники', loading: 'Завантажуємо ростер…', empty: 'Ростер порожній', emptyBody: 'Підтверджені активні учасники поки не відображаються.', error: 'Не вдалося підтвердити ростер', retry: 'Оновити ростер', restricted: 'Доступ до ростеру заборонено (403).', unknown: 'Немає даних', role: 'Ростер учасників', open: 'Відкрити профіль', back: 'Повернутися до ростеру', period: 'Період статистики', all: 'Увесь час', month: 'Поточний місяць · Europe/Kyiv', year: 'Поточний рік · Europe/Kyiv', previousMonth: 'Попередній місяць · Europe/Kyiv', previousYear: 'Попередній рік · Europe/Kyiv', custom: 'Обрати дати', from: 'Від дати', to: 'До дати (не включно)', profileUnavailable: 'Профіль недоступний', profileError: 'Не вдалося завантажити профіль', profileRetry: 'Повторити читання профілю', noData: 'Немає даних', incomplete: 'неповні', matches: 'Матчі', wins: 'Перемоги', draws: 'Нічиї', losses: 'Поразки', kills: 'Убивства', deaths: 'Смерті', assists: 'Асисти', plusMinus: '+/-', kd: 'K/D', adr: 'ADR', hs: 'HS%', winRate: 'WIN%', kast: 'KAST', rating: 'Rating', accuracy: 'S.ACC', history: 'Історія матчів', membershipHistory: 'Періоди членства', present: 'до сьогодні', win: 'Перемога', draw: 'Нічия', loss: 'Поразка', unknownOutcome: 'Результат невідомий' },
+  en: { title: 'Roster', eyebrow: 'MAD / MEMBERS', mock: 'Synthetic demo', list: 'Active members', loading: 'Loading roster…', empty: 'Roster is empty', emptyBody: 'No confirmed active members are available.', error: 'Could not verify roster', retry: 'Refresh roster', restricted: 'Roster access denied (403).', unknown: 'No data', role: 'Member roster', open: 'Open profile', back: 'Return to roster', period: 'Statistics period', all: 'All time', month: 'Current month · Europe/Kyiv', year: 'Current year · Europe/Kyiv', previousMonth: 'Previous month · Europe/Kyiv', previousYear: 'Previous year · Europe/Kyiv', custom: 'Choose dates', from: 'From date', to: 'To date (exclusive)', profileUnavailable: 'Profile unavailable', profileError: 'Could not load profile', profileRetry: 'Retry profile read', noData: 'No data', incomplete: 'incomplete', matches: 'Matches', wins: 'Wins', draws: 'Draws', losses: 'Losses', kills: 'Kills', deaths: 'Deaths', assists: 'Assists', plusMinus: '+/-', kd: 'K/D', adr: 'ADR', hs: 'HS%', winRate: 'WIN%', kast: 'KAST', rating: 'Rating', accuracy: 'S.ACC', history: 'Match history', membershipHistory: 'Membership periods', present: 'current', win: 'Win', draw: 'Draw', loss: 'Loss', unknownOutcome: 'Outcome unknown' },
 };
 const juniorCopy: Record<Locale, {
   eyebrow: string; title: string; list: string; empty: string; emptyBody: string; back: string;
@@ -214,28 +215,48 @@ export function RosterView({ locale, mode = 'all', onOpenMatch, initialProfileRe
     if (!member?.profileRef) { setActivityState('idle'); return; }
     const controller = new AbortController(); activityAbort.current = controller;
     setActivityState('loading');
+    let timedOut = false;
+    const requestTimer = window.setTimeout(() => {
+      if (sequence !== activitySequence.current || controller.signal.aborted) return;
+      timedOut = true;
+      controller.abort();
+    }, PROFILE_READ_TIMEOUT_MS);
     try {
-      const response = await fetch(`/api/roster/profiles/${encodeURIComponent(member.profileRef)}?period=all`, {
+      const response = await fetch(`/api/roster/profiles/${encodeURIComponent(member.profileRef)}?period=all&scope=all`, {
         credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal: controller.signal,
       });
-      if (sequence !== activitySequence.current || controller.signal.aborted) return;
+      if (sequence !== activitySequence.current) return;
+      if (controller.signal.aborted) {
+        if (timedOut) setActivityState('error');
+        return;
+      }
       if (response.status === 401) { clearProtectedState('unauthenticated'); return; }
       if (response.status === 403) { clearProtectedState('restricted'); return; }
       if (response.status === 404) { setActivityMember(null); setActivityProfile(null); setActivityState('unknown'); return; }
       if (response.status === 503) {
         const body = await response.clone().json().catch(() => null) as Record<string, unknown> | null;
-        if (sequence !== activitySequence.current || controller.signal.aborted) return;
+        if (sequence !== activitySequence.current) return;
+        if (controller.signal.aborted) {
+          if (timedOut) setActivityState('error');
+          return;
+        }
         if (body?.error === 'service_unavailable') { clearProtectedState('worker-unavailable'); return; }
       }
       const body: unknown = await response.json();
-      if (sequence !== activitySequence.current || controller.signal.aborted) return;
+      if (sequence !== activitySequence.current) return;
+      if (controller.signal.aborted) {
+        if (timedOut) setActivityState('error');
+        return;
+      }
       if (!response.ok || !isRosterProfile(body)) throw new Error('invalid-junior-activity-response');
       setActivityProfile(body);
       setActivityState(body.history === undefined ? 'unknown' : body.history.length ? 'ready' : 'empty');
     } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') return;
-      if (sequence !== activitySequence.current || controller.signal.aborted) return;
+      if (sequence !== activitySequence.current) return;
+      if (error instanceof DOMException && error.name === 'AbortError' && !timedOut) return;
       setActivityProfile(null); setActivityState('error');
+    } finally {
+      window.clearTimeout(requestTimer);
     }
   };
 
@@ -247,11 +268,21 @@ export function RosterView({ locale, mode = 'all', onOpenMatch, initialProfileRe
     setSelected({ member, index }); setProfile(null); setPeriod(nextPeriod); setScope(nextScope); setFrom(nextFrom); setTo(nextTo);
     const query = rosterPeriodQuery(nextPeriod === 'previous-month' || nextPeriod === 'previous-year' ? 'custom' : nextPeriod, nextFrom, nextTo);
     if (!query) { setProfileState('idle'); return; }
-    if (nextScope !== 'all') query.set('scope', nextScope);
+    query.set('scope', nextScope);
     setProfileState('loading');
+    let timedOut = false;
+    const requestTimer = window.setTimeout(() => {
+      if (sequence !== profileSequence.current || controller.signal.aborted) return;
+      timedOut = true;
+      controller.abort();
+    }, PROFILE_READ_TIMEOUT_MS);
     try {
       const response = await fetch(`/api/roster/profiles/${encodeURIComponent(member.profileRef)}?${query}`, { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal: controller.signal });
-      if (sequence !== profileSequence.current || controller.signal.aborted) return;
+      if (sequence !== profileSequence.current) return;
+      if (controller.signal.aborted) {
+        if (timedOut) setProfileState('error');
+        return;
+      }
       if (response.status === 401) { clearProtectedState('unauthenticated'); return; }
       if (response.status === 403 || response.status === 404) {
         if (directFromHome) {
@@ -264,17 +295,27 @@ export function RosterView({ locale, mode = 'all', onOpenMatch, initialProfileRe
       }
       if (response.status === 503) {
         const body = await response.clone().json().catch(() => null) as Record<string, unknown> | null;
-        if (sequence !== profileSequence.current || controller.signal.aborted) return;
+        if (sequence !== profileSequence.current) return;
+        if (controller.signal.aborted) {
+          if (timedOut) setProfileState('error');
+          return;
+        }
         if (body?.error === 'service_unavailable') { clearProtectedState('worker-unavailable'); return; }
       }
       const body: unknown = await response.json();
-      if (sequence !== profileSequence.current || controller.signal.aborted) return;
+      if (sequence !== profileSequence.current) return;
+      if (controller.signal.aborted) {
+        if (timedOut) setProfileState('error');
+        return;
+      }
       if (!response.ok || !isRosterProfile(body)) throw new Error('invalid-profile-response');
       setProfile(body); setProfileState('ready');
     } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') return;
-      if (sequence !== profileSequence.current || controller.signal.aborted) return;
+      if (sequence !== profileSequence.current) return;
+      if (error instanceof DOMException && error.name === 'AbortError' && !timedOut) return;
       setProfile(null); setProfileState('error');
+    } finally {
+      window.clearTimeout(requestTimer);
     }
   };
 
@@ -421,7 +462,7 @@ export function RosterView({ locale, mode = 'all', onOpenMatch, initialProfileRe
       }}><option value="all">{locale === 'en' ? 'All history' : locale === 'uk' ? 'Вся історія' : 'Вся история'}</option><option value="historical">{locale === 'en' ? 'Historical MAD 2.2' : locale === 'uk' ? 'Історична MAD 2.2' : 'Историческая MAD 2.2'}</option><option value="strict">{locale === 'en' ? 'Strict CS2 5×5' : locale === 'uk' ? 'Строгі CS2 5×5' : 'Строгие CS2 5×5'}</option></select>{period === 'custom' && <><label htmlFor="roster-from">{text.from}</label><input id="roster-from" type="date" value={from} onChange={event => void loadProfile(selected.member, selected.index, 'custom', event.target.value, to, scope)} /><label htmlFor="roster-to">{text.to}</label><input id="roster-to" type="date" value={to} onChange={event => void loadProfile(selected.member, selected.index, 'custom', from, event.target.value, scope)} /></>}</div>
       {profileState === 'idle' && period === 'custom' && <p className="panel-note" role="status">{rangeHint}</p>}
       {profileState === 'loading' && <p role="status">{text.loading}</p>}
-      {profileState === 'error' && <div className="state-inline" role="alert"><span>{text.profileError}</span><button className="button quiet" onClick={() => void loadProfile(selected.member, selected.index, period, from, to)}>{text.retry}</button></div>}
+      {profileState === 'error' && <div className="state-inline" role="alert"><span>{text.profileError}</span><button className="button quiet" onClick={() => void loadProfile(selected.member, selected.index, period, from, to)}>{text.profileRetry}</button></div>}
       {profileState === 'restricted' && <div className="state-inline" role="status"><span>{text.profileUnavailable}</span></div>}
       {profileState === 'ready' && profile && <MatchProfileDisplay key={`${selected.member.profileRef}:${period}:${scope}:${from}:${to}`} profile={profile} locale={locale} period={period} periodRange={{ from, to }} scope={scope} boundedHistory={!isJunior} {...(onOpenMatch ? { onOpenMatch } : {})} labels={{ noData: text.noData, incomplete: text.incomplete, matches: text.matches, wins: text.wins, draws: text.draws, losses: text.losses, kills: text.kills, deaths: text.deaths, assists: text.assists, plusMinus: text.plusMinus, kd: text.kd, adr: text.adr, hs: text.hs, winRate: text.winRate, kast: text.kast, rating: text.rating, accuracy: text.accuracy, history: text.history, membershipHistory: text.membershipHistory, present: text.present, win: text.win, draw: text.draw, loss: text.loss, unknownOutcome: text.unknownOutcome, openMatch: locale === 'en' ? 'Open match' : locale === 'uk' ? 'Відкрити матч' : 'Открыть матч' }} />}
     </section>}
