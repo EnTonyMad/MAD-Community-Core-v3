@@ -205,10 +205,10 @@ export const RECOVERY_OPERATOR_PIN = Object.freeze({
   pullRequest: 113,
   baseRef: 'main',
   headRef: 'fix/home-explicit-scope-and-private-refresh',
-  headSha: 'PIN_AFTER_CI',
+  headSha: '3c80a31e0abe148aac02303f6a065c7f250d9d82',
   // Dot fills this file-set commitment after the reviewed writer is integrated on main.
   // It is intentionally separate from the PR CI SHA so the main workflow never runs PR code.
-  recoverySourceCommitment: 'PIN_AFTER_INTEGRATION',
+  recoverySourceCommitment: '5a8799593c79aaf8d8383be3f6e2880017b60df963553003bd1508bb5c69db77',
   scopeCommitment: 'b6587e44af3b06e77709b18b587253972e693a886c7cc40bb3038a51bfe16a8c',
   targetId: OPERATOR_PIN.targetId,
 });
