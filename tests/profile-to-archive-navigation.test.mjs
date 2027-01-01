@@ -261,7 +261,7 @@ test('roster-to-archive navigation waits for fresh list projection, opens off-pa
     assert.equal(await page.getByLabel(/Охват|Scope|Охоплення/i).inputValue(), 'strict', 'timeout keeps the selected statistics scope for a deliberate retry');
     assert.equal(profileQueries.at(-1)?.get('period'), 'current-year');
     assert.equal(profileQueries.at(-1)?.get('scope'), 'strict');
-    await page.getByRole('button', { name: /Повторить|Retry|Повторити/i }).click();
+    await page.getByRole('alert').getByRole('button', { name: /Повторить чтение профиля|Retry profile read|Повторити читання профілю/i }).click();
     await page.locator('.profile-history-list').waitFor();
     assert.equal(profileQueries.at(-1)?.get('period'), 'current-year', 'manual retry keeps the selected period');
     assert.equal(profileQueries.at(-1)?.get('scope'), 'strict', 'manual retry keeps the selected scope');
