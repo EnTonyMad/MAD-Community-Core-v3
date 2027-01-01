@@ -172,9 +172,9 @@ test('historical match detail stays compact and preserves metrics, profile retur
   const unorientedCard = page.locator('article.match-card').filter({ hasText: 'de_vertigo' });
   await unorientedCard.getByRole('button', { name: 'Открыть сведения', exact: true }).click();
   for (const [locale, message, result] of [
-    ['UK', 'Сторону MAD не підтверджено', 'Перемога'],
-    ['EN', 'MAD side not confirmed', 'Win'],
-    ['RU', 'Сторона MAD не подтверждена', 'Победа'],
+    ['UK', 'Рахунок без прив’язки до сторони MAD', 'Перемога'],
+    ['EN', 'Score is not assigned to a confirmed MAD side', 'Win'],
+    ['RU', 'Счёт без привязки к стороне MAD', 'Победа'],
   ]) {
     await page.getByRole('button', { name: locale, exact: true }).click();
     assert.match(await unorientedCard.locator('.match-score').innerText(), /1 : 9/, 'raw side order is preserved when MAD orientation is unknown');
