@@ -180,6 +180,7 @@ test('roster-to-archive navigation waits for fresh list projection, opens off-pa
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     await page.goto(`${baseUrl}/#roster`, { waitUntil: 'networkidle' });
+    await page.locator('.match-list--roster .match-card').first().waitFor({ state: 'visible' });
     assert.equal(await page.locator('.match-list--roster .match-card').count(), 29);
     const desktopColumns = await page.locator('.match-list--roster').evaluate(node => getComputedStyle(node).gridTemplateColumns.split(' ').length);
     assert.ok(desktopColumns >= 2);

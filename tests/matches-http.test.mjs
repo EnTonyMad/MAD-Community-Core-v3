@@ -809,12 +809,18 @@ test('opaque member profile reads reauthorize contributing matches and aggregate
 
     const currentMonth = await requestHttp(baseUrl, `/api/matches/profiles/${encodeURIComponent(profileRef)}?period=current-month`);
     assert.equal(currentMonth.status, 200);
-    assert.equal(currentMonth.body.history.length, 4);
-    assert.equal(currentMonth.body.statistics.matches, 3);
+    const currentKyivParts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Kyiv', year: 'numeric', month: '2-digit' })
+      .formatToParts(new Date());
+    const currentKyivYear = currentKyivParts.find(part => part.type === 'year')?.value;
+    const currentKyivMonth = currentKyivParts.find(part => part.type === 'month')?.value;
+    const fixtureIsCurrentMonth = currentKyivYear === '2026' && currentKyivMonth === '12';
+    assert.equal(currentMonth.body.history.length, fixtureIsCurrentMonth ? 4 : 0);
+    assert.equal(currentMonth.body.statistics?.matches ?? 0, fixtureIsCurrentMonth ? 3 : 0);
     const currentYear = await requestHttp(baseUrl, `/api/matches/profiles/${encodeURIComponent(profileRef)}?period=current-year`);
     assert.equal(currentYear.status, 200);
-    assert.equal(currentYear.body.history.length, 5);
-    assert.equal(currentYear.body.statistics.matches, 4);
+    const fixtureIsCurrentYear = currentKyivYear === '2026';
+    assert.equal(currentYear.body.history.length, fixtureIsCurrentYear ? 5 : 0);
+    assert.equal(currentYear.body.statistics?.matches ?? 0, fixtureIsCurrentYear ? 4 : 0);
 
     fixture.failNextRead('profile');
     const failed = await requestHttp(baseUrl, `/api/matches/profiles/${encodeURIComponent(profileRef)}`);

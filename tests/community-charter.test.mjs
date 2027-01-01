@@ -286,7 +286,7 @@ test('F15 MAD Charter serves empty until verified revisions are loaded, enforces
     assert.equal(loadedBody.currentRevisionId, 'test-rev-4');
     assert.equal(loadedBody.revisions[0].effectiveAt, null);
     assert.deepEqual(loadedBody.revisions.map(r => r.revisionId), ['test-rev-4', 'test-rev-3', 'test-rev-2', 'test-rev-1']);
-    assert.match(loadedBody.revisions[0].publishedAt, /^2026-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    assert.match(loadedBody.revisions[0].publishedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
     const publishedDiff = compareCharterRevisions(loadedBody.revisions.find(r => r.revisionId === 'test-rev-2'), loadedBody.revisions.find(r => r.revisionId === 'test-rev-3'));
     assert.equal(publishedDiff.summary.changed, 1);
 

@@ -9,7 +9,8 @@ import { createRecoveryCommitment, deriveRecoveryPairs, preserveRecoverySourceFa
 const digest = value => createHash('sha256').update(value, 'utf8').digest('hex');
 
 test('recovery workflow is separately selected, commitment-bound, and closed until Dot pins the reviewed writer SHA', async () => {
-  assert.equal(isRecoveryPinReady(RECOVERY_OPERATOR_PIN), false, 'unfilled reviewed-writer SHA pin denies recovery');
+  assert.equal(isRecoveryPinReady({ ...RECOVERY_OPERATOR_PIN, headSha: '' }), false,
+    'an unfilled synthetic reviewed-writer SHA pin denies recovery');
   const workflow = await readFile(new URL('../.github/workflows/historical-archive-once.yml', import.meta.url), 'utf8');
   assert.match(workflow, /default:\s*legacy-import/);
   assert.match(workflow, /- recovery-dry-run/);
