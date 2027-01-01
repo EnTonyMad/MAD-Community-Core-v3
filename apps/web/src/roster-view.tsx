@@ -13,6 +13,7 @@ import './roster-view.css';
 
 type Locale = 'ru' | 'uk' | 'en';
 type Period = 'all' | 'current-month' | 'current-year' | 'previous-month' | 'previous-year' | 'custom';
+const PROFILE_READ_TIMEOUT_MS = 8_000;
 type SelectedMember = { member: RosterMemberDto; index: number };
 type ProfileRestore = { profileRef: string; period: Period; from: string; to: string; scope: 'all' | 'historical' | 'strict' };
 type Copy = {
@@ -214,28 +215,48 @@ export function RosterView({ locale, mode = 'all', onOpenMatch, initialProfileRe
     if (!member?.profileRef) { setActivityState('idle'); return; }
     const controller = new AbortController(); activityAbort.current = controller;
     setActivityState('loading');
+    let timedOut = false;
+    const requestTimer = window.setTimeout(() => {
+      if (sequence !== activitySequence.current || controller.signal.aborted) return;
+      timedOut = true;
+      controller.abort();
+    }, PROFILE_READ_TIMEOUT_MS);
     try {
       const response = await fetch(`/api/roster/profiles/${encodeURIComponent(member.profileRef)}?period=all&scope=all`, {
         credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal: controller.signal,
       });
-      if (sequence !== activitySequence.current || controller.signal.aborted) return;
+      if (sequence !== activitySequence.current) return;
+      if (controller.signal.aborted) {
+        if (timedOut) setActivityState('error');
+        return;
+      }
       if (response.status === 401) { clearProtectedState('unauthenticated'); return; }
       if (response.status === 403) { clearProtectedState('restricted'); return; }
       if (response.status === 404) { setActivityMember(null); setActivityProfile(null); setActivityState('unknown'); return; }
       if (response.status === 503) {
         const body = await response.clone().json().catch(() => null) as Record<string, unknown> | null;
-        if (sequence !== activitySequence.current || controller.signal.aborted) return;
+        if (sequence !== activitySequence.current) return;
+        if (controller.signal.aborted) {
+          if (timedOut) setActivityState('error');
+          return;
+        }
         if (body?.error === 'service_unavailable') { clearProtectedState('worker-unavailable'); return; }
       }
       const body: unknown = await response.json();
-      if (sequence !== activitySequence.current || controller.signal.aborted) return;
+      if (sequence !== activitySequence.current) return;
+      if (controller.signal.aborted) {
+        if (timedOut) setActivityState('error');
+        return;
+      }
       if (!response.ok || !isRosterProfile(body)) throw new Error('invalid-junior-activity-response');
       setActivityProfile(body);
       setActivityState(body.history === undefined ? 'unknown' : body.history.length ? 'ready' : 'empty');
     } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') return;
-      if (sequence !== activitySequence.current || controller.signal.aborted) return;
+      if (sequence !== activitySequence.current) return;
+      if (error instanceof DOMException && error.name === 'AbortError' && !timedOut) return;
       setActivityProfile(null); setActivityState('error');
+    } finally {
+      window.clearTimeout(requestTimer);
     }
   };
 
@@ -249,9 +270,19 @@ export function RosterView({ locale, mode = 'all', onOpenMatch, initialProfileRe
     if (!query) { setProfileState('idle'); return; }
     query.set('scope', nextScope);
     setProfileState('loading');
+    let timedOut = false;
+    const requestTimer = window.setTimeout(() => {
+      if (sequence !== profileSequence.current || controller.signal.aborted) return;
+      timedOut = true;
+      controller.abort();
+    }, PROFILE_READ_TIMEOUT_MS);
     try {
       const response = await fetch(`/api/roster/profiles/${encodeURIComponent(member.profileRef)}?${query}`, { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal: controller.signal });
-      if (sequence !== profileSequence.current || controller.signal.aborted) return;
+      if (sequence !== profileSequence.current) return;
+      if (controller.signal.aborted) {
+        if (timedOut) setProfileState('error');
+        return;
+      }
       if (response.status === 401) { clearProtectedState('unauthenticated'); return; }
       if (response.status === 403 || response.status === 404) {
         if (directFromHome) {
@@ -264,17 +295,27 @@ export function RosterView({ locale, mode = 'all', onOpenMatch, initialProfileRe
       }
       if (response.status === 503) {
         const body = await response.clone().json().catch(() => null) as Record<string, unknown> | null;
-        if (sequence !== profileSequence.current || controller.signal.aborted) return;
+        if (sequence !== profileSequence.current) return;
+        if (controller.signal.aborted) {
+          if (timedOut) setProfileState('error');
+          return;
+        }
         if (body?.error === 'service_unavailable') { clearProtectedState('worker-unavailable'); return; }
       }
       const body: unknown = await response.json();
-      if (sequence !== profileSequence.current || controller.signal.aborted) return;
+      if (sequence !== profileSequence.current) return;
+      if (controller.signal.aborted) {
+        if (timedOut) setProfileState('error');
+        return;
+      }
       if (!response.ok || !isRosterProfile(body)) throw new Error('invalid-profile-response');
       setProfile(body); setProfileState('ready');
     } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') return;
-      if (sequence !== profileSequence.current || controller.signal.aborted) return;
+      if (sequence !== profileSequence.current) return;
+      if (error instanceof DOMException && error.name === 'AbortError' && !timedOut) return;
       setProfile(null); setProfileState('error');
+    } finally {
+      window.clearTimeout(requestTimer);
     }
   };
 

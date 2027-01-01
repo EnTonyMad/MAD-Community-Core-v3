@@ -77,6 +77,8 @@ test('profile history cardRef validation accepts exact opaque ref and missing re
 test('roster-to-archive navigation waits for fresh list projection, opens off-page card, and clears stale state on 403', async () => {
   const events = [];
   let denyRosterProfile = false;
+  let hangNextRosterProfile = false;
+  const profileQueries = [];
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     const path = url.pathname;
@@ -92,6 +94,12 @@ test('roster-to-archive navigation waits for fresh list projection, opens off-pa
       return;
     }
     if (path.startsWith(`/api/roster/profiles/${PROFILE_REF}`)) {
+      profileQueries.push(new URL(req.url ?? '/', 'http://127.0.0.1').searchParams);
+      if (hangNextRosterProfile) {
+        hangNextRosterProfile = false;
+        await new Promise(resolvePromise => res.once('close', resolvePromise));
+        return;
+      }
       if (denyRosterProfile) {
         res.writeHead(403, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ error: 'restricted' }));
@@ -241,8 +249,24 @@ test('roster-to-archive navigation waits for fresh list projection, opens off-pa
     await page.getByRole('searchbox', { name: /Поиск по текущему нику|Search current nickname|Пошук за поточним ніком/i }).fill('PlayerOne');
     await page.getByRole('button', { name: /Открыть профиль|Open profile|Відкрити профіль/i }).click();
     await page.getByRole('button', { name: /Показать все матчи: 28|Show all 28 matches|Показати всі матчі: 28/i }).click();
-    denyRosterProfile = true;
     await page.getByLabel(/Период статистики|Statistics period/i).selectOption('current-year');
+    await page.locator('.profile-history-list').waitFor();
+    await page.getByLabel(/Охват|Scope|Охоплення/i).selectOption('historical');
+    await page.locator('.profile-history-list').waitFor();
+    hangNextRosterProfile = true;
+    await page.getByLabel(/Охват|Scope|Охоплення/i).selectOption('strict');
+    await page.getByText(/Не удалось загрузить профиль|Could not load profile|Не вдалося завантажити профіль/i).waitFor({ timeout: 15_000 });
+    assert.equal(await page.locator('.profile-history-list').count(), 0, 'a timed-out protected profile read leaves no stale history visible');
+    assert.equal(await page.getByLabel(/Период статистики|Statistics period/i).inputValue(), 'current-year', 'timeout keeps the selected period for a deliberate retry');
+    assert.equal(await page.getByLabel(/Охват|Scope|Охоплення/i).inputValue(), 'strict', 'timeout keeps the selected statistics scope for a deliberate retry');
+    assert.equal(profileQueries.at(-1)?.get('period'), 'current-year');
+    assert.equal(profileQueries.at(-1)?.get('scope'), 'strict');
+    await page.getByRole('button', { name: /Повторить|Retry|Повторити/i }).click();
+    await page.locator('.profile-history-list').waitFor();
+    assert.equal(profileQueries.at(-1)?.get('period'), 'current-year', 'manual retry keeps the selected period');
+    assert.equal(profileQueries.at(-1)?.get('scope'), 'strict', 'manual retry keeps the selected scope');
+    denyRosterProfile = true;
+    await page.getByLabel(/Охват|Scope|Охоплення/i).selectOption('all');
     await page.getByText(/Доступ к ростеру запрещён|Profile unavailable|Профіль недоступний/i).waitFor();
     assert.equal(await page.locator('.profile-history-list').count(), 0);
   } finally {
