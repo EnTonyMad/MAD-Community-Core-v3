@@ -95,3 +95,5 @@ test('P08 reports only a fully dated protected historical win streak and leaves 
   });
   assert.equal(invalidDate.p08LongestWinStreak.status, 'unknown', 'invalid calendar dates cannot order the sequence');
 });
+
+// P08 is observed candidate evidence only; an unknown outcome breaks the sequence without becoming a loss.
