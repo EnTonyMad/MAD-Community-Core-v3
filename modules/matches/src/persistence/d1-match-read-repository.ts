@@ -322,6 +322,16 @@ export class D1MatchReadRepository implements MatchReadRepositoryPort {
         SUM(CASE WHEN json_extract(record_json, '$.statisticalScope') = 'eligible' THEN 1 ELSE 0 END) AS eligibleMatches,
         SUM(CASE WHEN json_extract(record_json, '$.statisticalScope') = 'unknown' THEN 1 ELSE 0 END) AS unknownScopeMatches
       FROM match_canonical_records`).first<{ canonicalMatches: number | null; canonicalIncompleteMatches: number | null; eligibleMatches: number | null; unknownScopeMatches: number | null }>();
+    return {
+      canonicalMatches: Number(canonical?.canonicalMatches ?? 0),
+      canonicalIncompleteMatches: Number(canonical?.canonicalIncompleteMatches ?? 0),
+      eligibleMatches: Number(canonical?.eligibleMatches ?? 0),
+      unknownScopeMatches: Number(canonical?.unknownScopeMatches ?? 0),
+      quarantinedMatches: await this.readEffectiveQuarantineCount(),
+    };
+  }
+
+  async readEffectiveQuarantineCount(): Promise<number> {
     const quarantined = await this.database.prepare(`
       SELECT COUNT(*) AS quarantinedMatches
       FROM match_import_receipts AS original_quarantine
@@ -343,13 +353,7 @@ export class D1MatchReadRepository implements MatchReadRepositoryPort {
             AND recovery_receipt.source_record_version LIKE 'recovery-v1:sha256:%'
         )`)
       .first<{ quarantinedMatches: number | null }>();
-    return {
-      canonicalMatches: Number(canonical?.canonicalMatches ?? 0),
-      canonicalIncompleteMatches: Number(canonical?.canonicalIncompleteMatches ?? 0),
-      eligibleMatches: Number(canonical?.eligibleMatches ?? 0),
-      unknownScopeMatches: Number(canonical?.unknownScopeMatches ?? 0),
-      quarantinedMatches: Number(quarantined?.quarantinedMatches ?? 0),
-    };
+    return Number(quarantined?.quarantinedMatches ?? 0);
   }
 
   async #reference(kind: 'match' | 'profile', entityId: string): Promise<string> {

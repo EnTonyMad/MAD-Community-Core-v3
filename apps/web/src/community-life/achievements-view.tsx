@@ -81,7 +81,7 @@ const copy = {
     noFiltered: 'В выбранной категории записей пока нет.',
     legacyCatalogTitle: 'Каталог MAD LEGACY 1.0',
     legacyCatalogNote: 'Определения и пороги отделены от полученных наград. Наличие записи в каталоге не подтверждает основание, не начисляет достижение и не меняет существующие записи.',
-    candidateTitle: 'Наблюдаемые данные для кандидатов', candidateNote: 'Только ваша разрешённая историческая статистика. Это ориентир по данным, не подтверждение eligibility и не начисленная награда.', candidateMatches: 'Подтверждённые матчи', candidateWins: 'Подтверждённые победы', candidateKills: 'Максимум наблюдаемых убийств за матч', candidateUnknown: 'Недостаточно разрешённых данных', candidateCoverage: 'Матчи с наблюдаемыми значениями',
+    candidateTitle: 'Наблюдаемые данные для кандидатов', candidateNote: 'Только ваша разрешённая историческая статистика. Это ориентир по данным, не подтверждение eligibility и не начисленная награда.', candidateMatches: 'Подтверждённые матчи', candidateWins: 'Подтверждённые победы', candidateWinStreak: 'Максимальная наблюдаемая серия побед', candidateKills: 'Максимум наблюдаемых убийств за матч', candidateUnknown: 'Недостаточно разрешённых данных', candidateCoverage: 'Матчи с наблюдаемыми значениями',
     legacyCatalogGroups: { PATH: 'Путь', SIGNS: 'Знаки', HONOR: 'Честь', MADNESS: 'Безумие', GLORY: 'Слава' },
     legacyThemes: 'Темы (не назначены отдельным определениям)', legacyForms: 'Формы (не назначены отдельным определениям)', legacyRarity: 'Редкость не задана для определений и не является общим рейтингом.',
     legacyTiers: 'Пороги', legacyEvidence: { 'individual-unknown': 'Индивидуальное основание не проверено', 'aggregate-only': 'Есть только агрегированное покрытие; индивидуальное основание и допуск не проверены', blocked: 'Оценка отключена до подтверждения правила', 'manual-decision': 'Требуются доказательства и отдельное решение уполномоченного лица', inactive: 'Неактивно' },
@@ -152,7 +152,7 @@ const copy = {
     noFiltered: 'У вибраній категорії записів поки немає.',
     legacyCatalogTitle: 'Каталог MAD LEGACY 1.0',
     legacyCatalogNote: 'Визначення й пороги відокремлені від отриманих нагород. Наявність запису в каталозі не підтверджує підставу, не нараховує досягнення та не змінює наявні записи.',
-    candidateTitle: 'Спостережувані дані для кандидатів', candidateNote: 'Лише ваша дозволена історична статистика. Це орієнтир за даними, а не підтвердження eligibility і не нарахована нагорода.', candidateMatches: 'Підтверджені матчі', candidateWins: 'Підтверджені перемоги', candidateKills: 'Максимум спостережуваних убивств за матч', candidateUnknown: 'Недостатньо дозволених даних', candidateCoverage: 'Матчі зі спостережуваними значеннями',
+    candidateTitle: 'Спостережувані дані для кандидатів', candidateNote: 'Лише ваша дозволена історична статистика. Це орієнтир за даними, а не підтвердження eligibility і не нарахована нагорода.', candidateMatches: 'Підтверджені матчі', candidateWins: 'Підтверджені перемоги', candidateWinStreak: 'Найдовша спостережувана серія перемог', candidateKills: 'Максимум спостережуваних убивств за матч', candidateUnknown: 'Недостатньо дозволених даних', candidateCoverage: 'Матчі зі спостережуваними значеннями',
     legacyCatalogGroups: { PATH: 'Шлях', SIGNS: 'Знаки', HONOR: 'Честь', MADNESS: 'Божевілля', GLORY: 'Слава' },
     legacyThemes: 'Теми (не призначені окремим визначенням)', legacyForms: 'Форми (не призначені окремим визначенням)', legacyRarity: 'Рідкість не задана для визначень і не є загальним рейтингом.',
     legacyTiers: 'Пороги', legacyEvidence: { 'individual-unknown': 'Індивідуальну підставу не перевірено', 'aggregate-only': 'Є лише агреговане покриття; індивідуальну підставу й допуск не перевірено', blocked: 'Оцінювання вимкнено до підтвердження правила', 'manual-decision': 'Потрібні докази та окреме рішення уповноваженої особи', inactive: 'Неактивно' },
@@ -223,7 +223,7 @@ const copy = {
     noFiltered: 'No entries in this category yet.',
     legacyCatalogTitle: 'MAD LEGACY 1.0 catalogue',
     legacyCatalogNote: 'Definitions and thresholds are separate from earned awards. A catalogue entry does not verify evidence, grant an achievement, or change existing records.',
-    candidateTitle: 'Observed data for candidates', candidateNote: 'Only your permitted historical statistics. This is a data indicator, not verified eligibility or an earned award.', candidateMatches: 'Confirmed matches', candidateWins: 'Confirmed wins', candidateKills: 'Maximum observed kills in one match', candidateUnknown: 'Not enough permitted data', candidateCoverage: 'Matches with observed values',
+    candidateTitle: 'Observed data for candidates', candidateNote: 'Only your permitted historical statistics. This is a data indicator, not verified eligibility or an earned award.', candidateMatches: 'Confirmed matches', candidateWins: 'Confirmed wins', candidateWinStreak: 'Longest observed win streak', candidateKills: 'Maximum observed kills in one match', candidateUnknown: 'Not enough permitted data', candidateCoverage: 'Matches with observed values',
     legacyCatalogGroups: { PATH: 'Path', SIGNS: 'Signs', HONOR: 'Honor', MADNESS: 'Madness', GLORY: 'Glory' },
     legacyThemes: 'Themes (not assigned per definition)', legacyForms: 'Forms (not assigned per definition)', legacyRarity: 'Rarity is not set per definition and is not a global ranking.',
     legacyTiers: 'Thresholds', legacyEvidence: { 'individual-unknown': 'Individual evidence has not been verified', 'aggregate-only': 'Aggregate coverage only; individual evidence and eligibility are unverified', blocked: 'Evaluation is disabled until the rule is confirmed', 'manual-decision': 'Requires evidence and a separate authorized decision', inactive: 'Inactive' },
@@ -632,8 +632,8 @@ export function AchievementsView({ locale }: { locale: Locale }) {
             <section className="cl-page" aria-labelledby="mad-legacy-candidate-heading">
               <h2 id="mad-legacy-candidate-heading">{t.candidateTitle}</h2>
               <p className="cl-subtitle">{t.candidateNote}</p>
-              {state.candidateProgress.status === 'unknown' ? <p className="cl-state" role="status">{t.candidateUnknown}</p> : <InfoGrid columns={3}>
-                {[[t.candidateMatches, state.candidateProgress.p02Matches], [t.candidateWins, state.candidateProgress.p03Wins], [t.candidateKills, state.candidateProgress.s07MaximumObservedKills]].map(([label, metric]) => {
+              {state.candidateProgress.status === 'unknown' ? <p className="cl-state" role="status">{t.candidateUnknown}</p> : <InfoGrid columns={4}>
+                {[[t.candidateMatches, state.candidateProgress.p02Matches], [t.candidateWins, state.candidateProgress.p03Wins], [t.candidateWinStreak, state.candidateProgress.p08LongestWinStreak], [t.candidateKills, state.candidateProgress.s07MaximumObservedKills]].map(([label, metric]) => {
                   const value = metric as CommunityAchievementsCandidateProgressDto['p02Matches'];
                   return <InfoCell key={String(label)} label={String(label)} value={value.status === 'observed' ? <>{value.value}<small className="cl-meta-line">{t.candidateCoverage}: {value.knownMatches}/{value.totalMatches}</small></> : t.candidateUnknown} numeric unknownLabel={t.candidateUnknown} />;
                 })}

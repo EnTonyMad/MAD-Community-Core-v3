@@ -6,6 +6,20 @@ import './community-life.css';
 
 type Locale = 'ru' | 'uk' | 'en';
 type LoadState = 'loading' | 'ready' | 'empty' | 'restricted' | 'worker-unavailable' | 'error';
+const assemblyMutationTimeoutMs = 8_000;
+
+async function postWithTimeout(url: string, init: RequestInit, controller: AbortController): Promise<Response> {
+  let timedOut = false;
+  const timeout = window.setTimeout(() => { timedOut = true; controller.abort(); }, assemblyMutationTimeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (error) {
+    if (timedOut) throw new Error('assembly_mutation_timeout');
+    throw error;
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}
 
 const copy: Record<Locale, {
   eyebrow: string; title: string; charterNote: string; openCharter: string; noData: string;
@@ -21,7 +35,7 @@ const copy: Record<Locale, {
   openDiscussion: string; back: string; repliesHeading: string; noReplies: string;
   replyLabel: string; replySend: string; replySaved: string; replyClosed: string;
   replyUncertain: string; replyRetrySame: string; replyRejected: string;
-  archiveAction: string; reopenAction: string; statusUpdated: string; statusConflict: string; statusError: string;
+  archiveAction: string; reopenAction: string; statusUpdated: string; statusConflict: string; statusError: string; statusUncertain: string;
 }> = {
   ru: {
     eyebrow: 'MAD ASSEMBLY / ОБСУЖДЕНИЯ',
@@ -74,6 +88,7 @@ const copy: Record<Locale, {
     statusUpdated: 'Статус темы обновлён.',
     statusConflict: 'Тема была изменена ранее. Список обновлён.',
     statusError: 'Не удалось обновить статус темы.',
+    statusUncertain: 'Результат смены статуса не подтверждён. Проверьте актуальное состояние перед новым действием.',
   },
   uk: {
     eyebrow: 'MAD ASSEMBLY / ОБГОВОРЕННЯ',
@@ -126,6 +141,7 @@ const copy: Record<Locale, {
     statusUpdated: 'Статус теми оновлено.',
     statusConflict: 'Тему було змінено раніше. Список оновлено.',
     statusError: 'Не вдалося оновити статус теми.',
+    statusUncertain: 'Результат зміни статусу не підтверджено. Перевірте актуальний стан перед новою дією.',
   },
   en: {
     eyebrow: 'MAD ASSEMBLY / DISCUSSIONS',
@@ -178,6 +194,7 @@ const copy: Record<Locale, {
     statusUpdated: 'Topic status updated.',
     statusConflict: 'This topic changed earlier. The list was refreshed.',
     statusError: 'Could not update topic status.',
+    statusUncertain: 'The status change is unconfirmed. Check the current state before another action.',
   },
 };
 
@@ -205,28 +222,53 @@ export function AssemblyView({ locale }: { locale: Locale }) {
   const [proposeState, setProposeState] = useState<'idle' | 'sending' | 'saved' | 'denied' | 'error' | 'uncertain' | 'checking' | 'checked'>('idle');
   const proposalListCheckPending = useRef(false);
   const proposalSubmitInFlight = useRef(false);
+  const proposalReconcilePending = useRef(false);
 
   const [replyBody, setReplyBody] = useState('');
-  const [replyState, setReplyState] = useState<'idle' | 'sending' | 'saved' | 'uncertain' | 'rejected'>('idle');
+  const [replyState, setReplyState] = useState<'idle' | 'sending' | 'checking' | 'saved' | 'uncertain' | 'rejected'>('idle');
   const [uncertainReply, setUncertainReply] = useState<Readonly<{ threadId: string; body: string; commandKey: string; epoch: number }> | null>(null);
-  const [statusMessage, setStatusMessage] = useState<'updated' | 'conflict' | 'error' | null>(null);
+  const uncertainReplyRef = useRef<Readonly<{ threadId: string; body: string; commandKey: string; epoch: number }> | null>(null);
+  const replySubmitInFlight = useRef(false);
+  const statusSubmitInFlight = useRef(false);
+  const replyReconcilePending = useRef(false);
+  const replySuccessPending = useRef(false);
+  const statusReconcilePending = useRef(false);
+  const proposalControllerRef = useRef<AbortController | null>(null);
+  const replyControllerRef = useRef<AbortController | null>(null);
+  const statusControllerRef = useRef<AbortController | null>(null);
+  const [statusMessage, setStatusMessage] = useState<'updated' | 'conflict' | 'error' | 'uncertain' | null>(null);
   const [statusPending, setStatusPending] = useState(false);
 
-  const clearProtectedProjection = useCallback((nextState: LoadState, refresh: boolean) => {
+  const clearProtectedProjection = useCallback((nextState: LoadState, refresh: boolean, preserveUncertainIntent = false) => {
     projectionEpoch.current++;
+    proposalControllerRef.current?.abort(); proposalControllerRef.current = null;
+    replyControllerRef.current?.abort(); replyControllerRef.current = null;
+    statusControllerRef.current?.abort(); statusControllerRef.current = null;
     setThreads([]);
     setSelectedId(null);
     setPermissions({ canPropose: false, canReply: false, canArchive: false });
-    setFormOpen(false);
-    setTitle('');
-    setSummary('');
-    setProposeState('idle');
-    proposalListCheckPending.current = false;
+    if (!preserveUncertainIntent) {
+      setFormOpen(false);
+      setTitle('');
+      setSummary('');
+      setProposeState('idle');
+      proposalListCheckPending.current = false;
+      proposalReconcilePending.current = false;
+      uncertainReplyRef.current = null;
+      setUncertainReply(null);
+      setReplyBody('');
+      setReplyState('idle');
+      setStatusMessage(null);
+      replyReconcilePending.current = false;
+      replySuccessPending.current = false;
+      statusReconcilePending.current = false;
+    } else {
+      if (proposalSubmitInFlight.current) setProposeState('uncertain');
+      if (replySubmitInFlight.current || replyReconcilePending.current || uncertainReplyRef.current) setReplyState('checking');
+    }
     proposalSubmitInFlight.current = false;
-    setReplyBody('');
-    setReplyState('idle');
-    setUncertainReply(null);
-    setStatusMessage(null);
+    replySubmitInFlight.current = false;
+    statusSubmitInFlight.current = false;
     setStatusPending(false);
     setAccessChanged(refresh);
     setState(nextState);
@@ -240,10 +282,37 @@ export function AssemblyView({ locale }: { locale: Locale }) {
     }
     let disposed = false;
     const requestEpoch = ++projectionEpoch.current;
+    const keepReplyIntent = replySubmitInFlight.current || replyReconcilePending.current || uncertainReplyRef.current !== null;
+    if (proposalSubmitInFlight.current) {
+      proposalSubmitInFlight.current = false;
+      proposalControllerRef.current?.abort(); proposalControllerRef.current = null;
+      proposalReconcilePending.current = true;
+      setProposeState('uncertain');
+    }
+    if (replySubmitInFlight.current) {
+      replySubmitInFlight.current = false;
+      replyControllerRef.current?.abort(); replyControllerRef.current = null;
+      replyReconcilePending.current = true;
+      setReplyState('checking');
+    }
+    if (uncertainReplyRef.current && !replySubmitInFlight.current) {
+      replyReconcilePending.current = true;
+      setReplyState('checking');
+    }
+    if (statusSubmitInFlight.current) {
+      statusSubmitInFlight.current = false;
+      statusControllerRef.current?.abort(); statusControllerRef.current = null;
+      statusReconcilePending.current = true;
+      setStatusMessage('uncertain');
+      setStatusPending(true);
+    }
     const controller = new AbortController();
-    setReplyBody('');
-    setReplyState('idle');
-    setUncertainReply(null);
+    if (!keepReplyIntent && !replySuccessPending.current) {
+      setReplyBody('');
+      setReplyState('idle');
+      uncertainReplyRef.current = null;
+      setUncertainReply(null);
+    }
     setState('loading');
     void (async () => {
       try {
@@ -259,25 +328,51 @@ export function AssemblyView({ locale }: { locale: Locale }) {
           clearProtectedProjection('restricted', false); return;
         }
         if (response.status === 503) {
-          clearProtectedProjection('worker-unavailable', false); return;
+          clearProtectedProjection('worker-unavailable', false, proposalReconcilePending.current || proposalListCheckPending.current || replyReconcilePending.current || uncertainReplyRef.current !== null || statusReconcilePending.current); return;
         }
         if (!response.ok) {
-          clearProtectedProjection('error', false); return;
+          clearProtectedProjection('error', false, proposalReconcilePending.current || proposalListCheckPending.current || replyReconcilePending.current || uncertainReplyRef.current !== null || statusReconcilePending.current); return;
         }
         const body: unknown = await response.json();
         if (disposed || controller.signal.aborted || requestEpoch !== projectionEpoch.current) return;
         if (!isCommunityAssemblyListResponse(body)) {
-          clearProtectedProjection('error', false); return;
+          clearProtectedProjection('error', false, proposalReconcilePending.current || proposalListCheckPending.current || replyReconcilePending.current || uncertainReplyRef.current !== null || statusReconcilePending.current); return;
         }
+        replySuccessPending.current = false;
         if (!body.permissions.canPropose) {
           proposalListCheckPending.current = false;
+          proposalReconcilePending.current = false;
           setFormOpen(false);
           setTitle('');
           setSummary('');
           setProposeState('idle');
         } else if (proposalListCheckPending.current) {
           proposalListCheckPending.current = false;
+          proposalReconcilePending.current = false;
           setProposeState('checked');
+        }
+        if (replyReconcilePending.current) {
+          replyReconcilePending.current = false;
+          const intent = uncertainReplyRef.current;
+          const retryable = body.permissions.canReply && intent !== null
+            && body.threads.some(item => item.threadId === intent.threadId && item.status === 'open');
+          if (retryable && intent) {
+            const refreshed = { ...intent, epoch: requestEpoch };
+            uncertainReplyRef.current = refreshed;
+            setUncertainReply(refreshed);
+            setSelectedId(intent.threadId);
+            setReplyState('uncertain');
+          } else {
+            uncertainReplyRef.current = null;
+            setUncertainReply(null);
+            setReplyBody('');
+            setReplyState('idle');
+          }
+        }
+        if (statusReconcilePending.current) {
+          statusReconcilePending.current = false;
+          setStatusPending(false);
+          setStatusMessage(body.permissions.canArchive ? 'uncertain' : null);
         }
         setThreads(body.threads);
         setPermissions(body.permissions);
@@ -285,7 +380,7 @@ export function AssemblyView({ locale }: { locale: Locale }) {
         setState(body.status);
       } catch {
         if (!disposed && !controller.signal.aborted && requestEpoch === projectionEpoch.current) {
-          clearProtectedProjection('error', false);
+          clearProtectedProjection('error', false, proposalReconcilePending.current || proposalListCheckPending.current || replyReconcilePending.current || uncertainReplyRef.current !== null || statusReconcilePending.current);
         }
       }
     })();
@@ -321,6 +416,7 @@ export function AssemblyView({ locale }: { locale: Locale }) {
   const openThreadsCount = useMemo(() => threads.filter(item => item.status === 'open').length, [threads]);
   const archivedThreadsCount = threads.length - openThreadsCount;
   const readyOrEmpty = state === 'ready' || state === 'empty';
+  const replyIntentLocked = uncertainReply !== null || replyState === 'sending' || replyState === 'checking' || replyState === 'uncertain';
 
   const handlePropose = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -328,10 +424,12 @@ export function AssemblyView({ locale }: { locale: Locale }) {
       || proposeState === 'uncertain' || proposeState === 'checking' || proposeState === 'checked') return;
     const requestEpoch = projectionEpoch.current;
     proposalSubmitInFlight.current = true;
+    const mutationController = new AbortController();
+    proposalControllerRef.current = mutationController;
     setAccessChanged(false);
     setProposeState('sending');
     try {
-      const response = await fetch('/api/community-life/assembly/threads', {
+      const response = await postWithTimeout('/api/community-life/assembly/threads', {
         method: 'POST',
         credentials: 'same-origin',
         cache: 'no-store',
@@ -341,27 +439,30 @@ export function AssemblyView({ locale }: { locale: Locale }) {
           'Idempotency-Key': `assembly-thread-${crypto.randomUUID()}`,
         },
         body: JSON.stringify({ title: title.trim(), summary: summary.trim() }),
-      });
+      }, mutationController);
       if (requestEpoch !== projectionEpoch.current) return;
       if (response.status === 401 || response.status === 403) { clearProtectedProjection('loading', true); return; }
       if (!response.ok) {
+        if (response.status >= 500) proposalReconcilePending.current = true;
         setProposeState(response.status >= 500 ? 'uncertain' : 'error');
         return;
       }
+      proposalReconcilePending.current = false;
       setProposeState('saved');
       setTitle('');
       setSummary('');
       setAttempt(n => n + 1);
     } catch {
-      if (requestEpoch === projectionEpoch.current) setProposeState('uncertain');
+      if (requestEpoch === projectionEpoch.current) { proposalReconcilePending.current = true; setProposeState('uncertain'); }
     } finally {
+      if (proposalControllerRef.current === mutationController) proposalControllerRef.current = null;
       if (requestEpoch === projectionEpoch.current) proposalSubmitInFlight.current = false;
     }
   };
 
   const handleReply = async (event: React.FormEvent<HTMLFormElement>, threadId: string) => {
     event.preventDefault();
-    if (!permissions.canReply || replyState === 'sending') return;
+    if (!permissions.canReply || replyState === 'sending' || replyState === 'checking') return;
     const requestEpoch = projectionEpoch.current;
     const savedIntent = uncertainReply;
     const retrying = replyState === 'uncertain';
@@ -374,11 +475,15 @@ export function AssemblyView({ locale }: { locale: Locale }) {
       epoch: requestEpoch,
     };
     if (!intent.body) return;
+    replySubmitInFlight.current = true;
+    const mutationController = new AbortController();
+    replyControllerRef.current = mutationController;
+    uncertainReplyRef.current = intent;
     setUncertainReply(intent);
     setAccessChanged(false);
     setReplyState('sending');
     try {
-      const response = await fetch(`/api/community-life/assembly/threads/${encodeURIComponent(threadId)}/replies`, {
+      const response = await postWithTimeout(`/api/community-life/assembly/threads/${encodeURIComponent(threadId)}/replies`, {
         method: 'POST',
         credentials: 'same-origin',
         cache: 'no-store',
@@ -388,48 +493,81 @@ export function AssemblyView({ locale }: { locale: Locale }) {
           'Idempotency-Key': intent.commandKey,
         },
         body: JSON.stringify({ body: intent.body }),
-      });
+      }, mutationController);
       if (requestEpoch !== projectionEpoch.current) return;
       if (response.status === 401 || response.status === 403) { clearProtectedProjection('loading', true); return; }
       if ([400, 404, 409].includes(response.status)) {
+        replyReconcilePending.current = false;
+        uncertainReplyRef.current = null;
         setUncertainReply(null);
         setReplyState('rejected');
         return;
       }
-      if (!response.ok) { setReplyState('uncertain'); return; }
+      if (!response.ok) {
+        replyReconcilePending.current = true;
+        setReplyState('checking');
+        setAttempt(n => n + 1);
+        return;
+      }
+      replyReconcilePending.current = false;
+      replySuccessPending.current = true;
       setReplyState('saved');
+      uncertainReplyRef.current = null;
       setUncertainReply(null);
       setReplyBody('');
       setAttempt(n => n + 1);
     } catch {
-      if (requestEpoch === projectionEpoch.current) setReplyState('uncertain');
+      if (requestEpoch === projectionEpoch.current) {
+        replyReconcilePending.current = true;
+        setReplyState('checking');
+        setAttempt(n => n + 1);
+      }
+    } finally {
+      if (replyControllerRef.current === mutationController) replyControllerRef.current = null;
+      if (requestEpoch === projectionEpoch.current) replySubmitInFlight.current = false;
     }
   };
 
   const handleStatusChange = async (thread: AssemblyThreadDto, nextStatus: AssemblyThreadStatusDto) => {
-    if (!permissions.canArchive || statusPending) return;
+    if (state !== 'ready' || !permissions.canArchive || statusPending || statusSubmitInFlight.current || statusReconcilePending.current) return;
     const requestEpoch = projectionEpoch.current;
+    statusSubmitInFlight.current = true;
+    const mutationController = new AbortController();
+    statusControllerRef.current = mutationController;
     setAccessChanged(false);
     setStatusPending(true);
     setStatusMessage(null);
     try {
-      const response = await fetch(`/api/community-life/assembly/threads/${encodeURIComponent(thread.threadId)}/status`, {
+      const response = await postWithTimeout(`/api/community-life/assembly/threads/${encodeURIComponent(thread.threadId)}/status`, {
         method: 'POST',
         credentials: 'same-origin',
         cache: 'no-store',
         headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
         body: JSON.stringify({ status: nextStatus, expectedRevision: thread.revision }),
-      });
+      }, mutationController);
       if (requestEpoch !== projectionEpoch.current) return;
       if (response.status === 401 || response.status === 403) { clearProtectedProjection('loading', true); return; }
       if (response.status === 409) { setStatusMessage('conflict'); setAttempt(n => n + 1); return; }
-      if (!response.ok) { setStatusMessage('error'); return; }
+      if (!response.ok) {
+        if (response.status >= 500) {
+          statusReconcilePending.current = true;
+          setStatusMessage('uncertain');
+          setAttempt(n => n + 1);
+        } else setStatusMessage('error');
+        return;
+      }
+      statusReconcilePending.current = false;
       setStatusMessage('updated');
       setAttempt(n => n + 1);
     } catch {
-      if (requestEpoch === projectionEpoch.current) setStatusMessage('error');
+      if (requestEpoch === projectionEpoch.current) {
+        statusReconcilePending.current = true;
+        setStatusMessage('uncertain');
+        setAttempt(n => n + 1);
+      }
     } finally {
-      if (requestEpoch === projectionEpoch.current) setStatusPending(false);
+      if (statusControllerRef.current === mutationController) statusControllerRef.current = null;
+      if (requestEpoch === projectionEpoch.current) { statusSubmitInFlight.current = false; setStatusPending(false); }
     }
   };
 
@@ -501,7 +639,7 @@ export function AssemblyView({ locale }: { locale: Locale }) {
               <h3>{thread.title}</h3>
               <p>{thread.summary}</p>
             </div>
-            <button type="button" className="button quiet" onClick={() => { setSelectedId(thread.threadId); setReplyState('idle'); setReplyBody(''); setUncertainReply(null); setStatusMessage(null); }}>
+            <button type="button" className="button quiet" disabled={replyIntentLocked} onClick={() => { setSelectedId(thread.threadId); setReplyState('idle'); setReplyBody(''); uncertainReplyRef.current = null; setUncertainReply(null); setStatusMessage(null); }}>
               {t.openDiscussion}
             </button>
           </li>)}
@@ -520,13 +658,14 @@ export function AssemblyView({ locale }: { locale: Locale }) {
             onClick={() => void handleStatusChange(selected, selected.status === 'open' ? 'archived' : 'open')}>
             {selected.status === 'open' ? t.archiveAction : t.reopenAction}
           </button>}
-          <button type="button" className="button quiet" onClick={() => { setSelectedId(null); setReplyBody(''); setReplyState('idle'); setUncertainReply(null); }}>{t.back}</button>
+          <button type="button" className="button quiet" disabled={replyIntentLocked} onClick={() => { setSelectedId(null); setReplyBody(''); setReplyState('idle'); uncertainReplyRef.current = null; setUncertainReply(null); }}>{t.back}</button>
         </div>
       </div>
       <div className="community-life__body">
         {statusMessage === 'updated' && <p role="status" className="community-life__notice">{t.statusUpdated}</p>}
         {statusMessage === 'conflict' && <p role="status" className="community-life__notice">{t.statusConflict}</p>}
         {statusMessage === 'error' && <p role="alert" className="community-life__notice">{t.statusError}</p>}
+        {statusMessage === 'uncertain' && <p role="status" className="community-life__notice">{t.statusUncertain}</p>}
         <p className="charter-summary">{selected.summary}</p>
         <h3>{t.repliesHeading}</h3>
         {selected.replies.length === 0 ? <p className="community-life__empty" role="status">{t.noReplies}</p> : (
@@ -542,14 +681,15 @@ export function AssemblyView({ locale }: { locale: Locale }) {
         {selected.status === 'archived' ? <p className="community-life__notice" role="status">{t.replyClosed}</p> : permissions.canReply && (
           <form className="community-life__create-form" onSubmit={event => void handleReply(event, selected.threadId)}>
             <label>{t.replyLabel}
-              <textarea required maxLength={2000} value={replyBody} disabled={replyState === 'sending' || replyState === 'uncertain'} onChange={event => setReplyBody(event.target.value)} />
+              <textarea required maxLength={2000} value={replyBody} disabled={replyState === 'sending' || replyState === 'checking' || replyState === 'uncertain'} onChange={event => setReplyBody(event.target.value)} />
             </label>
             <div className="community-life__actions">
-              <button type="submit" className="button primary" disabled={replyState === 'sending'}>
-                {replyState === 'sending' ? t.sending : replyState === 'uncertain' ? t.replyRetrySame : t.replySend}
+              <button type="submit" className="button primary" disabled={replyState === 'sending' || replyState === 'checking'}>
+                {replyState === 'sending' || replyState === 'checking' ? t.sending : replyState === 'uncertain' ? t.replyRetrySame : t.replySend}
               </button>
             </div>
             {replyState === 'saved' && <p role="status" className="community-life__notice">{t.replySaved}</p>}
+            {replyState === 'checking' && <p role="status" className="community-life__notice">{t.loading}</p>}
             {replyState === 'uncertain' && <p role="alert">{t.replyUncertain}</p>}
             {replyState === 'rejected' && <p role="alert">{t.replyRejected}</p>}
           </form>

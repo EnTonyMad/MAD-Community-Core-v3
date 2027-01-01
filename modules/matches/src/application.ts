@@ -145,6 +145,8 @@ export interface MatchReadRepositoryPort {
   readCanonicalSnapshot?(): Promise<CanonicalMatchReadSnapshot>;
   /** Optional strict monotone token covering every mutation visible in readCanonicalSnapshot(). */
   readCanonicalViewRevision?(): Promise<string>;
+  /** Narrow read when canonical counts were already computed from authorized snapshot. */
+  readEffectiveQuarantineCount?(): Promise<number>;
   readArchiveCoverage?(): Promise<{ canonicalMatches: number; canonicalIncompleteMatches: number; eligibleMatches: number; unknownScopeMatches: number; quarantinedMatches: number }>;
 }
 
@@ -650,8 +652,10 @@ export class MatchReadApplication {
         const fields = initialCardAccess[index]?.fields;
         return !!fields && required.every(field => fields.includes(field));
       });
-      const archiveCoverage = initiallyAuthorized.length === snapshot.items.length && this.matches.readArchiveCoverage
-        ? await this.matches.readArchiveCoverage()
+      const quarantineCount = initiallyAuthorized.length === snapshot.items.length
+        ? this.matches.readEffectiveQuarantineCount
+          ? await this.matches.readEffectiveQuarantineCount()
+          : (await this.matches.readArchiveCoverage?.())?.quarantinedMatches ?? null
         : null;
       if (this.matches.readCanonicalViewRevision) {
         const currentViewRevision = await this.matches.readCanonicalViewRevision();
@@ -670,7 +674,7 @@ export class MatchReadApplication {
         const fields = finalCardAccess[index]?.fields;
         return !!fields && required.every(field => fields.includes(field));
       });
-      const quarantinedMatches = authorized.length === snapshot.items.length ? archiveCoverage?.quarantinedMatches ?? null : null;
+      const quarantinedMatches = authorized.length === snapshot.items.length ? quarantineCount : null;
       return { status: 'ok', value: {
         canonicalMatches: authorized.length,
         canonicalIncompleteMatches: authorized.filter(record => record.completeness === 'incomplete').length,

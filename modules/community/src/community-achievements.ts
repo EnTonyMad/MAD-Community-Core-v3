@@ -336,7 +336,7 @@ export function isCommunityAchievementsListResponse(value: unknown): value is Co
   const progress = value.candidateProgress;
   if (progress === undefined) return true;
   if (!isRecord(progress) || !['available', 'unknown'].includes(String(progress.status)) || progress.scope !== 'historical') return false;
-  for (const key of ['p02Matches', 'p03Wins', 's07MaximumObservedKills'] as const) {
+  for (const key of ['p02Matches', 'p03Wins', 'p08LongestWinStreak', 's07MaximumObservedKills'] as const) {
     const metric = progress[key];
     if (!isRecord(metric) || !['observed', 'unknown'].includes(String(metric.status))) return false;
     for (const field of ['value', 'knownMatches', 'totalMatches'] as const) {
@@ -348,12 +348,14 @@ export function isCommunityAchievementsListResponse(value: unknown): value is Co
   }
   const p03 = progress.p03Wins as Record<string, unknown>;
   if (p03.status === 'observed' && (typeof p03.value !== 'number' || typeof p03.knownMatches !== 'number' || p03.value > p03.knownMatches)) return false;
+  const p08 = progress.p08LongestWinStreak as Record<string, unknown>;
+  if (p08.status === 'observed' && (typeof p08.value !== 'number' || typeof p08.knownMatches !== 'number' || p08.value > p08.knownMatches)) return false;
   return true;
 }
 
 export function unknownCandidateProgress(): CommunityAchievementsCandidateProgressDto {
   const unknown = Object.freeze({ status: 'unknown' as const, value: null, knownMatches: null, totalMatches: null });
-  return Object.freeze({ status: 'unknown', scope: 'historical', p02Matches: unknown, p03Wins: unknown, s07MaximumObservedKills: unknown });
+  return Object.freeze({ status: 'unknown', scope: 'historical', p02Matches: unknown, p03Wins: unknown, p08LongestWinStreak: unknown, s07MaximumObservedKills: unknown });
 }
 
 export class CommunityAchievementsApplication {

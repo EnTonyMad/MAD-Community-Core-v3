@@ -46,6 +46,7 @@ export interface CommunityAchievementsCandidateProgressDto {
   readonly scope: 'historical';
   readonly p02Matches: CommunityAchievementCandidateMetricDto;
   readonly p03Wins: CommunityAchievementCandidateMetricDto;
+  readonly p08LongestWinStreak: CommunityAchievementCandidateMetricDto;
   readonly s07MaximumObservedKills: CommunityAchievementCandidateMetricDto;
 }
 
