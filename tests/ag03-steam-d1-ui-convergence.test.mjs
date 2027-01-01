@@ -510,7 +510,17 @@ test('AG-03 isolated E2E: Steam OpenID -> D1 Session -> Access -> F01 Home & AG-
   const assemblyThreadId = sqlite.prepare(`SELECT thread_id FROM community_assembly_threads WHERE title = ?`).get('Изолированная тема для повтора').thread_id;
   assert.equal(sqlite.prepare(`SELECT COUNT(*) AS count FROM community_assembly_replies WHERE thread_id = ?`).get(assemblyThreadId).count, 1,
     'the lost-response scenario has exactly one durable reply before retry');
+  const persistedAssemblyRead = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/community-life/assembly'
+      && response.request().method() === 'GET' && response.status() === 200;
+  });
   await page.getByRole('button', { name: 'Повторить ту же реплику' }).click();
+  const persistedAssemblyResponse = await persistedAssemblyRead;
+  const persistedAssemblyBody = await persistedAssemblyResponse.json();
+  const persistedThread = persistedAssemblyBody.threads.find(thread => thread.title === 'Изолированная тема для повтора');
+  assert.equal(persistedThread?.replies.filter(reply => reply.body === lostReplyBody).length, 1,
+    'the protected readback contains the committed reply exactly once');
   const persistedLostReply = page.locator('.community-life__body .community-life__list .community-life__record p')
     .filter({ hasText: lostReplyBody });
   await persistedLostReply.waitFor({ state: 'visible', timeout: 5000 });
