@@ -5,7 +5,7 @@
 - Follow the P0 independence rules in CONSTITUTION.md: MAD 2.2 is historical evidence, never an architecture or business-logic template.
 - Do not transfer MAD 2.2 source code, modules, architecture components or database schemas, including selective reuse.
 - Specify behavior and write tests independently from approved MAD 3.0 documents. Legacy experience and defects are evidence, not an implementation dependency.
-- Only verified historical data may be imported via a separately authorized, validated and normalized process. Do not put raw imports or private records in the repository. The prototype must not import legacy data.
+- Only verified historical data may be imported via a separately authorized, validated and normalized process. Do not put raw imports or private records in the repository. The prototype must not import legacy data. Under [DP-05](DATA_MODEL.md#dp-05--границы-источников-и-приватность), finite offline verification on lawfully held own match data is permitted without canonical admission; an allowed local processing operation is not an archive, publication or live-write grant. Do not demand additional written permission or repeated manual approval when documented terms and an existing approved scope already authorize that operation.
 - Update architecture checks when boundaries are added. Checks must cover alias, bare-package, dynamic, and relative imports where statically detectable.
 - Resolve legacy behavior conflicts in favor of approved MAD 3.0 specifications.
 - Keep module dependencies inward. Cross-module communication uses `@mad/contracts` and the event port.
