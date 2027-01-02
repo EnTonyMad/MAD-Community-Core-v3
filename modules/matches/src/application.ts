@@ -268,6 +268,21 @@ export type MatchArchiveSummaryResult =
   | { status: 'ok'; value: MatchArchiveSummary }
   | { status: 'restricted' | 'internal-error' | 'invalid-period' };
 
+export type MatchArchiveSummaryGuardInput = {
+  period: MatchProfilePeriod;
+  scope: MatchStatisticsScope;
+  from?: string;
+  to?: string;
+};
+export type MatchArchiveSummaryGuardPort = {
+  /** Fresh server-only token for an unchanged authorized summary projection; null fails closed. */
+  snapshot(context: MatchReadContext, input: MatchArchiveSummaryGuardInput): Promise<string | null>;
+};
+export type MatchArchiveSummaryConditionalResult =
+  | { status: 'unchanged'; etag: string }
+  | { status: 'ok'; value: MatchArchiveSummary; etag?: string }
+  | { status: 'restricted' | 'internal-error' | 'invalid-period' };
+
 export type MatchListResult =
   | { status: 'ok'; projectionContext: string; items: readonly { cardRef: OpaqueMatchReference; revision: string; fields: MatchReadProjection }[]; nextCursor: MatchListCursor | null }
   | { status: 'restricted' }
@@ -620,11 +635,13 @@ export class MatchReadApplication {
   private readonly access: MatchReadAccessPort;
   private readonly matches: MatchReadRepositoryPort;
   private readonly admittedArchiveRoster: AdmittedArchiveRosterLookup | undefined;
+  private readonly summaryGuard: MatchArchiveSummaryGuardPort | undefined;
 
-  constructor(access: MatchReadAccessPort, matches: MatchReadRepositoryPort, admittedArchiveRoster?: AdmittedArchiveRosterLookup) {
+  constructor(access: MatchReadAccessPort, matches: MatchReadRepositoryPort, admittedArchiveRoster?: AdmittedArchiveRosterLookup, summaryGuard?: MatchArchiveSummaryGuardPort) {
     this.access = access;
     this.matches = matches;
     this.admittedArchiveRoster = admittedArchiveRoster;
+    this.summaryGuard = summaryGuard;
   }
 
   private async archiveRoster(personIds: readonly string[]): Promise<ReadonlyMap<string, AdmittedArchiveRosterMember>> {
@@ -875,6 +892,32 @@ export class MatchReadApplication {
     }
   }
 
+  /** Conditional summary path is enabled only by a trusted composition supplying a complete fresh guard. */
+  async archiveSummaryConditional(
+    context: MatchReadContext,
+    input: { period: MatchProfilePeriod; scope?: MatchStatisticsScope; from?: string; to?: string; now?: string },
+    ifNoneMatch: string | null,
+  ): Promise<MatchArchiveSummaryConditionalResult> {
+    if (!this.summaryGuard) return this.archiveSummary(context, input);
+    const normalizedInput = { ...input, now: input.now ?? new Date().toISOString() };
+    const bounds = periodBounds(normalizedInput);
+    if (bounds === 'invalid') return { status: 'invalid-period' };
+    const guardInput: MatchArchiveSummaryGuardInput = {
+      period: normalizedInput.period,
+      scope: normalizedInput.scope ?? 'strict',
+      ...(bounds ? { from: bounds.from, to: bounds.to } : {}),
+    };
+    const before = await this.summaryGuard.snapshot(context, guardInput).catch(() => null);
+    if (before !== null && ifNoneMatch === before) {
+      const verified = await this.summaryGuard.snapshot(context, guardInput).catch(() => null);
+      if (verified === before) return { status: 'unchanged', etag: before };
+    }
+    const result = await this.archiveSummary(context, normalizedInput);
+    if (result.status !== 'ok' || before === null) return result;
+    const after = await this.summaryGuard.snapshot(context, guardInput).catch(() => null);
+    return after === before ? { ...result, etag: before } : result;
+  }
+
   async list(context: MatchReadContext, input: { limit: number; cursor?: MatchListCursor | null; map?: string; outcome?: string; from?: string; to?: string }): Promise<MatchListResult> {
     const initial = await this.authorize(() => this.access.authorizeList(context));
     if (!initial) return { status: 'restricted' };
@@ -961,7 +1004,7 @@ export class MatchReadApplication {
   }
 
   /** Profile views resolve only opaque references and repeat Access checks for every contributing match. */
-  async profile(context: MatchReadContext, reference: OpaqueProfileReference, input: { period: MatchProfilePeriod; scope?: MatchStatisticsScope; from?: string; to?: string; now?: string; admittedRosterArchive?: boolean; referenceMode?: 'allocate' | 'existing-only' }): Promise<MatchProfileResult> {
+  async profile(context: MatchReadContext, reference: OpaqueProfileReference, input: { period: MatchProfilePeriod; scope?: MatchStatisticsScope; from?: string; to?: string; now?: string; admittedRosterArchive?: boolean; referenceMode?: 'allocate' | 'existing-only' | 'none' }): Promise<MatchProfileResult> {
     if (!['all', 'current-month', 'current-year', 'custom'].includes(input.period)) return { status: 'invalid-period' };
     if (periodBounds(input) === 'invalid') return { status: 'invalid-period' };
     let personId: string | null;
@@ -1031,7 +1074,7 @@ export class MatchReadApplication {
     if (baseline.fields.includes('profileAvatar')) projection.avatar = null;
     if (canUsePeriod && baseline.fields.includes('matchHistory') && ['matchDate', 'result', 'map'].some(field => baseline.fields.includes(field as MatchReadField))) {
       const existingOnly = input.referenceMode === 'existing-only';
-      const references = existingOnly
+      const references = input.referenceMode === 'none' ? null : existingOnly
         ? this.matches.existingMatchReferencesForPerson
           ? await this.matches.existingMatchReferencesForPerson(personId)
           : new Map<string, OpaqueMatchReference>()
@@ -1041,7 +1084,7 @@ export class MatchReadApplication {
       projection.history = await Promise.all(authorized.map(async ({ record }) => {
       const participant = participantFor(record);
       const stats = baseline.fields.includes('playerStatistics') ? projectStatistics(participant?.statistics) : undefined;
-      const cardRef = references ? references.get(record.matchId) : existingOnly ? undefined : await this.matches.referenceFor(record.matchId);
+      const cardRef = input.referenceMode === 'none' ? undefined : references ? references.get(record.matchId) : existingOnly ? undefined : await this.matches.referenceFor(record.matchId);
       return {
         ...(cardRef !== undefined ? { cardRef } : {}),
         ...(baseline.fields.includes('matchDate') ? { date: project(record, ['matchDate']).matchDate ?? { status: 'unknown' as const } } : {}),

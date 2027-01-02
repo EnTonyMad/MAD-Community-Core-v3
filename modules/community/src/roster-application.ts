@@ -32,11 +32,12 @@ export interface RosterDirectoryPort {
 }
 
 export type RosterProfilePeriod = 'all' | 'current-month' | 'current-year' | 'custom';
-export type RosterProfileRange = { period: RosterProfilePeriod; scope?: 'all' | 'historical' | 'strict'; scopeProvided?: boolean; from?: string; to?: string };
+export type RosterProfileRange = { period: RosterProfilePeriod; scope?: 'all' | 'historical' | 'strict'; scopeProvided?: boolean; projection?: 'analytics'; from?: string; to?: string; now?: string; conditional?: { ifNoneMatch: string | null; personId: string; accessRevision: string; fields: readonly RosterReadField[]; memberRevision: string } };
 export type RosterAggregateProfile = {
   status: 'found';
   fields: Omit<RosterProfileResponseDto, 'projectionContext'>;
-} | { status: 'not-found' | 'invalid-period' | 'internal-error' };
+  etag?: string;
+} | { status: 'unchanged'; etag: string } | { status: 'not-found' | 'invalid-period' | 'internal-error' };
 export interface RosterMatchProfileReader {
   profile(context: RosterReadContext, profileRef: string, range: RosterProfileRange): Promise<RosterAggregateProfile>;
 }
@@ -45,7 +46,8 @@ export type RosterListResult =
   | { status: 'ok'; value: RosterListResponseDto }
   | { status: 'restricted' | 'internal-error' };
 export type RosterProfileResult =
-  | { status: 'found'; value: RosterProfileResponseDto }
+  | { status: 'found'; value: RosterProfileResponseDto; etag?: string }
+  | { status: 'unchanged'; etag: string }
   | { status: 'not-found' | 'invalid-period' | 'internal-error' };
 
 const supportedFields: readonly RosterReadField[] = ['memberProfile', 'currentMadNickname', 'organizationRole', 'profileNickname', 'profileRole', 'membershipHistory', 'matchHistory', 'profileStatistics'];
@@ -116,7 +118,7 @@ export class RosterReadApplication {
     }
   }
 
-  async profile(context: RosterReadContext, reference: string, range: RosterProfileRange): Promise<RosterProfileResult> {
+  async profile(context: RosterReadContext, reference: string, range: RosterProfileRange, ifNoneMatch?: string | null): Promise<RosterProfileResult> {
     if (!['all', 'current-month', 'current-year', 'custom'].includes(range.period) || (range.period === 'custom' && (!range.from || !range.to))) return { status: 'invalid-period' };
     let personId: string | null;
     try { personId = await this.directory.resolveProfileReference(reference); } catch { return { status: 'not-found' }; }
@@ -129,12 +131,26 @@ export class RosterReadApplication {
       const member = await this.directory.getMember(personId);
       if (!member || member.membershipStatus !== 'active' || member.identityStatus !== 'confirmed') return { status: 'not-found' };
 
-      const aggregate = await this.matchProfiles.profile(context, reference, range);
+      const readRange = range.projection === 'analytics' ? { ...range, now: range.now ?? new Date().toISOString() } : range;
+      const aggregate = await this.matchProfiles.profile(context, reference, {
+        ...readRange,
+        ...(range.projection === 'analytics' && ifNoneMatch !== undefined ? {
+          conditional: { ifNoneMatch, personId, accessRevision: initial.accessRevision, fields, memberRevision: member.revision },
+        } : {}),
+      });
+      if (aggregate.status === 'unchanged') {
+        const latestMember = await this.directory.getMember(personId);
+        const current = await this.access.authorizeProfile(context, personId);
+        const currentFields = fieldsOf(current);
+        if (!currentFields?.includes('memberProfile') || current.accessRevision !== initial.accessRevision || !sameFields(fields, currentFields)
+          || !latestMember || latestMember.membershipStatus !== 'active' || latestMember.identityStatus !== 'confirmed' || latestMember.revision !== member.revision) return { status: 'not-found' };
+        return aggregate;
+      }
       if (aggregate.status === 'invalid-period' || aggregate.status === 'internal-error') return { status: aggregate.status };
       const projection: Omit<RosterProfileResponseDto, 'projectionContext'> = {};
       if (fields.includes('profileNickname')) projection.nickname = member.nickname.status === 'confirmed' ? safeText(member.nickname.value) : null;
       if (fields.includes('profileRole')) projection.role = member.role.status === 'confirmed' ? safeText(member.role.value) : null;
-      if (fields.includes('membershipHistory') && this.directory.readMembershipHistory) {
+      if (range.projection !== 'analytics' && fields.includes('membershipHistory') && this.directory.readMembershipHistory) {
         const history = await this.directory.readMembershipHistory(personId);
         if (history !== undefined) projection.membershipHistory = history;
       }
@@ -142,7 +158,7 @@ export class RosterReadApplication {
         const value = aggregate.fields;
         // Match snapshots and external observations never fill an unknown current nickname.
         if (fields.includes('profileRole') && member.role.status !== 'confirmed' && value.role !== undefined) projection.role = value.role;
-        if (fields.includes('membershipHistory') && !this.directory.readMembershipHistory && value.membershipHistory !== undefined) projection.membershipHistory = value.membershipHistory;
+        if (range.projection !== 'analytics' && fields.includes('membershipHistory') && !this.directory.readMembershipHistory && value.membershipHistory !== undefined) projection.membershipHistory = value.membershipHistory;
         if (fields.includes('matchHistory') && value.history !== undefined) projection.history = value.history.map(row => {
           const { cardRef, date, result, map } = row as { cardRef?: string; date?: NonNullable<RosterProfileResponseDto['history']>[number]['date']; result?: NonNullable<RosterProfileResponseDto['history']>[number]['result']; map?: NonNullable<RosterProfileResponseDto['history']>[number]['map'] };
           return {
@@ -166,7 +182,7 @@ export class RosterReadApplication {
       const currentFields = fieldsOf(current);
       if (!currentFields?.includes('memberProfile') || current.accessRevision !== initial.accessRevision || !sameFields(fields, currentFields)
         || !latestMember || latestMember.membershipStatus !== 'active' || latestMember.identityStatus !== 'confirmed' || latestMember.revision !== member.revision) return { status: 'not-found' };
-      return { status: 'found', value: { projectionContext: crypto.randomUUID(), ...projection } };
+      return { status: 'found', value: { projectionContext: crypto.randomUUID(), ...projection }, ...(aggregate.etag ? { etag: aggregate.etag } : {}) };
     } catch {
       return { status: 'not-found' };
     }

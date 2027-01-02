@@ -755,6 +755,7 @@ async function startBrowserProof(directory) {
     const context = page.context();
     let requestCount = 0;
     const requests = [];
+    const stableEtag = `\"mad-summary-${'a'.repeat(64)}\"`;
     const summary = (period, eligibleMatches, from, to) => ({
       period, ...(period === 'custom' ? { from, to } : {}),
       dateUncertainMatches: 0, eligibleMatches, knownOutcomeMatches: eligibleMatches, unknownOutcomeMatches: 0,
@@ -771,9 +772,9 @@ async function startBrowserProof(directory) {
       await context.route('**/api/matches/summary*', async route => {
         requestCount++;
         const query = new URL(route.request().url()).searchParams;
-        requests.push({ period: query.get('period'), from: query.get('from'), to: query.get('to') });
+        requests.push({ period: query.get('period'), from: query.get('from'), to: query.get('to'), ifNoneMatch: route.request().headers()['if-none-match'] ?? null });
         if (requestCount === 2) return route.fulfill({ status: 503, headers: { 'Retry-After': '6' }, body: '{"error":"temporarily_unavailable"}' });
-        return route.fulfill({ status: 200, contentType: 'application/json', headers: { 'cache-control': 'no-store' },
+        return route.fulfill({ status: 200, contentType: 'application/json', headers: { 'cache-control': 'no-store', etag: stableEtag },
           body: JSON.stringify(summary(query.get('period'), query.get('period') === 'custom' ? 22 : 11, query.get('from'), query.get('to'))) });
       });
       await page.goto(url + '/#analytics?period=current-month');
@@ -784,29 +785,33 @@ async function startBrowserProof(directory) {
       await temporary503;
       assert.equal(requestCount, 2);
       assert.match(await page.locator('.archive-summary__grid').innerText(), /11/, 'a temporary 503 keeps the confirmed summary for the same period');
+      await waitForCount(3);
+      assert.deepEqual(requests[2], { period: 'current-month', from: null, to: null, ifNoneMatch: null },
+        'the same-period retry after 503 must do a full read without the stale validator');
+      assert.match(await page.locator('.archive-summary__grid').innerText(), /11/);
 
       await page.locator('#analytics-period').selectOption('custom');
       await page.getByText('Укажите обе даты: начало включительно, конец не включительно.', { exact: true }).waitFor();
       assert.equal(await page.locator('.archive-summary__grid').count(), 0, 'an old period is hidden while the selected custom range is invalid');
-      assert.equal(requestCount, 2, 'an invalid range cannot issue a query during the retry window');
+      assert.equal(requestCount, 3, 'an invalid range cannot issue a query');
       await page.locator('#analytics-from').fill('2026-12-01');
       await page.locator('#analytics-to').fill('2026-12-20');
-      await page.getByText('Сервер попросил подождать. Проверим выбранный период после разрешённого срока.', { exact: true }).waitFor();
+      await page.locator('.archive-summary__grid').waitFor();
       await page.waitForTimeout(250);
-      assert.equal(requestCount, 2, 'correcting the range does not bypass Retry-After');
-      assert.equal(await page.locator('.archive-summary__grid').count(), 0, 'the prior month projection stays hidden while the custom range waits');
+      assert.equal(requestCount, 4, 'a valid changed range performs one full read');
 
-      await waitForCount(3);
+      await waitForCount(4);
       assert.deepEqual(requests, [
-        { period: 'current-month', from: null, to: null },
-        { period: 'current-month', from: null, to: null },
-        { period: 'custom', from: '2026-12-01', to: '2026-12-20' },
-      ], 'only the valid selected range is sent after the server window');
+        { period: 'current-month', from: null, to: null, ifNoneMatch: null },
+        { period: 'current-month', from: null, to: null, ifNoneMatch: stableEtag },
+        { period: 'current-month', from: null, to: null, ifNoneMatch: null },
+        { period: 'custom', from: '2026-12-01', to: '2026-12-20', ifNoneMatch: null },
+      ], 'a transient failure invalidates the old validator and the selected range is sent after the server window');
       await page.locator('.archive-summary__grid').waitFor();
       assert.match(await page.locator('.archive-summary__grid').innerText(), /22/);
       assert.doesNotMatch(await page.locator('.archive-summary__grid').innerText(), /11/);
       await page.waitForTimeout(250);
-      assert.equal(requestCount, 3, 'the first recovery read is singular');
+      assert.equal(requestCount, 4, 'the first recovery read is singular');
     } finally {
       await context.unroute('**/api/matches/summary*');
     }

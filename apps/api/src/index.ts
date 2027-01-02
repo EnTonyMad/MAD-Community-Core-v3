@@ -2,8 +2,9 @@ import { createUnifiedApplicationComposition, type UnifiedApplicationComposition
 import { createUnifiedApplicationRouter } from './application-router.ts';
 import type { MatchReadFeature } from './application-router.ts';
 import type { createUnifiedApplicationComposition as composeUnifiedApplication } from './application-composition.ts';
-import { MatchReadApplication, type MatchProfileProjection, type MatchReadAccessPort, type MatchReadContext, type MatchReadField, type OpaqueProfileReference } from '../../../modules/matches/src/application.ts';
+import { MatchReadApplication, type MatchArchiveSummaryGuardInput, type MatchProfileProjection, type MatchReadAccessPort, type MatchReadContext, type MatchReadField, type OpaqueProfileReference } from '../../../modules/matches/src/application.ts';
 import { D1MatchReadRepository } from '../../../modules/matches/src/persistence/d1-match-read-repository.ts';
+import { kyivCalendarBounds, kyivCalendarRangeBounds } from '../../../modules/matches/src/domain.ts';
 import { RosterReadApplication, type RosterAggregateProfile, type RosterReadAccessPort, type RosterReadContext, type RosterReadField, type RosterProfileRange } from '../../../modules/community/src/roster-application.ts';
 import { D1SteamRosterDirectory, createD1SteamCommunityReaders, type CommunityRosterProfileReferencePort } from '../../../modules/community/src/persistence/d1-steam-readers.ts';
 import {
@@ -363,6 +364,7 @@ function createD1SteamRosterFeature(
   profileReferences: CommunityRosterProfileReferencePort,
   access: MatchReadAccessPort,
   resolvePrincipal: (request: Request) => Promise<RosterReadContext | null>,
+  enableAnalyticsConditionalRead = false,
 ) {
   const rosterAccess: RosterReadAccessPort = {
     async authorizeRoster(context) { return mapRosterDecision(await access.authorizeList(context)); },
@@ -374,6 +376,63 @@ function createD1SteamRosterFeature(
       // Called only inside RosterReadApplication's checked active, confirmed target profile read.
       // The archive option is server-owned. Keep processing restrictions fail-closed before and after the read.
       const admittedRosterArchive = range.scopeProvided === true && range.scope !== 'strict';
+      const normalizedBounds = (input: RosterProfileRange): { from: string; to: string } | null | 'invalid' => {
+        if (input.period === 'custom') return input.from && input.to ? kyivCalendarRangeBounds(input.from, input.to) ?? 'invalid' : 'invalid';
+        if (input.period === 'current-month' || input.period === 'current-year') return kyivCalendarBounds(input.now ?? new Date().toISOString(), input.period);
+        return null;
+      };
+      const profileSnapshot = async (expected: NonNullable<RosterProfileRange['conditional']>): Promise<string | null> => {
+        if (!enableAnalyticsConditionalRead || range.projection !== 'analytics' || !matchApplication || !profileReferences.resolveProfileReference
+          || !matchRepository.readCanonicalViewRevision) return null;
+        try {
+          const bounds = normalizedBounds(range);
+          if (bounds === 'invalid') return null;
+          const guardAccess = async () => access.authorizeList(context);
+          const beforeAccess = await guardAccess();
+          const expectedMatchFields = expected.fields.map(field => rosterMatchFieldBindings.find(([rosterField]) => rosterField === field)?.[1]);
+          if (!beforeAccess.allowed || !beforeAccess.accessRevision || beforeAccess.accessRevision !== expected.accessRevision
+            || !beforeAccess.fields || expectedMatchFields.some(field => !field || !beforeAccess.fields!.includes(field))
+            || !['memberProfile', 'matchHistory', 'profileStatistics'].every(field => beforeAccess.fields.includes(field as MatchReadField))) return null;
+          const beforeView = await matchRepository.readCanonicalViewRevision();
+          const resolvedPerson = await profileReferences.resolveProfileReference(profileRef);
+          if (resolvedPerson !== expected.personId) return null;
+          const member = await directory.getMember(expected.personId);
+          if (!member || member.membershipStatus !== 'active' || member.identityStatus !== 'confirmed' || member.revision !== expected.memberRevision) return null;
+          const targetRows = await database.prepare(`
+            SELECT m.person_ref, m.revision, m.identity_status, m.membership_status, m.role_status, m.role_value,
+              ref.reference,
+              CASE WHEN EXISTS (SELECT 1 FROM community_processing_restrictions r
+                WHERE r.subject_ref = m.person_ref AND r.status = 'active'
+                  AND r.scope IN ('analytics_export', 'all_non_essential')) THEN 1 ELSE 0 END AS restricted
+            FROM community_roster_members m
+            LEFT JOIN match_opaque_references ref ON ref.entity_id = m.person_ref AND ref.reference_kind = 'profile'
+            WHERE m.person_ref = ?
+          `).bind(expected.personId).all<{ person_ref: string; revision: string; identity_status: string; membership_status: string; role_status: string; role_value: string | null; reference: string | null; restricted: number }>();
+          if (targetRows.success !== true || !Array.isArray(targetRows.results) || targetRows.results.length !== 1) return null;
+          const target = targetRows.results[0]!;
+          if (target.person_ref !== expected.personId || target.identity_status !== 'confirmed' || target.membership_status !== 'active'
+            || target.reference !== profileRef || typeof target.revision !== 'string' || target.revision.length === 0
+            || !expected.memberRevision.startsWith(`${target.revision}:nickname-`)
+            || !['confirmed', 'unknown'].includes(target.role_status)
+            || (target.role_status === 'confirmed' ? typeof target.role_value !== 'string' : target.role_value !== null)
+            || (target.restricted !== 0 && target.restricted !== 1)
+            || (admittedRosterArchive && target.restricted !== 0)) return null;
+          const afterView = await matchRepository.readCanonicalViewRevision();
+          const afterAccess = await guardAccess();
+          if (!afterAccess.allowed || afterAccess.accessRevision !== beforeAccess.accessRevision || !afterAccess.fields
+            || [...afterAccess.fields].sort().join('\0') !== [...beforeAccess.fields].sort().join('\0') || beforeView !== afterView) return null;
+          const payload = JSON.stringify([
+            'mad-analytics-profile-guard-v1', context.principalId, context.sessionId, profileRef, expected.personId,
+            expected.accessRevision, [...expected.fields].sort(), [...beforeAccess.fields].sort(), beforeView,
+            range.period, range.scope ?? 'all', range.scopeProvided === true, bounds ?? null,
+            target.person_ref, target.revision, target.identity_status, target.membership_status,
+            target.role_status, target.role_value, target.reference, target.restricted, member.nickname, member.role,
+          ]);
+          const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(payload));
+          const hex = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+          return `\"mad-profile-${hex}\"`;
+        } catch { return null; }
+      };
       const mayReadArchive = async () => {
         if (!admittedRosterArchive) return true;
         try {
@@ -390,9 +449,15 @@ function createD1SteamRosterFeature(
         } catch { return false; }
       };
       if (!(await mayReadArchive())) return { status: 'not-found' as const };
-      const result = await matchApplication.profile(context, profileRef as OpaqueProfileReference, { ...range, admittedRosterArchive });
+      const guardBefore = range.conditional ? await profileSnapshot(range.conditional) : null;
+      if (range.conditional?.ifNoneMatch && guardBefore === range.conditional.ifNoneMatch) {
+        const guardAfter = await profileSnapshot(range.conditional);
+        if (guardAfter === guardBefore) return { status: 'unchanged' as const, etag: guardBefore };
+      }
+      const result = await matchApplication.profile(context, profileRef as OpaqueProfileReference, { ...range, admittedRosterArchive, ...(range.projection === 'analytics' ? { referenceMode: 'none' as const } : {}) });
       if (result.status === 'found' && !(await mayReadArchive())) return { status: 'not-found' as const };
-      return result.status === 'found' ? { status: 'found' as const, fields: rosterProfileFields(result.fields) } : { status: result.status };
+      const guardAfter = result.status === 'found' && range.conditional && guardBefore ? await profileSnapshot(range.conditional) : null;
+      return result.status === 'found' ? { status: 'found' as const, fields: rosterProfileFields(result.fields), ...(guardAfter && guardAfter === guardBefore ? { etag: guardAfter } : {}) } : { status: result.status };
     },
   };
   return { application: new RosterReadApplication(rosterAccess, directory, profiles), resolvePrincipal };
@@ -628,6 +693,63 @@ export function createD1SteamAccessComposition(
     },
   };
   const matchRepository = new D1MatchReadRepository(database);
+  const summaryGuard = {
+    async snapshot(context: MatchReadContext, input: MatchArchiveSummaryGuardInput): Promise<string | null> {
+      try {
+        const firstDecision = await gatedMatchAccess.authorizeList(context);
+        if (!firstDecision.allowed || !firstDecision.accessRevision
+          || !['result', 'completeness', 'playerStatistics'].every(field => firstDecision.fields.includes(field as MatchReadField))
+          || ((input.from !== undefined || input.to !== undefined) && !firstDecision.fields.includes('matchDate'))
+          || !matchRepository.readCanonicalViewRevision) return null;
+        const firstViewRevision = await matchRepository.readCanonicalViewRevision();
+        const rosterRows = await database.prepare(`
+          SELECT m.person_ref, m.revision, m.identity_status, m.membership_status, m.role_status,
+            CASE WHEN m.role_status = 'confirmed' THEN m.role_value ELSE NULL END AS role,
+            n.nickname, ref.reference,
+            CASE WHEN EXISTS (SELECT 1 FROM community_processing_restrictions r
+              WHERE r.subject_ref = m.person_ref AND r.status = 'active'
+                AND r.scope IN ('analytics_export', 'all_non_essential')) THEN 1 ELSE 0 END AS restricted
+          FROM community_roster_members m
+          LEFT JOIN community_nickname_periods n ON n.person_ref = m.person_ref AND n.status = 'confirmed' AND n.end_status = 'open'
+          LEFT JOIN match_opaque_references ref ON ref.entity_id = m.person_ref AND ref.reference_kind = 'profile'
+          WHERE m.identity_status = 'confirmed' AND m.membership_status = 'active'
+          ORDER BY m.person_ref COLLATE BINARY
+        `).all<{ person_ref: string; revision: string; identity_status: string; membership_status: string; role_status: string; role: string | null; nickname: string | null; reference: string | null; restricted: number }>();
+        if (rosterRows.success !== true || !Array.isArray(rosterRows.results)) return null;
+        const rows = rosterRows.results ?? [];
+        let priorPersonRef: string | null = null;
+        for (const row of rows) {
+          if (typeof row.person_ref !== 'string' || !row.person_ref.trim() || typeof row.revision !== 'string' || !row.revision.trim()
+            || row.identity_status !== 'confirmed' || row.membership_status !== 'active'
+            || !['confirmed', 'unknown'].includes(row.role_status)
+            || (row.role_status === 'confirmed' ? typeof row.role !== 'string' : row.role !== null)
+            || (row.nickname !== null && (typeof row.nickname !== 'string' || !row.nickname.trim() || row.nickname.length > 80))
+            || (row.reference !== null && (typeof row.reference !== 'string' || !row.reference))
+            || (row.restricted !== 0 && row.restricted !== 1)
+            || row.person_ref === priorPersonRef) return null;
+          priorPersonRef = row.person_ref;
+        }
+        const secondViewRevision = await matchRepository.readCanonicalViewRevision();
+        const finalDecision = await gatedMatchAccess.authorizeList(context);
+        if (!finalDecision.allowed || finalDecision.accessRevision !== firstDecision.accessRevision
+          || !finalDecision.fields || !firstDecision.fields
+          || [...finalDecision.fields].sort().join('\0') !== [...firstDecision.fields].sort().join('\0')
+          || firstViewRevision !== secondViewRevision) return null;
+        const payload = JSON.stringify([
+          'mad-archive-summary-guard-v1', context.principalId, context.sessionId,
+          firstDecision.accessRevision, [...firstDecision.fields].sort(), firstViewRevision,
+          input.period, input.scope, input.from ?? null, input.to ?? null,
+          rows.map(row => [row.person_ref, row.revision, row.identity_status, row.membership_status,
+            row.role_status, row.role, row.nickname, row.reference, row.restricted]),
+        ]);
+        const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(payload));
+        const hex = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+        return `\"mad-summary-${hex}\"`;
+      } catch {
+        return null;
+      }
+    },
+  };
   const matchApplication = new MatchReadApplication(gatedMatchAccess, matchRepository, async personIds => {
     const admitted = new Map<string, { nickname: string | null; role: string | null; profileRef?: OpaqueProfileReference }>();
     // Same current active identity and processing restrictions used by the protected roster profile.
@@ -651,8 +773,10 @@ export function createD1SteamAccessComposition(
       }
     }
     return admitted;
-  });
-  const rosterFeature = createD1SteamRosterFeature(database, matchApplication, matchRepository, gatedMatchAccess, access.binding.resolvePrincipal);
+  }, summaryGuard);
+  // Only this composition uses SteamInternalMatchReadAccess, whose list and card grants
+  // are explicitly uniform and freshly revalidated against the durable session.
+  const rosterFeature = createD1SteamRosterFeature(database, matchApplication, matchRepository, gatedMatchAccess, access.binding.resolvePrincipal, true);
   const now = options.now ?? Date.now;
   const community = createD1SteamCommunityReaders(database);
   const calendarContext = async (context: CommunityLifeCommandContext | CommunityLifeReadContext) => {

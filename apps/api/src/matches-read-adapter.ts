@@ -199,11 +199,12 @@ export function createMatchReadHttpAdapter(
     try { principal = await resolveTrustedPrincipal(context.req.raw); } catch { principal = null; }
     if (!principal) return errorResponse('restricted', 403);
     // Preserve the legacy strict default; explicit scopes match the approved archive selector.
-    const result = await reads.archiveSummary(principal, { ...range, scope: url.searchParams.has('scope') ? range.scope : 'strict' });
+    const result = await reads.archiveSummaryConditional(principal, { ...range, scope: url.searchParams.has('scope') ? range.scope : 'strict' }, context.req.header('if-none-match') ?? null);
     if (result.status === 'invalid-period') return errorResponse('invalid_query', 400);
+    if (result.status === 'unchanged') return new Response(null, { status: 304, headers: { ...noStoreHeaders, etag: result.etag } });
     if (result.status !== 'ok') return errorResponse(result.status === 'restricted' ? 'restricted' : 'internal_error', result.status === 'restricted' ? 403 : 500);
     const body: MatchArchiveSummaryDto = result.value;
-    return json(body, 200);
+    return json(body, 200, result.etag ? { etag: result.etag } : {});
   });
 
   router.get('/matches/coverage', async context => {

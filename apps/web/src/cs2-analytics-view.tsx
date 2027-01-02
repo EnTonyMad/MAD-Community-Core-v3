@@ -100,15 +100,17 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
   const rosterPending = useRef(false);
   const compareSequence = useRef(0);
   const compareAbort = useRef<AbortController | null>(null);
+  const confirmedProfileRead = useRef<{ key: string; results: Map<string, ProfileResult>; etags: Map<string, string> } | null>(null);
   const comparePeriodKey = `${period}:${from}:${to}:${scope}`;
   const confirmedComparePeriodKey = useRef(comparePeriodKey);
 
   const clearRosterAfterAccessChange = (nextState: 'restricted' | 'error') => {
     rosterSequence.current += 1; rosterAbort.current?.abort(); rosterAbort.current = null; rosterPending.current = false;
+    confirmedProfileRead.current = null;
     rememberedAnalyticsSelection = null;
     setMembers([]); setFirstRef(''); setSecondRef(''); setListState(nextState);
   };
-  const clearCompare = () => { focusResultsAfterExplicitRead.current = false; compareSequence.current += 1; compareAbort.current?.abort(); compareAbort.current = null; setProfiles(null); setCompareState('idle'); setMessage(''); };
+  const clearCompare = () => { focusResultsAfterExplicitRead.current = false; confirmedProfileRead.current = null; compareSequence.current += 1; compareAbort.current?.abort(); compareAbort.current = null; setProfiles(null); setCompareState('idle'); setMessage(''); };
   useEffect(() => {
     if (confirmedComparePeriodKey.current === comparePeriodKey) return;
     confirmedComparePeriodKey.current = comparePeriodKey;
@@ -147,16 +149,17 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
       if (sequence === rosterSequence.current) rosterPending.current = false;
     }
   };
-  const fetchProfile = async (profileRef: string, query: URLSearchParams, signal: AbortSignal): Promise<{ response: Response; result: ProfileResult | null }> => {
-    const response = await fetch(`/api/roster/profiles/${encodeURIComponent(profileRef)}?${query}`, { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal });
-    if (!response.ok) return { response, result: null };
+  const fetchProfile = async (profileRef: string, query: URLSearchParams, signal: AbortSignal, ifNoneMatch?: string): Promise<{ response: Response; result: ProfileResult | null; etag: string | null; unchanged: boolean }> => {
+    const response = await fetch(`/api/roster/profiles/${encodeURIComponent(profileRef)}?${query}`, { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json', ...(ifNoneMatch ? { 'if-none-match': ifNoneMatch } : {}) }, signal });
+    if (response.status === 304) return { response, result: null, etag: response.headers.get('etag'), unchanged: true };
+    if (!response.ok) return { response, result: null, etag: null, unchanged: false };
     const body: unknown = await response.json();
-    return { response, result: readProfile(body) };
+    return { response, result: readProfile(body), etag: response.headers.get('etag'), unchanged: false };
   };
   const readStatistics = async (refresh = false) => {
-    if (!firstRef) { focusResultsAfterExplicitRead.current = false; setProfiles(null); setCompareState('error'); setMessage(individual.choose); return; }
-    if (firstRef === secondRef) { focusResultsAfterExplicitRead.current = false; setProfiles(null); setCompareState('error'); setMessage(text.sameProfile); return; }
-    if (period === 'custom' && (!from || !to || from >= to)) { focusResultsAfterExplicitRead.current = false; setProfiles(null); setCompareState('error'); setMessage(text.rangeRequired); return; }
+    if (!firstRef) { confirmedProfileRead.current = null; focusResultsAfterExplicitRead.current = false; setProfiles(null); setCompareState('error'); setMessage(individual.choose); return; }
+    if (firstRef === secondRef) { confirmedProfileRead.current = null; focusResultsAfterExplicitRead.current = false; setProfiles(null); setCompareState('error'); setMessage(text.sameProfile); return; }
+    if (period === 'custom' && (!from || !to || from >= to)) { confirmedProfileRead.current = null; focusResultsAfterExplicitRead.current = false; setProfiles(null); setCompareState('error'); setMessage(text.rangeRequired); return; }
     rosterSequence.current += 1;
     rosterAbort.current?.abort();
     rosterAbort.current = null;
@@ -168,19 +171,41 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]);
     const query = new URLSearchParams({ period });
     query.set('scope', scope);
+    query.set('projection', 'analytics');
     if (period === 'custom') { query.set('from', from); query.set('to', to); }
+    const refs = secondRef ? [firstRef, secondRef] : [firstRef];
+    const validatorKey = JSON.stringify([refs, period, scope, from, to]);
+    const priorRead = refresh && confirmedProfileRead.current?.key === validatorKey ? confirmedProfileRead.current : null;
     try {
-      const refs = secondRef ? [firstRef, secondRef] : [firstRef];
-      const [first, second] = await Promise.all(refs.map(ref => fetchProfile(ref, query, signal)));
+      const rows = await Promise.all(refs.map(ref => fetchProfile(ref, query, signal, priorRead?.etags.get(ref))));
+      const [first, second] = rows;
       if (sequence !== compareSequence.current || controller.signal.aborted) return;
       if (!first) throw new Error('missing-profile-projection');
       if ([first, second].some(row => row && [401, 403, 404].includes(row.response.status))) {
         focusResultsAfterExplicitRead.current = false;
+        confirmedProfileRead.current = null;
         setProfiles(null);
         setCompareState('unavailable'); setMessage(text.unavailable); clearRosterAfterAccessChange('restricted'); return;
       }
-      if (first.response.status === 400 || second?.response.status === 400) { focusResultsAfterExplicitRead.current = false; setProfiles(null); setCompareState('error'); setMessage(text.requestError); return; }
-      if (!first.response.ok || !first.result || (second && (!second.response.ok || !second.result))) throw new Error('invalid-profile-projection');
+      if (first.response.status === 400 || second?.response.status === 400) { confirmedProfileRead.current = null; focusResultsAfterExplicitRead.current = false; setProfiles(null); setCompareState('error'); setMessage(text.requestError); return; }
+      const resolvedResults = new Map<string, ProfileResult>();
+      const nextEtags = new Map<string, string>();
+      for (const [index, row] of rows.entries()) {
+        const ref = refs[index]!;
+        if (row.unchanged) {
+          const priorResult = priorRead?.results.get(ref);
+          const priorEtag = priorRead?.etags.get(ref);
+          if (!priorResult || !priorEtag || row.etag !== priorEtag) throw new Error('unverified-profile-not-modified');
+          resolvedResults.set(ref, priorResult);
+          nextEtags.set(ref, priorEtag);
+        } else if (row.response.ok && row.result) {
+          resolvedResults.set(ref, row.result);
+          if (row.etag) nextEtags.set(ref, row.etag);
+        } else throw new Error('invalid-profile-projection');
+      }
+      const firstResult = resolvedResults.get(firstRef);
+      const secondResult = secondRef ? resolvedResults.get(secondRef) : undefined;
+      if (!firstResult || (secondRef && !secondResult)) throw new Error('invalid-profile-projection');
       const rosterResponse = await fetch('/api/roster', { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' }, signal });
       if (sequence !== compareSequence.current || controller.signal.aborted) return;
       const rosterBody: unknown = rosterResponse.ok ? await rosterResponse.json() : null;
@@ -198,11 +223,13 @@ export function Cs2AnalyticsView({ locale: requestedLocale, embedded = false, pe
         setCompareState('unavailable'); setMessage(text.unavailable); clearRosterAfterAccessChange('restricted'); return;
       }
       setMembers(currentMembers);
-      setProfiles(second?.result ? [first.result, second.result] : [first.result]);
+      setProfiles(secondResult ? [firstResult, secondResult] : [firstResult]);
+      confirmedProfileRead.current = { key: validatorKey, results: resolvedResults, etags: nextEtags };
       setCompareState('ready');
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') return;
       if (sequence !== compareSequence.current || controller.signal.aborted) return;
+      confirmedProfileRead.current = null;
       focusResultsAfterExplicitRead.current = false;
       setProfiles(null); setCompareState('error'); setMessage(text.requestError); clearRosterAfterAccessChange('error');
     } finally {

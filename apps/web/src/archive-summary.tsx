@@ -142,6 +142,8 @@ export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', 
   const effectiveScope: StatsScope = supportsScope ? scope : 'all';
   const [chemistryQuery, setChemistryQuery] = useState('');
   const [selectedChemistryRows, setSelectedChemistryRows] = useState<number[]>([]);
+  const summaryValidator = useRef<{ key: string; etag: string; value: MatchArchiveSummaryDto } | null>(null);
+  const forceFullRead = useRef(false);
   const accessStateCallback = useRef(onAccessStateChange);
   accessStateCallback.current = onAccessStateChange;
   const setPeriod = (value: Period) => {
@@ -166,6 +168,7 @@ export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', 
     let controller: AbortController | null = null;
     let wasHidden = document.visibilityState !== 'visible';
     if (lastConfirmedKey.current !== key) lastConfirmedKey.current = null;
+    if (summaryValidator.current?.key !== key) summaryValidator.current = null;
     const refresh = async () => {
       if (disposed || document.visibilityState !== 'visible') return;
       if (requestPeriod === 'custom' && (!requestFrom || !requestTo || requestFrom >= requestTo)) {
@@ -187,6 +190,10 @@ export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', 
       }
       if (refreshingRef.current) return;
       setWaitingForRetry(false);
+      const forcedFull = forceFullRead.current;
+      forceFullRead.current = false;
+      const confirmed = summaryValidator.current;
+      const sentEtag = !forcedFull && lastConfirmedKey.current === key && confirmed?.key === key ? confirmed.etag : null;
       controller?.abort();
       const request = new AbortController();
       controller = request;
@@ -200,15 +207,33 @@ export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', 
         if (requestPeriod === 'custom') { query.set('from', requestFrom); query.set('to', requestTo); }
         // The server's unscoped summary is the legacy strict view. Always send the selected scope.
         query.set('scope', effectiveScope);
-        const response = await fetch(`/api/matches/summary?${query}`, { method: 'GET', credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' }, signal: AbortSignal.any([request.signal, AbortSignal.timeout(8000)]) });
+        const response = await fetch(`/api/matches/summary?${query}`, { method: 'GET', credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json', ...(sentEtag ? { 'If-None-Match': sentEtag } : {}) }, signal: AbortSignal.any([request.signal, AbortSignal.timeout(8000)]) });
         if (disposed || request.signal.aborted || current !== sequence) return;
+        if (response.status === 304) {
+          const held = summaryValidator.current;
+          if (sentEtag && response.headers.get('etag') === sentEtag && held?.key === key && held.etag === sentEtag && lastConfirmedKey.current === key) {
+            accessStateCallback.current?.(false);
+            setState({ status: 'ready', value: held.value, key });
+          } else {
+            summaryValidator.current = null;
+            lastConfirmedKey.current = null;
+            setSelectedChemistryRows([]);
+            setChemistryQuery('');
+            setState({ status: 'error' });
+          }
+          return;
+        }
         if (response.status === 429) {
           retryAfterUntil.current = parseRetryAfterDeadline(response.headers.get('Retry-After'), Date.now());
           setWaitingForRetry(true);
         }
         if (!response.ok) {
+          // Any failed conditional fetch invalidates its validator. Keep the currently
+          // displayed confirmed projection on transient errors, but force the next poll
+          // to perform a full protected read before it can reuse any response.
+          summaryValidator.current = null;
           const denied = response.status === 401 || response.status === 403;
-          if (denied) { stopPolling = true; setWaitingForRetry(false); lastConfirmedKey.current = null; setSelectedChemistryRows([]); setChemistryQuery(''); setState({ status: 'restricted' }); accessStateCallback.current?.(true); }
+          if (denied) { stopPolling = true; setWaitingForRetry(false); summaryValidator.current = null; lastConfirmedKey.current = null; setSelectedChemistryRows([]); setChemistryQuery(''); setState({ status: 'restricted' }); accessStateCallback.current?.(true); }
           else if (response.status === 503) {
             const workerUnavailable = await response.clone().json()
               .then((body: unknown) => !!body && typeof body === 'object' && (body as Record<string, unknown>).error === 'service_unavailable')
@@ -217,6 +242,7 @@ export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', 
             if (workerUnavailable) {
               stopPolling = true;
               setWaitingForRetry(false);
+              summaryValidator.current = null;
               lastConfirmedKey.current = null;
               setSelectedChemistryRows([]);
               setChemistryQuery('');
@@ -231,6 +257,7 @@ export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', 
             }
           }
           else if (!(response.status === 408 || response.status === 429 || response.status >= 500) || lastConfirmedKey.current !== key) {
+            summaryValidator.current = null;
             lastConfirmedKey.current = null;
             setState({ status: 'error' });
           }
@@ -242,16 +269,21 @@ export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', 
         if (isSummary(body, requestPeriod, requestFrom, requestTo)) {
           accessStateCallback.current?.(false);
           lastConfirmedKey.current = key;
+          const etag = response.headers.get('etag');
+          summaryValidator.current = etag && /^\"mad-summary-[0-9a-f]{64}\"$/.test(etag) ? { key, etag, value: body } : null;
           setSelectedChemistryRows([]);
           setChemistryQuery('');
           setState({ status: 'ready', value: body, key });
         } else {
+          summaryValidator.current = null;
           lastConfirmedKey.current = null;
           setSelectedChemistryRows([]);
           setChemistryQuery('');
           setState({ status: 'error' });
         }
       } catch {
+        // A transport failure cannot preserve proof that a cached ETag is still usable.
+        if (current === sequence) summaryValidator.current = null;
         if (!disposed && !request.signal.aborted && current === sequence && lastConfirmedKey.current !== key) setState({ status: 'error' });
       } finally {
         if (!disposed && current === sequence) {
@@ -305,7 +337,7 @@ export function ArchiveSummaryPanel<T extends Period = Period>({ locale = 'ru', 
     <InfoCell label={t.winPercent} value={pair.winPercent === null ? '—' : `${pair.winPercent.toLocaleString(locale === 'uk' ? 'uk-UA' : locale === 'ru' ? 'ru-RU' : 'en-GB', { maximumFractionDigits: 1 })}%`} unknown={pair.winPercent === null} unknownLabel={t.unknownNote} numeric />
   </InfoGrid>;
   return <section className={`matches-panel archive-summary${mode === 'records' ? ' archive-summary--records' : mode === 'home-compact' ? ' archive-summary--home-compact' : ''}`} aria-labelledby="archive-summary-heading">
-    <div className="panel-head">{primaryHeading ? <h1 id="archive-summary-heading">{mode === 'records' ? featureText[locale].title : mode === 'home-compact' ? t.homeTitle : mode === 'chemistry' ? featureText[locale].chemistry : t.title}</h1> : <h2 id="archive-summary-heading">{mode === 'records' ? featureText[locale].title : mode === 'home-compact' ? t.homeTitle : mode === 'chemistry' ? featureText[locale].chemistry : t.title}</h2>}<button className="button quiet" type="button" disabled={state.status === 'loading' || refreshing} onClick={() => { if (!refreshingRef.current) setAttempt(value => value + 1); }}>{state.status === 'error' || state.status === 'restricted' ? t.retry : t.refresh}</button></div>
+    <div className="panel-head">{primaryHeading ? <h1 id="archive-summary-heading">{mode === 'records' ? featureText[locale].title : mode === 'home-compact' ? t.homeTitle : mode === 'chemistry' ? featureText[locale].chemistry : t.title}</h1> : <h2 id="archive-summary-heading">{mode === 'records' ? featureText[locale].title : mode === 'home-compact' ? t.homeTitle : mode === 'chemistry' ? featureText[locale].chemistry : t.title}</h2>}<button className="button quiet" type="button" disabled={state.status === 'loading' || refreshing} onClick={() => { if (!refreshingRef.current) { forceFullRead.current = true; setAttempt(value => value + 1); } }}>{state.status === 'error' || state.status === 'restricted' ? t.retry : t.refresh}</button></div>
     <div className="archive-summary__body">
       <div className="archive-summary__period">
         <label htmlFor="archive-summary-period">{t.period}</label>
